@@ -300,12 +300,15 @@ function tileAria(tile) {
     " between the first and last, not shown in the summary";
   const beat = tile.beat;
   return tile.which + " visual: " + (beat.kind === "on-camera" ? "presenter on camera" :
-    beat.name + (tile.picture ? "" : ". Thumbnail unavailable"));
+    [beat.name, beat.plain?.range, beat.plain?.words].filter(Boolean).join(" · ") + (tile.picture ? "" : ". Thumbnail unavailable"));
 }
 
 function tileElement(document, viewport, tile) {
-  const label = tile.beat?.undefinedVisual ? "No visual yet" : "No thumbnail";
-  const template = tile.more ? tileMore : tile.beat.kind === "on-camera" ? tileCamera : tile.picture ? tileImage : tileNone;
+  const plain = tile.beat?.plain;
+  const label = plain ? [tile.beat.name, plain.range, plain.words].filter(Boolean).join(" · ") :
+    tile.beat?.undefinedVisual ? "No visual yet" : "No thumbnail";
+  const template = tile.more ? tileMore : tile.beat.kind === "on-camera" ? tileCamera :
+    tile.picture && !plain ? tileImage : tileNone;
   const values = (marker, key) => {
     if (key === "aria-label") return tileAria(tile);
     if (marker === "data-omit") return { "data-omit": "visual", title: tileAria(tile), text: "+" + tile.more }[key];
@@ -313,7 +316,8 @@ function tileElement(document, viewport, tile) {
       template === tileNone ? "none" : "picture", title: label, text: template === tileCamera ? "On camera" : label }[key];
   };
   const element = part(document, template, viewport, root, values);
-  if (tile.picture) element.style.backgroundImage = `url("${tile.picture}")`;
+  if (plain) element.dataset.z56ClipDetails = "";
+  else if (tile.picture) element.style.backgroundImage = `url("${tile.picture}")`;
   return element;
 }
 
@@ -337,7 +341,7 @@ function rowElement(document, viewport, row, excerpt, pictures, selected = false
       case "data-oslot": case "data-ovis": case "data-omusic": return id;
       case "data-obody": return { "data-obody": id, title: supported ? (expanded ? "Click to collapse" : "Click to expand") : "Row summary" }[key];
       case "data-otext": case "data-open": case "data-close": return "1";
-      case "data-oonce": return key === "text" ? "Visual only · no narration" : "1";
+      case "data-oonce": return key === "text" ? (row.beats[0]?.plain ? name : "Visual only · no narration") : "1";
       case "data-oclip": return key === "text" ? "Footage" : "1";
       case "data-omit": return { "data-omit": "text", "aria-label": omitted(row), title: omitted(row), text: "…" }[key];
       case "data-odist": return key === "data-odist" ? id : key === "title" ?
@@ -953,7 +957,7 @@ export function bindSortList(body, sections, interaction) {
 export function chooseExtraDestination(document, trial, source) {
   if (!trial?.read().writable || !trial.read().held.some(item => item.id === source.id)) return;
   const basis = trial.read().document;
-  const modal = sortDialog(document, (source.kind === "clip" || source.visualCue) ? "Attach to row…" : "Choose a place…");
+  const modal = sortDialog(document, (source.kind === "clip" || source.visualCue || source.quoteCue) ? "Attach to row…" : "Choose a place…");
   if (!modal) return;
   const { dialog, button, close } = modal;
   const status = document.createElement("p");

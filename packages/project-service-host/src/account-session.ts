@@ -3,7 +3,7 @@ import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
-import { isPresenterMediaRoute } from "./presenter-media.js";
+import { isNativePresenterVideo, isPresenterMediaRoute } from "./presenter-media.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -265,11 +265,12 @@ export function createAccountAuthoringHandler(
     const history = isHistoryBrowserRoute(authoringPath, request.method);
     const settingsRead = isSettingsBrowserRead(authoringPath, request.method);
     const presenterMedia = isPresenterMediaRoute(authoringPath, request.method);
+    const presenterVideo = isNativePresenterVideo(request, authoringPath, origin);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
     const presenterTakes = isPresenterTakesRead(authoringPath, request.method);
     if ((url.search && !buildMessages && !comments && !contributions && !history && !researchRead && !settingsRead && !presenterTakes && !presenterMedia) ||
-        !sameOriginBrowser(request)) {
+        (!presenterVideo && !sameOriginBrowser(request))) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -288,7 +289,7 @@ export function createAccountAuthoringHandler(
         ...(mode.scriptPresence === false && { scriptPresence: false }),
         ...(mode.contributions === true && { contributions: true }),
         ...(auth.sharedCatalog && { membershipManagedByCatalog: true }) });
-      if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
+      if (!presenterVideo && !matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
       if (signOut) {
@@ -358,13 +359,15 @@ export function createAccountAuthoringHandler(
         } | null;
         projectId ??= body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
-        const cardFrameWithoutLease = !writeSessionId && request.method === "POST" &&
-          url.pathname === "/authoring/research-media" && body?.action === "frame";
-        if (!projectId || (!writeSessionId && !cardFrameWithoutLease)) return reply(403, { error: "write_session_required" });
+        const readWithoutLease = !writeSessionId && request.method === "POST" &&
+          (url.pathname === "/authoring/research-media" && body?.action === "frame" ||
+            // #793: the Library's clip player only ever reads, so watching a clip needs no turn at editing.
+            url.pathname === "/authoring/research-library-media");
+        if (!projectId || (!writeSessionId && !readWithoutLease)) return reply(403, { error: "write_session_required" });
         // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
         const reads = /\/research-(?:library-media|footage-overlap|clip-prior-use|trim-timing)$/u.test(url.pathname) ||
           url.pathname.endsWith("/research-media") && body?.action !== "bind";
-        const action = cardFrameWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
+        const action = readWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
         await auth.authorizeRequest(projectId, principal, action, writeSessionId || undefined);
         if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
           if (!body?.liveHead) return reply(409, { error: "live_head_required" });

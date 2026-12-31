@@ -10,13 +10,15 @@ const loadInterFace = createInterFaceCache(() => readFile(inter));
 const types = new Map([
   ["js", "text/javascript; charset=utf-8"],
   ["css", "text/css; charset=utf-8"],
+  ["svg", "image/svg+xml"],
 ]);
 const headers = {
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; connect-src 'self'; " +
     // The Stash Clip player can embed only YouTube's privacy-enhanced player.
     "frame-src https://www.youtube-nocookie.com; " +
     // 'self': the script preview's clips play straight from this host, a range at a time (#1921).
-    "media-src 'self' blob:; img-src 'self' data: blob:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    // Only the two provider avatar hosts, not arbitrary HTTPS URLs from comments.
+    "media-src 'self' blob:; img-src 'self' data: blob: https://yt3.ggpht.com https://yt3.googleusercontent.com; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "Cross-Origin-Resource-Policy": "same-origin",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
@@ -61,7 +63,7 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
       if (!face) return notFound();
       return new Response(await getInterFace(face.index), { headers: { ...headers, "Content-Type": "font/ttf" } });
     }
-    const match = /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$/u.exec(pathname);
+    const match = pathname === "/next/youtube-logo.svg" ? [pathname, "youtube-logo.svg", "svg"] : /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$/u.exec(pathname);
     if (!projectEntry && pathname !== "/next/" && !match) return notFound();
     const name = match?.[1] ?? "index.html";
     const mime = match ? types.get(match[2]!)! : "text/html; charset=utf-8";

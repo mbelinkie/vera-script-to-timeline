@@ -26,7 +26,7 @@ function validItems(items, footage, isWord = false, allowEmpty = false) {
 
 // Keep retained spans intact across trims; malformed evidence fails closed.
 export function validateTimeline(input) {
-  const { footage, use, words, holds, highlights = [] } = input ?? {};
+  const { clock, footage, use, words, holds, highlights = [] } = input ?? {};
   if (!span(footage) || footage.startSeconds < 0 || !contained(use, footage) ||
       !validItems(words, footage, true) || !validItems(holds, footage) ||
       !validItems(highlights, footage, false, true)) return null;
@@ -45,7 +45,7 @@ export function validateTimeline(input) {
           (previousEnd !== footage.startSeconds && word.onsetSeconds !== word.startSeconds)))) return null;
     previousEnd = word.endSeconds;
   }
-  if (words.length && previousEnd !== footage.endSeconds) return null;
+  if (clock !== "narration" && words.length && previousEnd !== footage.endSeconds) return null;
   for (const item of highlights) {
     if (item.edges === undefined) continue;
     const start = words.findIndex(word => word.id === item.edges?.startWordId);
@@ -58,7 +58,7 @@ export function validateTimeline(input) {
   for (let i = 1; i < ordered.length; i++) {
     if (overlaps(ordered[i - 1], ordered[i])) return null;
   }
-  return { footage, use, words, holds, highlights };
+  return { ...(clock === "narration" && { clock }), footage, use, words, holds, highlights };
 }
 
 // The parent supplies observed clock state and explicit permission, not a

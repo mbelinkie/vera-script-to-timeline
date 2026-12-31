@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { transitionUseSnapshotsV2 } from "@vera/contracts/authoring-v2-rows";
-import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, SWISH_MENU_ID as swish } from "@vera/contracts/transition-menu-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { AGENT_PROTOCOL_VERSION, ProjectResolveInventoryService } from "@vera/project-builds";
 import type { DocumentView } from "@vera/project-documents";
@@ -30,7 +30,7 @@ const noResearch: AuthoringResearchCatalog = { projects: () => Promise.resolve([
 
 /** The production host over HTTP with a real (in-process) database. Only the
  * prepared timing is a fixture. No Resolve is involved: the checks are invented. */
-async function app(resolveTarget?: TransitionEvidenceConfig["resolveTarget"], menu?: string[], account = false) {
+async function app(resolveTarget?: TransitionEvidenceConfig["resolveTarget"], menu?: string[], account = false, onCamera?: 0 | 1) {
   const dir = await mkdtemp(join(tmpdir(), "vera-1317-menu-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const { document: seed } = JSON.parse(readFileSync(new URL(
@@ -49,6 +49,10 @@ async function app(resolveTarget?: TransitionEvidenceConfig["resolveTarget"], me
   seed.activeDraft.blocks.push({ type: "section", id: randomUUID(), title: "Act two", orderKey: "a5", version: 1 }, second);
   if (menu) seed.scriptSettings = { transitionMenu: menu };
   prepareTransitionFixture(seed);
+  if (onCamera !== undefined) {
+    const root = [first, second][onCamera]!.primaryVisualSequence!.slots[0]!;
+    if (root.kind === "content") root.payload = { kind: "on_camera", presenterChoiceId: null };
+  }
 
   const media: ResearchMediaConfig & TransitionEvidenceConfig = { projectId: seed.projectId, preparedInputs: dir,
     mediaRoot: dir, python: "unused", cwd: dir, ...(resolveTarget && { resolveTarget }) };
@@ -241,5 +245,31 @@ describe("Cross Dissolve needs only prepared timing on a host with no Resolve ta
       await refused({ menuId: wipe, settings: { durationFrames: 24, alignment: "center", angle: 180 } });
       await t.saveList([{ id: wipe, startingDurationFrames: 24 }]);
       await refused({ menuId: cross, settings });
+    });
+
+  it.each([
+    { host: "a local host", account: false, rows: "two clips" },
+    { host: "a signed-in host", account: true, rows: "two clips" },
+    { host: "a local host", account: false, rows: "On Camera and a clip", onCamera: 0 as const },
+    { host: "a signed-in host", account: true, rows: "a clip and On Camera", onCamera: 1 as const },
+  ])("$host offers, saves, reloads and removes Swish between $rows (#2557)", async ({ account, onCamera }) => {
+      const t = await app(undefined, undefined, account, onCamera);
+      await t.saveList([{ id: cross, startingDurationFrames: 16 }, { id: swish, startingDurationFrames: 16 }]);
+      const settings = { durationFrames: 16, alignment: "center" };
+      const menu = await t.readMenu() as Menu;
+      expect(adjacent(menu, swish)).toEqual([16, 6].map(durationFrames =>
+        ({ placement: "adjacent", settings: { ...settings, durationFrames }, availability: { available: true } })));
+      const choose = async (chosen: unknown) => await t.command({ ...t.add, choice: { menuId: swish, settings: chosen } });
+      for (const bad of [{ ...settings, durationFrames: 24 }, { ...settings, alignment: "left" }]) {
+        expect(await choose(bad)).toMatchObject({ ok: false, document: t.document });
+      }
+      const added = await choose(settings);
+      expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+      const saved = await t.save(added.document);
+      expect(saved.rowTransitions).toEqual([{ id: t.pair.transitionId, fromRowId: t.pair.fromRowId, toRowId: t.pair.toRowId,
+        effect: "Swish", state: "active", settings }]);
+      const removed = await t.command({ ...t.add, kind: "remove_row_transition" }, saved);
+      expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
+      expect(removed.document.rowTransitions).toBeUndefined();
     });
 });

@@ -25,7 +25,7 @@ export default {
     root.id = "next-contributions";
     frame.append(root);
     const view = document.defaultView;
-    let panel, annotations, trail, shown, latest, pendingReveal, disposed = false, expanded = false, barHeight = 0;
+    let panel, annotations, trail, shown, latest, lastStatus, pendingReveal, disposed = false, expanded = false, barHeight = 0;
     const trigger = () => frame.querySelector("#next-z11-row2 [data-cxbtn]");
     const sorting = () => canSort(saved) && sortingRequested(ctx.params);
     const synchronizeTrigger = () => {
@@ -143,7 +143,10 @@ export default {
     };
     const apply = () => {
       if (disposed) return;
-      const { projection } = connection.state;
+      const { projection, status } = connection.state;
+      // Back from a lost or failed read, maybe with nothing new: the panel still has to read again.
+      const recovered = status === "ready" && lastStatus !== "ready";
+      lastStatus = status;
       // A refused or ended read clears personal evidence and in-flight filters.
       if (!projection || !isAuthoringRole(saved.headerContext?.role)) { clear(); return; }
       if (!panel) {
@@ -167,7 +170,7 @@ export default {
           nameOf: actorId => contributorName(connection.state.projection, actorId),
         });
       } else {
-        panel.update({ ...(latest !== projection && { projection }), role: saved.headerContext.archived ? "viewer" : saved.headerContext.role, sorting: sorting() });
+        panel.update({ ...((latest !== projection || recovered) && { projection }), role: saved.headerContext.archived ? "viewer" : saved.headerContext.role, sorting: sorting() });
       }
       latest = projection;
       synchronizeTrigger();

@@ -26,6 +26,7 @@ from time import perf_counter
 from typing import Any, TypedDict, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
+from .build_problems import BuildProblemCode
 from .music_input import SOUND_LANES, highest_sound_lane
 from .ordinary_pdf_package import (
     NATIVE_REFUSAL,
@@ -59,17 +60,26 @@ from .resolve_studio_versions import (
     ROW_AUDIO_IDENTITIES,
     SOURCE_AUDIO_IDENTITIES,
     STILL_WITH_MUSIC_IDENTITIES,
+    SWISH_IDENTITIES,
     unsupported_resolve_message,
 )
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_graphics_runtime import BadgeBuildCopy
-from .studio_spike import _project_settings, _still_source_frame_duration
+from .studio_spike import (
+    StudioSpikeError,
+    _project_settings,
+    _still_source_frame_duration,
+)
 from .transition_delivery_v2 import (
+    MISSING_TRANSITION_CODE,
+    SwishRefusal,
     TransitionRefusal,
     add_edge_wipes_to_otio,
     apply_guarded_transition,
     is_edge_wipe,
+    is_swish,
     observe_native_transition,
+    swish_blur_matches,
     validate_signed_transitions,
     verify_edge_wipe_otio,
 )
@@ -185,6 +195,10 @@ class WorkflowV2Error(ValueError):
     """The pinned v2 handoff is invalid or cannot be delivered safely."""
 
 
+class PackageChangedError(WorkflowV2Error):
+    """An attested inventory or file no longer matches its check."""
+
+
 @dataclass(frozen=True)
 class VerifiedPackageV2:
     root: Path
@@ -196,6 +210,8 @@ class VerifiedPackageV2:
     quote_bindings: list[dict[str, Any]] = field(default_factory=list)
     lower_third_badge_hashes: dict[str, str] = field(default_factory=dict)
     lower_third_badges: dict[str, BadgeBuildCopy] = field(default_factory=dict)
+    # The script asked for a Swish that was built as a named Cut, so no plan names it.
+    swish_cut: bool = False
 
 
 def _digest(payload: bytes) -> str:
@@ -308,12 +324,13 @@ def _hash_regular(path: Path, label: str) -> tuple[str, int]:
             digest.update(chunk)
             total += len(chunk)
         after = os.fstat(descriptor)
-        if (before.st_dev, before.st_ino, before.st_size) != (
-            after.st_dev,
-            after.st_ino,
-            after.st_size,
-        ) or total != before.st_size:
-            raise WorkflowV2Error(f"{label} changed while it was hashed")
+        if (
+            before.st_size != after.st_size
+            or before.st_mtime_ns != after.st_mtime_ns
+            or before.st_ctime_ns != after.st_ctime_ns
+            or total != before.st_size
+        ):
+            raise PackageChangedError(f"{label} changed while it was hashed")
         return digest.hexdigest(), total
     finally:
         os.close(descriptor)
@@ -331,8 +348,8 @@ def _inventory(root: Path) -> list[dict[str, Any]]:
     for path in paths:
         try:
             info = path.lstat()
-        except OSError as error:
-            raise WorkflowV2Error("package changed during inventory") from error
+        except FileNotFoundError as error:
+            raise PackageChangedError("package changed during inventory") from error
         if stat.S_ISLNK(info.st_mode):
             raise WorkflowV2Error("package contains a symbolic link")
         if stat.S_ISDIR(info.st_mode):
@@ -348,7 +365,7 @@ def _inventory(root: Path) -> list[dict[str, Any]]:
             }
         )
     if not entries:
-        raise WorkflowV2Error("package is empty")
+        raise PackageChangedError("attested package is now empty")
     return entries
 
 
@@ -465,7 +482,7 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     absolute = _regular_absolute(path, "attestation", directory=False)
     payload = _read_regular(absolute, "attestation", max_bytes=16 * 1024 * 1024)
     if _digest(payload) != expected_sha256:
-        raise WorkflowV2Error("attestation digest mismatch")
+        raise PackageChangedError("attestation digest mismatch")
     value = _strict_object(payload, "attestation")
     _closed(value, ATTESTATION_KEYS, "attestation")
     if (
@@ -477,7 +494,12 @@ def _load_attestation(path: Path, expected_sha256: str) -> tuple[dict[str, Any],
     root_value = value["packageDir"]
     if not isinstance(root_value, str) or not os.path.isabs(root_value):
         raise WorkflowV2Error("attestation packageDir must be absolute")
-    root = _regular_absolute(Path(root_value), "package", directory=True)
+    try:
+        root = _regular_absolute(Path(root_value), "package", directory=True)
+    except WorkflowV2Error as error:
+        if isinstance(error.__cause__, FileNotFoundError):
+            raise PackageChangedError("attested package is missing") from error
+        raise
     if str(root) != root_value or root == Path(root.anchor):
         raise WorkflowV2Error("attestation packageDir must be canonical and non-root")
     if absolute.is_relative_to(root):
@@ -551,7 +573,7 @@ def load_verified_package_v2(
             if entry["path"] in present or not entry["path"].startswith("Media/")
         ]
     if expected_inventory != inventory:
-        raise WorkflowV2Error("package inventory changed after verification")
+        raise PackageChangedError("package inventory changed after verification")
     # A missing file keeps its attested hash, which the receipt must also match.
     inventory_by_path = {entry["path"]: entry for entry in attested}
     receipt_rel = f"{build_relative}/package-verification.json"
@@ -693,7 +715,7 @@ def load_verified_package_v2(
         == "image"
     )
     if _inventory(root) != inventory:
-        raise WorkflowV2Error("package changed while it was being loaded")
+        raise PackageChangedError("package changed while it was being loaded")
     return VerifiedPackageV2(
         root,
         manifest,
@@ -704,6 +726,12 @@ def load_verified_package_v2(
         dependencies.get("quoteBoxTemplateBindings", []),
         badge_hashes,
         badges,
+        # The warnings were checked against the script just above.
+        swish_cut=any(
+            diagnostic.get("code") == MISSING_TRANSITION_CODE
+            and diagnostic["message"].startswith("Swish ")
+            for diagnostic in report.get("diagnostics", [])
+        ),
     )
 
 
@@ -2508,6 +2536,10 @@ def observe_current_timeline_v2(
         ]
         if len(matched) != 1 or not observe_native_transition(matched[0], plan):
             raise WorkflowV2Error("native transition identity or geometry differs")
+        if is_swish(plan) and not swish_blur_matches(matched[0]):
+            raise WorkflowV2Error(
+                "the Swish motion blur differs from the tested values"
+            )
         uid = matched[0].GetUniqueId()
         if uid in seen_uids or uid in used_transition_uids:
             raise WorkflowV2Error("native transition UID is duplicated")
@@ -2691,6 +2723,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             "outgoingId": plan.get("outgoingEventId"),
             "incomingId": plan["incomingEventId"],
             "transition": transitions[0] if transitions else None,
+            "stills": tuple(
+                side
+                for side, event_id in event_ids.items()
+                if is_swish(plan)
+                and self._v2_sources[self.expected_events[event_id]["sourceId"]]["kind"]
+                == "still"
+            ),
         }
 
     def apply_v2_transition(self, plan: Mapping[str, Any]) -> None:
@@ -2727,6 +2766,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     discrepancies.append("transition-geometry")
                 elif item.GetUniqueId() != self._v2_transition_uids.get(ident):
                     discrepancies.append("transition-uid")
+                elif is_swish(plan) and not swish_blur_matches(item):
+                    discrepancies.append("swish-motion-blur")
                 elif item.GetUniqueId() in observed:
                     discrepancies.append("transition-duplicate")
                 else:
@@ -4579,6 +4620,23 @@ def _require_native_transition_build(
     messages are fixed text, never SDK data.
     """
     applied = [plan for plan in plans if plan.get("disposition") == "apply"]
+    swishes = [plan for plan in applied if is_swish(plan)]
+    if swishes:
+        if (
+            len(swishes) != len(applied)
+            or identity not in SWISH_IDENTITIES
+            or _frame_rate(timeline) != (24, 1)
+            or existing_project is not None
+            or external_scripting != "Local"
+            or qualified_route is not QUALIFIED_CLI_ROUTE
+        ):
+            raise WorkflowV2Error(
+                "Swish is unavailable for this Build. It requires Studio 21.2.1 "
+                "build 7, Local scripting, and a fresh 24 fps timeline with no "
+                "other kind of transition, through the supported CLI route. "
+                "Change it to Cut to build."
+            )
+        return
     if applied and _frame_rate(timeline) == _UNVERIFIED_2997_RATE:
         raise WorkflowV2Error("native Cross Dissolve is unqualified at 29.97 fps")
     if (
@@ -4698,6 +4756,7 @@ def run_workflow_delivery_v2(
     }
     mutation_started = False
     stage = "package validation"
+    project_created = False
     observed_stage: str | None = None
     observed_at = 0.0
 
@@ -4928,7 +4987,7 @@ def run_workflow_delivery_v2(
                 "native music at this frame rate requires a measured Studio profile"
             )
         if resolve is None:
-            raise WorkflowV2Error("Resolve did not inject an API object")
+            raise RuntimeError("Resolve did not inject an API object")
         settings = _project_settings(timeline)
         # The decimal setting is only Resolve's API label. Keep the rational
         # clock for all timing, and check the open project's label in preflight.
@@ -4949,16 +5008,32 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
+        # Swish was measured in a version no other Build is cleared for yet. A Swish
+        # that became a named Cut must still build there (#2557).
+        accepted_identities: tuple[tuple[str, str], ...] = BUILD_IDENTITIES
+        if package.swish_cut or any(is_swish(plan) for plan in transition_plans):
+            accepted_identities = (*BUILD_IDENTITIES, *SWISH_IDENTITIES)
         if (
             edition != "studio"
             or not getattr(connected, "scripting_available", False)
             or getattr(connected, "suffix", "")
-            or connected_identity not in BUILD_IDENTITIES
+            or connected_identity not in accepted_identities
         ):
             result["refusal"] = unsupported_resolve_message(
-                edition, version, build, BUILD_IDENTITIES
+                edition, version, build, accepted_identities
             )
-            raise WorkflowV2Error(result["refusal"])
+            if edition == "free" or (
+                edition == "studio"
+                and version
+                and build is not None
+                and (
+                    getattr(connected, "suffix", "")
+                    or connected_identity not in accepted_identities
+                )
+            ):
+                result["reasonCode"] = BuildProblemCode.UNSUPPORTED_RESOLVE
+            # An unavailable connection does not establish the edition or build.
+            raise RuntimeError(result["refusal"])
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
@@ -5123,7 +5198,7 @@ def run_workflow_delivery_v2(
                 load_verified_package_v2(attestation_path, attestation_sha256)
                 != package
             ):
-                raise WorkflowV2Error("package changed during preflight")
+                raise PackageChangedError("package changed during preflight")
             result["status"] = "preflight_passed"
             result["message"] = "The immutable v2 package passed read-only preflight."
             if has_bar_removal_candidate and bar_removal_runtime_reason is not None:
@@ -5178,7 +5253,7 @@ def run_workflow_delivery_v2(
                 load_verified_package_v2(attestation_path, attestation_sha256)
                 != package
             ):
-                raise WorkflowV2Error("package changed before first native write")
+                raise PackageChangedError("package changed before first native write")
             if native_bound_path is not None and (
                 _digest(_read_regular(native_bound_path, "native import file"))
                 != native_bound_digest
@@ -5196,6 +5271,7 @@ def run_workflow_delivery_v2(
                 attestation["projectName"],
                 label="create project",
             )
+            project_created = True
             mutate(adapter.configure_project, settings, label="configure project")
         if (
             has_bar_removal_candidate
@@ -5347,7 +5423,9 @@ def run_workflow_delivery_v2(
             )
         stage = "final package validation"
         if load_verified_package_v2(attestation_path, attestation_sha256) != package:
-            raise WorkflowV2Error("package changed during native delivery or readback")
+            raise PackageChangedError(
+                "package changed during native delivery or readback"
+            )
         observe_next(None, succeeded=not discrepancies)
         result["discrepancies"] = list(discrepancies)
         result["verified"] = not discrepancies
@@ -5408,6 +5486,22 @@ def run_workflow_delivery_v2(
                 pass
         result["status"] = "mutation_failed" if mutation_started else "stopped_safely"
         result["partialTargetRetained"] = mutation_started
+        if isinstance(error, (WorkflowV2Error, StudioSpikeError)):
+            if project_created or (
+                mutation_started
+                and existing_project is None
+                and "projectName" in result
+                and isinstance(adapter, AcceptedDeliveryAdapter)
+                and adapter.created_project_name == result["projectName"]
+            ):
+                result["reasonCode"] = BuildProblemCode.STOPPED_PARTWAY
+            elif not mutation_started:
+                if isinstance(error, PackageChangedError):
+                    result["reasonCode"] = BuildProblemCode.PACKAGE_CHANGED
+                elif "buildId" in result:
+                    result.setdefault(
+                        "reasonCode", BuildProblemCode.STOPPED_BEFORE_RESOLVE
+                    )
         result["failureType"] = type(error).__name__
         result["failureStage"] = stage
         result["message"] = (
@@ -5416,7 +5510,13 @@ def run_workflow_delivery_v2(
             else "Delivery stopped before changing Resolve."
         )
         result["discrepancies"] = (
-            ["native-delivery-failure"] if mutation_started else []
+            [
+                error.code
+                if isinstance(error, SwishRefusal)
+                else "native-delivery-failure"
+            ]
+            if mutation_started
+            else []
         )
     finally:
         result["finishedAt"] = datetime.now(UTC).isoformat()

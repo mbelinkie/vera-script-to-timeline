@@ -276,6 +276,7 @@ export type StandaloneVisualPayloadV2 = {
         | UrlSource
       )
     | WallOfTextSource;
+  researchStill?: ResearchStillSnapshotV21;
   audioPolicy: "mute" | "quiet" | "full";
   pagePin?: PagePlacementPinV2;
   pageCues?: PageSpotlightCueV2[];
@@ -457,6 +458,7 @@ export type OccurrenceMediaResolutionV2 = {
     | LocalPageCaptureIdentityV2
     | ResearchPageRevisionSourceV2
     | ResearchSavedPageSourceV2;
+  researchStill?: ResearchStillSnapshotV23;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -1154,6 +1156,7 @@ export interface YouTubePresentationV2 {
    * @maxItems 500
    */
   frames: YouTubePresentationFrameV2[];
+  narration?: YouTubeNarrationCuesV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1231,12 +1234,38 @@ export interface YouTubePresentationCropV2 {
   width: number;
 }
 /**
+ * Narration-clock authored intent. Nonempty narration cues are exclusive with nonempty source-clock frames and groups. Retained anchors can become stale without losing the saved intent.
+ */
+export interface YouTubeNarrationCuesV2 {
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  frames: YouTubeNarrationFrameV2[];
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  groups: YouTubeNarrationHighlightV2[];
+}
+export interface YouTubeNarrationFrameV2 {
+  id: string;
+  first: WordInpointAnchor;
+  last: WordInpointAnchor;
+  crop: YouTubePresentationCropV2;
+  outgoing: "ease" | "linear" | "cut";
+  /**
+   * The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.
+   */
+  preset?: "whole_player" | "video" | "details" | "top_comment";
+}
+/**
  * Absent off word means the highlight remains on through the end.
  */
-export interface YouTubePresentationHighlightV2 {
+export interface YouTubeNarrationHighlightV2 {
   id: string;
-  on: YouTubePresentationWordV2;
-  off?: YouTubePresentationWordV2;
+  on: WordInpointAnchor;
+  off?: WordInpointAnchor;
   fadeInSeconds: number;
   fadeOutSeconds: number;
   /**
@@ -1251,6 +1280,21 @@ export interface YouTubePresentationBoxV2 {
   y: number;
   width: number;
   height: number;
+}
+/**
+ * Absent off word means the highlight remains on through the end.
+ */
+export interface YouTubePresentationHighlightV2 {
+  id: string;
+  on: YouTubePresentationWordV2;
+  off?: YouTubePresentationWordV2;
+  fadeInSeconds: number;
+  fadeOutSeconds: number;
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  boxes: [YouTubePresentationBoxV2, ...YouTubePresentationBoxV2[]];
 }
 export interface MediaReferenceSource {
   kind: "media_reference";
@@ -1592,11 +1636,17 @@ export interface ReturnSlot {
   version: number;
 }
 export interface QuoteBoxV2 {
+  passage?: ResearchQuotePassageV2;
+  highlightPassage?: true;
   researchQuoteId: string;
   researchProjectId?: string;
   researchSourceId?: string;
   researchQuoteUseId?: string;
   researchQuoteVersion?: number;
+  /**
+   * The exact Research quote was confirmed removed when this occurrence was restored.
+   */
+  sourceRemoved?: true;
   displayText: string;
   speakerName: string;
   speakerTitle: string;
@@ -1615,6 +1665,34 @@ export interface QuoteBoxV2 {
   templateProjectRevisionId?: string;
   templateRevision: string;
   backgroundPayloadId: string;
+}
+export interface ResearchQuotePassageV2 {
+  picture: ResearchQuotePictureV21;
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  rectangles: [
+    {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    },
+    ...{
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }[],
+  ];
+}
+export interface ResearchQuotePictureV21 {
+  researchProjectId: string;
+  ownerKind: "web_capture" | "source" | "quote";
+  ownerId: string;
+  revisionId: string;
+  original: ResearchStillAssetV2;
 }
 /**
  * An editable occurrence of the pinned EV24 Lower Third.
@@ -1808,6 +1886,21 @@ export interface AttachedFootageV2 {
 export interface WallOfTextSource {
   kind: "wall_of_text";
   text: string;
+}
+/**
+ * Immutable Research kept-still identity and original asset pin for this image occurrence.
+ */
+export interface ResearchStillSnapshotV21 {
+  researchProjectId: string;
+  itemId: string;
+  itemVersion: number;
+  sourceId: string;
+  title: string;
+  credit?: string;
+  licence?: string;
+  usageNote?: string;
+  provenance: ResearchStillProvenanceV2;
+  original: ResearchStillAssetV2;
 }
 export interface UnattachedVisualV2 {
   /**
@@ -2078,6 +2171,7 @@ export interface StashResearchQuoteV2 {
   noteRowId: null | string;
   kind: "quote";
   quote: StashResearchQuoteSnapshotV2;
+  originalQuoteCue?: OriginalVisualCueV21;
   background: null | {
     kind: "still_image";
     picture: ResearchQuotePictureV21;
@@ -2085,10 +2179,15 @@ export interface StashResearchQuoteV2 {
   };
 }
 export interface StashResearchQuoteSnapshotV2 {
+  passage?: ResearchQuotePassageV2;
   researchQuoteId: string;
   researchProjectId: string;
   researchSourceId: string;
   researchQuoteVersion: number;
+  /**
+   * The exact Research quote was confirmed removed when this occurrence was restored.
+   */
+  sourceRemoved?: true;
   displayText: string;
   speakerName: string;
   speakerTitle: string;
@@ -2108,21 +2207,42 @@ export interface StashResearchQuoteSnapshotV2 {
   templateRevision: string;
   spokenText: string;
 }
-export interface ResearchQuotePictureV21 {
-  researchProjectId: string;
-  ownerKind: "web_capture" | "source" | "quote";
-  ownerId: string;
-  revisionId: string;
-  original: ResearchStillAssetV2;
+/**
+ * Historical spoken-word coverage of a single stashed visual; references may become stale.
+ */
+export interface OriginalVisualCueV21 {
+  rowId: string;
+  sectionId: string | null;
+  startTokenId: string;
+  endTokenId: string;
+  /**
+   * @minItems 1
+   */
+  tokenIds: [string, ...string[]];
+  /**
+   * Exact historical On Camera intervals inside this visual; Stash may coalesce those passages into ordinary camera coverage.
+   *
+   * @minItems 1
+   */
+  cameraCutaways?: [
+    {
+      startTokenId: string;
+      endTokenId: string;
+    },
+    ...{
+      startTokenId: string;
+      endTokenId: string;
+    }[],
+  ];
 }
 export interface StashResearchStillV2 {
   id: string;
   sectionId: null | string;
   noteRowId: null | string;
   kind: "still";
-  still: ResearchStillSnapshotV21;
+  still: ResearchStillSnapshotV22;
 }
-export interface ResearchStillSnapshotV21 {
+export interface ResearchStillSnapshotV22 {
   researchProjectId: string;
   itemId: string;
   itemVersion: number;
@@ -2352,7 +2472,7 @@ export interface CompilerDependenciesV2 {
   /**
    * Build computer's frozen inventory evidence for previously seen transition effects now missing.
    */
-  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe")[];
+  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe" | "Swish")[];
   /**
    * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
    */
@@ -2584,6 +2704,21 @@ export interface MissingMusicBindingV2 {
   source: RowAudioSourceV2;
   displayFilename: string;
   status: "missing";
+}
+/**
+ * Verified kept-image pin, independently of the content hash of the normalized build image.
+ */
+export interface ResearchStillSnapshotV23 {
+  researchProjectId: string;
+  itemId: string;
+  itemVersion: number;
+  sourceId: string;
+  title: string;
+  credit?: string;
+  licence?: string;
+  usageNote?: string;
+  provenance: ResearchStillProvenanceV2;
+  original: ResearchStillAssetV2;
 }
 export interface LogicalSourceBoundsV2 {
   startFrame: number;

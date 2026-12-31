@@ -1,7 +1,8 @@
 import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
-import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
+import { isQuoteBackground, quotePassageEvidence } from "./research-quote-spotlight.js";
+import { consumeRestoredResearchQuoteV2, editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 import { planDirectClipAudioV2, ROW_AUDIO_NOMINAL_GAIN_DB, type PlaceDirectClipAudioV2, type RowAudioRoleV2 } from "./row-audio-cue.js";
@@ -13,9 +14,9 @@ import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearch
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { transcriptResearchClipV2 } from "./research-plain-clip.js";
 import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
-  transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
+  transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
-import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
+import { rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -50,7 +51,8 @@ import {
   type StashSelectedWordsCommandV2,
 } from "./authoring-v2-stash-words.js";
 
-import { isDefaultYouTubeMoveV2, resolveYouTubePresentationV2 } from "./authoring-v2-youtube-presentation.js";
+import { isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, youtubePresentationModeV2,
+  youtubeNarrationCoverageV2, youtubeNarrationCueProblemsV2, validYouTubeNarrationCueEditV2 } from "./authoring-v2-youtube-presentation.js";
 import type { ResearchPresentationTiming } from "./research-presentation-timing.js";
 
 type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -230,7 +232,7 @@ export type TransitionMenuCommandV2 = {
 export type TrustedTransitionMenuV2 = {
   menuIds?: readonly string[];
   target?: TransitionBuildTargetV2;
-  /** The host has no Resolve target, its normal state. Cross Dissolve then needs only current
+  /** The host has no Resolve target, its normal state. Cross Dissolve and Swish then need only current
    * prepared timing, as it does before a project saves its own list. Other effects stay refused. */
   timingOnly?: boolean;
   validateCandidate: (original: ScriptDocumentV2, candidate: ScriptDocumentV2,
@@ -270,6 +272,7 @@ export type YouTubePresentationCommandV2 = {
   expectedSlotVersion: number | null;
   edit: { kind: "set_enabled"; enabled: boolean } |
     { kind: "set_authored"; frames: YouTubePresentationV2["frames"]; groups: YouTubePresentationV2["groups"] } |
+    ({ kind: "set_narration_authored" } & NonNullable<YouTubePresentationV2["narration"]>) |
     /** The writer's player rectangle in page units for the selected capture; null returns to the measured one. */
     { kind: "set_player"; rect: { x: number; y: number; width: number; height: number } | null };
 };
@@ -342,6 +345,7 @@ export type RowEditCommandV2 =
   | { kind: "edit_row"; rowId: string; row: Row }
   | { kind: "edit_narration_text"; rowId: string; startOffset: number; endOffset: number; insertedText: string; editId: string }
   /** Rename this use of a clip/still, never its shared media source. Blank clears the alias. */
+  | { kind: "set_quote_passage_highlight"; rowId: string; payloadId: string; overlayId: string; enabled: boolean }
   | { kind: "rename_visual_placement"; rowId: string; payloadId: string; name: string }
   /** Reorder the first and additional visuals together without changing their metadata. */
   | { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] }
@@ -507,7 +511,7 @@ export function validYouTubePresentationCommandV2(value: unknown): value is YouT
     return exactKeys(edit, ["kind", "rect"]) && (rect === null || plainObject(rect) &&
       exactKeys(rect, ["x", "y", "width", "height"]) && Object.values(rect).every(Number.isFinite)) && isJsonValue(value);
   }
-  return edit.kind === "set_authored" && exactKeys(edit, ["kind", "frames", "groups"]) &&
+  return (edit.kind === "set_authored" || edit.kind === "set_narration_authored") && exactKeys(edit, ["kind", "frames", "groups"]) &&
     Array.isArray(edit.frames) && edit.frames.length <= 500 &&
     Array.isArray(edit.groups) && edit.groups.length <= 500 &&
     edit.groups.every(group => plainObject(group) && Array.isArray(group.boxes) && group.boxes.length <= 100) &&
@@ -627,7 +631,7 @@ export function validTransitionCommand(value: unknown): boolean {
 }
 
 function validMenuId(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 100 && /^resolve\/native\/simple\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
+  return typeof value === "string" && value.length <= 100 && /^resolve\/(?:native\/simple|fusion\/transition)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
 }
 function validMenuList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(validMenuId) && new Set(value).size === value.length;
@@ -726,7 +730,7 @@ function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocument
       else {
         const descriptor = transitionMenuDescriptorV2(action.menuId);
         if (!command.menu.includes(action.menuId) || !descriptor) return fail("ROW_TRANSITION_UNAVAILABLE", "Choose a verified replacement in the proposed menu.");
-        if (!divider || !qualifiedTransitionRowShapeV2(divider.to) || divider.from && !qualifiedTransitionRowShapeV2(divider.from)) {
+        if (!divider || !transitionRowShapeForEffectV2(divider.to, descriptor.effect) || divider.from && !transitionRowShapeForEffectV2(divider.from, descriptor.effect)) {
           return fail("ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip.");
         }
         const availability = transitionMenuRequestAvailabilityV2(action.menuId, trusted?.target, {
@@ -2312,6 +2316,9 @@ export function applyRowEditV2(
   trustedTransitionMenu?: TrustedTransitionMenuV2,
   trustedYouTubePresentation?: TrustedYouTubePresentationV2,
   pairedPresenterTakeIds?: ReadonlyMap<string, string>,
+  // Exact previously saved intent, proved by the authorized document service.
+  // Never sourced from a row command or browser-provided evidence.
+  trustedYouTubeHistory?: YouTubePresentationV2,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -2489,7 +2496,7 @@ export function applyRowEditV2(
 
   // Existing single-member edit routes cannot bypass the group's atomic Save boundary.
   const grouped = new Set((document.stashGroups ?? []).flatMap((group) => group.rowIds));
-  if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy") && grouped.has(command.rowId) ||
+  if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "set_quote_passage_highlight" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy") && grouped.has(command.rowId) ||
     command.kind === "move_wordless_visual" && (grouped.has(command.sourceRowId) || grouped.has(command.destinationRowId)) ||
     isStageDirectionKind(command.kind) && grouped.has((command as StageDirectionEditCommandV2).blockId)) {
     return refused(document, "STASH_GROUP_ATOMIC_REQUIRED", "Edit grouped members with a single group Save, not an independent row command.");
@@ -2545,6 +2552,8 @@ export function applyRowEditV2(
     }
     const old = payload.youtubePresentation;
     const edit = command.edit;
+    const restoring = trustedYouTubeHistory !== undefined &&
+      (edit.kind === "set_authored" || edit.kind === "set_narration_authored");
     if (edit.kind === "set_enabled" && (old?.enabled ?? false) === edit.enabled) {
       return refused(document, "ROW_EDIT_NO_CHANGE", "Presentation is already in this state.");
     }
@@ -2580,8 +2589,19 @@ export function applyRowEditV2(
       if (Object.keys(player).length) candidate.player = player;
       else delete candidate.player;
     } else {
-      candidate.frames = structuredClone(edit.frames);
-      candidate.groups = structuredClone(edit.groups);
+      const mode = youtubePresentationModeV2(old, row.type === "narration" && spokenTokensV2(row).length > 0);
+      if (edit.kind === "set_narration_authored") {
+        if (mode !== "narration" && !restoring) return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "Clear existing source cues before authoring narration cues.");
+        if (edit.frames.length || edit.groups.length) candidate.narration = { frames: structuredClone(edit.frames), groups: structuredClone(edit.groups) };
+        else delete candidate.narration;
+      } else {
+        if (mode !== "source" && !restoring) return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "This placement uses narration cues.");
+        candidate.frames = structuredClone(edit.frames);
+        candidate.groups = structuredClone(edit.groups);
+      }
+    }
+    if (trustedYouTubeHistory !== undefined && (!restoring || !sameAuthoringJsonV2(candidate, trustedYouTubeHistory))) {
+      return refused(document, "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED", "The presentation is not the verified history state.");
     }
     if (sameAuthoringJsonV2(old, candidate)) return refused(document, "ROW_EDIT_NO_CHANGE", "Presentation is unchanged.");
     payload.youtubePresentation = candidate;
@@ -2589,9 +2609,22 @@ export function applyRowEditV2(
     const candidateValidation = validateScriptDocumentV2(working);
     const invalid = candidateValidation.diagnostics.filter(d => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "YOUTUBE_PRESENTATION_INVALID"].includes(d.code));
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
-    if (!disabling && !isDefaultYouTubeMoveV2(candidate) &&
-        resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
-      return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
+    // A replay restores only an exact previously saved state (which may need
+    // review); it does not assert that its old timing is currently valid.
+    // A default camera needs no word timing, but it does need a verified range.
+    const unverifiedRange = proof?.timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(proof.timing.reason);
+    if (!disabling && !restoring && (unverifiedRange || !isDefaultYouTubeMoveV2(candidate))) {
+      let ready: boolean;
+      if (candidate.narration && youtubePresentationModeV2(candidate, false) === "narration") {
+        const narrated = row.type === "narration" ? row : undefined;
+        const coverage = narrated && slot ? youtubeNarrationCoverageV2(working, row.id, slot.id, payload.payloadId) : [];
+        ready = edit.kind === "set_narration_authored"
+          ? validYouTubeNarrationCueEditV2(candidate.narration, old?.narration, narrated, coverage)
+          : youtubeNarrationCueProblemsV2(candidate.narration, narrated, coverage).length === 0;
+      } else {
+        ready = resolveYouTubePresentationV2(candidate, proof!.timing).status === "ready";
+      }
+      if (!ready) return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
     }
     // Word identity did not change: fence narrated edits with slot/sequence
     // versions, without invalidating unrelated narration word anchors.
@@ -2634,8 +2667,9 @@ export function applyRowEditV2(
     }
     const selectedIndex = exactTransitionIndex(transitions, command.transitionId, command.fromRowId, command.toRowId);
     if (command.kind !== "remove_row_transition") {
-      if (!qualifiedTransitionRowShapeV2(divider.to) || divider.from && !qualifiedTransitionRowShapeV2(divider.from)) {
-        return refused(document, "ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip for this transition.");
+      const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ? "Swish" : undefined;
+      if (!transitionRowShapeForEffectV2(divider.to, swish) || divider.from && !transitionRowShapeForEffectV2(divider.from, swish)) {
+        return refused(document, "ROW_TRANSITION_INELIGIBLE", swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition.");
       }
       const fromId = divider.from?.id;
       const toId = divider.to.id;
@@ -2656,8 +2690,11 @@ export function applyRowEditV2(
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose a verified effect in the current menu.");
         }
         const byTiming = trustedTransitionMenu?.timingOnly === true && trustedTransitionMenu.target === undefined &&
-          command.choice.menuId === CROSS_DISSOLVE_MENU_ID;
+          (swish !== undefined || command.choice.menuId === CROSS_DISSOLVE_MENU_ID);
         const { durationFrames, alignment, angle } = command.choice.settings;
+        const swishProblem = byTiming && swish ? swishSettingsProblemV2({
+          placement: fromId === undefined ? "opening" : "adjacent", ...command.choice.settings }) : null;
+        if (swishProblem) return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", swishProblem);
         if (byTiming && (angle !== undefined || fromId === undefined && (durationFrames !== 24 || alignment !== "right"))) {
           return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", "Cross Dissolve has no angle, and an opening fade supports only 24 frames aligned right.");
         }
@@ -3175,6 +3212,32 @@ export function applyRowEditV2(
     if (checklist.completed === command.completed) return refused(document, "ROW_EDIT_NO_CHANGE", "The Stash checkbox already has this state.");
     if (checklist.manualRevision === Number.MAX_SAFE_INTEGER) return refused(document, "STASH_CHECKLIST_REVISION_EXHAUSTED", "Manual checkbox history cannot advance.");
     row.stashChecklist = { completed: command.completed, manualRevision: checklist.manualRevision + 1 };
+  } else if (command.kind === "set_quote_passage_highlight") {
+    if (typeof command.enabled !== "boolean" || !exactKeys(command, ["kind", "rowId", "payloadId", "overlayId", "enabled"])) {
+      return refused(document, "ROW_COMMAND_INVALID", "Choose one quote background and whether to highlight its passage.");
+    }
+    const row = blocks.find(block => block.type === "narration" && block.id === command.rowId);
+    if (row?.type !== "narration" || row.state !== "active") return refused(document, "ROW_NOT_FOUND", "Choose a quote background in an active row.");
+    const slot = row.primaryVisualSequence?.slots.find(slot =>
+      slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === command.payloadId);
+    const owners = row.overlayEvents.filter(({ quoteBox }) => quoteBox?.backgroundPayloadId === command.payloadId);
+    const owner = owners.find(({ id }) => id === command.overlayId);
+    const box = owner?.quoteBox;
+    if (!owner || !box) return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "This quote no longer owns the background.");
+    if (command.enabled) {
+      if (owners.length !== 1) return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "Highlighting needs a background for just one quote.");
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual" || !isQuoteBackground(slot.payload)) {
+        return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "Choose a still image background for this quote.");
+      }
+      if (!quotePassageEvidence(box)) return refused(document, "QUOTE_PASSAGE_EVIDENCE_REQUIRED",
+        "Research could not verify a saved passage picture and highlight rectangles for this quote.");
+    }
+    if (Boolean(box.highlightPassage) === command.enabled) return refused(document, "ROW_EDIT_NO_CHANGE", "The passage already has that setting.");
+    if (command.enabled) box.highlightPassage = true;
+    else delete box.highlightPassage;
+    owner.version += 1;
+    row.version += 1;
+    markStashOriginEditedV2(row);
   } else if (command.kind === "rename_visual_placement") {
     const row = [...blocks, ...(working.stash ?? []).flatMap((bundle) => bundle.rows)]
       .find((item): item is NarrationBlockV2 | VisualOnlyBlockV2 =>
@@ -4120,7 +4183,7 @@ export function applyRowEditV2(
     ...(stashWordPlacements.length ? { stashWordPlacements } : {}),
     ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
   };
-  if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "set_quote_passage_highlight" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
@@ -4236,6 +4299,19 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
       revision++;
       current = { ...result.document, rowEditRevision: revision };
       return { ...result, document: structuredClone(current) };
+    },
+    /** A host-resolved quote transfer participates in the same atomic history. */
+    applyReviewedQuote(itemId: string, request: import("./research-quote-placement.js").ResearchQuotePlacementV2,
+      resolved: import("./research-quote-placement.js").AuthorizedResearchQuoteV2, makeId: () => string): RowEditResultV2 {
+      const result = consumeRestoredResearchQuoteV2(current, itemId, request, resolved, makeId);
+      if (result.ok) {
+        history.push(current);
+        redoHistory.length = 0;
+        lastSplit = null;
+        current = result.document;
+        revision++;
+      }
+      return { ...result, document: structuredClone(result.document) };
     },
     applyMusicCueEdit(edit: MusicCueEditV2, expectedRevision = revision): MusicCueEditResultV2 {
       const result = editMusicCueV2(current, expectedRevision, edit);

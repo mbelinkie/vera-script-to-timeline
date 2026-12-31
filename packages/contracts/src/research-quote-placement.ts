@@ -12,7 +12,7 @@ import type {
   ScriptDocumentV2,
 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2 } from "./authoring-v2.js";
-import { isCoverageRefusalV2, setVisualRangeV2 } from "./authoring-v2-coverage.js";
+import { coveringVisualV2, isCoverageRefusalV2, setVisualRangeV2 } from "./authoring-v2-coverage.js";
 import { spliceNarrationTextV2 } from "./authoring-v2-narration-text.js";
 import { applyRowEditV2, type RowEditCommandV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
@@ -23,7 +23,7 @@ type QuoteRowCommand = Extract<RowEditCommandV2, { kind: "edit_row" | "create_ro
 
 /** The host has already authorized and resolved the quote. The box's fields remain editable per use. */
 export type AuthorizedResearchQuoteV2 = Omit<QuoteBoxV2,
-  "backgroundPayloadId" | "researchProjectId" | "researchSourceId" | "researchQuoteUseId" | "researchQuoteVersion"> & {
+  "backgroundPayloadId" | "highlightPassage" | "researchProjectId" | "researchSourceId" | "researchQuoteUseId" | "researchQuoteVersion"> & {
   /** Full words for an insertion; not substituted for the independently editable box display text. */
   spokenText: string;
   researchProjectId: string;
@@ -175,6 +175,8 @@ function previousQuoteContinuation(
   });
   if (adjacent.length !== 1 || !adjacent[0]!.quoteBox) return null;
   const event = adjacent[0]!;
+  if (row.overlayEvents.some(({ quoteBox }) => quoteBox?.highlightPassage &&
+      quoteBox.backgroundPayloadId === event.quoteBox!.backgroundPayloadId)) return null;
   const slot = row.primaryVisualSequence?.slots.find((candidate): candidate is ContentSlot =>
     candidate.kind === "content" && candidate.payload.kind === "visual" &&
     candidate.payload.payloadId === event.quoteBox!.backgroundPayloadId);
@@ -267,7 +269,9 @@ function addQuoteOverlay(
     templateRevision: quote.templateRevision,
     ...(quote.templateProjectRevisionId ? { templateProjectRevisionId: quote.templateProjectRevisionId } : {}),
     backgroundPayloadId,
+    ...(quote.passage ? { passage: structuredClone(quote.passage) } : {}),
     ...(quote.citationOverridden ? { citationOverridden: true as const } : {}),
+    ...(quote.sourceRemoved ? { sourceRemoved: true as const } : {}),
   };
   const graphicId = nextId();
   const graphicRevisionId = nextId();
@@ -344,6 +348,7 @@ export function prepareResearchQuotePlacementV2(
   background: ResearchQuoteBackgroundV2,
   request: ResearchQuotePlacementV2,
   makeId: () => string = randomUUID,
+  options: { reuseCoveredBackground?: boolean } = {},
 ): PreparedResearchQuotePlacementV2 {
   if (!request || !quote || !safeText(quote.spokenText, true) ||
       (request.destination?.kind !== "selected_words" && /[[\]]/u.test(quote.spokenText)) ||
@@ -353,6 +358,7 @@ export function prepareResearchQuotePlacementV2(
       !safeText(quote.speakerName, false) || !safeText(quote.speakerTitle, false) ||
       !safeText(quote.citationText, false) || !safeText(quote.templateRevision, true) ||
       (quote.citationOverridden !== undefined && quote.citationOverridden !== true) ||
+      (quote.sourceRemoved !== undefined && quote.sourceRemoved !== true) ||
       !validBackground(background, quote)) {
     return refusal("RESEARCH_QUOTE_INVALID", "Provide a current authorized quote and its resolved picture or missing-picture choice.");
   }
@@ -473,7 +479,17 @@ export function prepareResearchQuotePlacementV2(
     const continuation = gapContainsOnlyWhitespace
       ? previousQuoteContinuation(row, previousTokenId, quote, background)
       : null;
-    const backgroundPayloadId = attachQuoteBackground(
+    const covered = options.reuseCoveredBackground && destination.kind === "selected_words"
+      ? coveringVisualV2(edited, startTokenId, endTokenId) : null;
+    const reusable = covered && (background !== null ? backgroundMatches(covered, background) :
+      covered.pictureKind === "unresolved_visual" && covered.source.kind === "unresolved_visual" &&
+      covered.source.description === "Find a picture for this Research quote." && !covered.source.wantedPictureKind);
+    if (reusable && edited.overlayEvents.some(({ quoteBox }) =>
+      quoteBox?.highlightPassage && quoteBox.backgroundPayloadId === covered.payloadId)) {
+      return refusal("QUOTE_PASSAGE_UNAVAILABLE",
+        "Turn off Highlight the passage before sharing this quote background.");
+    }
+    const backgroundPayloadId = reusable ? covered.payloadId : attachQuoteBackground(
       edited, background, continuation, startTokenId, endTokenId, nextId,
     );
     if (!backgroundPayloadId) return refusal("RESEARCH_QUOTE_BACKGROUND_INVALID", "Cannot attach the quote background to its spoken words.");
@@ -495,8 +511,9 @@ export function placeResearchQuoteV2(
   background: ResearchQuoteBackgroundV2,
   request: ResearchQuotePlacementV2,
   makeId: () => string = randomUUID,
+  options: { reuseCoveredBackground?: boolean } = {},
 ): RowEditResultV2 {
-  const prepared = prepareResearchQuotePlacementV2(document, quote, background, request, makeId);
+  const prepared = prepareResearchQuotePlacementV2(document, quote, background, request, makeId, options);
   return prepared.ok ? { ok: true, document: prepared.document, diagnostics: [] } :
     { ok: false, document, diagnostics: prepared.diagnostics };
 }

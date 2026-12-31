@@ -6,7 +6,6 @@ import type {
   NarrationBoundaryEvidenceV1,
   OverlayEventV2,
   RationalTime,
-  ReturnSlot,
   ScriptDocumentV2,
   TimedPlacement,
 } from "./generated/contracts-v2.js";
@@ -35,6 +34,7 @@ import {
 } from "./authoring-v2-validation.js";
 
 import { boundaryEvidenceProblemV2 } from "./narration-boundary-evidence-v2.js";
+import { primaryCoverageV2, rootGroups, slotStart, type RootGroup, type RootSlot } from "./authoring-v2-primary-coverage.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { onCameraFramingV2, type OnCameraFramingV2 } from "./authoring-v2-coverage.js";
@@ -43,20 +43,6 @@ import { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
 
 type ProjectionTiming = NarrationTokenTimingMapV2 | NarrationBoundaryEvidenceV1;
 type PointAnchor = NonNullable<TimedPlacement["start"]>;
-type RootSlot = ContentSlot & {
-  relation: Extract<ContentSlot["relation"], { kind: "base" | "sequential" }>;
-};
-
-interface RootGroup {
-  root: RootSlot;
-  rootIndex: number;
-  children: ContentSlot[];
-  returnIndex?: number;
-  returnSlot?: ReturnSlot;
-  endIndex: number;
-  nextRootIndex?: number;
-}
-
 interface OccurrenceOrder {
   id: string;
   kind: "primary" | "overlay";
@@ -150,28 +136,9 @@ function projectRow(
   const groups = rootGroups(sequence.slots);
   const slotViews: ProjectedPrimarySlotV2[] = [];
   const returnViews: ProjectedReturnV2[] = [];
-  const rootIntervals = new Map<string, { start: number | null; end: number | null }>();
-  const childIntervals = new Map<string, { start: number | null; end: number | null }>();
   const returnTokenIndices = new Map<string, number | null>();
 
   for (const group of groups) {
-    const start = slotStart(group.root, row);
-    const nextRoot = group.nextRootIndex === undefined ? undefined : sequence.slots[group.nextRootIndex];
-    const end = nextRoot?.kind === "content"
-      ? slotStart(nextRoot, row)
-      : spokenTokens.length;
-    rootIntervals.set(group.root.id, { start, end });
-    for (let index = 0; index < group.children.length; index += 1) {
-      const child = group.children[index]!;
-      const childStart = slotStart(child, row);
-      const nextChild = group.children[index + 1];
-      const childEnd = nextChild
-        ? slotStart(nextChild, row)
-        : group.returnSlot?.inpoint
-          ? wordCoverageOffsetV2(group.returnSlot.inpoint, row)
-          : null;
-      childIntervals.set(child.id, { start: childStart, end: childEnd });
-    }
     if (group.returnSlot) {
       const returnIndex = group.returnSlot.inpoint
         ? wordCoverageOffsetV2(group.returnSlot.inpoint, row)
@@ -207,76 +174,16 @@ function projectRow(
     });
   });
 
+  const coverage = primaryCoverageV2(row);
   const tokens: ProjectedTokenV2[] = spokenTokens.map((token, tokenIndex) => {
-    const rootGroup = activeRootAt(groups, row, tokenIndex);
-    const rootInterval = rootGroup ? rootIntervals.get(rootGroup.root.id) : undefined;
-    if (!rootGroup || !rootInterval || rootInterval.start === null || rootInterval.end === null) {
-      return {
-        tokenId: token.id,
-        text: token.value,
-        primarySlotId: null,
-        payloadId: null,
-        humanOrdinal: null,
-        hostState: "unresolved",
-        onCameraResumes: false,
-      };
-    }
-    if (tokenIndex < rootInterval.start || tokenIndex >= rootInterval.end) {
-      return {
-        tokenId: token.id,
-        text: token.value,
-        primarySlotId: null,
-        payloadId: null,
-        humanOrdinal: null,
-        hostState: "unresolved",
-        onCameraResumes: false,
-      };
-    }
-    let visible: ContentSlot = rootGroup.root;
-    if (rootGroup.children.length > 0) {
-      const child = rootGroup.children.find((candidate) => {
-        const interval = childIntervals.get(candidate.id);
-        return interval?.start !== null && interval?.start !== undefined &&
-          tokenIndex >= interval.start &&
-          (interval.end === null || tokenIndex < interval.end);
-      });
-      if (child) {
-        const interval = childIntervals.get(child.id);
-        if (interval?.end === null && tokenIndex >= interval.start!) {
-          return {
-            tokenId: token.id,
-            text: token.value,
-            primarySlotId: null,
-            payloadId: null,
-            humanOrdinal: null,
-            hostState: "unresolved",
-            onCameraResumes: false,
-          };
-        }
-        visible = child;
-      } else if (rootGroup.returnSlot?.inpoint === null) {
-        const lastChild = rootGroup.children.at(-1);
-        const lastStart = lastChild ? childIntervals.get(lastChild.id)?.start : null;
-        if (lastStart !== null && lastStart !== undefined && tokenIndex >= lastStart) {
-          return {
-            tokenId: token.id,
-            text: token.value,
-            primarySlotId: null,
-            payloadId: null,
-            humanOrdinal: null,
-            hostState: "unresolved",
-            onCameraResumes: false,
-          };
-        }
-      }
-    }
+    const visible = coverage[tokenIndex];
     return {
       tokenId: token.id,
       text: token.value,
-      primarySlotId: visible.id,
-      payloadId: payloadId(visible.payload),
-      humanOrdinal: ordinalOrder.get(visible.id)?.ordinal ?? null,
-      hostState: hostState(visible),
+      primarySlotId: visible?.id ?? null,
+      payloadId: visible ? payloadId(visible.payload) : null,
+      humanOrdinal: visible ? ordinalOrder.get(visible.id)?.ordinal ?? null : null,
+      hostState: visible ? hostState(visible) : "unresolved",
       onCameraResumes: false,
     };
   });
@@ -574,56 +481,6 @@ function edgeTerminalResolver(row: NarrationBlockV2): EdgeTerminal {
   };
 }
 
-function rootGroups(slots: (ContentSlot | ReturnSlot)[]): RootGroup[] {
-  return slots.flatMap((slot, rootIndex) => {
-    if (slot.kind !== "content" || slot.relation.kind === "cutaway") return [];
-    const root = slot as RootSlot;
-    const children: ContentSlot[] = [];
-    let cursor = rootIndex + 1;
-    while (cursor < slots.length) {
-      const candidate = slots[cursor]!;
-      if (candidate.kind !== "content" || candidate.relation.kind !== "cutaway" || candidate.relation.parentSlotId !== root.id) break;
-      children.push(candidate);
-      cursor += 1;
-    }
-    const possibleReturn = children.length > 0 ? slots[cursor] : undefined;
-    const returnSlot = possibleReturn?.kind === "return" && possibleReturn.parentSlotId === root.id
-      ? possibleReturn
-      : undefined;
-    const nextIndex = returnSlot ? cursor + 1 : cursor;
-    const nextRootIndex = nextIndex < slots.length && slots[nextIndex]!.kind === "content" && slots[nextIndex]!.relation.kind !== "cutaway"
-      ? nextIndex
-      : undefined;
-    return [{
-      root,
-      rootIndex,
-      children,
-      ...(returnSlot ? { returnSlot, returnIndex: cursor } : {}),
-      endIndex: returnSlot ? cursor : cursor - 1,
-      ...(nextRootIndex !== undefined ? { nextRootIndex } : {}),
-    }];
-  });
-}
-
-function activeRootAt(groups: RootGroup[], row: NarrationBlockV2, tokenIndex: number): RootGroup | undefined {
-  let active: RootGroup | undefined;
-  for (const group of groups) {
-    const start = slotStart(group.root, row);
-    if (start === null) return undefined;
-    if (start > tokenIndex) break;
-    active = group;
-  }
-  if (!active) return undefined;
-  return active;
-}
-
-function slotStart(slot: ContentSlot, row: NarrationBlockV2): number | null {
-  if (slot.boundaryBefore.kind === "row_start") return 0;
-  return (slot.boundaryBefore.kind === "spoken_word" || slot.boundaryBefore.kind === "audible_word_end")
-    ? wordCoverageOffsetV2(slot.boundaryBefore.anchor, row)
-    : null;
-}
-
 function hostState(slot: ContentSlot): Exclude<ProjectedHostStateV2, "unresolved"> {
   if (slot.payload.kind === "on_camera") return "on_camera";
   if (slot.payload.kind === "undefined") return "undefined";
@@ -672,7 +529,7 @@ function coalesceAppearances(
       const before = appearances.at(-1);
       const onCameraResumes = framing !== null && before !== undefined && before.hostState !== "on_camera" &&
         before.endTokenIndexExclusive === start &&
-        appearances.some((earlier) => earlier.hostState === "on_camera" && earlier.framing === framing);
+        appearances.findLast((earlier) => earlier.hostState === "on_camera")?.framing === framing;
       appearances.push({
         framing,
         slotId: slot.slotId,

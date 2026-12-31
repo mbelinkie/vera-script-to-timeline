@@ -84,6 +84,27 @@ function withoutText(document) {
     return shape;
   }) }], followsText);
 }
+/** Undo of Add/Split and Redo of deletion must not take someone else's row. */
+export function replayWriterStep(binding, direction, action, entry, peerRows) {
+  const removing = direction === "undo" ? entry?.created : entry?.removed;
+  const before = binding.readDocument();
+  // Stash is itself a saved move, even if nobody typed in the row.
+  // Removing it here would also leave its outline pointing at nothing.
+  const theirs = removing?.some(id => {
+    const stashed = before.stash?.some(bundle => bundle.rows.some(row => row.id === id));
+    return (!entry.stashed?.has(id) && (stashed || before.stashOutline?.some(item => item.rowId === id))) ||
+      (peerRows.has(id) && (stashed || before.activeDraft.blocks.some(row => row.id === id)));
+  });
+  // Undo would restore only the original paragraph, leaving later words behind.
+  const joined = direction === "undo" && entry?.joined;
+  const changedJoin = joined && peerRows.has(joined.id) &&
+    before.activeDraft.blocks.find(row => row.id === joined.id)?.text !== joined.text;
+  if (!theirs && !changedJoin && binding[direction](joined)) return true;
+  // A refused step must not block every earlier one behind it.
+  binding.dropHistory(direction, action);
+  return false;
+}
+
 /** The narration rows whose words differ, or null when anything else differs too. */
 export function changedTextRows(before, after) {
   if (before === after) return [];
@@ -484,6 +505,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (signal.aborted) return;
     const live = binding.readState();
     if (!live.hasUnsyncedChanges) {
+      // They cancelled the leave warning and the host caught up.
+      kept.clearExit();
       if (waiting && connected) settleWaiting(live);
       return;
     }
@@ -501,9 +524,12 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     keepTimer = undefined;
     const update = waiting && binding.unsentUpdate();
     if (!update) return Promise.resolve(!waiting);
-    const own = waiting, refused = neverStored.has(binding.readState().failure);
+    const { failure, changeCount } = binding.readState();
+    const own = waiting, refused = neverStored.has(failure);
     return kept.save({ id: own.ids[0], items: own.items, counted: own.counted, wordlessRows: own.wordlessRows,
       ...update, ...(refused && { copyOnly: true }) }).then(async () => {
+      own.savedChange = changeCount;
+      if (waiting === own && binding.readState().changeCount === changeCount) kept.clearExit();
       // The copies it was taken from would be sent again.
       if (refused) await kept.remove(own.ids.splice(1));
       return true;
@@ -1027,12 +1053,21 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       known = lastCommit = binding.readDocument();
       const action = binding.history("undo").at(-1);
       if (action && action !== previous) {
-        const kinds = doc => new Map(doc.activeDraft.blocks.map(row => [row.id, row.type]));
+        const kinds = doc => new Map(allRows(doc).map(row => [row.id, row.type]));
         const had = kinds(basis), has = kinds(next);
+        // A Stash edit can create or remove the outline entry along with its row.
+        const changedRows = (from, to) => [...from.keys()].filter(id => from.get(id) !== to.get(id));
+        const removed = changedRows(had, has), created = changedRows(has, had);
+        const stashed = new Set([...removed.filter(id => basis.stashOutline?.some(item => item.rowId === id)),
+          ...created.filter(id => next.stashOutline?.some(item => item.rowId === id))]);
+        // A whole-row join moves the source tokens into an existing row.
+        const source = removed.length === 1 && rowOf(basis, removed[0]);
+        const moved = source && wordsMovedTo(basis, next, source.id, source.text, 0);
+        const joined = moved && rowOf(next, moved.rowId);
         entries.set(action, { focus: entry.focus, reverseFocus: entry.reverseFocus, split: entry.split,
+          joined: joined && { id: joined.id, text: joined.text }, removed,
           // Also a cleared row typed into again: its words are new even if the row is not.
-          created: [...has.keys()].filter(id => had.get(id) !== has.get(id)),
-          removed: [...had.keys()].filter(id => had.get(id) !== has.get(id)) });
+          created, stashed });
       }
       const rowId = typing.rowId;
       // A join or a paste also puts words into a row that was already there.
@@ -1059,9 +1094,6 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         const refused = `${name} ${action.label} could not be applied because the affected edit changed.`;
         // Typing here while the host answered for the step before is newer, and was not asked for.
         if (binding.history(direction).at(-1) !== action || (!writable() && (count !== 1 || !lockedCommentStep(direction, action)))) { message = refused; break; }
-        // Undoing "Add row" or a split, or redoing a deletion, removes a row.
-        // Someone else's work in it is not this person's to remove.
-        const theirs = (undoing ? entry?.created : entry?.removed)?.some(id => peerRows.has(id) && rowOf(before, id));
         if (action.extras) {
           const result = await entry.replay(direction);
           if (!result.ok) {
@@ -1072,15 +1104,23 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           binding.completeExtrasHistory(direction, action);
           notice = result.notice ?? notice;
         } else {
+          const joined = undoing && entry?.joined;
           applying = true;
           try {
-            if (theirs || !binding[direction]()) {
+            const generation = binding.readState().documentsReplaced;
+            if (!replayWriterStep(binding, direction, action, entry, peerRows)) {
               message = refused;
-              // It stays refused. Kept, it would block every earlier step behind it.
-              binding.dropHistory(direction, action);
               break;
             }
-          } finally { applying = false; }
+            if (joined && binding.readState().state !== "offline") {
+              await until(() => !binding.readState().hasUnsyncedChanges || binding.readState().state === "offline", acknowledgeMs);
+              if (binding.readState().documentsReplaced !== generation) {
+                await until(ready, acknowledgeMs);
+                message = refused;
+                break;
+              }
+            }
+          } finally { applying = false; if (message && joined) changed(); }
         }
         done++;
         batches.delete(action);
@@ -1369,8 +1409,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     forgetUnsent(hasUnsyncedChanges ? storedChangeCount : Infinity);
     takeSavedHead();
     if (next !== known) {
-      const was = new Map(known.activeDraft.blocks.map(row => [row.id, JSON.stringify(row, followsText)]));
-      for (const row of next.activeDraft.blocks)
+      const was = new Map(allRows(known).map(row => [row.id, JSON.stringify(row, followsText)]));
+      for (const row of allRows(next))
         if (was.has(row.id) && was.get(row.id) !== JSON.stringify(row, followsText)) peerRows.add(row.id);
       known = next;
     }
@@ -1395,6 +1435,16 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     binding?.close();
   }
   const listen = (target, type, listener) => target.addEventListener(type, listener, { signal, capture: true });
+  // Capture at the leave warning. By pagehide the new page may already have
+  // its tab storage. The socket can still look healthy despite the drop.
+  listen(view, "beforeunload", () => {
+    if (!binding) return;
+    const { hasUnsyncedChanges, changeCount, failure } = binding.readState();
+    if (!hasUnsyncedChanges || waiting?.savedChange === changeCount) return;
+    const pending = binding.unsentUpdate();
+    if (pending) kept.saveOnExit({ id: waiting?.ids[0] ?? view.crypto.randomUUID(),
+      ...describeUnsent(), ...pending, ...(neverStored.has(failure) && { copyOnly: true }) });
+  });
   listen(document, "pointerdown", () => { pointer = true; });
   for (const type of ["pointerup", "pointercancel", "dragend"]) listen(document, type, () => { pointer = false; });
   listen(view, "blur", () => { pointer = false; });

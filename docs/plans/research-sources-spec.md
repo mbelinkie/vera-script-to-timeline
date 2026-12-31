@@ -261,7 +261,11 @@ A Web Capture or Still Image visual like any other: replaceable with any
 still, slow drift by default (#336 motion), and usable without a quote.
 **Spotlight** is an option on it, off by default: "Highlight the passage"
 switches it to that quote's passage picture with the highlight. That covers
-"article with the passage highlighted, then the box comes in". A typed quote
+"article with the passage highlighted, then the box comes in".
+Timeline #644 depends on [Research #1225](https://github.com/mbelinkie/vera-research-video-clips/issues/1225)
+for merge and rollout. Deploy the Research Authoring endpoint from #1225 first
+so Timeline can read the quote-specific picture and coordinates.
+A typed quote
 uses the picture you attached to it or its source. Without one, it gets a
 **placeholder** background card: the existing Need to Find type, so it shows
 up as something still to find and builds as a slate until you replace it.

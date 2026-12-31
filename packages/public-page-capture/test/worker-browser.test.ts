@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type {
   AbandonAttemptRequest,
@@ -24,9 +25,9 @@ import type {
 } from "@vera/contracts";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { validateProvenance } from "../src/contracts.js";
+import { validateCaptureObservationProvenance, validateProvenance } from "../src/contracts.js";
 import { sha256 } from "../src/crypto.js";
 import type { StagedObject } from "../src/object-store.js";
 import type { PdfObservation, PdfObservationQualification } from "../src/pdf-observation.js";
@@ -554,6 +555,108 @@ describe("LocalPublicPageCaptureWorker browser boundary", () => {
 // This is deliberately a real browser/Poppler check, not a mocked PDF result.
 // All content and transport are synthetic, including the two raster assets.
 const watchUrl = "https://www.youtube.com/watch?v=fixture0123";
+
+/** The operator's live worker, or the synthetic one, on the checked-in watch page. No socket is opened. */
+function watchWorker(protocol: FixtureProtocol, evidenceClass: "live" | "synthetic",
+  settle: () => Promise<void>, page?: () => Promise<TransportResponse>): LocalPublicPageCaptureWorker {
+  const html = readFileSync(new URL("./fixtures/youtube-watch.html", import.meta.url), "utf8");
+  const transport: PinnedTransport = {
+    request: (request) => {
+      const isPage = request.method === "GET" && !request.url.pathname.includes(".");
+      if (isPage && page) return page();
+      const isComment = request.url.pathname === "/youtubei/v1/next" && request.method === "POST";
+      return Promise.resolve({
+        status: isPage || isComment ? 200 : 404,
+        headers: { "content-type": isPage ? "text/html; charset=utf-8" : "application/json" },
+        body: Buffer.from(isPage ? html : JSON.stringify({ comment: "Top public comment." })),
+        remoteAddress: request.pinnedAddress,
+        tls: { availability: "not_applicable", protocol: null, cipher: null,
+          peerCertificateSha256: null, unavailableReason: "Synthetic transport opened no socket." },
+      });
+    },
+  };
+  return new LocalPublicPageCaptureWorker({
+    protocol,
+    ...(evidenceClass === "live" && { youtubeWatchCaptureEnabled: true }),
+    guardFactory: (profile) => new PublicEgressGuard(new FixtureResolver(), transport, {
+      maxDnsAnswers: profile.limits.dnsAnswers,
+      maxRedirects: profile.limits.redirects,
+      maxResponseBytes: profile.limits.responseBytes,
+      timeoutMilliseconds: profile.limits.navigationMilliseconds,
+    }),
+    runtime: {
+      browserBuild: "chromium-fixture", evidenceClass, installationId: WORKER_ID,
+      os: "test", resolverName: "synthetic-fixture-v1", sandbox: evidenceClass === "live" ? "process" : "synthetic_fixture",
+      workerBuildDigest: `sha256:${"17".repeat(32)}`, workerBuildId: "capture-worker-test",
+    },
+    delay: settle,
+    now: () => new Date(NOW),
+  });
+}
+
+it("commits a watch PNG through the leased worker after more than 30 seconds", async () => {
+  const protocol = new FixtureProtocol({ ...assignment(watchUrl), profile: YOUTUBE_WATCH_CAPTURE_PROFILE });
+  // Exercise the actual worker's post-render deadline, not the viewport helper.
+  const result = await watchWorker(protocol, "synthetic", () => delay(31_000)).runOnce();
+  expect(result).toMatchObject({ kind: "committed", isolation: { realConnectionCount: 0 } });
+  expect(protocol.events).toEqual(["claim", "start", "navigate", "commit"]);
+  expect(protocol.committedRaster).not.toBeNull();
+  expect(protocol.committedPdf).toEqual({ outcome: "raster_only", reason: "not_qualified" });
+  const provenance = protocol.committedProvenance as { timing: { durationMilliseconds: number } };
+  expect(typeof provenance.timing.durationMilliseconds).toBe("number");
+  expect(provenance.timing.durationMilliseconds).toBeGreaterThan(30_000);
+  expect(provenance.timing.durationMilliseconds).toBeLessThan(60_000);
+}, 75_000);
+
+describe("the live worker's time limit", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  /** The attempt clock jumps while the page settles, as if the page had been slow. */
+  const slowPage = (milliseconds: number) => () => {
+    const clock = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => clock() + milliseconds);
+    return Promise.resolve();
+  };
+  it.each([
+    { page: "a watch page", url: watchUrl, profile: YOUTUBE_WATCH_CAPTURE_PROFILE, seconds: 31, kept: true },
+    { page: "a watch page", url: watchUrl, profile: YOUTUBE_WATCH_CAPTURE_PROFILE, seconds: 50, kept: true },
+    { page: "a watch page", url: watchUrl, profile: YOUTUBE_WATCH_CAPTURE_PROFILE, seconds: 60, kept: false },
+    { page: "an article", url: "https://capture.example.org/story", profile: CAPTURE_PROFILE_V1, seconds: 30, kept: false },
+  ])("$page that takes $seconds seconds: kept is $kept", async ({ url, profile, seconds, kept }) => {
+    const protocol = new FixtureProtocol({ ...assignment(url), profile });
+    const result = await watchWorker(protocol, "live", slowPage(seconds * 1000)).runOnce();
+    if (kept) {
+      expect(result).toMatchObject({ kind: "committed" });
+      expect(protocol.committedRaster).not.toBeNull();
+      validateCaptureObservationProvenance(protocol.committedProvenance);
+      expect(protocol.committedProvenance).toMatchObject({ network: { evidenceClass: "live" }, runtime: { sandbox: "process" },
+        timing: { jobDeadlineMilliseconds: 60_000 } });
+    } else {
+      expect(result).toMatchObject({ kind: "failed", denial: { code: "attempt_deadline" } });
+      expect(protocol.committedRaster).toBeNull();
+      // The saved record names the limit that was applied.
+      expect(protocol.failedProvenance).toMatchObject({ timing: { jobDeadlineMilliseconds: seconds * 1000 } });
+    }
+  }, 30_000);
+
+  it.each([
+    { stuck: "its first response", page: () => new Promise<TransportResponse>(() => {}), events: ["claim", "start", "fail"] },
+    { stuck: "drawing the page", settle: () => new Promise<void>(() => {}), events: ["claim", "start", "navigate", "fail"] },
+  ])("stops a watch page that never finishes $stuck when its 60 seconds end", async ({ page, settle, events }) => {
+    // Only the attempt's own 60-second timer runs early. Everything else keeps its time.
+    const timer = globalThis.setTimeout;
+    const early = vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, milliseconds?: number, ...rest: []) =>
+      timer(run, milliseconds && milliseconds > 59_000 && milliseconds <= 60_000 ? 3_000 : milliseconds, ...rest)));
+    const protocol = new FixtureProtocol({ ...assignment(watchUrl), profile: YOUTUBE_WATCH_CAPTURE_PROFILE });
+    const result = await watchWorker(protocol, "live", settle ?? (() => Promise.resolve()), page).runOnce();
+    expect(early).toHaveBeenCalled();
+    const navigationStarted = events.includes("navigate");
+    expect(result).toMatchObject({ kind: "failed", denial: { code: "attempt_deadline", navigationStarted } });
+    expect(protocol.events).toEqual(events);
+    expect(protocol.committedRaster).toBeNull();
+    validateCaptureObservationProvenance(protocol.failedProvenance);
+  }, 20_000);
+});
+
 function colorTile(color: readonly number[]): string {
   const image = new PNG({ width: 48, height: 48 });
   for (let offset = 0; offset < image.data.length; offset += 4) {

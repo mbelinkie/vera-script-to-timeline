@@ -28,7 +28,7 @@ import * as Y from "yjs";
 import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
 
 import {
-  applyRootChange, characterKey, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
+  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, checkRowRemovals, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -155,14 +155,14 @@ const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base6
 const fromBase64 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, "base64"));
 
 /** The collaboration-owned bookkeeping fields are not script content. */
-/** A reversible return can remove its copy without changing the source
- * checklist. Save it before the head loses the copy's live character IDs. */
-function removesPlacedNoteCopy(previous: unknown, next: unknown): boolean {
+/** A row with words leaves Draft. Comments on them, and a returned Stash copy, are
+ * checked against its live characters, so save it before the head loses them. */
+function removesWords(previous: unknown, next: unknown): boolean {
   const before = (previous as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
   const after = (next as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
   if (!Array.isArray(before) || !Array.isArray(after)) return false;
-  return before.some(block => block?.type === "narration" && block.stashOrigin?.sourceNoteRowId &&
-    block.stashOrigin.returnEligible === true && !after.some(candidate => candidate?.id === block.id));
+  const kept = new Set(after.map(block => block?.id));
+  return before.some(block => block?.type === "narration" && !kept.has(block.id));
 }
 
 function withoutLiveFields(document: unknown): JsonObject {
@@ -581,14 +581,26 @@ export class ProjectCollaborationService {
     }, commentDocument(room.doc));
   }
 
-  /** Accept one client's Yjs update. Returns false when it changed nothing. */
+  /** Accept one client's Yjs update. Return the exact bytes to broadcast, including any join correction. */
   private async accept(
     db: SqlClient, projectId: string, room: Room, actor: string, update: Uint8Array, producer: boolean,
-  ): Promise<boolean> {
+  ): Promise<Uint8Array | undefined> {
     if (update.byteLength > this.maxUpdateBytes) throw new CollaborationError("update_too_large");
     let clients: number[];
+    let unguardedWriters: () => Set<number>;
+    const inserted: Y.ID[] = [];
+    let deleted: ReturnType<typeof Y.createDeleteSet>;
     try {
-      clients = [...new Set(Y.decodeUpdate(update).structs.map((struct) => struct.id.client))];
+      const decoded = Y.decodeUpdate(update);
+      if (lostAppendAnchor(room.doc, decoded)) throw new CollaborationError("update_refused");
+      unguardedWriters = checkRowRemovals(room.doc, decoded);
+      const { structs, ds } = decoded;
+      deleted = ds;
+      clients = [...new Set(structs.map((struct) => struct.id.client))];
+      if (ds.clients.size) for (const struct of structs) {
+        if (struct instanceof Y.Item && struct.content instanceof Y.ContentString &&
+            struct.id.clock >= Y.getState(room.doc.store, struct.id.client)) inserted.push(struct.id);
+      }
     } catch {
       throw new CollaborationError("update_refused");
     }
@@ -602,20 +614,41 @@ export class ProjectCollaborationService {
     }
     const previousDocument = readRoot(room.doc).document;
     let changed = false;
-    const onUpdate = (): void => { changed = true; };
+    const onUpdate = (bytes: Uint8Array, origin: unknown): void => {
+      changed = true;
+      if (origin === "join_correction") update = Y.mergeUpdates([update, bytes]);
+    };
     room.doc.on("update", onUpdate);
     try {
       Y.applyUpdate(room.doc, update, "client");
+      if (changed && inserted.length) room.doc.transact(() => {
+        for (const id of inserted) discardRepeatedJoin(room.doc, previousDocument, id, deleted);
+      }, "join_correction");
     } catch {
       throw new CollaborationError("update_refused");
     } finally {
       room.doc.off("update", onUpdate);
     }
-    if (!changed) return false;
+    if (!changed) return undefined;
+    for (const client of unguardedWriters()) {
+      const owner = await db.query<{ actor_id: string }>(
+        "SELECT actor_id FROM stt_live_clients WHERE project_id=$1 AND yjs_client_id=$2",
+        [projectId, client],
+      );
+      if (owner.rows[0]?.actor_id !== actor) throw new CollaborationError("update_refused");
+    }
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
     let cueChange: boolean;
     const nextDocument = readRoot(room.doc).document;
+    // A stale Undo or Redo can delete a row just moved to Stash by a peer.
+    // Reject the merge before it poisons the live head and blocks every save.
+    const script = nextDocument as unknown as ScriptDocumentV2;
+    if (script?.stashOutline?.length) {
+      const saved = new Set(script.stash?.flatMap(bundle => bundle.rows.map(row => row.id)));
+      if (script.stashOutline.some(entry => !saved.has(entry.rowId) ||
+          (entry.parentRowId !== null && !saved.has(entry.parentRowId)))) throw new CollaborationError("update_refused");
+    }
     try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, nextDocument); }
     catch { throw new CollaborationError("update_refused"); }
     if (producer && !sameJson(withoutLiveFields(previousDocument), withoutLiveFields(nextDocument))) {
@@ -630,11 +663,11 @@ export class ProjectCollaborationService {
     // A cue delta advances its pin once. Persist each accepted delta so a
     // delayed batch cannot collapse multiple distinct pin advances into one
     // unverifiable saved transition (or lose the exact Undo basis).
-    if (cueChange || removesPlacedNoteCopy(previousDocument, nextDocument)) {
+    if (cueChange || removesWords(previousDocument, nextDocument)) {
       await this.materialize(db, projectId, room);
       if (cueChange && this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
     }
-    return true;
+    return update;
   }
 
   /** Write the merged text as the next saved script/Ideas revision, if it can be saved. */
@@ -891,7 +924,8 @@ export class ProjectCollaborationService {
           let stashChanged = false;
           const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; }, () => { stashChanged = true; });
           try {
-            if (await this.accept(db, projectId, room, actor, update, role === "producer")) updates.push(update);
+            const accepted = await this.accept(db, projectId, room, actor, update, role === "producer");
+            if (accepted) updates.push(accepted);
           } finally { stopObserving(); }
           // Save a Stash transfer before save() replaces the locked pre-cut
           // Yjs head. Subsequent typing can still use the ordinary debounce.

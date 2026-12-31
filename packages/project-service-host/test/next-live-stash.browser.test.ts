@@ -3,13 +3,18 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 import { decodeMessage } from "@vera/project-collaboration";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { applyVisualSequenceEditV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { originalVisualCueV2 } from "../../contracts/src/authoring-v2-coverage.js";
 import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
-import { actAndHold, caret, interceptable, narration, place, prose, savedTexts, shows, studio, undoFocused, type Fixture } from "./next-live-studio.js";
+import { actAndHold, caret, interceptable, narration, place, prose, savedTexts, shows, studio, undoFocused, type Fixture, type Studio } from "./next-live-studio.js";
+import { shareChromium } from "./shared-chromium.js";
+
+const launchShared = shareChromium();
+const sharedStudio = (texts: string[], work: (s: Studio) => Promise<void>) =>
+  studio(texts, work, undefined, launchShared);
 
 // #2229: a Stash item's own actions in a signed-in session, with someone else writing.
 async function stashRow(page: Page, rowId: string) {
@@ -90,7 +95,7 @@ it("#2229 edits, moves and deletes a Stash row while the other person writes, on
 
 it.each(["signed in", "local"] as const)("#2239 restores the same spoken cue and Research trim, or asks for new words without saving, %s", async mode => {
   const f = await researchRangeFixture({ signedIn: mode === "signed in", singleUse: true });
-  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const viewport = process.env.VERA_2239_CAPTURE_VIEWPORT === "1024x768" ? { width: 1024, height: 768 } : { width: 1280, height: 800 };
     const context = await browser.newContext({ viewport });
@@ -251,7 +256,7 @@ it.each(["signed in", "local"] as const)("#2239 restores the same spoken cue and
 
 it.each([["another picture", "signed in"], ["On Camera", "local"]] as const)("#2239 restores a visual under its %s cutaway, and asks when the pictures there changed, %s", async (kind, mode) => {
   const f = await researchRangeFixture({ signedIn: mode === "signed in", singleUse: true });
-  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(), errors: string[] = [];
     page.setDefaultTimeout(15_000);
@@ -332,7 +337,7 @@ it.each([["another picture", "signed in"], ["On Camera", "local"]] as const)("#2
 
 it("#2239 restores either of two cutaways that sit side by side in one clip", async () => {
   const f = await researchRangeFixture({ signedIn: true, singleUse: true });
-  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(), errors: string[] = [];
     page.setDefaultTimeout(15_000);
@@ -379,7 +384,7 @@ it("#2239 restores either of two cutaways that sit side by side in one clip", as
 
 it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, and creates its visual-only row in one Undo step, %s", async mode => {
   const f = await researchRangeFixture({ signedIn: mode === "signed in" });
-  const browser = await chromium.launch();
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     // The trimmed clip left the script as its own row and is a clip in Stash.
     const owner = f.host.actors.owner!, id = f.otherId, start = await f.head();
@@ -638,7 +643,7 @@ const sortingPage = (page: Page) => {
 };
 
 it("#2241 keeps pending Stash rows while the other person stashes, deletes and puts back Stash rows", async () => {
-  await studio(["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], async ({ h, rows, open }) => {
+  await sharedStudio(["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], async ({ h, rows, open }) => {
     const [alpha, beta, gamma, delta, epsilon, zeta] = rows as [string, string, string, string, string, string];
     const outline = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.stashOutline?.map(entry => entry.rowId) ?? [];
     const a = await open("owner", "&panel=stash&z56-state=sorting"), b = await open("editor", "&panel=stash");
@@ -700,7 +705,7 @@ it("#2241 a row selected with the mouse can be stashed with S", async () => {
 }, 60_000);
 
 it("#2241 a plain move follows a section break the other person adds or deletes above it", async () => {
-  await studio(["alpha", "beta", "gamma", "delta"], async ({ h, rows, open }) => {
+  await sharedStudio(["alpha", "beta", "gamma", "delta"], async ({ h, rows, open }) => {
     const [, beta, gamma, delta] = rows as [string, string, string, string];
     const shape = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks
       .map(block => block.type === "section" ? "# " + block.title : block.type === "narration" ? block.text : block.type);
@@ -733,7 +738,7 @@ it("#2241 a plain move follows a section break the other person adds or deletes 
 
 it("#2267 creates Stash notes and logged clips at the approved top and section controls", async () => {
   const f = await researchRangeFixture({ signedIn: true });
-  const browser = await chromium.launch();
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const owner = f.host.actors.owner!, start = await f.head(), sectionId = randomUUID();
     const document = structuredClone(start.document);
@@ -965,7 +970,7 @@ const withSection = async (h: Fixture) => {
 const longNote = "A longer thought that runs on for several lines in the narrow Stash panel, ".repeat(3).trim();
 
 it.each(["+ Note", "+ Clip"])("#2267 one click on %s below a long unsaved note saves it and opens", async label => {
-  await studio(["alpha beta"], async ({ h, open }) => {
+  await sharedStudio(["alpha beta"], async ({ h, open }) => {
     const id = await withSection(h), page = await open("owner", "&panel=stash");
     await page.locator(`[data-secnote="${id}"]`).click();
     await page.keyboard.type(longNote);
@@ -989,7 +994,7 @@ it.each(["+ Note", "+ Clip"])("#2267 one click on %s below a long unsaved note s
 }, 60_000);
 
 it("#2267 clicking another panel's tab saves the note being written", async () => {
-  await studio(["alpha beta"], async ({ h, open }) => {
+  await sharedStudio(["alpha beta"], async ({ h, open }) => {
     const page = await open("owner", "&panel=stash");
     await page.locator("[data-addnote]").click();
     await page.keyboard.type("Before I go");
@@ -1262,7 +1267,7 @@ async function reloadStashSection(page: Page, sectionId: string, errors: string[
 // #2268: a saved named section must also reload on the unwired baseline.
 // This control uses the same persisted section shape without depending on the new UI.
 it("#2268 reloads a previously saved named Stash section", async () => {
-  await studio(["Script stays"], async ({ h, open, errors }) => {
+  await sharedStudio(["Script stays"], async ({ h, open, errors }) => {
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
     const before = await saved(), sectionId = randomUUID();
     const result = applyRowEditV2(before.document, before.document.rowEditRevision ?? 0,
@@ -1468,4 +1473,138 @@ it("#2268 confirms populated deletion even when folded, preserves nesting and ID
     expect((await saved()).document.stashSections).toEqual(before.document.stashSections);
     expect((await saved()).document.stash).toEqual(before.document.stash);
   });
+}, 90_000);
+
+it("#2269 completes and reopens saved notes, filters without deleting, reloads, undoes and refuses viewer edits", async () => {
+  await sharedStudio(["Script stays"], async ({ h, open, errors }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved(), sectionId = randomUUID();
+    const parent = narration("Parent idea"), child = narration("Child idea"), loose = narration("Loose idea");
+    let edited = start.document;
+    const apply = (command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      edited = result.document;
+    };
+    apply({ kind: "create_stash_section", sectionId, title: "Ideas" });
+    for (const [row, parentRowId] of [[parent, null], [child, parent.id], [loose, null]] as const) {
+      apply({ kind: "create_stash_note", row, bundleId: randomUUID(), sectionId, parentRowId, afterRowId: null });
+    }
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: edited });
+    const before = await saved();
+    const page = await open("owner", "&panel=stash");
+    const box = (id: string) => page.locator('[data-done="' + id + '"]');
+    const item = (id: string) => page.locator('[data-sitem="' + id + '"]');
+    const hide = page.locator("[data-hidedone]");
+    const ids = () => page.locator("[data-sitem]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-sitem")));
+    const checklist = async (id: string) => {
+      const row = (await saved()).document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === id);
+      return row?.type === "narration" ? row.stashChecklist : undefined;
+    };
+    const complete = async (id: string, checked: boolean, revision: number) => {
+      await box(id).click();
+      await expect.poll(() => checklist(id)).toMatchObject({ completed: checked, manualRevision: revision });
+      await page.locator('#next-frame[data-save="saved"]').waitFor();
+      if (!checked || !(await hide.isChecked())) await expect.poll(() => box(id).isChecked()).toBe(checked);
+    };
+    expect(await box(parent.id).getAttribute("data-z44-unwired")).toBeNull();
+    expect(await hide.getAttribute("data-z44-unwired")).toBeNull();
+    expect(await box(parent.id).isEnabled()).toBe(true);
+    expect(await hide.isEnabled()).toBe(true);
+    expect(await hide.isChecked()).toBe(false);
+    const initialIds = await ids(), breakdown = await page.locator("[data-breakdown]").innerText();
+    const initialChildChecklist = await checklist(child.id);
+    expect(initialChildChecklist).toEqual({ completed: false, manualRevision: 0 });
+    await complete(parent.id, true, 1);
+    expect(await checklist(child.id)).toEqual(initialChildChecklist);
+    const beforeFilter = await saved();
+    await hide.click();
+    await expect.poll(() => hide.isChecked()).toBe(true);
+    expect(await ids()).toEqual(initialIds); // unfinished child keeps the parent
+    expect(await saved()).toEqual(beforeFilter);
+    await complete(child.id, true, 1);
+    await item(parent.id).waitFor({ state: "detached" });
+    await item(child.id).waitFor({ state: "detached" });
+    expect(await ids()).toEqual([loose.id]);
+    expect(await page.locator("[data-breakdown]").innerText()).toBe(breakdown);
+    expect((await saved()).document.stashOutline).toEqual(before.document.stashOutline);
+    await page.locator("[data-undo]").click();
+    await item(child.id).waitFor();
+    await expect.poll(() => checklist(child.id)).toEqual(initialChildChecklist);
+    expect(await checklist(parent.id)).toMatchObject({ completed: true, manualRevision: 1 });
+    expect(await ids()).toEqual(initialIds);
+    await complete(loose.id, true, 1);
+    await item(loose.id).waitFor({ state: "detached" });
+    const persisted = await saved();
+    await reloadStashSection(page, sectionId, errors);
+    expect(await hide.isChecked()).toBe(true);
+    expect(await ids()).toEqual(initialIds.filter(id => id !== loose.id));
+    expect(await saved()).toEqual(persisted);
+    await hide.click();
+    await item(loose.id).waitFor();
+    expect(await box(loose.id).isChecked()).toBe(true);
+    await complete(loose.id, false, 2);
+    expect(await ids()).toEqual(initialIds);
+    expect((await saved()).document.activeDraft).toEqual(before.document.activeDraft);
+    const viewer = await open("viewer", "&panel=stash");
+    expect(await viewer.locator("[data-done]").count()).toBe(0);
+    const beforeRefusal = await saved();
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const denied = await h.request("/authoring/command", "viewer", {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ document: beforeRefusal.document,
+        command: { kind: "set_stash_completion", rowId: loose.id, completed: true } }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    expect(await saved()).toEqual(beforeRefusal);
+  });
+}, 90_000);
+
+it("#2269 standalone logged clip completion preserves the clip identity and source", async () => {
+  const f = await researchRangeFixture({ signedIn: true });
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
+  try {
+    const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
+    await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11),
+      url: f.host.origin, httpOnly: true, sameSite: "Strict" }]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(10_000);
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.goto(f.host.origin + "/next/?project=" + f.host.projectId + "&panel=stash");
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.locator("[data-addnotemenu]").click();
+    await page.locator("[data-addclip]").click();
+    await page.locator("[data-picker] [data-lib]").first().click();
+    await page.locator("[data-picker]").waitFor({ state: "detached" });
+    const outline = async () => (await f.head()).document.stashOutline ?? [];
+    await expect.poll(async () => (await outline()).some(entry => entry.kind === "clip")).toBe(true);
+    const clip = (await outline()).find(entry => entry.kind === "clip")!;
+    const row = async () => (await f.head()).document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === clip.rowId);
+    const original = await row(), originalOutline = await outline();
+    expect(original).toMatchObject({ type: "visual_only", researchClip: { clipId: loggedRange.id } });
+    const box = page.locator('[data-done="' + clip.rowId + '"]');
+    const hide = page.locator("[data-hidedone]");
+    expect(await box.getAttribute("data-z44-unwired")).toBeNull();
+    expect(await box.isEnabled()).toBe(true);
+    await box.click();
+    await expect.poll(row).toMatchObject({ ...original, stashChecklist: { completed: true, manualRevision: 1 } });
+    await expect.poll(() => box.isChecked()).toBe(true);
+    await hide.click();
+    await box.waitFor({ state: "detached" });
+    expect(await outline()).toEqual(originalOutline);
+    await hide.click();
+    await box.waitFor();
+    expect(await box.isChecked()).toBe(true);
+    await page.locator("[data-undo]").click();
+    await expect.poll(row).toEqual(original);
+    await expect.poll(() => box.isChecked()).toBe(false);
+    expect(await outline()).toEqual(originalOutline);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await f.stop();
+  }
 }, 90_000);

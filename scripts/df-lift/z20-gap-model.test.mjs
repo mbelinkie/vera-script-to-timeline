@@ -176,6 +176,15 @@ test("saved active removal uses exactly the captured intent even after shape cha
   assert.equal(remove({ ...prior, activeDraft: { blocks: [clip("a"), clip("x"), clip("b")] } }, capture), null);
 });
 
+test("#2557 an On Camera row with words can take a transition, and an empty row can't", () => {
+  for (const [tokens, eligible] of [[[{ id: "w" }], true], [[], false], [[{ id: "w", spoken: false }], false]]) {
+    const row = { ...narration("a"), tokens };
+    row.primaryVisualSequence.slots[0].payload = { kind: "on_camera", presenterChoiceId: null };
+    const prior = document(row, clip("b"));
+    assert.equal(resolveGap(prior, captureGap(prior, gap)).canAdd, eligible);
+  }
+});
+
 test("#1854 section titles and menus follow r36 and the old editor", async () => {
   const { mountSectionControls, sectionMenuItems, sectionTitle } =
     await import("../../packages/project-service-host/browser/next/z20-section-controls.js");

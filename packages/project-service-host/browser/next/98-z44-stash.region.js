@@ -7,7 +7,7 @@ import { closeSidebar, openAddress } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { viewAddress } from "./z68-extras.js";
 import { sidebarPanel } from "./z11-row2-data.js";
-import { projectZ44, stashPictureRequest } from "./z44-stash-model.js";
+import { projectZ44, stashPictureRequest, visibleZ44Entries } from "./z44-stash-model.js";
 import { revealCommentTarget } from "./comment-navigation.js";
 import { paintZ44Picture, renderZ44Shell, z44Template } from "./z44-stash.js";
 
@@ -40,7 +40,7 @@ export default {
     const key = saved.head.document.projectId + ":" + saved.head.document.id;
     let foldState = foldsByOwner.get(owner);
     if (foldState?.key !== key) {
-      foldState = { key, folded: new Set(), foldedSections: new Set(), foldedNotes: new Set() };
+      foldState = { key, folded: new Set(), foldedSections: new Set(), foldedNotes: new Set(), hideCompleted: false };
       foldsByOwner.set(owner, foldState);
     }
     const toggle = (set, marker, id) => {
@@ -54,7 +54,24 @@ export default {
       toggleNote: id => toggle(foldState.foldedNotes, "data-z44-note-fold", id),
       toggle: id => toggle(foldState.folded, "data-z44-group-fold", id),
       toggleSection: id => toggle(foldState.foldedSections, "data-z44-section-fold", id) };
-    let title, root, viewport, disposed = false;
+    let title, root, viewport, renderedHidden, disposed = false, completing = false;
+    const preferences = ctx.viewPreferences;
+    const hidden = () => preferences?.get().hideCompleted ?? foldState.hideCompleted;
+    const setHideCompleted = value => {
+      if (disposed) return;
+      if (preferences) preferences.set("hideCompleted", value);
+      else { foldState.hideCompleted = value; render(); }
+    };
+    async function complete(entry, completed, basis) {
+      if (disposed || completing || trial || !ctx.edits?.writable ||
+          ["viewer", "researcher"].includes(saved.headerContext?.role)) return;
+      completing = true;
+      const focus = { selector: "[data-done=" + JSON.stringify(entry.rowId) + "]", fallbackSelector: "[data-hidedone]" };
+      try {
+        await ctx.edits.stashCommand(() => ({ kind: "set_stash_completion", rowId: entry.rowId, completed }),
+          (completed ? "Complete" : "Reopen") + " Stash " + entry.kind, focus, basis);
+      } finally { completing = false; }
+    }
     // Find the target in the projection because folded sections and groups can
     // hide it from the DOM. Open its folds before focusing the item.
     saved.revealCommentStash = rowId => {
@@ -71,11 +88,15 @@ export default {
           if (foldState.foldedNotes.delete(parentId)) openedNote = true;
         }
       }
-      if (openedSection || openedGroup || openedNote) render();
+      if (entry && hidden() && !visibleZ44Entries(section.entries, null, true).includes(entry)) setHideCompleted(false);
+      else if (openedSection || openedGroup || openedNote) render();
       return revealCommentTarget(root, "data-sitem", rowId);
     };
-    const preferences = ctx.viewPreferences;
-    const unsubscribe = preferences?.subscribe(values => { if (root) syncStashSize(root, values); });
+    const unsubscribe = preferences?.subscribe(values => {
+      if (!root) return;
+      if (renderedHidden !== values.hideCompleted) render();
+      else syncStashSize(root, values);
+    });
     ctx.defer(() => {
       delete saved.revealCommentStash;
       disposed = true;
@@ -86,8 +107,13 @@ export default {
     const render = () => {
       if (disposed) return;
       viewport = ctx.viewport();
-      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(!trial && ctx.edits?.writable), pictures, preferences, folding, trial?.read(), id => putPendingRowBack(ctx.document, saved, id));
-      if (trial || ["viewer", "researcher"].includes(saved.headerContext?.role)) {
+      const basis = saved.head.document;
+      renderedHidden = hidden();
+      const checklist = { hideCompleted: renderedHidden, setHideCompleted,
+        complete: !trial && ctx.edits?.writable && ctx.edits.stashCommand
+          ? (entry, checked) => complete(entry, checked, basis) : null };
+      const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(!trial && ctx.edits?.writable), pictures, preferences, folding, trial?.read(), id => putPendingRowBack(ctx.document, saved, id), checklist);
+      if (trial || projectZ44(saved.head.document)?.scriptResearch?.length || ["viewer", "researcher"].includes(saved.headerContext?.role)) {
         const picker = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
         picker.setAttribute("type", "button");
         picker.setAttribute("data-z44-readonly-extras", "");
@@ -97,6 +123,7 @@ export default {
         next.querySelectorAll("[data-stashctl]")[0].append(picker);
       }
       const sliderFocused = Boolean(root) && root.querySelectorAll("[data-strel]")[0] === ctx.document.activeElement;
+      const filterFocused = Boolean(root) && root.querySelectorAll("[data-hidedone]")[0] === ctx.document.activeElement;
       const focusedNote = root && [...root.querySelectorAll("[data-z44-note-fold]")]
         .find(node => node === ctx.document.activeElement)?.getAttribute("data-z44-note-fold");
       const scrollTop = root?.scrollTop;
@@ -112,6 +139,7 @@ export default {
       title = nextTitle;
       root = next;
       if (scrollTop !== undefined) root.scrollTop = scrollTop;
+      if (filterFocused) root.querySelectorAll("[data-hidedone]")[0].focus({ preventScroll: true });
       if (sliderFocused) root.querySelectorAll("[data-strel]")[0].focus({ preventScroll: true });
       if (focusedNote != null) [...root.querySelectorAll("[data-z44-note-fold]")]
         .find(node => node.getAttribute("data-z44-note-fold") === focusedNote)?.focus({ preventScroll: true });

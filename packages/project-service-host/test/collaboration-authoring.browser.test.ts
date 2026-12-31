@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 import { Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
-import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import { chromium, type BrowserContext, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+
+import { shareChromium, type ContextBrowser } from "./shared-chromium.js";
+
+const launchShared = shareChromium();
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const narration = (page: Page) => page.locator("[data-prose]").first();
@@ -15,7 +19,7 @@ function gate() {
   return { promise, release };
 }
 
-async function actorContext(browser: Browser, h: Fixture, who: string) {
+async function actorContext(browser: ContextBrowser, h: Fixture, who: string) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin,
     httpOnly: true, sameSite: "Strict" }]);
@@ -41,7 +45,7 @@ async function trackedPage(context: BrowserContext) {
   return { page, errors, sockets, peak: () => peak, opened: () => opened, tickets: () => tickets };
 }
 
-async function actorPage(browser: Browser, h: Fixture, who: string, projectId = h.projectId) {
+async function actorPage(browser: ContextBrowser, h: Fixture, who: string, projectId = h.projectId) {
   const context = await actorContext(browser, h, who);
   const tab = await trackedPage(context);
   await tab.page.goto(`${h.origin}/?project=${projectId}`);
@@ -516,7 +520,7 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
 
 it.each(["access", "role CSS"] as const)("cancels a deferred /next/ presence refresh on pagehide and resumes with only the current epoch (%s)", async stage => {
   const h = await accountFixture();
-  const browser = await chromium.launch();
+  const browser = await launchShared();
   const held = gate();
   const released = gate();
   const settled = gate();

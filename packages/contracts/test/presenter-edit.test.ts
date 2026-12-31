@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  applyRowEditV2, applyVisualSequenceEditV2, type PresenterChoiceChangeV2, type RowEditCommandV2, type VisualSequenceEditCommandV2,
+  applyRowEditV2, applyVisualSequenceEditV2, replayCoverCoverageV2, type PresenterChoiceChangeV2, type RowEditCommandV2, type VisualSequenceEditCommandV2,
 } from "../src/authoring-v2.js";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
-  presenterChoiceOptions, presenterEdit, presenterRowsShotOn,
+  avoidNewPresenterJumpCuts, presenterChoiceOptions, presenterCutRepairs, presenterEdit, presenterRowsShotOn,
   type PresenterCut, type PresenterEditOptions, type PresenterEditResult, type PresenterRowResult, type PresenterTakes,
 } from "../src/presenter-edit.js";
 import { recordingsExample } from "./support/presenter-recordings-example.js";
@@ -1044,8 +1044,9 @@ it("clears a saved sound reading from its paired camera box", () => {
   clip.sync = { state: "paired", offsetMs: 0 };
   const [camera] = check(chosen, takes).rows[0]!.takes;
   expect(camera).toMatchObject({ number: 2, inUse: [1] });
-  const { use, clear } = presenterChoiceOptions(chosen, takes, { rowId: rowAt(chosen).id, takeId: camera!.takeId, from: 1, to: 1 }, fresh);
+  const { use, clear, auditionCurrent } = presenterChoiceOptions(chosen, takes, { rowId: rowAt(chosen).id, takeId: camera!.takeId, from: 1, to: 1 }, fresh);
   expect(use).toBeUndefined();
+  expect(auditionCurrent).toBe(true);
   if (!clear || !("command" in clear)) throw new Error("The selected camera box should offer Don't use");
   expect(clear.command.changes[0]).toMatchObject({ kind: "clear_readings" });
   const cleared = edit(chosen, clear.command);
@@ -1126,5 +1127,183 @@ describe("the catalogue's shared example", () => {
     // Row 2's later, sound-only take starts at its third word, so it does not read the sentence.
     expect(result.suggestions.map((row) => row.uses.map((use) => [use.sentence, use.takeNumber]))).toEqual([[[1, 1], [2, 1]], [[1, 1]], [[1, 1]]]);
     expect(result.toFix).toEqual([]);
+  });
+});
+
+describe("r5G jump cut repairs", () => {
+  const settings = { width: 1920, height: 1080, allowJumpCuts: false };
+  const start = docOf(rowOf(18, R18));
+  const takes = madeTakes(start, TAKES18);
+  const saved = () => choose(start, takes, [4, 4, 4, 7, 7]);
+  const offers = (document: ScriptDocumentV2, format = settings) => {
+    const projection = presenterEdit(document, takes);
+    return presenterCutRepairs(document, takes, projection, projection.cuts.find(cut => cut.jumpCut === "warns")!, format, fresh);
+  };
+
+  it("offers a continuous take, Tight on either side, and Keep", () => {
+    const document = saved();
+    const { reading, framing, keep } = offers(document);
+    expect(reading).toMatchObject({ from: 3, to: 4 });
+    const continuous = edit(document, reading!.command);
+    const joined = presenterEdit(continuous, takes);
+    expect(joined.cuts.some(cut => cut.after.sentence === 3 && cut.into.sentence === 4)).toBe(false);
+    expect(framing.map(offer => offer.side)).toEqual(["after", "before"]);
+    for (const { side, command } of framing) {
+      const applied = presenterEdit(edit(document, command), takes).cuts[0]!;
+      expect(applied.jumpCut).toBeNull();
+      expect(side === "after" ? applied.to : applied.from).toMatchObject({ framing: "tight", framingBy: "hand" });
+    }
+    expect(presenterEdit(edit(document, keep!), takes).cuts[0]!.jumpCut).toBe("kept");
+  });
+
+  it("uses the same take through a join after the script row was split", () => {
+    const document = saved();
+    const originalCut = presenterEdit(document, takes).cuts[0]!;
+    const broken = edit(document, { kind: "split_row", rowId: originalCut.rowId, newRowId: fresh(),
+      at: { beforeTokenId: originalCut.at.tokenId } });
+    const crossing = presenterEdit(broken, takes).cuts[0]!;
+    expect(crossing).toMatchObject({ jumpCut: "warns", betweenRows: true });
+    const reading = offers(broken).reading!;
+    const continuous = presenterEdit(edit(broken, reading.command), takes);
+    expect(continuous.cuts.find(cut => cut.at.tokenId === crossing.at.tokenId)?.jumpCut ?? null).toBeNull();
+    expect(continuous.plays.some(play => play.kind === "take" &&
+      play.pieces.some(piece => piece.rowId === crossing.after.rowId) && play.pieces.some(piece => piece.rowId === crossing.into.rowId))).toBe(true);
+  });
+
+  it("uses known recording dimensions and the editor can explicitly release hand framing", () => {
+    const document = saved();
+    const equal = offers(document, { ...settings, width: 3840, height: 2160 });
+    expect(equal).toMatchObject({ reason: "size", framing: [] });
+    expect(equal.cover).toBeDefined();
+    const larger = offers(document, { ...settings, width: 3840, height: 1080 });
+    expect(larger.reason).toBeUndefined();
+    expect(larger.framing).toHaveLength(2);
+    const hand = frame(document, "wide", 1, 5);
+    const repair = offers(hand);
+    expect(repair).toMatchObject({ reason: "hand", framing: [] });
+    const released = presenterEdit(edit(hand, repair.release!), takes);
+    expect(released.cuts[0]).toMatchObject({
+      jumpCut: null, from: { framing: "wide", framingBy: "hand" }, to: { framing: "tight", framingBy: "vera" },
+    });
+  });
+
+  it.each([true, false])("applies only new automatic framing with Allow jump cuts=%s and protects saved hand framing", allowJumpCuts => {
+    const document = choose(start, takes, [4, 4, 4, null, null]);
+    const { takeId } = presenterEdit(document, takes).rows[0]!.takes.find(take => take.number === 7)!;
+    const apply = (before: ScriptDocumentV2) => {
+      const option = presenterChoiceOptions(before, takes, { rowId: rowAt(before).id, takeId, from: 4, to: 5 }, fresh).use!;
+      if (!("command" in option)) throw new Error("The synthetic reading must be usable");
+      const command = avoidNewPresenterJumpCuts(before, takes, option.command, { ...settings, allowJumpCuts });
+      return edit(before, command);
+    };
+    const cut = presenterEdit(apply(document), takes).cuts[0]!;
+    expect(cut.jumpCut).toBe(allowJumpCuts ? "warns" : null);
+    expect(cut.to).toMatchObject({ framing: allowJumpCuts ? "wide" : "tight", framingBy: allowJumpCuts ? null : "vera" });
+    const hand = frame(document, "wide", 1, 5);
+    const next = apply(hand);
+    expect(rowAt(next).primaryVisualSequence).toEqual(rowAt(hand).primaryVisualSequence);
+    expect(presenterEdit(next, takes).cuts[0]!.jumpCut).toBe("warns");
+  });
+
+  it("offers and applies Tight after when only the preceding Wide was set by hand", () => {
+    const hand = frame(start, "wide", 1, 3);
+    const document = choose(hand, takes, [4, 4, 4, 7, 7]);
+    expect(presenterEdit(document, takes).cuts[0]).toMatchObject({
+      from: { framing: "wide", framingBy: "hand" }, to: { framing: "wide", framingBy: null },
+    });
+    expect(offers(document).framing.map(offer => offer.side)).toEqual(["after"]);
+    const first = choose(hand, takes, [4, 4, 4, null, null]);
+    const { takeId } = presenterEdit(first, takes).rows[0]!.takes.find(take => take.number === 7)!;
+    const option = presenterChoiceOptions(first, takes, { rowId: rowAt(first).id, takeId, from: 4, to: 5 }, fresh).use!;
+    if (!("command" in option)) throw new Error("Expected a use command");
+    const chosen = edit(first, avoidNewPresenterJumpCuts(first, takes, option.command, settings));
+    expect(presenterEdit(chosen, takes).cuts[0]).toMatchObject({
+      jumpCut: null, from: { framing: "wide", framingBy: "hand" }, to: { framing: "tight", framingBy: "vera" },
+    });
+  });
+
+  it.each([false, true])("retires a superseded moved cover only when empty (filled: %s)", filled => {
+    const document = saved();
+    const command = offers(document).cover!;
+    const placement = command.changes[0]!;
+    if (placement.kind !== "cover_cut") throw new Error("Expected a cover");
+    const { slotId, rowId } = placement;
+    const covered = edit(document, command);
+    const last = presenterEdit(covered, takes).rows[0]!.sentences[4]!;
+    let moved = visual(covered, { kind: "set_visual_range", blockId: rowId, slotId,
+      startTokenId: last.startTokenId, endTokenId: last.endTokenId });
+    if (filled) moved = visual(moved, { kind: "change_visual_type", blockId: rowId, slotId,
+      to: { type: "onscreen_placeholder", text: "Synthetic cover" } });
+    const replaced = edit(moved, offers(moved).cover!);
+    const joined = edit(replaced, offers(document).reading!.command);
+    const cards = (script: ScriptDocumentV2) => rowAt(script).primaryVisualSequence!.slots
+      .filter(slot => slot.kind === "content" && slot.payload.kind === "visual").map(slot => slot.id);
+    expect(cards(replaced)).toHaveLength(filled ? 2 : 1);
+    expect(cards(joined)).toEqual(filled ? [slotId] : []);
+  });
+
+  it("replays a cover inverse alongside a disjoint visual, and refuses a change to the original card", () => {
+    const document = saved();
+    const command = offers(document).cover!;
+    const placement = command.changes[0]!;
+    if (placement.kind !== "cover_cut") throw new Error("Expected a cover");
+    const covered = edit(document, command);
+    const last = presenterEdit(covered, takes).rows[0]!.sentences[4]!;
+    const peerId = fresh();
+    const peer = cover(covered, last.startTokenId, last.endTokenId, peerId);
+    expect(replayCoverCoverageV2(rowAt(peer), rowAt(covered), rowAt(document))).toBe(true);
+    const pictureIds = rowAt(peer).primaryVisualSequence!.slots.flatMap(slot =>
+      slot.kind === "content" && slot.payload.kind === "visual" ? [slot.payload.payloadId] : []);
+    expect(pictureIds).toEqual([peerId]);
+    expect(replayCoverCoverageV2(rowAt(peer), rowAt(document), rowAt(covered))).toBe(true);
+    const filled = visual(covered, { kind: "change_visual_type", blockId: placement.rowId, slotId: placement.slotId,
+      to: { type: "onscreen_placeholder", text: "Peer’s card edit" } });
+    const prior = structuredClone(filled);
+    expect(replayCoverCoverageV2(rowAt(filled), rowAt(covered), rowAt(document))).toBe(false);
+    expect(filled).toEqual(prior);
+  });
+
+  it("refuses to undo automatic Tight when another editor chose Tight by hand on those words", () => {
+    const document = saved();
+    const command = offers(document).framing[0]!.command;
+    const frame = command.changes[0]!;
+    if (frame.kind !== "frame_reading") throw new Error("Expected a framing change");
+    const automatic = edit(document, { ...command, changes: [{ ...frame, by: "vera" }] });
+    const peer = edit(automatic, command);
+    const prior = structuredClone(peer);
+    expect(replayCoverCoverageV2(rowAt(peer), rowAt(automatic), rowAt(document))).toBe(false);
+    expect(peer).toEqual(prior);
+  });
+
+  it("adds a linked Need to Find card, brings back warnings on move or delete, and only removes empty cards when a cut goes", () => {
+    const document = saved();
+    const command = offers(document).cover!;
+    const placement = command.changes[0]!;
+    if (placement.kind !== "cover_cut") throw new Error("Expected a cover");
+    const { slotId, coverPayloadId, rowId } = placement;
+    const covered = edit(document, command);
+    const card = (script: ScriptDocumentV2) => rowAt(script).primaryVisualSequence!.slots.find(slot => slot.id === slotId);
+    const cut = (script: ScriptDocumentV2) => presenterEdit(script, takes).cuts[0]!;
+    expect(card(covered)).toMatchObject({ payload: { payloadId: coverPayloadId, source: {
+      kind: "unresolved_visual", description: "Cover the jump cut",
+    } } });
+    expect(cut(covered)).toMatchObject({ jumpCut: null, cover: { overTheCut: true, toFill: true } });
+    const last = presenterEdit(covered, takes).rows[0]!.sentences[4]!;
+    const moved = visual(covered, { kind: "set_visual_range", blockId: rowId, slotId,
+      startTokenId: last.startTokenId, endTokenId: last.endTokenId });
+    expect(cut(moved)).toMatchObject({ jumpCut: "warns", cover: { overTheCut: false } });
+    const deleted = visual(covered, { kind: "delete_visual", blockId: rowId, slotId });
+    expect(card(deleted)).toBeUndefined();
+    expect(cut(deleted).jumpCut).toBe("warns");
+
+    const filled = visual(covered, { kind: "change_visual_type", blockId: rowId, slotId,
+      to: { type: "onscreen_placeholder", text: "Synthetic cover" } });
+    expect(cut(filled)).toMatchObject({ jumpCut: null, cover: { overTheCut: true, toFill: false } });
+    // Take 4 ends at sentence 3. Replace the cut with a take that runs through it.
+    const reading = offers(document, { ...settings, allowJumpCuts: true }).reading!.command;
+    const emptied = edit(covered, reading);
+    expect(card(emptied)).toBeUndefined();
+    expect(rowAt(emptied).presenterCuts?.some(item => item.coverPayloadId === coverPayloadId)).toBeFalsy();
+    expect(card(edit(filled, reading))).toEqual(card(filled));
   });
 });

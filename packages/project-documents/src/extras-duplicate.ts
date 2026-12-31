@@ -62,6 +62,8 @@ function inventory(rows: SavedRow[], items: SupportingItemV2[]): Ref[] {
     if (projected) return;
     obj.youtubePresentation?.frames.forEach(frame => own(frame));
     obj.youtubePresentation?.groups.forEach(group => { own(group); group.boxes.forEach(box => own(box)); });
+    obj.youtubePresentation?.narration?.frames.forEach(frame => own(frame));
+    obj.youtubePresentation?.narration?.groups.forEach(group => { own(group); group.boxes.forEach(box => own(box)); });
   };
   const visit = (row: SavedRow): void => {
     own(row);
@@ -156,8 +158,22 @@ function remapRefs(rows: SavedRow[], items: SupportingItemV2[], ids: Map<string,
     if (value.end) anchor(value.end);
     if (!value.start && !value.end) valid = false; // at least one proved owner anchor
   };
+  const presentation = (payload: { youtubePresentation?: YouTubePresentationV2 }) => {
+    const cues = payload.youtubePresentation?.narration;
+    if (!cues) return;
+    // Stale saved references remain reviewable rather than guessing a replacement.
+    // A present copied identity is rekeyed; an absent historical one stays absent.
+    const cue = (value: { blockId: string; tokenId: string }) => {
+      value.blockId = ids.get(value.blockId) ?? value.blockId;
+      value.tokenId = ids.get(value.tokenId) ?? value.tokenId;
+    };
+    cues.frames.forEach(frame => { cue(frame.first); cue(frame.last); });
+    cues.groups.forEach(group => { cue(group.on); if (group.off) cue(group.off); });
+  };
   const visit = (row: SavedRow): void => {
     if (row.type === "visual_only") {
+      presentation(row.payload);
+      row.additionalVisuals?.forEach(visual => presentation(visual.payload));
       row.clearedNarration?.slots.forEach((slot) => {
         slot.visualId = remap(slot.visualId);
       });
@@ -171,12 +187,14 @@ function remapRefs(rows: SavedRow[], items: SupportingItemV2[], ids: Map<string,
         slot.parentSlotId = remap(slot.parentSlotId);
         if (slot.inpoint) word(slot.inpoint);
       } else {
+        if (slot.payload.kind === "visual" && !row.attachedFootage) presentation(slot.payload);
         if (slot.relation.kind === "cutaway") slot.relation.parentSlotId = remap(slot.relation.parentSlotId);
         if (slot.boundaryBefore.kind === "previous_media_end") slot.boundaryBefore.controllingSlotId = remap(slot.boundaryBefore.controllingSlotId);
         if (slot.boundaryBefore.kind === "spoken_word" || slot.boundaryBefore.kind === "audible_word_end") word(slot.boundaryBefore.anchor);
       }
     });
-    row.overlayEvents.forEach((event) => timed(event.timing));
+    row.unattachedVisuals?.forEach(slot => { if (slot.payload.kind === "visual") presentation(slot.payload); });
+    row.overlayEvents.forEach((event) => { if (event.payload.kind === "visual") presentation(event.payload); timed(event.timing); });
     if (row.attachedFootage) visit(row.attachedFootage.clip);
   };
   rows.forEach(visit);

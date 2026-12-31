@@ -19,6 +19,7 @@ import {
   redactCommentOperationV2,
   reattachmentProofV2,
   reattachmentHistoryProofV2,
+  removedRowProofV1,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
   type CommentAnchorV2,
@@ -398,18 +399,24 @@ export async function reconcileCommentsForDocumentRevision(
       if (receipt.reversibleCopyId) reversibleCopies.add(receipt.reversibleCopyId);
     }
     const liveStashParkThreadsV1: string[] = [];
+    const removedRowThreadsV1: string[] = [];
+    for (const { id, attachment } of state.threads) {
+      if (!attachment.anchorCapture && attachment.status === "attached" &&
+          removedRowProofV1(oldDocument, newDocument, attachment)) removedRowThreadsV1.push(id);
+    }
     if (context.live && context.live.documentRevision === previousRevision &&
         (context.live.materialized || context.live.matchesLockedRange)) {
       for (const thread of state.threads) {
         const capture = thread.attachment.anchorCapture;
         const anchor = thread.attachment.anchor;
         const reversibleReturn = anchor.kind === "text" && reversibleCopies.has(anchor.blockId);
-        if (!capture || (!reversibleReturn && !containsStashedAnchorRange(newDocument, thread.attachment))) continue;
+        const removed = !reversibleReturn && removedRowProofV1(oldDocument, newDocument, thread.attachment) !== null;
+        if (!capture || (!reversibleReturn && !removed && !containsStashedAnchorRange(newDocument, thread.attachment))) continue;
         try {
           const matches = !context.live.materialized && context.live.matchesLockedRange
             ? await context.live.matchesLockedRange(capture, oldDocument.id, oldDocument)
             : await context.live.matches(capture, oldDocument.id);
-          if (matches) liveStashParkThreadsV1.push(thread.id);
+          if (matches) (removed ? removedRowThreadsV1 : liveStashParkThreadsV1).push(thread.id);
         } catch {
           // A live-head verification failure must fail closed without blocking the document save.
         }
@@ -428,6 +435,7 @@ export async function reconcileCommentsForDocumentRevision(
       ...(reversibleCopies.size ? { reversibleStashCopyIdsV2: [...reversibleCopies].sort() } : {}),
       ...(context.stashNoteReturnsV1?.length ? { stashNoteReturnsV1: [...context.stashNoteReturnsV1] } : {}),
       ...(liveStashParkThreadsV1.length ? { liveStashParkThreadsV1: liveStashParkThreadsV1.sort() } : {}),
+      ...(removedRowThreadsV1.length ? { removedRowThreadsV1: removedRowThreadsV1.sort() } : {}),
     });
     if (!result.ok) throw unavailable();
     await persistCommentState(db, projectId, oldDocument.id, nextRevision, row, result.state, actorId);
@@ -704,6 +712,7 @@ export class ProjectCommentService {
           for (const { attachment } of threads) {
             delete attachment.parkedStashRangeV1;
             delete attachment.pendingStashReturnV1;
+            delete attachment.removedRowV1;
             attachment.status = await currentStatus(attachment, live, head.document.id, head.revision);
             delete attachment.anchorCapture;
           }

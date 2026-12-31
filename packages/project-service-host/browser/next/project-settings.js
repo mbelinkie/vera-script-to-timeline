@@ -5,16 +5,17 @@ import { createSettingController, sameJson, settingKind, uuid } from "./setting-
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
+import { createCatalogMembers } from "./catalog-members.js";
 import { createCatalogSettingsClient } from "./catalog-settings-client.js";
 import { createProjectClosure } from "./project-closure.js";
 import { createResolveCheck } from "./resolve-check.js";
 import { validMember } from "./read-project.js";
-import { crossDissolve, edgeWipe } from "./z74-transition-model.js";
+import { crossDissolve, startingFrames } from "./z74-transition-model.js";
 
 export const transitionDefaults = [["presenterToBroll", "Presenter → B-roll"], ["brollToPresenter", "B-roll → Presenter"], ["brollToBroll", "B-roll → B-roll"]];
 export const validTransitionDuration = frames => Number.isSafeInteger(frames) && frames >= 2 && frames % 2 === 0;
 const transitionValue = script => ({
-  entries: (script?.scriptSettings?.transitionMenu ?? [crossDissolve]).map(id => ({ id, startingDurationFrames: id === edgeWipe ? 24 : 12 })),
+  entries: (script?.scriptSettings?.transitionMenu ?? [crossDissolve]).map(id => ({ id, startingDurationFrames: startingFrames(id) })),
   defaults: Object.fromEntries(transitionDefaults.map(([key]) => [key, null])),
 });
 const sameTransitions = (a, b) => !!a && !!b && a.entries.length === b.entries.length &&
@@ -223,6 +224,11 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     canRead: () => ["producer", "editor", "viewer", "researcher"].includes(access.role),
   });
   const canManageMembers = () => signedIn && !sharedCatalog && access.role === "producer" && !access.archived;
+  const canManageCatalogMembers = () => signedIn && sharedCatalog && uuid(actorId) && uuid(access.projectId) &&
+    access.role === "producer" && !access.archived && !lifetime.signal.aborted;
+  const catalogSettings = sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null;
+  const catalogMembers = catalogSettings && createCatalogMembers({ client: catalogSettings, projectId: access.projectId,
+    actorId, allowed: canManageCatalogMembers, signal: lifetime.signal, recheckAccess: recheckMemberAccess });
   const denied = error => error?.status === 401 || error?.status === 403;
   const rosterListeners = new Set();
   const memberFeedbackListeners = new Set();
@@ -251,6 +257,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     const moved = role !== access.role || archived !== !!access.archived;
     Object.assign(access, { role, headers, archived });
     if (!canManageMembers()) memberAddFeedback = "";
+    catalogMembers?.accessChanged();
     void settings.dictionary.setAccess({ role, headers, archived });
     if (moved) { resolveCheck.accessChanged(); if (view.open) void resolveCheck.open(); emit({}); }
   }
@@ -262,7 +269,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     } catch (error) {
       if (!denied(error)) return;
     }
-    if (!lifetime.signal.aborted && canManageMembers()) {
+    if (!lifetime.signal.aborted && (canManageMembers() || canManageCatalogMembers())) {
       const sameActor = fresh && fresh.actorId === actorId;
       setAccess({ role: sameActor ? fresh.role : null, headers: access.headers, archived: sameActor && fresh.archived === true });
     }
@@ -277,7 +284,8 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     get canManageMembers() { return canManageMembers(); },
     get archived() { return access.archived === true; },
     sharedCatalog,
-    catalogSettings: sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null,
+    get canManageCatalogMembers() { return canManageCatalogMembers(); },
+    catalogSettings, catalogMembers,
     get nameDraft() { return nameDraft; },
     setNameDraft(value) { nameDraft = value; },
     hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,
