@@ -9,6 +9,7 @@ import {
   snapshotResearchCandidateV2, validateScriptDocumentV2, youtubePresentationModeV2, spokenTokensV2,
   hasPendingResearchGapAudioDefaultV2, verifiedResearchGapAudioPolicyV2, hasSavedRowTransitionV2,
 } from "@vera/contracts/authoring-v2";
+import { standaloneClipSoundOwnerV2 } from "@vera/contracts/authoring-v2-rows";
 import { isPlainResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { isSavedOrTimedVersionV2 } from "@vera/contracts/research-timed-version";
@@ -763,7 +764,8 @@ export async function handleResearchMedia(
       !Number.isSafeInteger(value.expectedRevision) || Number(value.expectedRevision) < 0 ||
       !Number.isSafeInteger(value.expectedRowEditRevision) || Number(value.expectedRowEditRevision) < 0 ||
       typeof value.expectedDigest !== "string" || !digest.test(value.expectedDigest) ||
-      (action !== "bind" && action !== "describe" && !preview) ||
+      (action !== "bind" && action !== "describe" && action !== "sound" && !preview) ||
+      (action === "sound" && selector !== "clipRowId") ||
       (stashed && !stashTrim && !stashPreview) ||
       (action === "frame" && !Number.isSafeInteger(value.frame))) {
     return response(400, { error: "invalid_request" });
@@ -775,11 +777,25 @@ export async function handleResearchMedia(
     (head.document.rowEditRevision ?? 0) === value.expectedRowEditRevision;
   const stale = () => response(409, { error: "research_media_stale" });
   await research.authorizeTimelineProject(value.timelineProjectId,
-    action === "bind" || stashTrim ? "edit_document" : "view_document");
+    action === "bind" || action === "sound" || stashTrim ? "edit_document" : "view_document");
   const saved = await read();
   if (!saved.ok) return saved;
   const head = await saved.json() as SavedHead;
   if (head.document.projectId !== value.timelineProjectId || !matches(head)) return stale();
+  if (action === "sound") {
+    const candidate = head.document.activeDraft.blocks.find(row => row.id === id);
+    const row = candidate?.type === "visual_only" && standaloneClipSoundOwnerV2(head.document, id, candidate.payload.payloadId);
+    if (!config || !row || hasSavedRowTransitionV2(head.document, id) ||
+        (head.document.stashGroups ?? []).some(group => group.rowIds.includes(id))) return response(422, { error: "research_media_unavailable" });
+    const audio = await verifyStandaloneClipSound(config, research, head.document.projectId, row, request.signal);
+    const latest = await read();
+    if (!latest.ok) return latest;
+    const latestHead = await latest.json() as SavedHead;
+    if (!matches(latestHead) || !isDeepStrictEqual(latestHead.document, head.document)) return stale();
+    request.signal.throwIfAborted();
+    return audio ? response(200, { audio, revision: head.revision, digest: head.digest }) :
+      response(422, { error: "research_media_unavailable" });
+  }
   const owner = target(head.document, selector, id, stashPreview);
   if (!owner) return response(404, { error: "research_occurrence_unavailable" });
   const pin = owner.pin;

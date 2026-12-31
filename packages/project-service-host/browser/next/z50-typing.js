@@ -962,6 +962,7 @@ export function createEdits({ document, status, remount }) {
     stageStash: (...args) => writer?.stageStash(...args),
     stashProjection: current => writer?.stashProjection(current),
     stashClip: pin => writer?.stashClip(pin),
+    standaloneSoundEvidence: (...args) => writer?.standaloneSoundEvidence(...args),
     stashSourcePreview: (...args) => writer?.stashSourcePreview(...args),
     stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),

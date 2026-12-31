@@ -63,5 +63,16 @@ it.each([
     }
     if (["no-op", "mute", "viewer", "forged history"].includes(mode)) expect(catalog.clip).not.toHaveBeenCalled();
     expect(row.payload.audioPolicy).toBe(mode === "mute" ? "full" : "mute");
+    if (["audible", "silent", "wrong owner", "stale head"].includes(mode)) {
+      reads = 0;
+      const evidence = await host.handle(new Request(origin + "/authoring/research-media", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+          "Sec-Fetch-Site": "same-origin", Origin: origin },
+        body: JSON.stringify({ timelineProjectId: document.projectId, clipRowId: row.id,
+          expectedRevision: 4, expectedDigest: hash, expectedRowEditRevision: 0, action: "sound" }),
+      })) as Response;
+      expect(evidence.status).toBe(mode === "stale head" ? 409 : mode === "wrong owner" ? 422 : 200);
+      if (evidence.ok) expect(await evidence.json()).toEqual({ audio: mode, revision: 4, digest: hash });
+    }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

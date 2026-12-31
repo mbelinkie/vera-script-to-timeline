@@ -1,3 +1,4 @@
+import { soundOwner } from "./z31-footage-model.js";
 import { gapRow, pendingGapRow } from "./gap-clip-preparation.js";
 import { normalizeResearchStillPage } from "../research-still-panel.js";
 // DF-50 (#1157): typing and Undo on /next/. The same local-mode write path the
@@ -100,17 +101,6 @@ const savedAttempts = 6;
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
 // The gesture names the sole clip, not the Research pin shared by many uses.
-function soundOwner(script, rowId, payloadId) {
-  const matches = script?.activeDraft.blocks.filter(row => row.id === rowId) ?? [];
-  const row = matches[0];
-  if (matches.length !== 1 || row?.type !== "visual_only" || row.additionalVisuals?.length ||
-      row.clearedNarration || row.researchGapAudioDefaultPending || row.payload?.payloadId !== payloadId ||
-      row.payload.kind !== "visual" || row.payload.pictureKind !== "clip" || row.payload.source?.kind !== "media_reference" ||
-      !row.visualOnlyTiming?.selectedSourceRange || row.visualOnlyTiming.matchAudioDuration || row.visualOnlyTiming.placementDuration) return null;
-  if (row.researchClip && (!row.frameBinding || row.frameBinding.mediaReferenceId !== row.payload.source.mediaReferenceId ||
-      row.frameBinding.clipId !== row.researchClip.clipId || row.frameBinding.clipVersion !== row.researchClip.clipVersion)) return null;
-  return row;
-}
 function soundIdentity(row) {
   return row && { rowId: row.id, payloadId: row.payload.payloadId, source: row.payload.source,
     pin: row.researchClip, binding: row.frameBinding, timing: row.visualOnlyTiming };
@@ -2747,6 +2737,23 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!Number.isSafeInteger(pin?.clipVersion) || pin.clipVersion < 1) return null;
       const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
       return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
+    },
+    async standaloneSoundEvidence(row, signal) {
+      const at = read();
+      const current = () => {
+        const now = read();
+        return now.writable && now.settled && now.revision === at.revision && now.digest === at.digest &&
+          same(soundOwner(now.document, row.id, row.payload.payloadId), row);
+      };
+      if (!current() || !savedDigest.test(at.digest)) return null;
+      const response = await send("/authoring/research-media", "POST", {
+        timelineProjectId: projectId, expectedRevision: at.revision, expectedDigest: at.digest,
+        expectedRowEditRevision: at.document.rowEditRevision ?? 0, clipRowId: row.id, action: "sound",
+      }, signal, 125_000);
+      if (!response.ok) return null;
+      const receipt = await response.json();
+      return current() && receipt.revision === at.revision && receipt.digest === at.digest &&
+        ["audible", "silent"].includes(receipt.audio) ? { audio: receipt.audio, revision: at.revision, digest: at.digest } : null;
     },
     async stashSourcePreview(state, rowId, signal) {
       const current = () => {
