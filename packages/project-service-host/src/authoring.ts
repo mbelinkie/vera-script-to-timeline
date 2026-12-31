@@ -1528,7 +1528,7 @@ export function createAuthoringHandler(
     if (isResearchMedia) {
       if (!research) return researchResponse(404, { error: "research_media_unconfigured" });
       try {
-        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation);
+        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation, speech?.narration);
       } catch (error) {
         request.signal.throwIfAborted();
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
@@ -1618,7 +1618,7 @@ export function createAuthoringHandler(
     if (isYouTubePresentation) {
       const body: unknown = await request.json().catch(() => null);
       if (!record(body) || !exact(body, ["timelineProjectId", "expectedRevision", "expectedDigest",
-        "expectedRowEditRevision", "clientMutationId", "command", ...(Object.hasOwn(body, "acquisition") ? ["acquisition"] : [])]) || !uuid(body.timelineProjectId) ||
+        "expectedRowEditRevision", "clientMutationId", "command", ...(Object.hasOwn(body, "history") ? ["history"] : []), ...(Object.hasOwn(body, "acquisition") ? ["acquisition"] : [])]) || !uuid(body.timelineProjectId) ||
         !uuid(body.clientMutationId) || !revision(body.expectedRevision) || !revision(body.expectedRowEditRevision) ||
         typeof body.expectedDigest !== "string" || !SAVED_DIGEST.test(body.expectedDigest) ||
         !validYouTubePresentationCommandV2(body.command) || !uuid(body.command.rowId) || !uuid(body.command.payloadId)) {
@@ -1627,6 +1627,14 @@ export function createAuthoringHandler(
       if (!authorizeTimelineProject || !youtubePresentation) return researchResponse(503, { error: "youtube_presentation_unavailable" });
       const projectId = body.timelineProjectId;
       const command = body.command;
+      const history = body.history;
+      if (Object.hasOwn(body, "history") && (!record(history) || !exact(history, ["originalMutationId", "originalCommand"]) ||
+          !uuid(history.originalMutationId) || !validYouTubePresentationCommandV2(history.originalCommand) ||
+          history.originalCommand.rowId !== command.rowId || history.originalCommand.payloadId !== command.payloadId ||
+          history.originalCommand.edit.kind !== command.edit.kind ||
+          (command.edit.kind !== "set_authored" && command.edit.kind !== "set_narration_authored"))) {
+        return researchResponse(400, { error: "invalid_youtube_presentation" });
+      }
       const acquisition = body.acquisition;
       if (acquisition !== undefined && (!record(acquisition) ||
           !(acquisition.kind === "begin" && exact(acquisition, ["kind"]) ||
@@ -1734,6 +1742,8 @@ export function createAuthoringHandler(
           expectedRevision: body.expectedRevision, expectedDigest: body.expectedDigest,
           expectedRowEditRevision: body.expectedRowEditRevision, clientMutationId: body.clientMutationId,
           command, ...(evidence ? { evidence } : {}),
+          ...(record(history) && uuid(history.originalMutationId) && validYouTubePresentationCommandV2(history.originalCommand)
+            ? { history: { originalMutationId: history.originalMutationId, originalCommand: history.originalCommand } } : {}),
         });
         lastSplit = null;
         return researchResponse(200, result);

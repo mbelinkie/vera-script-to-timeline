@@ -1,11 +1,12 @@
 /* global localStorage, URL, fetch */
+import { stageDisplay, STUDIO } from "../packages/project-service-host/browser/clip-breaker-model.js";
 // Test-only classic capture recipes. No production build, auth or controller hooks.
 const recipes = Object.freeze({
-  "clip-breaker-offer": { variant: "long", label: "Passage 1", rows: 6, screen: "offer" },
-  "clip-breaker-long": { variant: "long", label: "Passage 1", rows: 6, screen: "play" },
-  "clip-breaker-short": { variant: "short", label: "Repeating script", rows: 6, screen: "play" },
-  "clip-breaker-empty": { variant: "empty", label: "Warm-up", rows: 3, screen: "play" },
-  "clip-breaker-ready": { variant: "long", label: "Passage 1", rows: 6, screen: "ready" },
+  "clip-breaker-offer": { variant: "long", label: "Passage 1", rows: 6, screen: "offer", stage: "compiling" },
+  "clip-breaker-long": { variant: "long", label: "Passage 1", rows: 6, screen: "play", stage: "building_resolve_timeline" },
+  "clip-breaker-short": { variant: "short", label: "Repeating script", rows: 6, screen: "play", stage: "compiling" },
+  "clip-breaker-empty": { variant: "empty", label: "Warm-up", rows: 3, screen: "play", stage: "resolving_media" },
+  "clip-breaker-ready": { variant: "long", label: "Passage 1", rows: 6, screen: "ready", stage: "building_resolve_timeline" },
 });
 export const isClipBreakerState = state => Object.hasOwn(recipes, state);
 export function assertApprovedRevisionFrame(design, viewport, count, box) {
@@ -31,13 +32,14 @@ function requireState(condition, message) {
   if (!condition) throw new Error("Clip Breaker fixture: " + message);
 }
 
-export function makeSyntheticDisplay(expected, saved, ready = false) {
+export function makeSyntheticDisplay(expected, saved, ready = false, stageKey = "compiling") {
+  requireState(STUDIO.includes(stageKey), "invalid studio stage");
   requireState(UUID.test(expected?.projectId ?? "") && saved?.document?.projectId === expected.projectId &&
     Number.isSafeInteger(saved.revision) && saved.revision >= 0 && saved.revision === expected.revision &&
     typeof saved.digest === "string" && !!saved.digest.trim() && saved.digest === expected.digest, "wrong saved project receipt");
   return { projectId: expected.projectId, revision: saved.revision, documentDigest: saved.digest,
     jobId: "fidelity-clip-breaker-job", leaseEpoch: 1, mode: "studio",
-    status: ready ? "verified_native" : "running", stageKey: "compiling",
+    status: ready ? "verified_native" : "running", stageKey,
     targetId: ready ? "fidelity-clip-breaker-target" : null, buildElapsedMs: ready ? 134_000 : null };
 }
 
@@ -48,12 +50,13 @@ export function isFixtureBuildRead(request, origin, projectId) {
 }
 
 // Check actual mounted state, not merely a nonzero crop from a hidden element.
-export function assertMountedClipBreaker(state, mounted) {
+export function assertMountedClipBreaker(state, mounted, opening = false) {
   requireState(isClipBreakerState(state), "unknown recipe " + state);
   const recipe = recipes[state];
   requireState(mounted.authoring && mounted.projectId === mounted.expectedProjectId, "wrong authoring project");
-  if (recipe.screen === "offer") {
-    requireState(mounted.offer && !mounted.open && !mounted.ready && mounted.offerProgress === "28", "offer not mounted");
+  const progress = String(stageDisplay({ mode: "studio", status: "running", stageKey: recipe.stage }).percent);
+  if (opening || recipe.screen === "offer") {
+    requireState(mounted.offer && !mounted.open && !mounted.ready && mounted.offerProgress === progress, "offer not mounted");
     return;
   }
   requireState(mounted.open && mounted.dialog && mounted.label.includes(recipe.label) &&
@@ -62,11 +65,28 @@ export function assertMountedClipBreaker(state, mounted) {
     requireState(mounted.ready && mounted.heading === "Timeline ready" && mounted.inert &&
       mounted.progress === "100" && mounted.actionEnabled, "verified ready not mounted");
   } else {
-    requireState(!mounted.ready && !mounted.inert && mounted.progress === "28", "wrong playing state");
+    requireState(!mounted.ready && !mounted.inert && mounted.progress === progress, "wrong playing state");
+  }
+  if (recipe.variant !== "empty") {
+    requireState(mounted.cleared > 0 && mounted.score > 0, "sample play has not cleared a brick");
   }
 }
 
-export async function verifyClipBreakerState(page, state, expectedProjectId) {
+// Use the actual reduced-motion play control. Stop on a real collision rather
+// than inserting sample scores, hiding bricks or moving the ball in the DOM.
+export async function playClipBreakerSample(step, countCleared, warmup = false) {
+  if (warmup) {
+    await step();
+    return;
+  }
+  for (let i = 0; i < 16; i++) {
+    await step();
+    if (await countCleared() > 0) return;
+  }
+  requireState(false, "sample play did not clear a brick");
+}
+
+export async function verifyClipBreakerState(page, state, expectedProjectId, opening = false) {
   const dialog = page.locator("#clip-breaker");
   const ready = dialog.locator(".cb-ready-card");
   const offer = page.locator(".clip-breaker-offer");
@@ -78,12 +98,14 @@ export async function verifyClipBreakerState(page, state, expectedProjectId) {
     offerProgress: await page.locator("#clip-breaker-status [role=progressbar]").getAttribute("aria-valuenow"),
     label: await dialog.locator("[data-cb-level]").textContent() ?? "",
     rows: await dialog.locator(".cb-row").count(),
+    cleared: await dialog.locator(".cb-gone").count(),
+    score: Number((await dialog.locator("[data-cb-score]").textContent() ?? "").replaceAll(",", "")),
     inert: await dialog.locator(".cb-wall").evaluate(node => node.inert),
     progress: await dialog.getByRole("progressbar", { includeHidden: true }).getAttribute("aria-valuenow"),
     heading: await dialog.locator("#cb-ready-heading").textContent(),
     actionEnabled: await dialog.locator("[data-cb-open-result]").isEnabled(),
   };
-  assertMountedClipBreaker(state, mounted);
+  assertMountedClipBreaker(state, mounted, opening);
 }
 
 // Runs inside the actual browser origin. Account-backed hosts require the
@@ -138,8 +160,8 @@ export async function openClipBreakerState(page, app, state) {
   // fabricated document or a head from another project.
   await page.goto(app.origin, { waitUntil: "load" });
   const saved = await page.evaluate(readSavedClipBreakerDocument, expected.projectId);
-  const running = makeSyntheticDisplay(expected, saved);
-  const verified = makeSyntheticDisplay(expected, saved, true);
+  const running = makeSyntheticDisplay(expected, saved, false, recipe.stage);
+  const verified = makeSyntheticDisplay(expected, saved, true, recipe.stage);
   let ready = false, reads = 0, readyReads = 0;
   const url = app.origin + "/authoring/projects/" + expected.projectId + "/builds/latest-display";
   const advance = createClockAdvance(page, url);
@@ -154,10 +176,16 @@ export async function openClipBreakerState(page, app, state) {
   const offer = page.getByRole("button", { name: /Play while you wait/ });
   await offer.waitFor({ state: "visible", timeout: 30_000 });
   requireState(reads >= 2, "no fresh running observation");
-  await verifyClipBreakerState(page, "clip-breaker-offer", expected.projectId);
+  await verifyClipBreakerState(page, state, expected.projectId, true);
   if (recipe.screen !== "offer") {
     await offer.click();
     await page.locator("#clip-breaker[open]").waitFor({ state: "visible" });
+    const dialog = page.locator("#clip-breaker");
+    const step = dialog.getByRole("button", { name: "Step ball" });
+    const ball = dialog.locator(".cb-ball");
+    const start = await ball.getAttribute("style");
+    await playClipBreakerSample(() => step.click(), () => dialog.locator(".cb-gone").count(), recipe.variant === "empty");
+    requireState(await ball.getAttribute("style") !== start, "sample ball did not move");
     const playing = recipe.screen === "ready" ? "clip-breaker-long" : state;
     await verifyClipBreakerState(page, playing, expected.projectId);
     if (recipe.screen === "ready") {
