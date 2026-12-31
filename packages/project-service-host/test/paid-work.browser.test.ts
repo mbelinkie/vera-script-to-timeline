@@ -234,7 +234,7 @@ describe("starting one paid job directly", () => {
         await page.getByRole("textbox", { name: "Monthly limit in dollars" }).fill("50");
         await page.getByRole("button", { name: "Save limit" }).click();
       } else {
-        await page.getByRole("radio", { name: "No limit" }).check();
+        await page.getByRole("radio", { name: "No limit" }).click();
       }
       expect(await (await freshEstimate).json()).toMatchObject({ fits: true });
       await mode(page, "can");
