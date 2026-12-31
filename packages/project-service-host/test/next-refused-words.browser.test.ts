@@ -100,8 +100,8 @@ it("#2503 keeps one draft per row when typing refused words key by key", async (
   });
 }, 60_000);
 
-async function editDraft(edit: (page: Page, row: string) => Promise<void>, expected: string) {
-  await studio(["nobody"], async ({ h, rows, open }) => {
+async function editDraft(edit: (page: Page, row: string) => Promise<void>, expected: string, original = "nobody") {
+  await studio([original], async ({ h, rows, open }) => {
     await breakStash(h);
     const page = await open("owner");
     page.on("dialog", dialog => { void dialog.accept(); });
@@ -110,12 +110,25 @@ async function editDraft(edit: (page: Page, row: string) => Promise<void>, expec
     await edit(page, rows[0]!);
     const notice = warning + " Input not applied; copy your pending text here: " + expected;
     await expect.poll(() => status(page)).toBe(notice);
-    await shows(page, ["nobody"]);
+    await shows(page, [original]);
     await page.reload();
     await ready(page);
     await expect.poll(() => status(page)).toBe(notice);
   });
 }
+
+it("#2503 draft selection extends left from the draft caret", () => editDraft(async page => {
+  await page.keyboard.type(" The buoi");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await page.keyboard.type("y rang.");
+}, "nobody The buoy rang."), 60_000);
+
+it("#2503 draft selection leaves adjacent new words intact", () => editDraft(async (page, row) => {
+  await page.keyboard.type(" else");
+  await page.locator(`[data-prose="${row}"]`).dblclick({ position: { x: 12, y: 10 } });
+  expect(await page.evaluate(() => document.getSelection()?.toString())).toBe("nobody");
+  await page.keyboard.type("no one");
+}, "no one else saw it", "nobody saw it"), 60_000);
 
 it("#2503 draft caret keeps a corrected word in order", () => editDraft(async page => {
   await page.keyboard.type(" The buoi");
