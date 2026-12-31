@@ -131,5 +131,20 @@ describe("the browser's estimates", () => {
     };
     expect(starts("")).toBe(rows[0]!.tokens[2]!.id);
     expect(starts(".")).toBe(rows[1]!.tokens[0]!.id);
+    // A silent stage direction neither hides the ending before it nor makes one of its own.
+    const direct = (ending: string) => {
+      const first = rows[0]!, start = first.text.length - first.text.split("word").at(-1)!.length;
+      first.tokens = first.tokens.slice(0, 22);
+      const at = start + ending.indexOf("beat");
+      first.tokens.push({ id: randomUUID(), value: "beat.", startOffset: at, endOffset: at + 5, spoken: false });
+      return starts(ending);
+    };
+    expect(direct(". [beat.]")).toBe(rows[1]!.tokens[0]!.id);
+    expect(direct(" [beat.]")).toBe(rows[0]!.tokens[2]!.id);
+    // The same inside one row.
+    const inside = narration(`${words(3)}. [beat] Next ${words(56)}.`);
+    inside.tokens.find(token => token.value === "[beat]")!.spoken = false;
+    const single = { activeDraft: { blocks: [inside, rows[2]!], supportingItems: [] } } as unknown as ScriptDocumentV2;
+    expect(defaultOutroStart(single, show, rows[2]!.id, 150)).toBe(inside.tokens.find(token => token.value === "Next")!.id);
   });
 });
