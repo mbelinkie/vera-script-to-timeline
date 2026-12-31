@@ -28,10 +28,12 @@ export function gapBoundary(document, requested) {
   const occupied = intents.some(intent => samePair(intent, from, to) ||
     (intent.fromRowId !== undefined && intent.state === "active" &&
       [intent.fromRowId, intent.toRowId].some(id => id === from.id || id === to.id)));
+  // The Intro's row has no words, and still swishes out (#2558).
+  const introRow = !!document.introOutro?.some(item => item.kind === "intro" && item.rowId === from.id);
   return { gap, from, to, saved: saved ?? null,
     // The Swish that came with the Intro (#2558). It is an ordinary transition, drawn as the Intro's own.
-    introSwish: saved?.effect === "Swish" && !!document.introOutro?.some(item => item.kind === "intro" && item.rowId === from.id),
-    canAdd: !occupied && transitionRow(from) && transitionRow(to) };
+    introSwish: saved?.effect === "Swish" && introRow,
+    canAdd: !occupied && (introRow || transitionRow(from)) && transitionRow(to) };
 }
 
 export function captureGap(document, destination) {
