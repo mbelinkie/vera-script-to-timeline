@@ -59,8 +59,10 @@ export function mountIntroOutro(ctx, data, editable, kept) {
   }
   function hit(rowId) {
     const pill = el("div", "z83-hit", { "aria-hidden": "true" }, "♪ Music hits this cut");
-    cell(rowId, "left")?.append(pill);
-    cleanups.push(() => pill.remove());
+    const left = cell(rowId, "left");
+    left?.append(pill);
+    left?.setAttribute("data-z83-hit", "");
+    cleanups.push(() => { pill.remove(); left?.removeAttribute("data-z83-hit"); });
   }
   // Two spoken words, as brackets the page's own music renderer draws.
   function brackets(id, title, start, end) {
@@ -98,6 +100,7 @@ export function mountIntroOutro(ctx, data, editable, kept) {
         openPanel(true);
       });
     }
+    if (state.panel) card.setAttribute("data-z83-open", "");
     own(intro, card);
     if (!version) return;
     const music = introMusic(script, intro, version, pace());
@@ -125,6 +128,7 @@ export function mountIntroOutro(ctx, data, editable, kept) {
       stopDrag?.();
       save();
       state.panel = null;
+      document.querySelector(cardSelector("intro"))?.removeAttribute("data-z83-open");
       releaseOverlay(document, shut);
       shell.remove();
       if (focusCard) state.root.querySelector(cardSelector("intro"))?.focus({ preventScroll: true });
@@ -228,6 +232,7 @@ export function mountIntroOutro(ctx, data, editable, kept) {
     });
     close.addEventListener("click", () => shut());
     state.panel = { shell, update, shut };
+    root.querySelector(cardSelector("intro"))?.setAttribute("data-z83-open", "");
     claimOverlay(document, shut);
     ctx.frame.append(shell);
     if (focus) close.focus({ preventScroll: true });

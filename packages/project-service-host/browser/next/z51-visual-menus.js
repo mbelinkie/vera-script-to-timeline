@@ -125,7 +125,7 @@ const entry = (label, action = null, meta, trail) => ({ label, action, ...(meta 
 /** #2558: the show's own Intro and Outro. One already in the script says so. */
 export function introOutroMenu({ name, intro, outro }) {
   const choice = (label, kind, meta, used) => used ? entry(label, null, "Already in this script") : entry(label, "io:" + kind, meta, "Add");
-  return { label: "Intro / Outro · " + name, items: [
+  return { label: "Intro / Outro · " + name, introOutro: true, items: [
     ...(intro === null ? [] : [choice("Intro", "intro", "Two animations, swishes and music", intro)]),
     ...(outro === null ? [] : [choice("Outro", "outro", "Animation, held last frame and music", outro)]),
     entry("‹ All visual types", "io:back")] };
@@ -242,6 +242,7 @@ export function placeMenu({ trigger, height, scroller, viewport, align }) {
 
 export function renderMenu(document, viewport, menu) {
   const root = shell.instantiate(document, viewport, { "0:data-menu-pop": "1", "0:aria-label": menu.label });
+  if (menu.introOutro) root.setAttribute("data-z51-intro-outro", "");
   root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.label }));
   // A menu offers what works here, or says why an item cannot. Nothing is drawn dead without a reason.
   for (const choice of menu.items.filter(item => item.action || item.meta)) {

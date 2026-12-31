@@ -14,7 +14,7 @@
 }
 #z20-script .z83-card[role="button"] { cursor: pointer; }
 #z20-script .z83-card[role="button"]:hover,
-#next-frame:has(> [data-z83-panel]) #z20-script [data-z83-card="intro"] { border-color: #6e4b8f; }
+#z20-script [data-z83-open] { border-color: #6e4b8f; }
 #z20-script .z83-card:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 .z83-head { display: flex; align-items: center; gap: 8px; }
 .z83-tag {
@@ -83,7 +83,7 @@
 :is(.z83-remove, .z83-fix):focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
 
 /* The pill sits on the row's own top edge, beside the bracket's rail. */
-#z20-script [data-z20-mount="left"]:has(> .z83-hit) { position: relative; }
+#z20-script [data-z83-hit] { position: relative; }
 .z83-hit {
   position: absolute;
   right: 24px;

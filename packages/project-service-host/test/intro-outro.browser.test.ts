@@ -74,7 +74,11 @@ describe("the show's Intro and Outro (#2558)", () => {
       expect(await page.locator(`[data-rowid="${rows[1]}"] [data-z30-card]`).isVisible()).toBe(false);
       expect(await card(page, "intro").innerText()).toContain("No picture in the bubble yet");
 
+      const border = () => card(page, "intro").evaluate(node => getComputedStyle(node).borderTopColor);
+      expect(await page.locator("[data-z83-hit]").first().evaluate(node => getComputedStyle(node).position)).toBe("relative");
       await card(page, "intro").click();
+      await page.mouse.move(0, 0);
+      await expect.poll(border).toBe("rgb(110, 75, 143)");
       await panel(page).locator("input[type=file]").setInputFiles({ name: "guest.png", mimeType: "image/png", buffer: flat([200, 90, 60, 255]) });
       await panel(page).getByRole("slider", { name: "Size" }).waitFor();
       await expect.poll(async () => (await item(h, "intro") as { picture?: { provenance: unknown } }).picture?.provenance)
@@ -97,6 +101,7 @@ describe("the show's Intro and Outro (#2558)", () => {
       await expect.poll(placement).toMatchObject({ x: 2, rotation: -4 });
       await panel(page).getByRole("button", { name: "Close" }).press("Escape");
       expect(await panel(page).count()).toBe(0);
+      expect(await border()).not.toBe("rgb(110, 75, 143)");
 
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
@@ -104,6 +109,7 @@ describe("the show's Intro and Outro (#2558)", () => {
       await page.locator(`[data-addvisual="${rows[5]}"]`).click();
       await page.getByRole("menuitem", { name: /^Intro \/ Outro/u }).click();
       const used = page.getByRole("menuitem", { name: /^Intro/u });
+      expect(await page.locator("[data-z51-intro-outro]").evaluate(node => (node as HTMLElement).offsetWidth)).toBe(270);
       expect([await used.getAttribute("aria-disabled"), await used.innerText()]).toEqual(["true", "Intro\nAlready in this script"]);
       await page.keyboard.press("Escape");
       await card(page, "intro").getByRole("button", { name: "Remove" }).click();
