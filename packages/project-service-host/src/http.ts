@@ -1,3 +1,4 @@
+import { introOutroRoute } from "./intro-outro-authoring.js";
 import { MAX_PRESENTER_IMAGE_BYTES, presenterImageRoute } from "./presenter-image-authoring.js";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -55,7 +56,8 @@ function requestBodyLimit(method: string | undefined, target: string): number {
     return MAX_SCRIPT_SAVE_BODY_BYTES;
   }
   if (method === "POST" && target.startsWith("/authoring/") &&
-      presenterImageRoute(target.slice("/authoring".length), method)) return MAX_PRESENTER_IMAGE_BYTES;
+      (presenterImageRoute(target.slice("/authoring".length), method) ??
+        introOutroRoute(target.slice("/authoring".length), method))) return MAX_PRESENTER_IMAGE_BYTES;
   if (presenterAnalysisProject(method, target)) return MAX_PRESENTER_ANALYSIS_BODY_BYTES;
   return MAX_PROJECT_API_BODY_BYTES;
 }
@@ -286,7 +288,15 @@ export async function listenQaHttp(
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;
   server.maxHeadersCount = 48;
-  server.on("clientError", (_error, socket) => {
+  server.on("clientError", (error, socket) => {
+    if ("code" in error && error.code === "ERR_HTTP_REQUEST_TIMEOUT") {
+      // A late request can arrive while the timeout response is being flushed.
+      socket.pause();
+      if (socket.writable) {
+        socket.end("HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => { socket.destroy(); });
+      } else socket.destroy();
+      return;
+    }
     if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   });
   server.on("upgrade", (request, socket, head) => {

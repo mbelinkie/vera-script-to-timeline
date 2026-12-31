@@ -11,6 +11,7 @@
     "./authoring-v2": "./src/authoring-v2.ts",
     "./authoring-v2-comments": "./src/authoring-v2-comments.ts",
     "./authoring-v2-rows": "./src/authoring-v2-rows.ts",
+    "./authoring-v2-intro-outro": "./src/authoring-v2-intro-outro.ts",
     "./authoring-v2-structure": "./src/authoring-v2-structure.ts",
     "./research-clip-client": "./src/research-clip-client.ts",
     "./research-presentation-timing": "./src/research-presentation-timing.ts",

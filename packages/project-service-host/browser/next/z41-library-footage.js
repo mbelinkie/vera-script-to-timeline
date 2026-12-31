@@ -29,7 +29,7 @@ export function cardText(card) {
       (labels.length ? "Labels: " + labels.join(", ") : "No labels") + ".",
     // Use only the authorized roster display name.
     // r3: the import mark takes the place of who logged it.
-    meta: card.importMark ? (seconds ? seconds + " · " : "") : [seconds, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
+    meta: card.importMark ? (seconds ? seconds + " · " : "") : [seconds, card.form ? card.range : null, card.loggerName, date ? "logged " + date : null].filter(Boolean).join(" · "),
     preview: "Preview " + title + " at its logged range",
     used: usedLabel(count),
     goAria: count === 1 ? "Used once. Go to it in the script" : "Used " + count + " times. Show the " + count + " script locations",
@@ -120,7 +120,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
   if (!writable) {
     root.querySelector("[data-fplace]")?.remove();
   }
-  if (!labelWritable || !writable) {
+  if (!labelWritable || !writable || card.form) {
     // The actor must have a configured, authorized catalog writer.
     root.querySelector("[data-flabadd]")?.remove();
     for (const button of root.querySelectorAll?.("[data-flabrm]") ?? []) button.remove();
@@ -162,7 +162,7 @@ export function mountLibraryFootage(ctx) {
     controller.close(false);
     labels.close(false);
     const writable = Boolean(ctx.edits?.writable && canEditAuthoring(ctx.savedProject?.headerContext?.role));
-    const next = (ctx.savedProject.libraryFootage?.cards ?? []).map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors, Boolean(ctx.savedProject?.actorId && ctx.savedProject?.requestHeaders && card.startMs !== null), writable, writable && ctx.savedProject.libraryFootage?.labelWrites === true));
+    const next = (ctx.savedProject.libraryFootage?.cards ?? []).map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors, Boolean(ctx.savedProject?.actorId && ctx.savedProject?.requestHeaders && card.startMs !== null && !card.form), writable, writable && ctx.savedProject.libraryFootage?.labelWrites === true));
     dispose();
     if (writable) for (const node of next) {
       node.setAttribute("data-z53-library", "");

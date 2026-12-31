@@ -6395,3 +6395,19 @@ describe("#2557 Swish", () => {
     if (!result.ok) expect(result.diagnostics[0]?.message).toMatch(/overlaps a lower third/);
   });
 });
+
+describe("#2558 Intro and Outro", () => {
+  it("refuses a Build with one, by name, until its Resolve build lands", () => {
+    const { doc, deps } = transitionRowsFixture("cut");
+    expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: true, report: { diagnostics: [] } });
+    const version = { id: "made-up-show-1", name: "Made-up Show" };
+    doc.introOutro = [{ id: id(900), kind: "intro", rowId: id(6), version, placement: { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 } }];
+    const result = compileTimelineV2(doc, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("blocked");
+    expect(result.report.diagnostics.map(item => [item.code, item.message])).toEqual([["INTRO_OUTRO_BUILD_UNAVAILABLE",
+      "The Resolve build for the Intro is not available yet. Remove it to build this script, or build again once its Resolve build has landed."]]);
+    doc.introOutro[0]!.rowId = id(999);
+    expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: true, report: { diagnostics: [] } });
+  });
+});

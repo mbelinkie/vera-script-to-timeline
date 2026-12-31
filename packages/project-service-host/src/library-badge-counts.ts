@@ -52,15 +52,17 @@ export async function handleLibraryBadgeCounts(
     request.signal.throwIfAborted();
     const visible = await catalog.projects();
     request.signal.throwIfAborted();
-    const footageId = selectLibraryProject(visible, active);
-    const quoteId = selectQuoteProject(visible, head.document);
+    const footageId = selectLibraryProject(visible, active, projectId);
+    const quoteId = selectQuoteProject(visible, head.document, projectId);
     if (!footageId || !quoteId) return unavailable();
 
     // The route dispatch already checked Timeline membership. Keep Research
     // authorization and project selection bounded to the start/end of this
     // request, not every quote page in a potentially large catalog.
     const visibleIds = visible.map(({ id }) => id.toLowerCase()).sort();
-    const clips = footageCatalogCards(footageId, (await catalog.clips(footageId, request.signal)).map(clip => projectClip(clip)), uses);
+    const listed = catalog.placementCatalog ? await catalog.placementCatalog(footageId, request.signal)
+      : { clips: await catalog.clips(footageId, request.signal), plainClips: [] };
+    const clips = footageCatalogCards(footageId, listed.clips.map(clip => projectClip(clip)), uses, listed.plainClips);
     if (clips === null) return unavailable();
     const quotes: ReturnType<typeof publicResearchQuote>[] = [];
     let offset = 0;
@@ -90,8 +92,8 @@ export async function handleLibraryBadgeCounts(
         request.signal.throwIfAborted();
         const latestUses = savedLibraryUses(latest.document);
         const latestActive = latestUses.filter(use => use.surface === "script").map(use => use.projectId);
-        if (selectLibraryProject(latestVisible, latestActive) !== footageId ||
-            selectQuoteProject(latestVisible, latest.document) !== quoteId) {
+        if (selectLibraryProject(latestVisible, latestActive, projectId) !== footageId ||
+            selectQuoteProject(latestVisible, latest.document, projectId) !== quoteId) {
           return visibleIdsStillMatch ? stale() : unavailable();
         }
         request.signal.throwIfAborted();

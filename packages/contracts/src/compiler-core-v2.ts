@@ -66,6 +66,7 @@ import { selectedPageIdentity } from "./authoring-v2-page.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { isPlainResearchClipV2, plainResearchClipBuildRefusalV2 } from "./research-plain-clip.js";
 import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
+import { introOutroItemV2 } from "./authoring-v2-intro-outro.js";
 import { onCameraTransitionSlotV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, fitRowAudioFadeOutFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, assignSoundLanes, spareSoundTrack, ROW_AUDIO_LANES } from "./row-audio-music.js";
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2 } from "./row-audio-cue.js";
@@ -1101,6 +1102,20 @@ function tableTemplateDiagnostics(document: ScriptDocumentV2, dependencies: Comp
     }
   }
   return diagnostics;
+}
+
+function introOutroBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+  const diagnostics: BuildDiagnosticV2[] = [];
+  // #2559 replaces this with the Resolve build of the version each script records.
+  for (const kind of ["intro", "outro"] as const) {
+    const item = introOutroItemV2(document, kind);
+    if (item) diagnostics.push(diagnostic("INTRO_OUTRO_BUILD_UNAVAILABLE", `The Resolve build for the ${kind === "intro" ? "Intro" : "Outro"} is not available yet. Remove it to build this script, or build again once its Resolve build has landed.`, entity("block", item.rowId, "introOutro"), undefined, ["repair_document"]));
+  }
+  return diagnostics;
+}
+
+function introOutroCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
+  return introOutroBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: "/introOutro", ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
 }
 
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
@@ -3639,18 +3654,19 @@ export function planYouTubeNarrationShotsV2(documentInput: unknown, dependencies
 
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
-  if (!validated.ok) return validated;
+  // A saved Intro or Outro stays visible beside any input precondition that stops the build first.
+  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? introOutroCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
   const { document, dependencies, documentDiagnostics } = validated;
   const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableTemplateDiagnostics(document, dependencies).map(item => ({
     code: item.code, message: item.message, jsonPath: `/overlayEvents/${item.entity.id ?? ""}/table/templateRevision`,
     ...(item.entity.id ? { entityId: item.entity.id } : {}),
-  })));
+  })), ...introOutroCompileDiagnostics(document));
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     const walls = document.activeDraft.blocks.filter(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
     const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
-    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableTemplateDiagnostics(document, dependencies));
+    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableTemplateDiagnostics(document, dependencies), ...introOutroBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
