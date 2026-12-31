@@ -172,6 +172,23 @@ function builtPieces(doc: ScriptDocumentV2): { framing: string; start: number; e
 }
 
 describe("TL#1963 Wide, Tight, Wide in one passage", () => {
+  it.each(["......", "wwwwww"])("choosing Wide on a %s card saves a hand-set choice", (pattern) => {
+    const doc = documentOf(pattern);
+    const slotId = slotsIn(doc)[0]!.id;
+    const command = { kind: "set_on_camera_framing" as const, blockId: ROW, slotId, framing: "wide" as const };
+    const hand = apply(doc, command);
+    expect(storedWords(hand)).toBe("WWWWWW");
+    expect(cards(hand)).toEqual(cards(doc));
+    expect(slotsIn(hand)[0]!.id).toBe(slotId);
+    expect(refusedWith(hand, command)).toBe("FRAMING_UNCHANGED");
+    const saved = serializeAuthoringDocumentV2(hand);
+    const loaded = deserializeAuthoringDocumentV2(saved);
+    if (!loaded.ok) throw new Error(JSON.stringify(loaded.diagnostics));
+    expect(serializeAuthoringDocumentV2(loaded.document)).toBe(saved);
+    expect(storedWords(loaded.document)).toBe("WWWWWW");
+    expect(refusedWith(loaded.document, frame(loaded.document, 0, 5, "tight", "vera"))).toBe("FRAMING_SET_BY_HAND");
+  });
+
   it("splits a passage nobody framed, marks the pieces around the choice as VERA's, and builds three matching pieces", () => {
     const doc = documentOf("..........");
     const split = apply(doc, frame(doc, 3, 5, "tight"));
