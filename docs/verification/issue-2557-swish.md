@@ -1,7 +1,10 @@
 # Replaying #2557 Swish in Resolve Studio
 
-**Status: not run yet.** The effect itself was measured on December 31, 2026 (see the Resolve guide, RK-41). This checks VERA's
-own Build of it. It needs Studio **21.2.1 build 7**, External scripting set to Local, the Edit page open, and no other Resolve job.
+**Status: passed on December 31, 2026**, Studio 21.2.1 build 7, at `46f1d9d1`: built, saved, reopened and verified with exactly the
+read-back below. The first run that day, at `ed18c901`, placed the same Swishes but was refused for how this version reports
+narration (Resolve guide, RK-41). **Not checked:** smooth playback, a Build sent from the app, or a recorded On Camera take.
+
+This checks VERA's own Build of the effect. It needs Studio **21.2.1 build 7**, External scripting set to Local, the Edit page open, and no other Resolve job.
 
 ```sh
 case_dir="$HOME/.local/share/vera/issue-2557/replay-$(date +%Y%m%d-%H%M%S)"
@@ -23,5 +26,5 @@ It makes its own colored clips and a gray On Camera picture, and builds, saves, 
 It ends with "Swish matches after reopen." Then open the project and play across frames 60 to 80 and 200 to 230: the picture should
 slide left with a smooth smear, no stepping, and no black at either edge.
 
-The cut at 216 is the open question: nobody has measured a transition beside a still picture. If the Build stops there with
-`swish-not-placed`, clip-to-clip Swish still works and On Camera needs a different picture source.
+If a Build is refused at the read-back, the error names the clip and what Resolve reported. To print the same numbers for every clip
+in a kept project, open it and run the command above on its directory with `--inspect`. It only reads.

@@ -1061,7 +1061,15 @@ frames. Motion blur is off by default: in the comp's `GroupOperator` named
 (Shutter Angle) to 360. Quality 8 shows stepping. Name, range and all three values
 survived save, close and reopen. With no spare frames Resolve returned nothing and
 did not shorten it. VERA offers even lengths from 6 to 16 frames. Untested: other
-versions, rates and directions, and a cut beside an On Camera still.
+versions, rates and directions, and a recorded On Camera take.
+
+**#2557 read-back on 21.2.1 build 7, 24 fps.** VERA's own Build passed. Source end
+frames are exclusive: a clip using frames 24-95 reports 24 and 96, and its source
+times include the Swish's borrowed frames. A 72-frame narration WAV reports 0 and 72
+with end time 3.0. Earlier versions gave the last frame or one short at 24 fps, so the
+verifier takes the exclusive narration end only on this version, with that exact end
+time. An On Camera still beside a Swish reports the same start and end frame (226),
+times 0 and 1/24, and speed 0.
 
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 

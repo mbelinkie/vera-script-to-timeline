@@ -310,7 +310,7 @@ def test_on_camera_still_reads_back_as_resolve_reported_it() -> None:
 
 
 def test_narration_may_name_the_frame_after_its_last_only_where_measured() -> None:
-    # 72 frames of audio at 24 fps end at exactly 3 seconds.
+    # Studio 21.2.1 build 7 read 72-frame narration at 24 fps as 0 to 72, ending at 3.0.
     whole = _fractional_narration_proof(sample_count=144_000, duration_frames=72)
     longer = _fractional_narration_proof(sample_count=200_000, duration_frames=72)
     for proof in (whole, longer):
