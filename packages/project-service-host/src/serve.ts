@@ -25,7 +25,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   ProjectBuildRequestService, takeBackForProducerEdit } from "@vera/project-builds";
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
-import { createProjectApiHandler, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
+import { createProjectApiHandler, ProjectDocumentError, PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
   type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, PresenterRecordingsService, type PresenterAvailabilityPort, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
@@ -48,7 +48,7 @@ import { libraryItemIsUsed } from "./library-item-use.js";
 import { lastChangesFor } from "./last-changes.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
 import { createLocalFileAuthoring, localFilesFromEnvironment, type LocalFilesConfig } from "./local-file-authoring.js";
-import { createAuthoringHandler, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
+import { createAuthoringHandler, resolveResearchFollowUpQuote, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { PreviewNarration } from "./preview-narration.js";
 import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
@@ -531,6 +531,12 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(infrastructure.contributionSigningKey && { contributions: createContributionApi(auth, infrastructure.contributionSigningKey) }),
       ...(researchChoices && { researchChoices }),
+      resolveResearchFollowUpQuote: async (principal, proof, projectId, document, operation) => {
+        const catalog = infrastructure.accountMode ? await accountResearchCatalog?.(principal) :
+          authorization && proof === authorization ? infrastructure.researchCatalog : undefined;
+        if (!catalog) throw new ProjectDocumentError("service_unavailable", 503);
+        return resolveResearchFollowUpQuote(catalog, proof, projectId, document, operation);
+      },
       resolveStashTrimBinding: async (projectId, pin, rowId, payloadId, signal) => {
         const media = researchMedia?.projectId === projectId ? researchMedia : infrastructure.accountResearchMedia?.(projectId);
         if (!media || media.projectId !== projectId) return undefined;

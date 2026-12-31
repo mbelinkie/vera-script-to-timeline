@@ -20,7 +20,7 @@ import {
 import {
   presenterEntryQuestionsV2, presenterEntryWordsV2, type PresenterEntryQuestionV2, type PresenterRecordingListEntryV2,
 } from "@vera/contracts/presenter-recording-list";
-import { presenterChoiceOptions, presenterEdit, type PresenterChoiceScope, type PresenterEditResult } from "@vera/contracts/presenter-edit";
+import { presenterChoiceOptions, type PresenterChoiceScope, type PresenterEditResult } from "@vera/contracts/presenter-edit";
 import { compareLastPrompterExportV2, type LastPrompterExportV2, type PrompterStalenessV2 } from "@vera/contracts/prompter-staleness";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
@@ -28,7 +28,7 @@ import recordingsSchema from "../../../contracts/presenter-recordings-v1.schema.
 
 import { fingerprint, ProjectDocumentError, requireUuid, sha256 } from "./model.js";
 import { SavedVersions, STORED_VERSION_COLUMNS, type OpenedVersion, type StoredVersion } from "./version-storage.js";
-import { presenterPlayback } from "./presenter-playback.js";
+import { presenterPlayback, presenterPlaybackEdit } from "./presenter-playback.js";
 
 /** A whole shoot day of word times; far larger than an ordinary request. */
 export const MAX_PRESENTER_ANALYSIS_BODY_BYTES = 16 * 1024 * 1024;
@@ -101,6 +101,7 @@ export interface PresenterTakesView {
   script: PresenterStatusView["script"];
   catalogueRevision: string | null;
   edit: PresenterEditResult;
+  playbackByRow: ReturnType<typeof presenterPlaybackEdit>["playbackByRow"];
   recordings: (Pick<CatalogueRecording, "recordingId" | "shotOn" | "hasPicture" | "frameRate" | "pictureSize"> & { name: string })[];
   takeLengthsMs: Record<string, number>;
   recordingsNeedingAttention: number;
@@ -613,13 +614,13 @@ export class PresenterRecordingsService {
     })));
     const coverage = this.importCoverage?.(projectId);
     const recordingsNeedingAttention = (coverage?.attention ?? 0) + recordings.filter(recording => recording.sync.state === "unsure").length;
-    const edit = presenterEdit(document, snapshot, { recordingsNeedAttention: recordingsNeedingAttention > 0 || coverage?.pending === true });
+    const playback = presenterPlaybackEdit(document, snapshot, recordingsNeedingAttention > 0 || coverage?.pending === true);
     for (const { takeId, recordingId, frameCount } of snapshot.retainedTakes) {
       const recording = latest.get(recordingId);
       if (recording) takeLengthsMs[takeId] ??= frameCount * msPerFrame(recording.frameRate);
     }
     return {
-      projectId, script, edit, takeLengthsMs, recordingsNeedingAttention, catalogueRevision: analyses.at(-1)?.analysisId ?? null,
+      projectId, script, ...playback, takeLengthsMs, recordingsNeedingAttention, catalogueRevision: analyses.at(-1)?.analysisId ?? null,
       recordings: this.playbackRecordings(snapshot),
     };
   }

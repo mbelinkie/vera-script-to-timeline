@@ -314,9 +314,25 @@ function wholePixelClip(box) {
   return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
 }
 
-export async function screenshotRegion(page, selector, { alignPageY = false } = {}) {
+export async function screenshotRegion(page, selector, { alignPageY = false, viewportOnly = false } = {}) {
   const options = { animations: "disabled", caret: "hide", scale: "css" };
   if (!selector) return page.screenshot(options);
+  if (viewportOnly) {
+    // Chromium's captureBeyondViewport can briefly resize the window to 1x1.
+    // A live Clip Breaker dialog rebuilds its wall on that resize, losing the
+    // actual play we just performed. Capture the visible modal in viewport
+    // coordinates instead; never silently truncate an offscreen region.
+    invariant(!alignPageY, "viewport-only capture does not support page Y alignment");
+    const { box, width, height } = await regionLocator(page, selector).evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { box: { x, y, width, height }, width: window.innerWidth, height: window.innerHeight };
+    });
+    const clip = wholePixelClip(box);
+    invariant(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height &&
+      clip.width > 0 && clip.height > 0 && clip.x >= 0 && clip.y >= 0 &&
+      clip.x + clip.width <= width && clip.y + clip.height <= height, `region ${selector} does not fit the viewport`);
+    return page.screenshot({ ...options, clip });
+  }
   const box = await regionBox(page, selector);
   const offset = Math.round(box.y) - box.y;
   const capture = (bounds) => page.screenshot({ ...options, clip: wholePixelClip(bounds), fullPage: true });
@@ -462,10 +478,11 @@ async function ariaSnapshot(page, selector) {
 }
 
 /** One side (design or app) in the requested state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport, advance) {
+export async function captureSide(page, region, side, viewport, advance) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
-  const options = { alignPageY: region.alignPageY === true, ...(advance ? { advance } : {}) };
+  const viewportOnly = side === "app" && isClipBreakerState(region.app.state) && region.app.state !== "clip-breaker-offer";
+  const options = { alignPageY: region.alignPageY === true, viewportOnly, ...(advance ? { advance } : {}) };
   const settled = await settle(page, selector, options);
   const base = {
     stable: settled.stable,
@@ -1239,9 +1256,10 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   const { references, states: book, regions, exceptions } = await loadFidelityInputs();
   const verification = await verifyReferences(references);
   await rm(evidencePath, { recursive: true, force: true });
+  invariant(verification.pass, `locked design references failed their hash check:\n${verification.problems.join("\n")}`);
   await mkdir(evidencePath, { recursive: true });
   const selfRenderRetries = [];
-  const failures = verification.pass ? [] : verification.problems.map((problem) => `reference hash check: ${problem}`);
+  const failures = [];
   const selectedRegions = regions.regions.filter((region) => (!onlyRegions || onlyRegions.includes(region.id)) &&
     (!onlyStates || onlyStates.includes(region.state)));
   const selectedStates = book.states.filter((state) => onlyStates ? onlyStates.includes(state.id) :
@@ -1250,13 +1268,11 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
 
   const work = planRenderWork(selectedStates, selectedRegions, book, { onlyViewports, shard });
   const staged = new Map();
-  if (verification.pass) {
-    await rm(STAGING_ROOT, { recursive: true, force: true });
-    const ids = new Set([...selectedRegions.map((region) => region.reference.design), ...selectedStates.map((state) => state.design)]);
-    for (const id of ids) {
-      const design = references.designs.find((candidate) => candidate.id === id);
-      staged.set(id, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
-    }
+  await rm(STAGING_ROOT, { recursive: true, force: true });
+  const ids = new Set([...selectedRegions.map((region) => region.reference.design), ...selectedStates.map((state) => state.design)]);
+  for (const id of ids) {
+    const design = references.designs.find((candidate) => candidate.id === id);
+    staged.set(id, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
   }
 
   const server = await startStaticServer(REPOSITORY_ROOT);
@@ -1277,17 +1293,17 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     const font = await fontCheck(browser);
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
     const hosts = appHostsForWork(work, skipApp);
-    if (verification.pass && hosts.classic) {
+    if (hosts.classic) {
       app = await startAppHost({ clipBreaker: work.some(({ groups }) => groups.some(group =>
         group.regions.some(region => isClipBreakerState(region.app?.state)))) });
       appStorage = await enrollAppStorage(browser, app);
     }
-    if (verification.pass && hosts.youtube) {
+    if (hosts.youtube) {
       youtubeApp = await startHost({ VERA_FIDELITY_YOUTUBE_PRESENTATION: "highlights" });
       youtubeApp.projectId = youtubeApp.presentationDocument.projectId;
       youtubeStorage = await enrollAppStorage(browser, youtubeApp);
     }
-    if (verification.pass && hosts.next) {
+    if (hosts.next) {
       const { requestedRoleAccounts, withF19Seed } = await import("./df-lift/measure-seed.mjs");
       const { isF19Capture } = await import("./df-lift/z36-range-update.measure-state.mjs");
       const selected = work.flatMap(({ groups }) => groups.flatMap(group => group.regions));
@@ -1308,7 +1324,6 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
     }
     for (const { viewportName, groups } of work) {
-      if (!verification.pass) break;
       const viewportPath = path.join(evidencePath, viewportName);
       const grouped = await pool(groups, workers, (group) => runGroup(group, viewportName, viewportPath));
       const viewportResults = grouped.flatMap((outcome) => outcome.regions);

@@ -184,13 +184,20 @@ export function projectZ44(document) {
       member.groupSize = members.length;
     }
   }
-  const researchIds = new Set();
+  const researchIds = new Set(), scriptResearch = [];
   for (const item of document.stashResearchItems ?? []) {
     const section = sectionById.get(item.sectionId), presentation = researchPresentation(item);
     if (!section || !presentation || !validId(item.id) || researchIds.has(item.id) || byId.has(item.id) || attachedIds.has(item.id)) return null;
     researchIds.add(item.id);
     const entry = { id: item.id, kind: item.kind, ...presentation };
-    if (item.noteRowId !== null) {
+    if (item.kind === "quote" && item.originalQuoteCue) {
+      // A historical script occurrence is not a Notes quote.
+      scriptResearch.push(item);
+      if (item.noteRowId !== null) {
+        const note = entries.get(item.noteRowId);
+        if (note?.kind !== "note" || note.sectionId !== item.sectionId) return null;
+      }
+    } else if (item.noteRowId !== null) {
       const note = entries.get(item.noteRowId);
       if (note?.kind !== "note" || note.sectionId !== item.sectionId) return null;
       note.research.push(entry);
@@ -204,7 +211,7 @@ export function projectZ44(document) {
     section.count = section.research.length + section.entries.reduce((n, entry) =>
       n + 1 + (entry.attachment ? 1 : 0) + entry.research.length, 0);
   }
-  return { sections, counts, count };
+  return { sections, counts, count, ...(scriptResearch.length ? { scriptResearch } : {}) };
 }
 
 // Filter a section's validated preorder, keeping the folded note itself.

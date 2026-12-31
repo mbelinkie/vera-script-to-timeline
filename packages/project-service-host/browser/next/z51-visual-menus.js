@@ -1,7 +1,7 @@
 import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-camera-data.js";
 import { captureMoveRow } from "./z53-card-drag-model.js";
 import { cardAnchorFor } from "./z45-comments-model.js";
-import { capturePlacement, captureStashCard, graphicOverlayFor, captureGraphicOverlay, removeGraphicOverlayFor } from "./z51-card-action-model.js";
+import { capturePlacement, captureStashCard, graphicOverlayFor, captureGraphicOverlay, removeGraphicOverlayFor, captureQuoteStash } from "./z51-card-action-model.js";
 import { canAddWallOfText } from "../visual-only-actions.js";
 import { canReselect } from "./z51-reselect-model.js";
 import { bracketEndpoints } from "./z22-data.js";
@@ -58,6 +58,8 @@ export function visualOf(savedDocument, rowId, slotId) {
       if (!found || !Number.isSafeInteger(found.event.version) || found.event.version < 1) return null;
       return { rowId, slotId, kind: "graphic", words: false, cutaway: false, pinned: false, placement: "overlay",
         payloadId: found.event.payload.payloadId, overlayBasis,
+        ...(found.event.quoteBox ? { quote: true,
+          quoteStashBasis: captureQuoteStash(savedDocument, rowId, slotId, found.event.payload.payloadId) } : {}),
         overlayDelete: !!removeGraphicOverlayFor(savedDocument, overlayBasis) };
     }
     if (placed.length + waiting.length !== 1) return null;
@@ -118,8 +120,9 @@ function canChange(visual, type) {
 const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { meta } : {}) });
 
 /** r36 "vmore": the card's ⋯. Pinned clips use a new occurrence when their type changes. */
-export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete }) {
-  if (placement === "overlay") return { label: "Graphic actions", items: [
+export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete, quoteStashBasis, quote }) {
+  if (placement === "overlay") return { label: quote ? "Quote actions" : "Graphic actions", items: [
+    ...(quoteStashBasis ? [entry("Stash", "stash")] : []),
     ...(commentAnchor ? [entry("Comment", "comment")] : []),
     ...(overlayBasis && overlayDelete ? [entry("Delete", "delete")] : []),
   ] };
@@ -167,6 +170,8 @@ export function selectionMenu(words, shortcut, graphics = false, picker = false)
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
 export function menuAction(action, { visual, rowId, wallAllowed }, newId) {
+  if (visual?.placement === "overlay" && action === "stash" && visual.quoteStashBasis)
+    return { command: { kind: "stash_quote_intent", basis: visual.quoteStashBasis }, label: "Stash Quote" };
   if (visual?.placement === "overlay") return action === "delete" && visual.overlayBasis && visual.overlayDelete
     ? { command: { kind: "graphic_delete_intent", basis: visual.overlayBasis }, label: "Delete Graphic" } : null;
   if (action === "stash" && visual?.stashBasis) {
@@ -399,7 +404,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (visual?.kind === "graphic" && (!graphicCard && visual.placement === "overlay" ||
         graphicCard && (graphicCard.getAttribute("data-z33-card") !== visual.slotId ||
           graphicCard.getAttribute("data-z33-payload") !== visual.payloadId))) return null;
-    for (const key of ["renameBasis", "stashBasis"]) if (visual && !trigger.visual[key]) delete visual[key];
+    for (const key of ["renameBasis", "stashBasis", "quoteStashBasis"]) if (visual && !trigger.visual[key]) delete visual[key];
+    if (visual?.quoteStashBasis && JSON.stringify(visual.quoteStashBasis) !== JSON.stringify(trigger.visual.quoteStashBasis))
+      delete visual.quoteStashBasis;
     if (visual && trigger.visual.camera) visual.camera = captureCameraFraming(state.document, trigger.rowId,
       liveCameraCard(savedDocument, state.document, trigger.rowId, trigger.visual.camera));
     if (visual) visual.commentAnchor = commentable() && trigger.visual.commentAnchor ? cardAnchorFor(state.document, trigger.rowId, visual.slotId, visual.kind === "oc" ? "on_camera" : visual.payloadId) : null;
@@ -622,7 +629,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
           : action === "add:wall" ? { selector: '[data-rowid="' + CSS.escape(trigger.rowId) + '"] [data-wall-copy] summary' }
           // Changed, On Camera is a new visual under a new name, so its own ⋯ is gone too.
           : focusFor(trigger, replacement || action === "delete" || live.visual?.kind === "oc")) : undefined);
-      if (action === "stash") void result.then(saved => { if (saved?.ok) onStashed?.(); });
+      if (action === "stash") void result.then(saved => { if (saved?.ok) onStashed?.(live.visual?.quote === true); });
       if (stillOpen) close(false);
     } finally {
       releasePick(intent);
