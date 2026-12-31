@@ -19,11 +19,12 @@ import {
   requireObject,
   requireRevision,
   requireUuid,
+  videoFormatTimeline,
 } from "./model.js";
 import type { ProjectCommentService } from "./comments.js";
 import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
-import { parseResearchFollowUp } from "./research-follow-up.js";
+import { parseResearchFollowUp, type ResearchFollowUpQuoteResolver } from "./research-follow-up.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
@@ -142,6 +143,9 @@ export interface ProjectApiDependencies {
   };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  /** In-process, independently authorized quote review. Never a client-supplied resolution. */
+  resolveResearchFollowUpQuote?: (principal: PrincipalRef, authorization: string, projectId: string,
+    ...args: Parameters<ResearchFollowUpQuoteResolver>) => ReturnType<ResearchFollowUpQuoteResolver>;
   resolveStashTrimBinding?: (projectId: string, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
     signal: AbortSignal) => Promise<ResearchFrameBindingV2 | undefined>;
   pageAuthoring?: PageAuthoringService;
@@ -371,7 +375,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
           return response(404, { error: "not_found" });
         }
-        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to", "play"] : []);
+        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to", "play", "cut", "repair"] : []);
         if (!deps.presenterRecordings) throw new ProjectDocumentError("service_unavailable", 503);
         if (publishes) {
           const lease = request.headers.get("x-vera-write-session");
@@ -383,7 +387,12 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (resource === "takes") {
           const expected = query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision);
           const range = [query.takeId, query.from, query.to];
-          const play = query.play;
+          const { play, cut, repair } = query;
+          if (cut !== undefined && (!query.rowId || play !== undefined || range.some(Boolean)) ||
+            repair !== undefined && (cut === undefined || repair !== "current" && repair !== "reading" &&
+              repair !== "before" && repair !== "after" && repair !== "release")) {
+            throw new ProjectDocumentInputError("Choose a saved cut and a repair to preview.");
+          }
           if (play !== undefined && (!query.rowId || (play !== "current" && play !== "proposed") ||
             play === "current" && range.some(Boolean))) throw new ProjectDocumentInputError("Choose what to play.");
           if (range.some(Boolean) && (!query.rowId || !range.every(Boolean)) || query.rowId && expected === undefined) {
@@ -393,9 +402,16 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             return response(200, await deps.presenterRecordings.takes(projectId, principal, expected));
           }
           const rowId = requireUuid(query.rowId);
+          const { effective } = await deps.documents.getSettings(projectId, principal);
+          const { width, height } = videoFormatTimeline(effective.videoFormat);
+          const settings = { width, height, allowJumpCuts: effective.allowJumpCuts };
+          if (cut !== undefined) {
+            return response(200, await deps.presenterRecordings.cutRepairOptions(projectId, principal, expected, rowId,
+              requireUuid(cut), repair, settings));
+          }
           const scope = query.takeId ? { rowId, takeId: requireUuid(query.takeId),
             from: numericParam(query.from!), to: numericParam(query.to!) } : { rowId };
-          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope, play));
+          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope, play, settings));
         }
         if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "export-sequence") {
@@ -439,7 +455,8 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             ...(Object.hasOwn(data, "writeSessionId") ?
               { writeSessionId: data.writeSessionId as string } : {}),
             ...(Object.hasOwn(data, "followUp") ? { followUp: parseResearchFollowUp(data.followUp) } : {}),
-          }));
+          }, deps.resolveResearchFollowUpQuote && ((document, operation) =>
+            deps.resolveResearchFollowUpQuote!(principal, request.headers.get("authorization") ?? "", projectId, document, operation))));
         }
         if (researchChoices[2] === "compare") {
           const query = queryFields(url, ["occurrenceId"], ["occurrenceId"]);

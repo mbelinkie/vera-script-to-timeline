@@ -83,7 +83,7 @@ function controllerFixture() {
   // Deliberately ignore abort: the generation and access identity must still
   // prevent a late success or failure from replacing the current display.
   const request = (path: string, options: RequestInit) => new Promise<Response>(resolve => calls.push({ path, options, resolve }));
-  const draw = vi.fn<(model: MusicWarningsView) => void>(), clear = vi.fn();
+  const draw = vi.fn<(model: MusicWarningsView, failed?: boolean) => void>(), clear = vi.fn();
   const controller = createMusicWarnings({ projectId: documentId, headers: () => headers,
     access: () => access, saved: () => basis, request, draw, clear });
   return { controller, calls, draw, clear, setBasis: (next: typeof saved | null) => { basis = next; },
@@ -133,9 +133,9 @@ it("discards obsolete successes, clears on malformed and denied reads, then reco
     const read = f.controller.refresh();
     f.calls.at(-1)!.resolve(response);
     await read;
-    expect(f.draw).toHaveBeenLastCalledWith({ status: "Latest build warnings could not be loaded.", warnings: [] });
+    expect(f.draw).toHaveBeenLastCalledWith({ status: "Latest build warnings could not be loaded.", warnings: [] }, true);
     f.controller.syncSaved();
-    expect(f.draw).toHaveBeenLastCalledWith({ status: "Latest build warnings could not be loaded.", warnings: [] });
+    expect(f.draw).toHaveBeenLastCalledWith({ status: "Latest build warnings could not be loaded.", warnings: [] }, true);
   }
   const recovered = f.controller.refresh();
   f.calls.at(-1)!.resolve(json({ report: { ...report, musicWarnings: [] } }));

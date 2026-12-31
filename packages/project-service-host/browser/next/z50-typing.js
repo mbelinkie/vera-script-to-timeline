@@ -571,9 +571,12 @@ export function createEdits({ document, status, remount }) {
       if (footage?.card === card) await redraw();
     },
     presentation: (card, signal) => writer?.presentation(card, signal),
-    async togglePresentation(card, projection, enabled, focus) {
+    async togglePresentation(card, projection, enabled, focus, options) {
       const owner = writer, selection = footage;
-      const result = await owner.togglePresentation(card, projection, enabled, focus);
+      if (!owner || !selection) return { ok: false };
+      const result = await owner.togglePresentation(card, projection, enabled, focus, {
+        ...options, current: () => owner === writer && selection === footage
+      });
       if (result.ok && owner === writer) {
         if (footage === selection && selection) selection.trimReceipt = null;
         await redraw();
@@ -777,6 +780,24 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, message);
       return result;
     },
+    async captureResearch(source, confirmed, { current = () => true } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.captureResearch(source, { confirmed, current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, "Research item added to Stash.");
+      return result;
+    },
+    async placeStashedResearch(item, target, { current = () => true } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.placeStashedResearch(item, target, { current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, "Research item placed from Stash.");
+      return result;
+    },
     async placeAudio(source, target, confirmed, { current = () => true } = {}) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
@@ -831,8 +852,10 @@ export function createEdits({ document, status, remount }) {
     stageStash: (...args) => writer?.stageStash(...args),
     stashProjection: current => writer?.stashProjection(current),
     stashClip: pin => writer?.stashClip(pin),
+    stashSourcePreview: (...args) => writer?.stashSourcePreview(...args),
     stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
+    stashStillCatalog: (...args) => writer?.stashStillCatalog(...args),
     /** `beforeRedraw` runs once the edit is in the script. It names where focus goes instead of `after`,
      * or returns false to leave the page as it is until the writer leaves what they are typing in. */
     async stashCommand(resolve, label, focus, basis, research = false, after = focus, beforeRedraw) {
@@ -853,6 +876,13 @@ export function createEdits({ document, status, remount }) {
       if (!edits.writable) return { ok: false };
       const result = await writer.placement(intent, label, { undoFocus, redoFocus: after });
       if (result.ok) await redraw(result.focus);
+      return result;
+    },
+    async restoreQuoteCue(intent, source, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer;
+      const result = await owner.restoreQuoteCue(intent, source, label, { undoFocus, redoFocus: after });
+      if (writer === owner && (result.ok || result.committed)) await redraw(result.focus);
       return result;
     },
     async restoreCue(intent, updates, label, { undoFocus = null, after = null } = {}) {
@@ -1282,7 +1312,8 @@ export function mountUndoKeys(document, edits) {
     if (document.querySelector?.("#next-presenter-takes") && !edits.writable) return;
     if (!edits.writable && !(event.shiftKey ? edits.state()?.commentRedo : edits.state()?.commentUndo)) return;
     const target = event.target;
-    if (target?.closest?.(".yt-editor")) return;
+    if (target?.closest?.(".yt-editor, .yt-comment-card, [data-acct-settings]") ||
+        document.querySelector?.(".yt-personal-settings[open]")) return;
     // The shortlist checkbox saves to script history, just like a sentence button.
     const field = target?.closest?.("input:not(.takes-tick[type=checkbox]), textarea, select") ||
       (target?.isContentEditable && !editableProse(target));

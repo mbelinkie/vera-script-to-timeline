@@ -24,6 +24,8 @@ async function localStudio(work: (page: Page, h: Fixture, spoken: string, empty:
     await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
     await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
     await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+    // Loading the Library can remount the script after its controls first appear.
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
     await work(page, h, spoken.id, empty.id);
     expect(errors).toEqual([]);
   } finally {

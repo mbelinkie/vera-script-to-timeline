@@ -70,12 +70,14 @@ from .ordinary_pdf_build import (
     authorize_ordinary_pdf,
     freeze_ordinary_pdf,
 )
+from .prep_media import _prepare_research_stills, _research_still_occurrences
 from .prep_media_pages import (
     bind_page_captures,
     frozen_page_occurrences,
     read_frozen_page_raster,
     watch_page_placements,
 )
+from .quote_spotlight import bind_quote_passages, highlighted_quotes
 from .timeline_update_baseline import publish
 from .update_apply_job import (
     UpdateRefusal,
@@ -727,11 +729,33 @@ def _freeze_page_inputs(
         if payload["payloadId"] not in delivered
     ]
     watch = watch_page_placements(document)
-    if not payload_ids and not watch:
+    quote_passages = list(highlighted_quotes(document))
+    if not payload_ids and not watch and not quote_passages:
         return dependencies, {}
     media_paths: dict[str, str] = {}
     watch_paths: dict[str, Path] = {}
     tools = MediaTools()
+    if quote_passages:
+        try:
+            bind_quote_passages(document, prepared)
+            highlight_ids = {
+                boxes[0]["backgroundPayloadId"] for _, boxes in quote_passages
+            }
+            _prepare_research_stills(
+                [
+                    (payload, owner)
+                    for payload, owner in _research_still_occurrences(document)
+                    if payload["payloadId"] in highlight_ids
+                ],
+                prepared,
+                media_paths,
+                inputs / "Media",
+                tools=tools,
+                research_origin="",
+                reader=None,
+            )
+        except NeedsAction as error:
+            raise AgentTransportRefusal(str(error)) from error
     for payload_id in [*payload_ids, *watch]:
         outcome = (
             inputs / f"youtube-outcome-{_uuid(payload_id)}.json"

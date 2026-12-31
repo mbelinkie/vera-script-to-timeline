@@ -2923,6 +2923,20 @@ describe("YouTube presentation copy lifecycle", () => {
         boxes: [{ id: researchId(971005), x: 0, y: 0, width: 20, height: 30 }] }],
     };
     const old = structuredClone(clip.payload.youtubePresentation);
+    const anchor = { blockId: note.id, tokenId: note.tokens[0]!.id, quotedWord: "Look", affinity: "before" as const, anchorVersion: 1 };
+    const narrated = structuredClone(note);
+    const { frames: [frame], groups: [group] } = structuredClone(old);
+    delete group!.off;
+    narrated.attachedFootage!.clip.payload.youtubePresentation = { ...old, frames: [], groups: [], narration: {
+      frames: [{ ...frame!, first: anchor, last: anchor }], groups: [{ ...group! as Omit<typeof group & object, "off">, on: anchor }] } };
+    const narratedCopy = copyStashNoteAsSpokenV2(narrated, "narration-copy");
+    const cues = narratedCopy.attachedFootage!.clip.payload.youtubePresentation!.narration!;
+    const copiedAnchor = { ...anchor, blockId: narratedCopy.id, tokenId: narratedCopy.tokens[0]!.id };
+    expect(narratedCopy.id).not.toBe(note.id);
+    expect(cues).toMatchObject({ frames: [{ first: copiedAnchor, last: copiedAnchor }], groups: [{ on: copiedAnchor }] });
+    expect([cues.frames[0]!.id, cues.groups[0]!.id, cues.groups[0]!.boxes[0].id].filter(id =>
+      [old.frames[0]!.id, old.groups[0]!.id, old.groups[0]!.boxes[0].id].includes(id))).toEqual([]);
+
     const copied = copyStashNoteAsSpokenV2(note, "presentation-copy");
     const state = copied.attachedFootage!.clip.payload.youtubePresentation!;
     expect(state.frames[0]!.id).not.toBe(old.frames[0]!.id);

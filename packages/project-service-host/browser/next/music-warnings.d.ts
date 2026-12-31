@@ -14,7 +14,8 @@ interface MusicWarningsController {
   stop(): void;
 }
 export function createMusicWarnings(options: ReadOptions & {
-  draw: (model: MusicWarningsView) => void;
+  draw: (model: MusicWarningsView, failed?: boolean) => void;
+  loading?: () => void;
   clear: () => void;
 }): MusicWarningsController;
 export function mountMusicWarnings(document: Document, options: ReadOptions): MusicWarningsController;

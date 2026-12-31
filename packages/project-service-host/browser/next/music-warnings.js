@@ -6,7 +6,7 @@ const unavailable = () => ({
 
 // Page-owned and optional. A stale read must not restore a report after a newer
 // request or a project teardown, even when a request ignores its abort signal.
-export function createMusicWarnings({ projectId, headers, access, saved, draw, clear, request = fetch }) {
+export function createMusicWarnings({ projectId, headers, access, saved, draw, clear, loading = () => {}, request = fetch }) {
   let generation = 0, pending, stopped = false, report, receipt;
   function invalidate() {
     generation++;
@@ -19,7 +19,7 @@ export function createMusicWarnings({ projectId, headers, access, saved, draw, c
   function syncSaved() {
     if (stopped || report === undefined) return;
     if (receipt !== access()) { invalidate(); return; }
-    draw(describeMusicWarnings(report, saved()));
+    if (!pending) draw(describeMusicWarnings(report, saved()));
   }
   async function refresh() {
     if (stopped) return;
@@ -30,6 +30,7 @@ export function createMusicWarnings({ projectId, headers, access, saved, draw, c
     const controller = new AbortController();
     pending = controller;
     const attempt = ++generation;
+    loading();
     const timeout = AbortSignal.timeout(12_000);
     const signal = AbortSignal.any([controller.signal, timeout]);
     const current = () => !stopped && attempt === generation &&
@@ -46,12 +47,13 @@ export function createMusicWarnings({ projectId, headers, access, saved, draw, c
       if (timeout.aborted) throw Error("Build warnings timed out");
       report = value;
       receipt = identity;
+      pending = undefined;
       syncSaved();
     } catch {
       if (!current()) return;
       report = undefined;
       receipt = undefined;
-      draw(unavailable());
+      draw(unavailable(), true);
     } finally {
       if (pending === controller) pending = undefined;
     }
@@ -65,7 +67,7 @@ export function mountMusicWarnings(document, options) {
   const status = document.getElementById("music-warning-status");
   const list = document.getElementById("music-warning-list");
   let lastList;
-  function draw(model) {
+  function draw(model, failed = false) {
     if (status.textContent !== model.status) status.textContent = model.status;
     const key = JSON.stringify(model.warnings);
     if (lastList !== key) {
@@ -79,7 +81,7 @@ export function mountMusicWarnings(document, options) {
       }));
       list.hidden = model.warnings.length === 0;
     }
-    panel.hidden = false;
+    panel.hidden = !failed && model.warnings.length === 0;
   }
   function clear() {
     panel.hidden = true;
@@ -88,5 +90,5 @@ export function mountMusicWarnings(document, options) {
     list.hidden = true;
     lastList = undefined;
   }
-  return createMusicWarnings({ ...options, draw, clear });
+  return createMusicWarnings({ ...options, draw, clear, loading: clear });
 }

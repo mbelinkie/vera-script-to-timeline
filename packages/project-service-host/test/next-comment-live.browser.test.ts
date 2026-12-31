@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
-import { caret, place, prose, savedTexts, shows, status, studio, undoFocused, type Fixture } from "./next-live-studio.js";
+import { boundPrimaryFixture } from "../../contracts/test/issue-367-fixture.js";
+import { accountFixture } from "./account-fixture.js";
+import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, undoFocused, type Fixture } from "./next-live-studio.js";
 
 // #1278, #1075 and #1351 with #1979: the comment features while two people have the same
 // script open and it is redrawn under them, by the other person's edit and by their own Undo.
@@ -664,5 +666,107 @@ it("does not claim a whole-row comment was posted when the operation is refused 
     await page.locator("[data-z58-discussion]").getByText("Comment access changed. Reload before trying again.").waitFor();
     expect(await composer(page).inputValue()).toBe("Keep this refused draft");
     expect((await saved(h)).threads).toEqual([]);
+  });
+}, 90_000);
+
+// #1199
+const attached = async (h: Fixture) => Object.fromEntries((await (await h.request("/authoring/projects/" + h.projectId + "/comments"))
+  .json() as { threads: { id: string; attachment: { status: string } }[] }).threads.map(({ id, attachment }) => [id, attachment.status]));
+const deleteRow = async (page: Page, rowId: string) => {
+  await prose(page, rowId).hover();
+  await page.locator(`[data-rowmenu="${rowId}"]`).click();
+  await page.locator('[data-cmt-rm-item="delete"]').click();
+};
+
+it("Undo of Delete row puts the row's comments back on the row, its words and its card (#1199)", async () => {
+  const { doc, row, slot } = boundPrimaryFixture();
+  const other = narration("second row here"), gone = narration("a row nobody brings back");
+  doc.activeDraft.blocks.push(other, gone);
+  await opened(await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, undefined, doc), async ({ h, open }) => {
+    const [a, b] = await Promise.all([open("editor", "&panel=comments"), open("owner", "&panel=comments")]);
+    for (const page of [a, b]) page.on("dialog", dialog => { void dialog.accept(); });
+    // Two written in the page: one on selected words, one on the card.
+    await write(a, row.id, row.text.indexOf(" ") + 1, row.text.length, "Typed on words");
+    await a.locator("[data-cmt-post]").click();
+    await a.locator("[data-cmt-msgs]").getByText("Typed on words").waitFor();
+    await a.locator("[data-cmt-close]").click();
+    const trigger = a.locator(`[data-vmore="${slot.id}"]`);
+    await trigger.hover();
+    await trigger.click();
+    await a.locator('[data-menu-pop] [data-z51-action="comment"]').click();
+    await composer(a).fill("On the card");
+    await a.locator("[data-cmt-post]").click();
+    await a.locator("[data-cmt-msgs]").getByText("On the card").waitFor();
+    await a.locator("[data-cmt-close]").click();
+    const old = (await thread(h, gone.id, [["owner", "Lost before"]])).threadId;
+    const whole = (await thread(h, row.id, [["owner", "On the whole row"], ["editor", "And a reply"]])).threadId;
+    await thread(h, row.id, [["owner", "On some words"]], { quote: row.text.split(" ")[0]! });
+    const elsewhere = (await thread(h, other.id, [["owner", "On the other row"]])).threadId;
+    const before = await saved(h);
+    const all = Object.fromEntries(before.threads.map(({ id }) => [id, "attached"]));
+    expect(before.threads).toHaveLength(6);
+    expect(await attached(h)).toEqual(all);
+
+    await deleteRow(b, gone.id);
+    await expect.poll(() => attached(h)).toEqual({ ...all, [old]: "stale" });
+    await deleteRow(a, row.id);
+    const deleted = Object.fromEntries(before.threads.map(({ id }) => [id, id === elsewhere ? "attached" : "stale"]));
+    await expect.poll(() => attached(h)).toEqual(deleted);
+    // Someone else goes on writing meanwhile, and it is saved.
+    await caret(b, other.id, 15);
+    await b.keyboard.type(" too");
+    await expect.poll(() => savedTexts(h)).toEqual(["second row here too"]);
+    expect(await attached(h)).toEqual(deleted);
+
+    await undo(a);
+    await expect.poll(() => savedTexts(h)).toEqual([row.text, "second row here too"]);
+    const returned = { ...all, [old]: "stale" };
+    await expect.poll(() => attached(h)).toEqual(returned);
+    expect((await saved(h)).threads).toEqual(before.threads.map(({ id }) => expect.objectContaining({ id,
+      messages: before.threads.find(item => item.id === id)!.messages }) as unknown));
+    await b.reload();
+    await b.locator('#next-frame[data-state="ready"]').waitFor();
+    await openItem(b, whole);
+    await b.locator("[data-cmt-msgs]").getByText("And a reply").waitFor();
+
+    // Redo takes the row away again, and Undo brings its comments back again.
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(() => attached(h)).toEqual(deleted);
+    await undo(a);
+    await expect.poll(() => attached(h)).toEqual(returned);
+  });
+}, 120_000);
+
+it("keeps typing in the selected row when a comment finishes posting after Back (#2494)", async () => {
+  await studio(["first row", "other row"], async ({ h, rows, open }) => {
+    // Let the server save the comment, but hold its response until after Back.
+    let release!: () => void;
+    const reply = new Promise<void>(resolve => { release = resolve; });
+    const page = await open("owner", "", async browser => {
+      await browser.exposeFunction("waitForReply", () => reply);
+      await browser.addInitScript(() => {
+        const native = window.fetch.bind(window);
+        window.fetch = async (input, options) => {
+          const response = await native(input, options);
+          if (response.url.endsWith("/comments/operations")) {
+            await (window as unknown as { waitForReply(): Promise<void> }).waitForReply();
+          }
+          return response;
+        };
+      });
+    });
+    await page.locator(`[data-cmt-addrow="${rows[0]}"]`).dispatchEvent("click");
+    await composer(page).fill("Check this row");
+    await page.locator("[data-cmt-post]").dispatchEvent("click");
+    await expect.poll(async () => (await saved(h)).threads.length).toBe(1);
+    await page.locator("[data-cmt-close]").dispatchEvent("click");
+    await caret(page, rows[1]!, 5);
+    release();
+    await page.locator("[data-cmt-msg]").first().waitFor();
+    await page.keyboard.insertText(" draftword2z");
+    expect(await composer(page).inputValue()).toBe("");
+    await shows(page, ["first row", "other draftword2z row"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["first row", "other draftword2z row"]);
   });
 }, 90_000);

@@ -14,6 +14,8 @@ from itertools import pairwise
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
+from .transition_delivery_v2 import QUALIFIED_SWISH, is_swish
+
 Json = dict[str, Any]
 
 # Without Accept, an unreadable transition can only stay as it is (T8).
@@ -48,7 +50,7 @@ def planned(manifest: Mapping[str, Any]) -> dict[str, Json]:
     out: dict[str, Json] = {}
     for plan in manifest.get("transitions", []):
         out[boundary_id(plan.get("fromRowId"), plan["toRowId"])] = {
-            "effect": plan["effectIdentity"]["name"],
+            "effect": "Swish" if is_swish(plan) else plan["effectIdentity"]["name"],
             "durationFrames": plan["requestedDurationFrames"],
             "alignment": plan["alignment"],
             **({"angle": plan["angle"]} if "angle" in plan else {}),
@@ -68,6 +70,12 @@ def root_track(manifest: Mapping[str, Any]) -> int:
     return next((t["index"] for t in manifest.get("tracks", []) if t["id"] == root), 1)
 
 
+def _effect(found: Mapping[str, Any]) -> Any:
+    """What the script calls it: Swish is Resolve's own Fusion Pan Left."""
+    pan = found.get("name") == QUALIFIED_SWISH["name"] and found.get("builtIn") is False
+    return "Swish" if pan else found.get("name")
+
+
 def _read(found: Mapping[str, Any], cut: int) -> Json:
     """One observed transition at one cut, with a reason if a script can't hold it."""
     start, end = found["startFrame"], found["endFrame"]
@@ -77,7 +85,7 @@ def _read(found: Mapping[str, Any], cut: int) -> Json:
     }.get((end == cut, start == cut)) or ("center" if start + end == 2 * cut else None)
     value: Json = {
         "resolveItemId": found["resolveItemId"],
-        "effect": found.get("name"),
+        "effect": _effect(found),
         "durationFrames": end - start,
         "alignment": alignment,
     }
@@ -173,7 +181,8 @@ def resolve_transitions(
             new["all"] = seen
         if old and new and all(old[k] == new.get(k) for k in _VALUES[:3]):
             built_in = new.get("cannotAccept") is None
-            if built_in or old["effect"] == "Edge Wipe":
+            # This read sees neither a wipe's angle nor a swish's blur.
+            if built_in or old["effect"] in ("Edge Wipe", "Swish"):
                 if "angle" in old:
                     # Its span is as built, but this read can't see the angle.
                     out["unreadAngles"].append(key)

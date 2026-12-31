@@ -19,6 +19,11 @@ export function rowTransitionDividerV2(
   return from && to?.id === toRowId ? { from, to } : null;
 }
 
+/** Swish alone may also join an On Camera row, with lower thirds the compiler keeps clear of it. */
+export function transitionRowShapeForEffectV2(row: Row, effect: string | undefined): boolean {
+  return effect === "Swish" && onCameraTransitionSlotV2(row) !== null || qualifiedTransitionRowShapeV2(row);
+}
+
 /** Structural eligibility only. The compiler still verifies media and handles. */
 export function qualifiedTransitionRowShapeV2(row: Row): boolean {
   if (row.type === "visual_only") {
@@ -32,6 +37,16 @@ export function qualifiedTransitionRowShapeV2(row: Row): boolean {
   return slot?.kind === "content" && slot.relation.kind === "base" &&
     slot.boundaryBefore.kind === "row_start" && slot.playoutPolicy === "match_structural_interval" &&
     slot.payload.kind === "visual" && slot.payload.pictureKind === "clip" && slot.payload.audioPolicy === "mute";
+}
+
+/** The one slot of a row that is On Camera from start to end, without a chosen recorded take. */
+export function onCameraTransitionSlotV2(row: Row) {
+  if (row.type !== "narration" || row.state !== "active" || row.plainDirection === true ||
+      row.overlayEvents.some((overlay) => !overlay.lowerThird) || row.primaryVisualSequence?.slots.length !== 1) return null;
+  const slot = row.primaryVisualSequence.slots[0];
+  return slot?.kind === "content" && slot.relation.kind === "base" && slot.boundaryBefore.kind === "row_start" &&
+    slot.playoutPolicy === "match_structural_interval" && slot.payload.kind === "on_camera" &&
+    slot.payload.presenterChoiceId === null ? slot : null;
 }
 
 /** The opening fade may coexist with the next dissolve; only the compiler

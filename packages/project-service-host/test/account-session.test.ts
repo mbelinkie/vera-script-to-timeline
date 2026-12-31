@@ -21,6 +21,22 @@ it("still requires a write session for binding and other non-frame media POSTs (
   } finally { await h.stop(); }
 }, 90_000);
 
+it("lets any member watch a Library clip without a write session, and nobody else (#793)", async () => {
+  const h = await accountFixture();
+  try {
+    const watch = (who: string) => h.request("/authoring/research-library-media", who, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "describe", timelineProjectId: h.projectId, researchProjectId: randomUUID(),
+        clipId: randomUUID(), clipVersion: 1 }),
+    });
+    // This host has no Research, so a member gets past the gate and finds nothing there.
+    for (const who of ["owner", "editor", "viewer"]) expect((await watch(who)).status, who).not.toBe(403);
+    const outsider = await watch("outsider");
+    expect(outsider.status).toBe(403);
+    expect(await outsider.json()).toEqual({ error: "action_not_allowed" });
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("admits large account saves only with a verified session and CSRF, without bypassing edit authorization", async () => {
   const h = await accountFixture();
   try {

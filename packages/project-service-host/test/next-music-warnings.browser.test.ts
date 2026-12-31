@@ -97,12 +97,28 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
       };
     }, "/authoring" + path);
     const refresh = () => page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    const panel = page.getByRole("region", { name: "Latest build" });
-    const status = panel.getByRole("status");
-    const items = panel.getByRole("listitem");
+    const panel = page.locator("#music-warning-panel");
+    const status = panel.locator("#music-warning-status");
+    const items = panel.locator("li");
+    const warningUrl = h.origin + "/authoring" + path;
+    const bodyTop = () => page.locator("#next-body-row").evaluate(body => body.getBoundingClientRect().top);
+    const precedingBottom = () => page.evaluate(() =>
+      (document.querySelector("#next-script-lock") ?? document.querySelector("#next-z10-header")!.parentElement!)
+        .getBoundingClientRect().bottom);
+    let releaseInitial!: () => void;
+    const initialGate = new Promise<void>(resolve => { releaseInitial = resolve; });
+    await page.route(warningUrl, async route => { await initialGate; await route.continue(); });
     await page.goto(h.origin + "/next/?project=" + h.projectId);
-    await panel.waitFor();
-    expect(await status.textContent()).toBe("No completed build report is available for this project yet.");
+    try {
+      await page.locator("#next-frame[data-state=ready]").waitFor();
+      expect(await panel.isVisible()).toBe(false);
+      expect(await bodyTop()).toBe(await precedingBottom());
+    } finally { releaseInitial(); }
+    await expect.poll(() => status.textContent()).toBe("No completed build report is available for this project yet.");
+    await page.unroute(warningUrl);
+    expect(await panel.isVisible()).toBe(false);
+    const initialBodyTop = await bodyTop();
+    expect(initialBodyTop).toBe(await precedingBottom());
     expect(await items.count()).toBe(0);
 
     const overflow = await publish([
@@ -111,6 +127,7 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
     ], "2025-01-01T00:00:00.000Z");
     await refresh();
     await expect.poll(() => status.textContent()).toBe(`Build ${overflow} · saved script · sound warnings.`);
+    expect(await panel.isVisible()).toBe(true);
     expect(await items.allTextContents()).toEqual([
       "Sound file missing: bed.wav is missing.", "Additional warnings: More warnings were omitted.",
     ]);
@@ -118,6 +135,8 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
     const empty = await publish([], "2025-01-01T00:00:01.000Z");
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await expect.poll(() => status.textContent()).toBe(`Build ${empty} · saved script · no sound warnings.`);
+    expect(await panel.isVisible()).toBe(false);
+    expect(await bodyTop()).toBe(initialBodyTop);
     expect(await items.count()).toBe(0);
 
     // Same-page view return, no reload and no build submission.
@@ -141,7 +160,6 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
     await expect.poll(() => status.textContent(), { timeout: 15_000 })
       .toBe(`Build ${returning} · earlier script version · 1 sound warning.`);
     const afterSave = await h.documents.getDocument(h.projectId, h.actors.owner!);
-    const warningUrl = h.origin + "/authoring" + path;
     const newer = { buildId: randomUUID(), documentId: saved.document.id, documentRevision: afterSave.revision + 1,
       musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "newer report" }] };
     let mode = "newer";
@@ -159,9 +177,11 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
         musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "obsolete private warning" }] });
     await refresh();
     await page.locator('html[data-test-warning-held="yes"]').waitFor();
+    expect(await panel.isVisible()).toBe(false);
     mode = "denied";
     await refresh();
     await expect.poll(() => status.textContent()).toBe("Latest build warnings could not be loaded.");
+    expect(await panel.isVisible()).toBe(true);
     expect(await items.count()).toBe(0);
     await page.evaluate(async () => {
       window.dispatchEvent(new Event("test-release-warning"));
@@ -176,6 +196,7 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
     mode = "malformed";
     await refresh();
     await expect.poll(() => status.textContent()).toBe("Latest build warnings could not be loaded.");
+    expect(await panel.isVisible()).toBe(true);
     expect(await items.count()).toBe(0);
     mode = "newer";
     await refresh();
@@ -183,6 +204,7 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
     mode = "failed";
     await refresh();
     await expect.poll(() => status.textContent()).toBe("Latest build warnings could not be loaded.");
+    expect(await panel.isVisible()).toBe(true);
     expect(await items.count()).toBe(0);
 
     // Back-forward-cache lifecycle: a persisted leave clears the panel, and a

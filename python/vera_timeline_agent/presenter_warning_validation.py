@@ -755,7 +755,7 @@ def validate_temporary_presenter_report(
                 matches = any(
                     pair.get("id") == ident
                     and pair.get("state") == "active"
-                    and pair.get("effect") in ("Cross Dissolve", "Edge Wipe")
+                    and pair.get("effect") in ("Cross Dissolve", "Edge Wipe", "Swish")
                     and missing_transition_message(pair) == message
                     for pair in document.get("rowTransitions", [])
                 ) and all(

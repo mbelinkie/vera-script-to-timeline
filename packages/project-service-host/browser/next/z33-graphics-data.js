@@ -50,7 +50,7 @@ const NOTES = {
 export function cardLabel(graphic) {
   const note = NOTES[graphic.kind];
   return (graphic.rowWords && graphic.number !== null ? "“" + graphic.rowName + "”, visual " + graphic.number + ", " : "") +
-    "Graphic, " + graphic.title + (note ? ". " + note : "") + " — activate for details.";
+    "Graphic, " + graphic.title + (graphic.sourceRemoved ? ". Removed from Research" : "") + (note ? ". " + note : "") + " — activate for details.";
 }
 
 // A graphic's name is its own saved text. A graphic made elsewhere is saved only as ids, so it stays "Graphic".
@@ -96,7 +96,7 @@ export function savedGraphics(document) {
         pictureText: saved(payload.displayName) ? title : pictureText(title),
         id, rowId: row.id, rowType: row.type, rowText: typeof row.text === "string" ? row.text : "",
         rowWords: row.type === "narration" && /\S/u.test(row.text ?? ""),
-        payloadId: payload.payloadId, kind, cutaway, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird, ...(quoteBox ? { quoteBox } : {}), ...(table ? { table } : {}),
+        payloadId: payload.payloadId, kind, cutaway, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird, ...(quoteBox ? { quoteBox } : {}), ...(quoteBox?.sourceRemoved ? { sourceRemoved: true } : {}), ...(table ? { table } : {}),
       });
     }
   }

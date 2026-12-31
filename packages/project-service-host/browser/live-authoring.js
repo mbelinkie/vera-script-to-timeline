@@ -247,7 +247,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     extrasUndo.push({ label, order: ++actionOrder, extras });
     notify();
   }
-  function replayLive(direction) {
+  function replayLive(direction, joined) {
     if (!canChange()) return false;
     const action = history(direction).at(-1);
     if (!action || action.extras) return false;
@@ -262,7 +262,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     replaying = true;
     try {
       manager.stopCapturing();
-      if (!manager[direction]()) return false;
+      if (!(joined ? client.undoJoin(joined.id) : manager[direction]())) return false;
       opposite.at(-1).meta.set(actionKey, action);
       return true;
     } finally {
@@ -375,7 +375,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       client.retry();
       reconnectNow();
     },
-    undo() { return replayLive("undo"); },
+    undo(joined) { return replayLive("undo", joined); },
     redo() { return replayLive("redo"); },
     /** Close the connection but keep the client; `resume` opens it again with a new ticket. */
     pause() {
