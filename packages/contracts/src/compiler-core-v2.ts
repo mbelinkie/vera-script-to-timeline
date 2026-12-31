@@ -65,6 +65,7 @@ import { selectedPageIdentity } from "./authoring-v2-page.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { isPlainResearchClipV2, plainResearchClipBuildRefusalV2 } from "./research-plain-clip.js";
 import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
+import { introOutroItemV2 } from "./authoring-v2-intro-outro.js";
 import { onCameraTransitionSlotV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, fitRowAudioFadeOutFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, assignSoundLanes, spareSoundTrack, ROW_AUDIO_LANES } from "./row-audio-music.js";
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2 } from "./row-audio-cue.js";
@@ -1057,11 +1058,16 @@ function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] 
       diagnostics.push(diagnostic("TABLE_BUILD_UNAVAILABLE", "The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.", entity("overlay_event", id, "table"), undefined, ["repair_document"]));
     }
   }
+  // #2559 replaces this with the Resolve build of the version each script records.
+  for (const kind of ["intro", "outro"] as const) {
+    const item = introOutroItemV2(document, kind);
+    if (item) diagnostics.push(diagnostic("INTRO_OUTRO_BUILD_UNAVAILABLE", `The Resolve build for the ${kind === "intro" ? "Intro" : "Outro"} is not available yet. Remove it to build this script, or build again once its Resolve build has landed.`, entity("block", item.rowId, "introOutro"), undefined, ["repair_document"]));
+  }
   return diagnostics;
 }
 
 function tableCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
-  return tableBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
+  return tableBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: item.code === "INTRO_OUTRO_BUILD_UNAVAILABLE" ? "/introOutro" : `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
 }
 
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {

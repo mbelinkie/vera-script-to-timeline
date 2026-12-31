@@ -15,6 +15,7 @@ import { transcriptResearchClipV2 } from "./research-plain-clip.js";
 import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
   transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
+import { editIntroOutroV2, validIntroOutroCommandV2, type IntroOutroCommandV2 } from "./authoring-v2-intro-outro.js";
 import { rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
@@ -302,6 +303,7 @@ export type RowEditCommandV2 =
   | TableHighlightCommandV2
   | DraftSupportingItemCommandV2
   | TransitionMenuCommandV2
+  | IntroOutroCommandV2
   | EditSavedRowAudioV2
   | PlaceDirectClipAudioV2
   | ResearchStashCommandV2
@@ -2325,6 +2327,9 @@ export function applyRowEditV2(
     }
     if ((command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") &&
         (!isJsonValue(command) || !isResearchStashCommandV2(command))) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact saved Research occurrence and location.");
+    if (command.kind === "edit_intro_outro" && !validIntroOutroCommandV2(command)) {
+      return refused(document, "ROW_COMMAND_INVALID", "Provide one exact Intro or Outro change.");
+    }
     if (command.kind === "set_transition_menu" && !validTransitionMenuCommand(command)) {
       return refused(document, "ROW_COMMAND_INVALID", "Provide exact menu order and removal confirmations.");
     }
@@ -2379,6 +2384,16 @@ export function applyRowEditV2(
     }
   } catch {
     return refused(document, "ROW_COMMAND_INVALID", "Provide a complete row edit command with plain JSON values.");
+  }
+  if (command.kind === "edit_intro_outro") {
+    if (expectedRevision !== (document.rowEditRevision ?? 0)) return refused(document, "ROW_EDIT_STALE", "The script changed. Try again on the current script.");
+    const edited = editIntroOutroV2(document, command);
+    if (!edited.ok) return refused(document, edited.code, edited.message);
+    if (sameAuthoringJsonV2(edited.document, document)) return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave the script unchanged.");
+    edited.document.rowEditRevision = expectedRevision + 1;
+    const saved = serializedDocument(edited.document);
+    return saved ? { ok: true, document: saved, diagnostics: [] }
+      : refused(document, "ROW_CONTENT_INVALID", "The Intro or Outro could not be saved.");
   }
   if (command.kind === "edit_saved_row_audio") return editSavedRowAudioV2(document, expectedRevision, command, verifiedRowAudioSourceFrames);
   let directAudio: NonNullable<ScriptDocumentV2["rowAudioSpans"]>[number] | undefined;

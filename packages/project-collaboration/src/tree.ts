@@ -56,6 +56,7 @@ const DOCUMENT: ShapeFields = {
   // stashResearchItems is ordinary JSON: keep its frozen payload and section/note
   // coordinates together rather than merging independently editable snapshot fields.
   rowTransitions: list(ENTITY),
+  introOutro: list(ENTITY),
   rowAudioSpans: list(ENTITY),
   rowReferences: list(ENTITY),
 };
