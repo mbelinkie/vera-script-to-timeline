@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { readFile, readdir } from "node:fs/promises";
 import * as populated from "../../packages/project-service-host/browser/next/z44-stash-populated.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
-import { z44Elements, z44Part, z44Template, renderZ44Shell } from "../../packages/project-service-host/browser/next/z44-stash.js";
+import { z44Elements, z44Inert, z44Part, z44Template, renderZ44Shell } from "../../packages/project-service-host/browser/next/z44-stash.js";
 import libraryRegion from "../../packages/project-service-host/browser/next/96-z40-library.region.js";
 import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
 import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
@@ -295,6 +295,22 @@ test("only wired writable Stash triggers are connected; saved row provenance com
       restricted.headerContext.role = role;
       const view = renderZ44Shell(dom, viewport, restricted, populated, true);
       for (const marker of ["data-addsec", "data-secmorest"]) assert.equal(view.querySelectorAll("[" + marker + "]").length, 0, role + ": " + marker);
+    }
+  }
+});
+
+test("Find and Replace stay unavailable in a writable Stash until #2271 connects them", () => {
+  for (const writable of [true, false]) {
+    const root = new Element("div");
+    for (const marker of ["data-stfind", "data-streplace"]) {
+      const button = new Element("button");
+      button.setAttribute(marker, "row");
+      root.append(button);
+    }
+    z44Inert(root, writable);
+    for (const button of root.querySelectorAll("button")) {
+      assert.equal(button.hasAttribute("data-z44-unwired"), true);
+      assert.match(button.getAttribute("data-unavailable-control"), /^stash\.(find|replace)-source$/u);
     }
   }
 });
