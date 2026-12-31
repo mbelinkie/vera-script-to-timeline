@@ -54,7 +54,7 @@ import { createAuthoringHandler, resolveResearchFollowUpQuote, DEFAULT_AUTHORING
 import { PreviewNarration } from "./preview-narration.js";
 import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
 import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
-import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
+import { readRetainedResearchQuotePicture, retainResearchQuotePassage, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 import { createContributionApi } from "./contribution-api.js";
 import { localResolveCheckFromEnvironment, type ResolveCheckPort } from "./resolve-check.js";
 import { frozenWatchPagePreparer } from "./youtube-page-build.js";
@@ -823,6 +823,9 @@ export async function serveQaFromEnvironment(
             return retained.picture;
           },
           quoteThumbnail: (projectId, quote, signal) => client.readQuotePicture(projectId, quote, true, signal),
+          async quotePassage(projectId: string, quote: Parameters<typeof client.readQuotePassage>[1]) {
+            return retainResearchQuotePassage(await client.readQuotePassage(projectId, quote));
+          },
           retainedQuotePicture: readRetainedResearchQuotePicture,
         };
       } catch {
