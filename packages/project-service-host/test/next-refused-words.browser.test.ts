@@ -3,7 +3,8 @@ import { applyRootChange, ProjectCollaborationService, readRoot, type JsonObject
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
-import { caret, narration, savedTexts, shows, status, studio, type Fixture } from "./next-live-studio.js";
+import { accountFixture } from "./account-fixture.js";
+import { caret, narration, opened, savedTexts, shows, status, studio, type Fixture } from "./next-live-studio.js";
 
 // #2503: reproduce a persisted merge from before #2501 blocked new orphaned Stash entries.
 // The saved revision is intact, but even an ordinary typing command now fails.
@@ -300,7 +301,15 @@ it("#2503 pasting within a line keeps one separator on each side", async () => {
 
 it.each(["bracket deletion", "extra space"])("#2503 saves the next edit after a refused %s", async action => {
   const original = "Hello [smiling] world";
-  await studio([original], async ({ h, rows, open }) => {
+  const h = await accountFixture();
+  const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+  const document = structuredClone(saved.document);
+  const row = narration(original);
+  Object.assign(row.tokens[1]!, { value: "smiling", startOffset: 7, endOffset: 14, spoken: false });
+  document.activeDraft.blocks = [row];
+  await h.documents.putDocument(h.projectId, h.actors.owner!, {
+    expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+  await opened(h, async ({ rows, open }) => {
     const page = await open("owner");
     page.on("dialog", dialog => { void dialog.accept(); });
     await caret(page, rows[0]!, original.indexOf("]"));
