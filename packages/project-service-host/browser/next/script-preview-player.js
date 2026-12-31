@@ -1,3 +1,4 @@
+import { graphicBackgroundAt } from "../../../contracts/src/graphic-background-effect.js";
 // Plays a script preview plan (`preview-plan/v2`). Web Audio is the only clock: every picture follows the sound that is
 // being heard. No interface lives here; the panel calls play, pause and seek and is told what happened.
 // See script-preview-player.d.ts for the contract.
@@ -546,7 +547,12 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (shown !== before) preparePictures(now);
     parkCovered(now);
     // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
-    onFrame(Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1)));
+    const frame = Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1));
+    const effect = graphicBackgroundAt(frame, plan.graphics ?? [], plan.frameRate);
+    const filter = effect.blur || effect.darken
+      ? `blur(${effect.blur * stage.clientHeight}px) brightness(${1 - effect.darken})` : "";
+    for (const picture of [...videos, ...images, onCamera.element]) picture.style.filter = filter;
+    onFrame(frame);
     report(now);
     schedule();
   }

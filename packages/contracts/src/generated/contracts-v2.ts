@@ -140,6 +140,7 @@ export type OverlayEventV2 = {
   quoteBox?: QuoteBoxV2;
   lowerThird?: LowerThirdV2;
   table?: TableV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -1775,6 +1776,14 @@ export interface WordInpointAnchor1 {
   affinity: "before";
   quotedWord: string;
   anchorVersion: number;
+}
+/**
+ * Picture effect owned by a Quote Box or Table; absence means off.
+ */
+export interface GraphicBackgroundEffectV2 {
+  enabled: boolean;
+  blur: number;
+  darken: number;
 }
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
@@ -3828,6 +3837,13 @@ export interface AuthoringProjectSettingsV2 {
   highlightAppearance?: {
     dimPercent: number;
     featherPageUnits: number;
+  };
+  /**
+   * Starting amounts for newly placed quote backgrounds; blur is a share of frame height and darken is an opacity.
+   */
+  graphicBackgroundAppearance?: {
+    blur: number;
+    darken: number;
   };
   transitions?: ProjectTransitionsV2;
   renderPresets?: ProjectRenderPresetsV2;

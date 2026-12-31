@@ -3531,11 +3531,23 @@ export function planYouTubeNarrationShotsV2(documentInput: unknown, dependencies
   }
 }
 
+function graphicBackgroundCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
+  return document.activeDraft.blocks.flatMap(block => block.type === "narration" && block.state === "active"
+    ? block.overlayEvents.filter(event => event.backgroundEffect?.enabled).map(event => ({
+      code: "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
+      message: "Blur and darken behind a Quote Box or Table cannot be delivered to Resolve yet (#2550). Turn the effect off to Build without it.",
+      entityId: event.id,
+      jsonPath: `/overlayEvents/${event.id}/backgroundEffect`,
+    })) : []);
+}
+
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
   // A saved Table stays visible beside any input or planning precondition that stops the build first.
-  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? tableCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
+  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? [...tableCompileDiagnostics(documentInput as ScriptDocumentV2), ...graphicBackgroundCompileDiagnostics(documentInput as ScriptDocumentV2)] : []));
   const { document, dependencies, documentDiagnostics } = validated;
+  const backgroundBlockers = graphicBackgroundCompileDiagnostics(document);
+  if (backgroundBlockers.length) return fail(...backgroundBlockers, ...tableCompileDiagnostics(document));
   // Every later refusal keeps the saved Table's blocker beside its own cause.
   const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableCompileDiagnostics(document));
   try {

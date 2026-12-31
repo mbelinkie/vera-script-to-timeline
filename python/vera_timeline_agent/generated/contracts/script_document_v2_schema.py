@@ -496,6 +496,12 @@ class QuoteBoxV2(TypedDict):
     backgroundPayloadId: EntityId
 
 
+class GraphicBackgroundEffectV2(TypedDict):
+    enabled: bool
+    blur: float
+    darken: float
+
+
 class ResolveClipV2(TypedDict):
     trackKind: Literal["audio", "video"]
     trackIndex: int
@@ -1306,6 +1312,7 @@ class OverlayEventV2(TypedDict):
     quoteBox: NotRequired[QuoteBoxV2]
     lowerThird: NotRequired[LowerThirdV2]
     table: NotRequired[TableV2]
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
     version: EntityVersion
 
 

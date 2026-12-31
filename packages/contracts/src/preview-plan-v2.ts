@@ -129,8 +129,8 @@ export interface PreviewShotV2 extends FrameRangeV2 {
 
 export type PreviewGraphicV2 = Entry & { name: string; status: "available" | "missing"; card: string | null } & (
   | { kind: "lower_third"; lines: [string, string]; values: LowerThirdV2["values"] }
-  | { kind: "quote_box"; quote: string; speaker: string; speakerTitle: string; citation: string; italicSpan: QuoteBoxV2["italicSpan"] }
-  | { kind: "table"; table: TableV2["values"]; highlightFrame: number | null }
+  | { kind: "quote_box"; quote: string; speaker: string; speakerTitle: string; citation: string; italicSpan: QuoteBoxV2["italicSpan"]; backgroundEffect?: OverlayEventV2["backgroundEffect"] }
+  | { kind: "table"; table: TableV2["values"]; highlightFrame: number | null; backgroundEffect?: OverlayEventV2["backgroundEffect"] }
   | { kind: "photo_credit"; text: string; pictureId: string }
   | { kind: "countdown"; assetRange: FrameRangeV2; pictureId: string });
 
@@ -645,11 +645,11 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         graphics.push({ ...shown(!lines.some((line) => line.trim()), "no text yet"), kind: "lower_third", lines, values: lowerThird.values });
       } else if (quoteBox) {
         graphics.push({ ...shown(!quoteBox.displayText.trim(), "no quote yet"), kind: "quote_box", quote: quoteBox.displayText, speaker: quoteBox.speakerName,
-          speakerTitle: quoteBox.speakerTitle, citation: quoteBox.citationText, italicSpan: quoteBox.italicSpan });
+          speakerTitle: quoteBox.speakerTitle, citation: quoteBox.citationText, italicSpan: quoteBox.italicSpan, ...(overlay.backgroundEffect && { backgroundEffect: structuredClone(overlay.backgroundEffect) }) });
       } else if (table) {
         const word = table.values.highlightWord ? times.get(table.values.highlightWord.tokenId) : undefined;
         graphics.push({ ...shown(!table.values.tableData.flat().some((cell) => cell.trim()), "no rows yet"), kind: "table", table: table.values,
-          highlightFrame: word ? row.startFrame + frameAt(word.start, frameRate) : null });
+          highlightFrame: word ? row.startFrame + frameAt(word.start, frameRate) : null, ...(overlay.backgroundEffect && { backgroundEffect: structuredClone(overlay.backgroundEffect) }) });
       } else addPicture(entry, "overlay", overlay.payload, narratedClip(overlay.payload));
     }
   }

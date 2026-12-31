@@ -3371,6 +3371,17 @@
         }
       ]
     },
+    "GraphicBackgroundEffectV2": {
+      "type": "object",
+      "description": "Picture effect owned by a Quote Box or Table; absence means off.",
+      "additionalProperties": false,
+      "required": ["enabled", "blur", "darken"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "blur": { "type": "number", "minimum": 0, "maximum": 1 },
+        "darken": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
     "OverlayEventV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3399,11 +3410,21 @@
         "table": {
           "$ref": "#/$defs/TableV2"
         },
+        "backgroundEffect": {
+          "$ref": "#/$defs/GraphicBackgroundEffectV2"
+        },
         "version": {
           "$ref": "#/$defs/EntityVersion"
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "backgroundEffect": {} }, "required": ["backgroundEffect"] },
+          "then": { "anyOf": [
+            { "properties": { "quoteBox": {} }, "required": ["quoteBox"] },
+            { "properties": { "table": {} }, "required": ["table"] }
+          ] }
+        },
         {
           "if": {
             "anyOf": [
