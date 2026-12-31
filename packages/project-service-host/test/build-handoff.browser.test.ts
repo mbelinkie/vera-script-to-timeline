@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   type BuildRequestEmail, AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService, ProjectBuildStatusService,
 } from "@vera/project-builds";
-import type { ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import type { OverlayEventV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { sha256 } from "@vera/project-documents";
 import type { Locator, Page } from "playwright";
 import { PNG } from "pngjs";
@@ -301,7 +301,7 @@ it("opens an unread request from the same project after collaboration reconnects
   }, h);
 }, 60_000);
 
-it.each([true, false])("says before a Build that Resolve can't show the blurred background yet, only when it is on (%s)", async enabled => {
+it.each(["quote", "table"] as const)("shows the unavailable background message for Tables only (%s)", async kind => {
   const h = await buildFixture();
   await studio(["The harbor bell rings twice at noon."], async ({ open }) => {
     await settings(h);
@@ -312,14 +312,17 @@ it.each([true, false])("says before a Build that Resolve can't show the blurred 
       payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "graphic", source: { kind: "graphic_revision", graphicId: randomUUID(), revisionId: randomUUID() },
         sourceUsage: null, framingPolicy: "native", audioPolicy: "mute" },
       timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(row, 1) }, end: { kind: "audible_word_end", anchor: { ...wordAnchor(row, 4), affinity: "after" } } },
-      quoteBox: { researchQuoteId: randomUUID(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4",
-        italicSpan: null, templateRevision: sha256("quote"), backgroundPayloadId: randomUUID() },
-      backgroundEffect: { enabled, blur: .015, darken: .4 } });
+      ...(kind === "quote" ? { quoteBox: { researchQuoteId: randomUUID(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4",
+        italicSpan: null, templateRevision: sha256("quote"), backgroundPayloadId: randomUUID() } } : {
+        table: { templateRevision: sha256("table"), values: { title: "Harbor schedule", tableData: [["Time"], ["Noon"]],
+          layout: "auto", highlightRows: [], tableTextSize: 60, shrinkToFit: false } } satisfies NonNullable<OverlayEventV2["table"]>,
+      }),
+      backgroundEffect: { enabled: true, blur: .015, darken: .4 } });
     await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
     const words = "The blurred and darkened background behind 1 graphic isn’t available in Resolve yet. The build leaves the background as it is.";
     const shown = async (page: Page) => {
       await expect.poll(() => button(page, "Build in Resolve").isEnabled()).toBe(true);
-      expect((await dialog(page).innerText()).includes(words)).toBe(enabled);
+      expect((await dialog(page).innerText()).includes(words)).toBe(kind === "table");
     };
     const dana = await open("owner"), alex = await open("editor");
     await press(button(dana, "Build"));
