@@ -16,8 +16,8 @@ This command-line Build is the only route into Resolve today. **An app Build doe
 it does, its Swish needs its own Resolve check, and the route has to be cleared in `_require_native_transition_build`. The server side
 is ready: it asks for a named Cut unless this computer's last **Check Resolve** found Studio 21.2.1 build 7.
 
-On another Resolve version this command refuses a Swish and says to change it to Cut. It can't cut by itself: the prepared clips are
-signed for the Swish's spare frames, so the compiler refuses them for a Cut. That choice has to come before preparation.
+On another Resolve version this command builds each Swish as a named Cut and says so. It reads the version from the installed app
+before compiling. The same prepared clips work for both: a Swish that becomes a Cut still asks for its spare frames.
 
 It makes its own colored clips and a gray On Camera picture, and builds, saves, closes and reopens one throwaway project.
 

@@ -338,3 +338,28 @@ def test_only_the_swish_resolve_version_reads_narration_that_way(
     result, adapter = _issue769_run(tmp_path, monkeypatch, identity, plans)
     assert result["status"] == "verified"
     assert vars(adapter)["_exclusive_narration_end"] is exclusive
+
+
+@pytest.mark.parametrize(
+    ("identity", "effect", "missing", "cut"),
+    [
+        (("21.2.0", "6"), "Swish", None, ["Swish"]),
+        (("21.2.0", "6"), "Swish", ["Edge Wipe"], ["Edge Wipe", "Swish"]),
+        (TESTED, "Swish", None, None),
+        (("21.2.0", "6"), "Cross Dissolve", None, None),
+        # An unknown version is left to the check at the Build itself.
+        (None, "Swish", None, None),
+    ],
+)
+def test_the_installed_version_decides_the_cut_before_compiling(
+    identity: tuple[str, str] | None,
+    effect: str,
+    missing: list[str] | None,
+    cut: list[str] | None,
+) -> None:
+    dependencies = {"missingResolveTransitions": missing} if missing else {}
+    changed = build_timeline_once._cut_unmeasured_swish(
+        {"rowTransitions": [{"effect": effect}]}, dependencies, identity
+    )
+    assert changed is (cut is not None)
+    assert dependencies.get("missingResolveTransitions") == cut

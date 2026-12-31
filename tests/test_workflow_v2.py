@@ -5160,7 +5160,11 @@ class _GeneratedClipTools(MediaTools):
 
 
 @pytest.fixture
-def cross_dissolve_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def cross_dissolve_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Path:
+    """Prepared clips whose two cuts ask for a dissolve, or a parametrized effect."""
+    effect, frames = getattr(request, "param", ("Cross Dissolve", 24))
     fixture = (
         Path(__file__).parent
         / "data/authoring_v2/issue_173/compiler/named-section-markers.input.golden.json"
@@ -5204,8 +5208,8 @@ def cross_dissolve_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
             "fromRowId": outgoing["id"],
             "toRowId": incoming["id"],
             "state": "active",
-            "effect": "Cross Dissolve",
-            "settings": {"durationFrames": 24, "alignment": "center"},
+            "effect": effect,
+            "settings": {"durationFrames": frames, "alignment": "center"},
         }
         for index, (outgoing, incoming) in enumerate(((first, second), (third, fourth)))
     ]
@@ -5342,6 +5346,49 @@ class _CrossDissolveAdapter(_FakeAdapter):
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("cross_dissolve_inputs", [("Swish", 16)], indirect=True)
+def test_cli_cuts_a_swish_on_a_resolve_it_was_not_tested_in(
+    cross_dissolve_inputs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    adapter = _CrossDissolveAdapter()
+    installed = adapter.connected_facts()
+    adapter.calls.clear()
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
+    monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
+    monkeypatch.setattr(
+        build_timeline_once,
+        "_installed_identity",
+        lambda _app: (installed.version, installed.build),
+    )
+    monkeypatch.setattr(workflow_v2, "PublicResolveAdapter", lambda _: adapter)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    saved_inputs = _tree_digest(cross_dissolve_inputs)
+    output = tmp_path / "compiled"
+    exit_code = build_timeline_cli.main(
+        [
+            *("--script", str(cross_dissolve_inputs / "script.json")),
+            *("--inputs", str(cross_dissolve_inputs)),
+            *("--output", str(output)),
+            *("--package-cache", str(tmp_path / "cache")),
+        ]
+    )
+    assert exit_code == 0, capsys.readouterr().err
+    assert "apply_v2_transition" not in adapter.calls
+    assert "verify" in adapter.calls
+    report = json.loads((output / "build-report.json").read_bytes())
+    cuts = [
+        item["message"]
+        for item in report["diagnostics"]
+        if item["code"] == "ROW_TRANSITION_CUT_MISSING_EFFECT"
+    ]
+    assert len(cuts) == 2
+    assert all(m.startswith("Swish ") and m.endswith("Built as Cut.") for m in cuts)
+    assert _tree_digest(cross_dissolve_inputs) == saved_inputs
+
+
 def test_issue999_cli_delivers_signed_cross_dissolves(
     cross_dissolve_inputs: Path,
     tmp_path: Path,
