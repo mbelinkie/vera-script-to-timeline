@@ -108,18 +108,18 @@ it("plays through cuts with the frame on screen matching the words being heard",
 
 it("clears the picture backdrop when a replacement plan removes the effect", async () => {
   await open();
-  const filters = () => page.locator(".script-preview-stage video, .script-preview-stage img, .script-preview-on-camera")
-    .evaluateAll(nodes => nodes.map(node => getComputedStyle(node).filter));
+  const filters = () => page.locator(".script-preview-backdrop").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backdropFilter));
   const seek = (frame: number) => page.evaluate(value => (window as unknown as Page_).preview.player.seek(value), frame);
   const quote: PreviewPlanV2["graphics"][number] = { id: "backdrop-test", rowId: row(0).rowId, timing: "measured",
     startFrame: 0, endFrame: 90, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
     speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
   await seek(25);
-  expect((await filters()).every(filter => filter === "none")).toBe(true);
+  // The effect is for a picture, never a message card, so wait for the picture.
+  await expect.poll(visibleName).toBe(clipFile(0));
+  expect(await filters()).toEqual(["none"]);
   await load({ ...plan, graphics: [quote] });
+  await expect.poll(async () => (await filters()).join()).toMatch(/^blur\([\d.]+px\) brightness\(0.6\)$/u);
   const active = await filters();
-  expect(active.length).toBeGreaterThan(0);
-  expect(active.every(filter => /blur\([\d.]+px\) brightness\(0.6\)/u.test(filter))).toBe(true);
   await seek(26);
   expect(await filters()).toEqual(active);
   await load({ ...plan, graphics: [] });

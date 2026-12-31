@@ -11,7 +11,9 @@ export function graphicBackgroundControls(document, effect, change, writable = t
   const fields = ["blur", "darken"].map(key => {
     const label = document.createElement("label"), input = document.createElement("input"), amount = document.createElement("span");
     const name = key === "blur" ? "Blur" : "Darken";
-    input.type = "range"; input.min = "0"; input.max = "100"; input.step = "0.1";
+    input.type = "range"; input.min = "0"; input.step = "0.1";
+    // Blur is a share of the frame height: 5% is already heavy, so the useful amounts get the whole slider.
+    input.max = key === "blur" ? "5" : "100";
     input.setAttribute("aria-label", name);
     label.append(name, input, amount); node.append(label);
     input.addEventListener("input", () => { amount.textContent = input.value + "%"; });

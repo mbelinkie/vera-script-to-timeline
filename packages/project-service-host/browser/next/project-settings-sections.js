@@ -653,7 +653,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
   const backdrop = settings.graphicBackground;
   const amounts = ["blur", "darken"].map(key => {
     const label = key === "blur" ? "Blur" : "Darken";
-    const input = h("input", "", { type: "range", min: "0", max: "100", step: "0.1", "aria-label": label + " starting amount" });
+    const input = h("input", "", { type: "range", min: "0", max: key === "blur" ? "5" : "100", step: "0.1", "aria-label": label + " starting amount" });
     const value = h("span", "ps-unit", null, "");
     return { key, input, value, node: h("label", "ps-choice ps-wrap", null, label, input, value) };
   });

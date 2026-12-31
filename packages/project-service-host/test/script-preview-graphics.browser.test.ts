@@ -127,16 +127,19 @@ it("derives the quote backdrop from the scrubbed frame without filtering the gra
   const { page, plan } = opened;
   await finish(opened, async () => {
     const span = only(plan(), "quote_box");
-    const picture = panel(page).locator(".script-preview-stage img").first();
-    const filter = () => picture.evaluate(node => getComputedStyle(node).filter);
+    const backdrop = panel(page).locator(".script-preview-backdrop");
+    const filter = () => backdrop.evaluate(node => getComputedStyle(node).backdropFilter);
     await at(page, span.startFrame - 1);
+    await expect.poll(() => panel(page).locator(".script-preview-stage img").evaluateAll(images => images.some(image => (image as HTMLElement).style.zIndex === "1"))).toBe(true);
     expect(await filter()).toBe("none");
     await at(page, span.startFrame + 2);
     expect(await filter()).toBe("none");
     await at(page, span.startFrame + 14);
     const held = await filter();
     expect(held).toMatch(/blur\([\d.]+px\) brightness\(0.6\)/u);
-    expect(await graphic(page, "quote_box").evaluate(node => getComputedStyle(node).filter)).toBe("none");
+    // It covers the pictures, and the quote box is outside it.
+    expect(await backdrop.evaluate(node => [...node.parentElement!.children].every(item => item === node || Number(getComputedStyle(item).zIndex) < 2))).toBe(true);
+    expect(await graphic(page, "quote_box").evaluate(node => node.closest(".script-preview-stage") === null && getComputedStyle(node).filter)).toBe("none");
     await at(page, span.endFrame - 1);
     expect(await filter()).toBe("none");
     await at(page, span.startFrame + 14);

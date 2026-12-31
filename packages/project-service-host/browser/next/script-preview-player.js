@@ -154,7 +154,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   let shown = null, waitingSince = null, reported = "";
 
   const stage = doc.createElement("div");
-  style(stage, { position: "relative", width: "100%", height: "100%", overflow: "hidden", background: "#000", isolation: "isolate" });
+  style(stage, { position: "relative", width: "100%", height: "100%", overflow: "hidden", background: "#000", isolation: "isolate", containerType: "size" });
   stage.className = "script-preview-stage";
   const layer = tag => {
     const element = doc.createElement(tag);
@@ -177,7 +177,11 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   style(card, { display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box", padding: "6%", background: "#2a2f36", color: "#e8eaed",
     font: "600 15px/1.35 Inter, system-ui, sans-serif", textAlign: "center", overflowWrap: "anywhere" });
   const onCamera = silhouette(doc);
-  stage.append(...videos, ...images, card, onCamera.element);
+  // Blurs what is under it. A blur on the picture itself would fade its edges into the black behind it.
+  const backdrop = doc.createElement("div");
+  backdrop.className = "script-preview-backdrop";
+  style(backdrop, { position: "absolute", inset: "0", zIndex: "2", display: "none", pointerEvents: "none" });
+  stage.append(...videos, ...images, card, onCamera.element, backdrop);
   show(card, "");
   host.append(stage);
 
@@ -549,14 +553,14 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     parkCovered(now);
     // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
     const frame = Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1));
-    // Keep the legacy/no-effect playback path free of layout reads and style writes.
+    // Keep the legacy/no-effect playback path free of style writes. A message card stays readable.
     // A replacement plan may remove the last enabled graphic; clear its filter once.
     if (backdropGraphics.length || backdropFilter) {
       const effect = graphicBackgroundAt(frame, backdropGraphics, plan.frameRate);
-      const filter = effect.blur || effect.darken
-        ? `blur(${effect.blur ? effect.blur * stage.clientHeight : 0}px) brightness(${1 - effect.darken})` : "";
+      const filter = shown !== card && (effect.blur || effect.darken)
+        ? `blur(${(effect.blur * 100).toFixed(4)}cqh) brightness(${1 - effect.darken})` : "";
       if (filter !== backdropFilter) {
-        for (const picture of [...videos, ...images, onCamera.element]) picture.style.filter = filter;
+        style(backdrop, { backdropFilter: filter, display: filter ? "block" : "none" });
         backdropFilter = filter;
       }
     }
