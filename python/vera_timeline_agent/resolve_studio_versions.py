@@ -20,6 +20,7 @@ EDGE_WIPE_IDENTITIES = (STUDIO_21_2_0,)
 # #2557 measured only Swish here. This admits a Build that applies one, and nothing
 # else: other Builds on 21.2.1 stay refused until #2334 has its own results.
 SWISH_IDENTITIES = (STUDIO_21_2_1,)
+INTRO_OUTRO_IDENTITIES = (STUDIO_21_2_1,)  # Measured for #2559.
 STILL_WITH_MUSIC_IDENTITIES = (STUDIO_21_2_0,)  # Beyond 24 fps.
 ROW_AUDIO_IDENTITIES = (STUDIO_21_2_0,)
 IMAGE_MOTION_IDENTITIES = (STUDIO_21_1_1, STUDIO_21_2_0)

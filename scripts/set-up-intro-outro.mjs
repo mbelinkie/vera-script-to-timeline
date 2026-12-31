@@ -2,12 +2,13 @@
 // #2558: put the show's intro and outro where VERA reads them. Run by hand, once per version.
 //   node scripts/set-up-intro-outro.mjs <version.json> <asset folder>
 // The asset folder is the private one VERA keeps beside its identity file (countdowns-<database>).
-// Nothing is moved or changed: pictures are copied, and animations and music are only measured.
+// Nothing is moved or changed: pictures are copied, and movies and music are only measured. An
+// animation given as a folder of numbered pictures is made into a movie in the asset folder.
 // See docs/operations/intro-outro.md for version.json.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { copyFile, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -25,8 +26,24 @@ async function secondsOf(path) {
   return seconds;
 }
 
+/** An animation rendered as numbered pictures becomes one movie, with every picture kept as one frame. */
+async function movieOf(folder, movie, rate) {
+  const pictures = (await readdir(folder)).filter(name => /\d+\.png$/iu.test(name)).sort();
+  const [, stem, digits, ext] = /^(.*?)(\d+)(\.png)$/iu.exec(pictures[0] ?? "") ?? [];
+  if (!digits) throw new Error("No numbered PNG pictures in " + folder);
+  const first = Number(digits);
+  const missing = pictures.findIndex((name, index) => name !== stem + String(first + index).padStart(digits.length, "0") + ext);
+  if (missing >= 0) throw new Error(`The pictures in ${folder} are not numbered in one run: ${pictures[missing]}`);
+  if (!(rate > 0)) throw new Error("Say how fast the pictures play with framesPerSecond.");
+  await run("ffmpeg", ["-v", "error", "-nostdin", "-y", "-framerate", String(rate), "-start_number", String(first),
+    "-i", join(folder, `${stem.replaceAll("%", "%%")}%0${digits.length}d${ext}`),
+    "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "12", "-pix_fmt", "yuv420p",
+    "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+    "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709", movie]);
+}
+
 /** `seconds` measures one media file; tests pass their own. */
-export async function setUpIntroOutro(versionFile, assetRoot, seconds = secondsOf) {
+export async function setUpIntroOutro(versionFile, assetRoot, seconds = secondsOf, makeMovie = movieOf) {
   const wanted = JSON.parse(await readFile(versionFile, "utf8"));
   const from = path => isAbsolute(path) ? path : resolve(dirname(versionFile), path);
   if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(wanted.id ?? "") || !wanted.name) throw new Error("Give the version an id like my-show-2025 and a name.");
@@ -47,6 +64,12 @@ export async function setUpIntroOutro(versionFile, assetRoot, seconds = secondsO
     return { file: saved, sha256: await hashOf(join(folder, saved)) };
   };
   const media = async path => ({ path: from(path), sha256: await hashOf(from(path)), seconds: await seconds(from(path)) });
+  const animation = async (path, name) => {
+    if (!(await stat(from(path))).isDirectory()) return await media(path);
+    const movie = join(folder, `${wanted.id}-${name}.mov`);
+    await makeMovie(from(path), movie, wanted.framesPerSecond);
+    return await media(movie);
+  };
   const { intro, outro } = wanted;
   const [introMusic, outroMusic] = [await media(intro.music), await media(outro.music)];
   const version = { id: wanted.id, name: wanted.name,
@@ -54,8 +77,8 @@ export async function setUpIntroOutro(versionFile, assetRoot, seconds = secondsO
       bubble: { ...await picture(intro.pictures.bubble, "bubble"), ...intro.bubble }, second: await picture(intro.pictures.second, "second") },
     outro: { musicSeconds: outroMusic.seconds, hitSeconds: outro.hitSeconds, startSeconds: outro.startSeconds, closing: await picture(outro.pictures.closing, "closing") },
     // What the Resolve build (#2559) needs. The page is never sent this.
-    resolve: { title: intro.title, shotSeconds: intro.shotSeconds, shots: await Promise.all(intro.shots.map(media)), introMusic,
-      closing: await media(outro.animation), outroMusic, outroFadeInSeconds: outro.fadeInSeconds } };
+    resolve: { title: intro.title, shotSeconds: intro.shotSeconds, shots: [await animation(intro.shots[0], "shot-1"), await animation(intro.shots[1], "shot-2")], introMusic,
+      closing: await animation(outro.animation, "closing"), outroMusic, outroFadeInSeconds: outro.fadeInSeconds } };
   const next = { current: wanted.id, versions: [...show.versions, version] };
   await writeFile(file + ".new", JSON.stringify(next, null, 2) + "\n", { mode: 0o600 });
   await rename(file + ".new", file);

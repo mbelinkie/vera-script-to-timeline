@@ -6269,18 +6269,71 @@ describe("#2557 Swish", () => {
   });
 });
 
-describe("#2558 Intro and Outro", () => {
-  it("refuses a Build with one, by name, until its Resolve build lands", () => {
+describe("#2559 Intro and Outro", () => {
+  const version = { id: "made-up-show-1", name: "Made-up Show" };
+  const intro = { id: id(900), kind: "intro" as const, rowId: id(6), version, placement: { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 } };
+  const bubble = { blockId: id(6), title: "Made-up Title", animationHash: digest("animation"), animationRate: { numerator: 30, denominator: 1 },
+    animationFrames: 161, pictureHash: digest("picture"), size: 1, centerX: 0.5, centerY: 0.5, angle: 0, photoBoost: 1 };
+
+  it("refuses a Build whose show files were not prepared, by name", () => {
     const { doc, deps } = transitionRowsFixture("cut");
     expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: true, report: { diagnostics: [] } });
-    const version = { id: "made-up-show-1", name: "Made-up Show" };
-    doc.introOutro = [{ id: id(900), kind: "intro", rowId: id(6), version, placement: { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 } }];
-    const result = compileTimelineV2(doc, deps);
-    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
-    expect(result.report.status).toBe("blocked");
-    expect(result.report.diagnostics.map(item => [item.code, item.message])).toEqual([["INTRO_OUTRO_BUILD_UNAVAILABLE",
-      "The Resolve build for the Intro is not available yet. Remove it to build this script, or build again once its Resolve build has landed."]]);
+    doc.introOutro = [structuredClone(intro)];
+    const message = "The show's files for the Intro (Made-up Show) are not in this Build. Run Prep Media with the show's files, or remove it to build this script.";
+    // Files prepared for another version are not this script's files.
+    for (const ready of [undefined, { ...version, id: "made-up-show-2" }]) {
+      if (ready) deps.introOutro = { items: [{ kind: "intro", rowId: id(6), version: ready }], musicSpanIds: [] };
+      const result = compileTimelineV2(doc, deps);
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      expect(result.report.status).toBe("blocked");
+      expect(result.report.diagnostics.map(item => [item.code, item.message])).toEqual([["INTRO_OUTRO_BUILD_UNAVAILABLE", message]]);
+    }
+    delete deps.introOutro;
     doc.introOutro[0]!.rowId = id(999);
     expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: true, report: { diagnostics: [] } });
+  });
+
+  it("puts the bubble on the first shot only, and refuses a Build without that shot", () => {
+    const { doc, deps } = transitionRowsFixture("cut");
+    doc.introOutro = [structuredClone(intro)];
+    deps.introOutro = { items: [{ kind: "intro", rowId: id(6), version }], musicSpanIds: [], bubble };
+    const result = compileTimelineV2(doc, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("ready");
+    expect(result.manifest.events.filter(event => event.introBubble).map(event => [event.kind, event.provenance.blockId, event.introBubble]))
+      .toEqual([["primary_visual", id(6), bubble]]);
+    deps.introOutro.bubble = { ...bubble, blockId: id(999) };
+    expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: false, diagnostics: [{ message: "The Intro's first shot is not in this Build." }] });
+  });
+
+  it("feeds one clip a Swish at each end, in either saved order, but not two that overlap", () => {
+    const { doc, deps } = transitionRowsFixture("cut");
+    const last = structuredClone(doc.activeDraft.blocks[1] as NarrationBlockV2);
+    Object.assign(last, { id: id(70), orderKey: "a2" });
+    last.tokens[0]!.id = id(71);
+    last.primaryVisualSequence!.id = id(72);
+    const slot = last.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content") throw new Error("fixture requires content");
+    slot.id = id(73);
+    slot.payload = { kind: "on_camera", presenterChoiceId: null };
+    doc.activeDraft.blocks.push(last);
+    const map = structuredClone(deps.narrationTimingMaps[1]!);
+    map.blockId = last.id;
+    map.tokens[0].tokenId = last.tokens[0]!.id;
+    map.narrationAssetId = map.audio!.narrationAssetId = id(75);
+    const swish = (key: number, fromRowId: string, toRowId: string, durationFrames: number) =>
+      ({ id: id(key), fromRowId, toRowId, effect: "Swish", settings: { durationFrames, alignment: "center" }, state: "active" as const });
+    const pairs = [swish(200, id(6), id(60), 6), swish(201, id(60), id(70), 16)];
+    const needs = (order: typeof pairs) => {
+      const result = resolveMediaRequirementsV2({ ...doc, rowTransitions: order }, { timing: [...deps.narrationTimingMaps, map],
+        defaults: deps.authoringDefaults, sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
+      if (!result.ok) throw new Error(result.diagnostics[0]!.message);
+      return result.requirements.find(item => item.payloadId === id(64))!.requestedRange;
+    };
+    for (const order of [pairs, [...pairs].reverse()]) {
+      expect(needs(order)).toMatchObject({ preHandle: { numerator: 1, denominator: 8 }, postHandle: { numerator: 1, denominator: 3 } });
+    }
+    const dissolve = { ...pairs[1]!, effect: "Cross Dissolve" };
+    expect(() => needs([pairs[0]!, dissolve])).toThrow(/overlaps another|full-row, muted/);
   });
 });

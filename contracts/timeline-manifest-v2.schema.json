@@ -834,6 +834,9 @@
         "quoteBox": {
           "$ref": "script-document-v2.schema.json#/$defs/QuoteBoxV2"
         },
+        "introBubble": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/IntroBubbleV2"
+        },
         "lowerThird": {
           "$ref": "script-document-v2.schema.json#/$defs/LowerThirdV2"
         },

@@ -1087,7 +1087,7 @@ function lowerThirdTemplateDiagnostics(document: ScriptDocumentV2, dependencies:
 }
 
 /** The Resolve build for the EV24 Table is a later ticket (#1055-#1057); a saved Table blocks the build visibly until then. */
-function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+function tableBuildDiagnostics(document: ScriptDocumentV2, prepared?: CompilerDependenciesV2["introOutro"]): BuildDiagnosticV2[] {
   const diagnostics: BuildDiagnosticV2[] = [];
   for (const block of document.activeDraft.blocks) {
     if (block.type !== "narration" || block.state !== "active") continue;
@@ -1096,16 +1096,17 @@ function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] 
       diagnostics.push(diagnostic("TABLE_BUILD_UNAVAILABLE", "The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.", entity("overlay_event", id, "table"), undefined, ["repair_document"]));
     }
   }
-  // #2559 replaces this with the Resolve build of the version each script records.
+  // Prep Media turns each one into ordinary clips, Swishes and music (#2559). Without that there is nothing to build.
   for (const kind of ["intro", "outro"] as const) {
     const item = introOutroItemV2(document, kind);
-    if (item) diagnostics.push(diagnostic("INTRO_OUTRO_BUILD_UNAVAILABLE", `The Resolve build for the ${kind === "intro" ? "Intro" : "Outro"} is not available yet. Remove it to build this script, or build again once its Resolve build has landed.`, entity("block", item.rowId, "introOutro"), undefined, ["repair_document"]));
+    if (item && !prepared?.items.some((ready) => ready.kind === kind && ready.rowId === item.rowId && sameJson(ready.version, item.version)))
+      diagnostics.push(diagnostic("INTRO_OUTRO_BUILD_UNAVAILABLE", `The show's files for the ${kind === "intro" ? "Intro" : "Outro"} (${item.version.name}) are not in this Build. Run Prep Media with the show's files, or remove it to build this script.`, entity("block", item.rowId, "introOutro"), undefined, ["repair_document"]));
   }
   return diagnostics;
 }
 
-function tableCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
-  return tableBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: item.code === "INTRO_OUTRO_BUILD_UNAVAILABLE" ? "/introOutro" : `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
+function tableCompileDiagnostics(document: ScriptDocumentV2, prepared?: CompilerDependenciesV2["introOutro"]): CompileDiagnosticV2[] {
+  return tableBuildDiagnostics(document, prepared).map((item) => ({ code: item.code, message: item.message, jsonPath: item.code === "INTRO_OUTRO_BUILD_UNAVAILABLE" ? "/introOutro" : `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
 }
 
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
@@ -1538,6 +1539,8 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
   const rows = buildTimedRows(document, dependencies, requireVerifiedMusicBinding).rows;
   const pairs: FrozenTransitionPair[] = [];
   const handles = new Map<string, TransitionHandles>();
+  /** Where the Swish into a clip ends and the one out of it starts. One clip can have both (#2559). */
+  const swishIn = new Map<string, number>(), swishOut = new Map<string, number>();
   const claimedBoundaries = new Set<number>();
   const usedIds = new Set<string>();
   const rate = dependencies.timeline.frameRate;
@@ -1609,9 +1612,16 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
       ...(decision.kind === "cut_insufficient_handles" ? { reason: `${edgeWipe || swish ? pair.effect : "Transition"} ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
     if (!spareOnly) pairs.push(frozen);
     if (decision.kind === "apply") {
-      if (handles.has(outgoing.payloadId) || handles.has(incoming.payloadId) || outgoing.payloadId === incoming.payloadId) throw new RangeError(`Transition ${pair.id} overlaps another occurrence handle reservation`);
-      if (outgoing.descriptor) handles.set(outgoing.payloadId, { pre: frac(0n, 1n), post: right ? recordDurationInSeconds(right, rate) : frac(0n, 1n) });
-      if (incoming.descriptor) handles.set(incoming.payloadId, { pre: left ? recordDurationInSeconds(left, rate) : frac(0n, 1n), post: frac(0n, 1n) });
+      const out = handles.get(outgoing.payloadId), into = handles.get(incoming.payloadId);
+      const clear = !out || swish && (swishIn.get(outgoing.payloadId) ?? Infinity) <= boundaryFrame - left;
+      const clearAfter = !into || swish && (swishOut.get(incoming.payloadId) ?? -1) >= boundaryFrame + right;
+      if (!clear || !clearAfter || outgoing.payloadId === incoming.payloadId) throw new RangeError(`Transition ${pair.id} overlaps another occurrence handle reservation`);
+      if (outgoing.descriptor) handles.set(outgoing.payloadId, { pre: out?.pre ?? frac(0n, 1n), post: right ? recordDurationInSeconds(right, rate) : frac(0n, 1n) });
+      if (incoming.descriptor) handles.set(incoming.payloadId, { pre: left ? recordDurationInSeconds(left, rate) : frac(0n, 1n), post: into?.post ?? frac(0n, 1n) });
+      if (swish) {
+        swishOut.set(outgoing.payloadId, boundaryFrame - left);
+        swishIn.set(incoming.payloadId, boundaryFrame + right);
+      }
     }
   }
   const opening = pairs.find((item) => item.fromPayloadId === undefined);
@@ -3643,14 +3653,18 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? tableCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
   const { document, dependencies, documentDiagnostics } = validated;
   // Every later refusal keeps the saved Table's blocker beside its own cause.
-  const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableCompileDiagnostics(document));
+  const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableCompileDiagnostics(document, dependencies.introOutro));
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     const walls = document.activeDraft.blocks.filter(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
     const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
-    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
+    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document, dependencies.introOutro));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
+    const bubble = dependencies.introOutro?.bubble;
+    const opening = bubble && resolved.events.find((event) => event.kind === "primary_visual" && event.provenance.blockId === bubble.blockId);
+    if (bubble && !opening) return refuse({ code: "SOURCE_MAPPING_MISMATCH", message: "The Intro's first shot is not in this Build.", entityId: bubble.blockId });
+    if (opening) opening.introBubble = bubble;
     attachYouTubePages(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
     // Resolve authored anchors against the same recorded clock that owns the
