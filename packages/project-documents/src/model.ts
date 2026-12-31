@@ -497,6 +497,9 @@ export function youtubePresentationOwnerFingerprint(document: ScriptDocumentV2, 
 export async function assertFrozenYouTubePresentationsOnPut(
   previous: ScriptDocumentV2, next: ScriptDocumentV2,
   lastSavedOwner: (payloadId: string) => Promise<string | undefined>,
+  // Only the server's duplicate operation may supply the IDs it just allocated.
+  // Its canonical result is the proposed document; raw PUT/live callers have no such proof.
+  serverGeneratedCopyIds?: ReadonlySet<string>,
 ): Promise<void> {
   const before = presentationOwners(previous);
   const after = presentationOwners(next);
@@ -520,7 +523,8 @@ export async function assertFrozenYouTubePresentationsOnPut(
       // placement's copy fingerprint authorize replacing its historical state.
       if (historical !== undefined) {
         if (historical !== fingerprint(owner)) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
-      } else if (!copies.has(presentationCopyFingerprint(owner.state, owner.source))) {
+      } else if (!serverGeneratedCopyIds?.has(id) &&
+          !copies.has(presentationCopyFingerprint(owner.state, owner.source))) {
         refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
       }
     }

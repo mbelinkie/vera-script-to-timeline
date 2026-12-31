@@ -110,7 +110,7 @@ const sameCrop = (a: YouTubePresentationCropV2, b: YouTubePresentationCropV2): b
 
 /** Compose one frozen use, or say in the writer's terms why it cannot be built. */
 export function youTubePageComposite(state: YouTubePresentationV2,
-  page: YouTubePageInputV1 | undefined): YouTubePageCompositeV1 | string {
+  page: YouTubePageInputV1 | undefined, measuredNarrationFraming: YouTubePresentationCropV2 | null = null): YouTubePageCompositeV1 | string {
   if (!page) return "The YouTube page picture for this clip is not ready. Prepare the page or turn the page off for this clip.";
   const { capture } = state;
   if (page.capture.captureId !== capture.captureId || page.capture.revisionId !== capture.revisionId ||
@@ -118,9 +118,14 @@ export function youTubePageComposite(state: YouTubePresentationV2,
     return "The prepared YouTube page picture is not the version saved with this clip. Prepare the page again.";
   }
   if (!samePageShape(page.raster)) return "The YouTube page picture has the wrong shape. Capture the page again.";
-  const { framing } = page;
+  const narrated = !!(state.narration?.frames.length || state.narration?.groups.length);
+  // A raster-preparation receipt cannot attest to a narration clock. Only the
+  // compiler's own measured plan may authorize a still framing in this mode.
+  const framing = narrated ? measuredNarrationFraming : page.framing;
+  if (narrated && framing && page.framing && !sameCrop(framing, page.framing))
+    return "The prepared YouTube framing differs from the measured narration. Prepare the page again.";
   if (!framing) return "This YouTube page has camera moves or highlights that can't be built yet, or its words need review.";
-  const saved = state.frames.map(frame => frame.crop);
+  const saved = (narrated ? state.narration!.frames : state.frames).map(frame => frame.crop);
   if (![{ x: 0, y: 0, width: PAGE_WIDTH }, ...saved].some(crop => sameCrop(crop, framing))) {
     return "The prepared YouTube framing is not one saved with this clip. Prepare the page again.";
   }

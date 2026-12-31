@@ -1,4 +1,5 @@
 import { isAuthoringRole } from "./authoring-role.js";
+import { matchedYouTubeCommentsSession } from "./youtube-comments-model.js";
 
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
@@ -18,11 +19,12 @@ async function sharedAccountProfile(request, actorId) {
       method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
       signal: AbortSignal.timeout(3_000),
     });
-    const session = response.ok ? await response.json() : null;
+    const session = response.ok && !response.redirected ? await response.json() : null;
     if (session?.authenticated !== true || session.user?.id !== actorId) return {};
     const { displayName, email } = session.user;
     const downtime = session.plannedDowntime;
     return {
+      ...(matchedYouTubeCommentsSession(session, actorId) && { youtubeComments: true }),
       ...(typeof displayName === "string" && displayName.trim() && { accountName: displayName.trim() }),
       ...(typeof email === "string" && email.trim() && { accountEmail: email.trim() }),
       ...(downtime?.canManage === true && downtime.unavailable !== true && downtime.editorPath === "/?plannedDowntime=edit" &&
@@ -212,7 +214,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
   // Card pictures reuse exactly the verified headers of this read.
   if (includePictureHeaders) result.pictureHeaders = { ...headers };
   if (!includeHeaderContext) return { savedProject: result, get };
-  let actorId = null, membershipVersion = null, accountAccess = null;
+  let actorId = null, membershipVersion = null, accountAccess = null, youtubeComments = false;
   const headerContext = { mode: identity.mode, role: null, memberCount: null };
   try {
     const accessResponse = await get(path + "/access");
@@ -229,7 +231,9 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
             ...admissionReceipt(access), ...names, ...(access.archived === true && { archived: true }) };
           if (names.displayName) headerContext.accountName = names.displayName;
           if (identity.membershipManagedByCatalog === true) {
-            Object.assign(headerContext, await sharedAccountProfile(request, actorId));
+            const { youtubeComments: supported, ...profile } = await sharedAccountProfile(request, actorId);
+            youtubeComments = supported === true;
+            Object.assign(headerContext, profile);
           }
         }
         if (access.role === "producer") {
@@ -249,6 +253,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     }
   } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
   return { savedProject: { ...result, headerContext }, get, actorId, membershipVersion, accountAccess,
+    ...(youtubeComments && { youtubeComments: true }),
     ...(identity.mode === "account" && identity.contributions === true && { contributions: true }),
     ...(identity.membershipManagedByCatalog === true && { sharedCatalog: true }) };
 }

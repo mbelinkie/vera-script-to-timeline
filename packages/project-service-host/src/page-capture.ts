@@ -3,9 +3,9 @@ import { isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ProjectAuthorizationService } from "@vera/project-authorization";
 import type { ProjectDocumentService } from "@vera/project-documents";
-import { applyPublicCaptureMigration, CapabilitySigner, CaptureService, CaptureServiceError, FileImmutableObjectStore,
+import { applyPdfRepresentationMigration, applyPublicCaptureMigration, CapabilitySigner, CaptureService, CaptureServiceError, FileImmutableObjectStore,
   launchCaptureBrowser, LocalPublicPageCaptureWorker, NodePinnedTransport, PooledCaptureDatabase, PUBLIC_CAPTURE_MIGRATION_CHECKSUM,
-  PUBLIC_CAPTURE_MIGRATION_NAME, PublicEgressGuard, RestrictedRequestCipher, sha256, stableUuid, StaticWorkerAuthorization,
+  PUBLIC_CAPTURE_MIGRATION_NAME, pdfRepresentationMigrationInstalled, PublicEgressGuard, RestrictedRequestCipher, sha256, stableUuid, StaticWorkerAuthorization,
   SystemDnsResolver, type CaptureWorkerRuntime, type LocalCaptureWorkerDependencies } from "@vera/public-page-capture";
 import { createPageAuthoringReferencePort } from "./page-authoring.js";
 import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
@@ -14,6 +14,7 @@ import { readPrivateFile } from "./qa-identity.js";
 /**
  * The page capture service an ordinary host runs for itself (#1179), only when its operator names
  * a private file: `{ "version": 1, "databaseUrl", "objectRoot", "secret" }`.
+ * Optional youtubeWatchCaptureEnabled is false by default and requires explicit setup.
  *
  * Captures have their own database. The script databases' tables, grants, backups and promotion
  * are exact lists, and a capture never belongs to any of them: a script saves the identity and
@@ -23,6 +24,7 @@ export interface PageCaptureConfig {
   readonly databaseUrl: string;
   readonly objectRoot: string;
   readonly secret: Buffer;
+  readonly youtubeWatchCaptureEnabled?: boolean;
 }
 export class PageCaptureRefusal extends Error {
   override readonly name = "PageCaptureRefusal";
@@ -37,7 +39,9 @@ export async function loadPageCaptureConfig(path: string, repositoryRoots: reado
   try {
     if (!isAbsolute(path)) throw new PageCaptureRefusal();
     const value = JSON.parse(await readPrivateFile(path, repositoryRoots)) as Record<string, unknown> | null;
-    if (!value || typeof value !== "object" || Object.keys(value).sort().join() !== "databaseUrl,objectRoot,secret,version" ||
+    if (!value || typeof value !== "object" || !["databaseUrl,objectRoot,secret,version",
+        "databaseUrl,objectRoot,secret,version,youtubeWatchCaptureEnabled"].includes(Object.keys(value).sort().join()) ||
+        ("youtubeWatchCaptureEnabled" in value && typeof value.youtubeWatchCaptureEnabled !== "boolean") ||
         value.version !== 1 || typeof value.databaseUrl !== "string" || typeof value.objectRoot !== "string" ||
         typeof value.secret !== "string" || !/^[0-9a-f]{64}$/u.test(value.secret)) throw new PageCaptureRefusal();
     const url = new URL(value.databaseUrl);
@@ -45,7 +49,8 @@ export async function loadPageCaptureConfig(path: string, repositoryRoots: reado
         !DATABASE.test(url.pathname) || !USER.test(url.username) || ["postgres", "root"].includes(url.username) || !url.password)
       throw new PageCaptureRefusal();
     new FileImmutableObjectStore(value.objectRoot, repositoryRoots);
-    return { databaseUrl: value.databaseUrl, objectRoot: value.objectRoot, secret: Buffer.from(value.secret, "hex") };
+    return { databaseUrl: value.databaseUrl, objectRoot: value.objectRoot, secret: Buffer.from(value.secret, "hex"),
+      youtubeWatchCaptureEnabled: value.youtubeWatchCaptureEnabled === true };
   } catch { throw new PageCaptureRefusal(); }
 }
 
@@ -82,6 +87,13 @@ export async function openPageCapture(config: PageCaptureConfig, host: {
   const pool = parts.pool ?? createQaPgPool({ databaseUrl: config.databaseUrl });
   try {
     if (!await admitted(pool)) throw new PageCaptureRefusal();
+    const youtubeWatchCaptureEnabled = config.youtubeWatchCaptureEnabled === true;
+    if (youtubeWatchCaptureEnabled) {
+      const db = await pool.connect();
+      try {
+        if (!await pdfRepresentationMigrationInstalled(db)) throw new PageCaptureRefusal();
+      } finally { db.release?.(); }
+    }
     // Without a working browser every page would wait for ever, so say so now.
     const browser = await launchCaptureBrowser(parts.browserType);
     const browserBuild = "chromium-" + browser.version();
@@ -95,13 +107,15 @@ export async function openPageCapture(config: PageCaptureConfig, host: {
       capabilities: new CapabilitySigner(key("capability")), cipher: new RestrictedRequestCipher(key("request")),
       denialFingerprintKey: key("denial"), references: createPageAuthoringReferencePort(host.documents),
       workerAuthorization: new StaticWorkerAuthorization(new Set([installationId])),
+      youtubeWatchCaptureEnabled,
     });
 
     let closing = false, resting = 0, running: Promise<void> | undefined;
     const waiting = async () => {
       const db = await pool.connect();
       try {
-        const { rows } = await db.query("SELECT 1 FROM capture_jobs WHERE state IN ('queued','leased','running') LIMIT 1");
+        const { rows } = await db.query("SELECT 1 FROM capture_jobs WHERE state IN ('queued','leased','running') AND ($1::boolean OR capture_profile_version <> 4) LIMIT 1",
+          [youtubeWatchCaptureEnabled]);
         return rows.length > 0;
       } finally { db.release?.(); }
     };
@@ -109,7 +123,7 @@ export async function openPageCapture(config: PageCaptureConfig, host: {
       if (!await waiting()) return;
       const lease = await host.admit?.();
       try {
-        const worker = new LocalPublicPageCaptureWorker({ protocol: service, ...(parts.browserType && { browserType: parts.browserType }),
+        const worker = new LocalPublicPageCaptureWorker({ protocol: service, youtubeWatchCaptureEnabled, ...(parts.browserType && { browserType: parts.browserType }),
           guardFactory: parts.guardFactory ?? (({ limits }) => new PublicEgressGuard(new SystemDnsResolver(), new NodePinnedTransport(), {
             maxDnsAnswers: limits.dnsAnswers, maxRedirects: limits.redirects, maxResponseBytes: limits.responseBytes,
             timeoutMilliseconds: limits.navigationMilliseconds })),
@@ -146,11 +160,17 @@ export async function openPageCapture(config: PageCaptureConfig, host: {
 }
 
 /** One deliberate command: make the capture tables if they are missing, and switch capturing on. */
-export async function setUpPageCapture(pool: QaPgPool): Promise<void> {
+export async function setUpPageCapture(pool: QaPgPool, youtubeWatchCaptureEnabled = false): Promise<void> {
   const db = await pool.connect();
   try {
     const { rows } = await db.query<{ there: string | null }>("SELECT to_regclass('public_page_capture_settings')::text AS there");
     if (!rows[0]?.there) await applyPublicCaptureMigration(db);
+    if (youtubeWatchCaptureEnabled && !await pdfRepresentationMigrationInstalled(db)) {
+      // Explicit setup only, with the host stopped. The existing expansion requires
+      // execution disabled; leave it disabled if expansion fails.
+      await db.query("UPDATE public_page_capture_settings SET enabled=false WHERE setting_name='public_page_capture_execution' AND enabled");
+      await applyPdfRepresentationMigration(db);
+    }
     await db.query("UPDATE public_page_capture_settings SET enabled=true WHERE setting_name='public_page_capture_execution' AND NOT enabled");
   } finally { db.release?.(); }
   if (!await admitted(pool)) throw new PageCaptureRefusal();
@@ -161,7 +181,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const { protectedCheckoutRoots } = await import("./serve.js");
     const config = await loadPageCaptureConfig(process.env.VERA_PAGE_CAPTURE_FILE ?? "", protectedCheckoutRoots());
     const pool = createQaPgPool({ databaseUrl: config.databaseUrl });
-    try { await setUpPageCapture(pool); } finally { await pool.close(); }
+    try { await setUpPageCapture(pool, config.youtubeWatchCaptureEnabled); } finally { await pool.close(); }
     process.stdout.write("Page capture is set up\n");
   })().catch(() => {
     process.stderr.write("Page capture was not set up\n");

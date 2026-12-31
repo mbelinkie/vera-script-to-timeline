@@ -32,6 +32,8 @@ export function frozenWatchPagePreparer(ports: {
       try {
         const research = await ports.researchFor(principal);
         return research && await readYouTubePresentationEvidence(research, config, document, row.id, payloadId, signal,
+          // Only grandfathered source cues need the Research word clock. The
+          // frozen compiler derives narration cues from its own verified maps.
           { includeTiming: Boolean(state.frames.length || state.groups.length) });
       } catch (error) {
         signal.throwIfAborted();
