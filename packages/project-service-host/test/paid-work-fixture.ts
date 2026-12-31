@@ -42,15 +42,18 @@ export function paidCatalog() {
   };
   const writes: { who: Who; path: string; body: Record<string, unknown> }[] = [];
   const keys = new Map<string, unknown>();
-  const batches = new Map<string, { state: string }>();
+  const batches = new Map<string, { state: string; blocksStart?: boolean }>();
   const receipts = new Map<string, { id: string; batchId: string; catalogVideoId: string; service: PaidService; createdAt: string }>();
   function lookup(sourceId: string, service: PaidService) {
     const matching = [...receipts.values()].reverse().filter(item => item.catalogVideoId === sourceId && item.service === service);
-    const blocks = (item: typeof matching[number]) => !["failed", "blocked", "canceled"].includes(batches.get(item.batchId)!.state);
+    const blocks = (item: typeof matching[number]) => {
+      const batch = batches.get(item.batchId)!;
+      return batch.blocksStart ?? !["failed", "blocked", "canceled"].includes(batch.state);
+    };
     const item = matching.find(blocks) ?? matching[0];
     if (!item) return { job: null, blocksStart: false };
-    const { service: _service, ...receipt } = item;
-    return { job: { ...receipt, status: "ready", state: batches.get(item.batchId)!.state }, blocksStart: blocks(item) };
+    const { id, batchId, catalogVideoId, createdAt } = item;
+    return { job: { id, batchId, catalogVideoId, createdAt, status: "ready", state: batches.get(batchId)!.state }, blocksStart: blocks(item) };
   }
   const held = () => state.running + state.requests.filter(({ state }) => state === "approved").reduce((sum, { maximumMicros }) => sum + maximumMicros, 0);
   const spent = () => state.spent.transcription + state.spent.translation + state.spent.narration;

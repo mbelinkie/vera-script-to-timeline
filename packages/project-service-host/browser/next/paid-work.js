@@ -372,9 +372,11 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       } catch { next = { failed: true }; }
       if (stopping.signal.aborted || signal.aborted || at !== lookupKey) return;
       lookup = next;
-      if (next.blocksStart && uncertainStart === at) {
-        problem = ""; notice = "Recovered the existing job. Nothing was started again.";
+      if (next.blocksStart) {
         if (memory.starting?.at === at) memory.starting = undefined;
+        if (uncertainStart === at) {
+          problem = ""; notice = "Recovered the existing job. Nothing was started again.";
+        }
       }
       if (!next.failed) uncertainStart = "";
       draw();
@@ -553,7 +555,10 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
         }[run.phase];
         actions = openAction();
         if (run.phase === "stopped" && !blocksStart && !openRequest) actions = [allowed ? act1("See the estimate again…", "again", "", () => {
-          memory.over.add(batch); draw(); place.querySelector("[data-paid-state]")?.focus();
+          memory.over.add(batch);
+          // An explicitly eligible stopped job may get a new submission ID, even after a lost receipt.
+          if (memory.starting?.at === key()) memory.starting = undefined;
+          draw(); place.querySelector("[data-paid-state]")?.focus();
         }) : askButton("Ask again…", true)];
       } else if (rights === "not_confirmed") {
         mode = "rights"; title = "Waiting for the rights basis"; tone = "wait";

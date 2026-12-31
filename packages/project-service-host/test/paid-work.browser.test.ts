@@ -182,8 +182,17 @@ describe("starting one paid job directly", () => {
       await openPaid(page);
       await mode(page, "done");
 
-      // A job that stopped can be priced and started again, never by itself.
-      fake.batches.set(fake.state.started[0]!, { state: "failed" });
+      // A failed publication can still have a successful paid operation: no new Start.
+      fake.batches.set(fake.state.started[0]!, { state: "failed", blocksStart: true });
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await openPaid(page);
+      await mode(page, "stopped");
+      expect(await act(page, "again").count()).toBe(0);
+      expect(await act(page, "start").count()).toBe(0);
+      expect(await job(page).innerText()).toContain("Recover the existing paid work in Research");
+
+      // An eligible terminal unpaid failure can be priced and started again, never by itself.
+      fake.batches.set(fake.state.started[0]!, { state: "failed", blocksStart: false });
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await openPaid(page);
       await mode(page, "stopped");
