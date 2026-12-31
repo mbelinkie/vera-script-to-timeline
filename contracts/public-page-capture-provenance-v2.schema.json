@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.vera.video/contracts/public-page-capture-provenance-v2.schema.json",
   "title": "Qualified YouTube watch-page capture provenance v2",
-  "description": "Internal synthetic qualification only; legacy provenance v1 remains unchanged.",
+  "description": "YouTube watch-page observation with truthful live or synthetic provenance; legacy provenance v1 remains unchanged.",
   "oneOf": [
     {
       "$ref": "#/$defs/ProvenanceRecord"
@@ -113,7 +113,7 @@
       ],
       "properties": {
         "evidenceClass": {
-          "const": "synthetic"
+          "enum": ["live", "synthetic"]
         },
         "dnsAdmissions": {
           "type": "array",
@@ -278,7 +278,7 @@
           "maxLength": 128
         },
         "sandbox": {
-          "const": "synthetic_fixture"
+          "enum": ["process", "container", "synthetic_fixture"]
         },
         "browser": {
           "enum": [
@@ -766,6 +766,174 @@
               },
               "terminal": {
                 "$ref": "https://schemas.vera.video/contracts/public-page-capture-provenance-v1.schema.json#/$defs/TerminalRecord"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "network": {
+                "type": "object",
+                "properties": {
+                  "evidenceClass": {
+                    "const": "synthetic"
+                  }
+                },
+                "required": [
+                  "evidenceClass"
+                ]
+              }
+            },
+            "required": [
+              "network"
+            ]
+          },
+          "then": {
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "sandbox": {
+                    "const": "synthetic_fixture"
+                  }
+                },
+                "required": [
+                  "sandbox"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": {
+                  "sandbox": {
+                    "enum": [
+                      "process",
+                      "container"
+                    ]
+                  },
+                  "browser": {
+                    "const": "chromium"
+                  }
+                },
+                "required": [
+                  "sandbox",
+                  "browser"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "recordType": {
+                "const": "revision_observation"
+              },
+              "network": {
+                "type": "object",
+                "properties": {
+                  "evidenceClass": {
+                    "const": "live"
+                  }
+                },
+                "required": [
+                  "evidenceClass"
+                ]
+              }
+            },
+            "required": [
+              "recordType",
+              "network"
+            ]
+          },
+          "then": {
+            "properties": {
+              "network": {
+                "type": "object",
+                "properties": {
+                  "actualConnectionCount": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "peerConnections": {
+                    "type": "array",
+                    "minItems": 1
+                  }
+                },
+                "required": [
+                  "actualConnectionCount",
+                  "peerConnections"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "recordType": {
+                "const": "terminal_attempt_evidence"
+              },
+              "network": {
+                "type": "object",
+                "properties": {
+                  "evidenceClass": {
+                    "const": "live"
+                  },
+                  "actualConnectionCount": {
+                    "const": 0
+                  }
+                },
+                "required": [
+                  "evidenceClass",
+                  "actualConnectionCount"
+                ]
+              }
+            },
+            "required": [
+              "recordType",
+              "network"
+            ]
+          },
+          "then": {
+            "properties": {
+              "network": {
+                "type": "object",
+                "properties": {
+                  "peerConnections": {
+                    "type": "array",
+                    "maxItems": 0
+                  }
+                },
+                "required": [
+                  "peerConnections"
+                ]
+              },
+              "honesty": {
+                "type": "object",
+                "properties": {
+                  "unavailableObservations": {
+                    "type": "array",
+                    "contains": {
+                      "type": "object",
+                      "properties": {
+                        "field": {
+                          "const": "network.actualConnectionCount"
+                        }
+                      },
+                      "required": [
+                        "field"
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "unavailableObservations"
+                ]
               }
             }
           }

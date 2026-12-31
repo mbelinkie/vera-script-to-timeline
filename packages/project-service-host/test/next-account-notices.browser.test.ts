@@ -167,6 +167,67 @@ it("names nobody when the host cannot say who changed the role", async () => {
   });
 }, 60_000);
 
+it.each(["reconnect", "reload"])("#2501 offers the original offline line after a split on %s", async how => {
+  await people(["one two three", "next"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 13, " four");
+    await caret(b, rows[1]!, 0);
+    await caret(a, rows[0]!, 3);
+    await a.keyboard.press("Tab");
+    const split = ["one", "two three", "next"];
+    await expect.poll(() => savedTexts(h)).toEqual(split);
+    if (how === "reload") {
+      leaves(b);
+      await expect.poll(() => heldWords(b)).toEqual(["one two three four"]);
+      await closeAway(b);
+      await load(h, b);
+    } else await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toHaveLength(3);
+    await shows(b, split);
+    // A live refusal and an earlier visit's held edit use different copy prompts.
+    await expect.poll(() => status(b)).toBe(how === "reload"
+      ? "Input not applied; copy your pending text here: one two three four"
+      : "This change wasn’t saved. Copy it here: one two three four");
+    await shows(a, split);
+    expect(await savedTexts(h)).toEqual(split);
+  });
+}, 90_000);
+
+it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once after a %s drop", async drop => {
+  await people(["one two"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    let warned = false;
+    page.on("dialog", dialog => { warned = dialog.type() === "beforeunload"; void dialog.accept(); });
+    await caret(page, rows[0]!, 7);
+    // Cut only this document's connection. Page routes survive reload and can
+    // block the new document's first ticket or handshake before we reconnect.
+    await page.evaluate(mode => {
+      if (mode === "silent") {
+        WebSocket.prototype.send = () => undefined;
+        return;
+      }
+      const request = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if (typeof input === "string" && input.endsWith("/collaboration-ticket")) throw new TypeError("Failed to fetch");
+        return request(input, init);
+      };
+      window.dispatchEvent(new Event("test-cut-sockets"));
+    }, drop);
+    await page.keyboard.type(" three!");
+    await page.reload({ waitUntil: "commit" });
+    expect(warned).toBe(true);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three!"]);
+    await shows(page, ["one two three!"]);
+    await page.reload();
+    await shows(page, ["one two three!"]);
+    await expect.poll(() => held(page)).toEqual([]);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.activeDraft.blocks).toMatchObject([{ id: rows[0], text: "one two three!" }]);
+  });
+}, 60_000);
+
 it("saves waiting words after the page is opened again, and only then says so", async () => {
   await people(["one two", "three four"], async ({ h, rows, open }) => {
     let hold = false;

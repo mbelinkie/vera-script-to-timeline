@@ -2,6 +2,7 @@
 // prototype content is a source of Stash entries.
 import { savedStashCount } from "./z11-row2-data.js";
 import { hasApproximateTimes } from "./approximate-times.js";
+import { plainResearchCard } from "../plain-research-card.js";
 
 const validId = id => typeof id === "string" && id.length > 0;
 const clipTitleText = (...values) => values.find(value => typeof value === "string" && value.trim().length > 0);
@@ -14,6 +15,12 @@ const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.
 // certify current source or thumbnail availability.
 export function clipPresentation(row) {
   const snapshot = row?.researchClip;
+  const plain = plainResearchCard(snapshot);
+  if (plain) return {
+    title: clipTitleText(row.payload?.displayName, plain.title) ?? plain.title,
+    duration: [plain.range, plain.words].filter(Boolean).join(" · "),
+    approximateTimes: false,
+  };
   const range = snapshot?.loggedSelection;
   const start = range?.exportStartMs, end = range?.exportEndMs;
   return {
@@ -124,7 +131,8 @@ export function projectZ44(document) {
     if (attachment) attachedIds.add(attachment.id);
     const entry = { ...item, row, depth: 0, hasChildren: false, research: [],
       label: item.kind === "clip" ? clipPresentation(row).title :
-        text(row.text, row.title, row.payload?.displayName, row.researchClip?.video?.title, stillTitle(row)) ?? "Saved row",
+        text(row.text, row.title, row.payload?.displayName, plainResearchCard(row.researchClip)?.title,
+          row.researchClip?.video?.title, stillTitle(row)) ?? "Saved row",
       completed: (item.kind === "note" || item.kind === "clip") && row.stashChecklist?.completed === true,
       attachment: attachment ? { row: attachment, ...clipPresentation(attachment) } : null };
     entries.set(item.rowId, entry);
@@ -137,7 +145,8 @@ export function projectZ44(document) {
   const rowWords = [...entries.values()].filter(entry => entry.kind === "row").map(entry => [entry, tokens(entry.row.text)]);
   for (const [entry, words] of rowWords) {
     Object.assign(entry, uniqueName(words, rowWords.filter(([other]) => other !== entry).map(([, other]) => other),
-      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title, stillTitle(entry.row)) ?? "Saved row"));
+      text(entry.row.title, entry.row.payload?.displayName, plainResearchCard(entry.row.researchClip)?.title,
+        entry.row.researchClip?.video?.title, stillTitle(entry.row)) ?? "Saved row"));
   }
   for (const entry of entries.values()) {
     const seen = new Set([entry.rowId]);
@@ -175,13 +184,20 @@ export function projectZ44(document) {
       member.groupSize = members.length;
     }
   }
-  const researchIds = new Set();
+  const researchIds = new Set(), scriptResearch = [];
   for (const item of document.stashResearchItems ?? []) {
     const section = sectionById.get(item.sectionId), presentation = researchPresentation(item);
     if (!section || !presentation || !validId(item.id) || researchIds.has(item.id) || byId.has(item.id) || attachedIds.has(item.id)) return null;
     researchIds.add(item.id);
     const entry = { id: item.id, kind: item.kind, ...presentation };
-    if (item.noteRowId !== null) {
+    if (item.kind === "quote" && item.originalQuoteCue) {
+      // A historical script occurrence is not a Notes quote.
+      scriptResearch.push(item);
+      if (item.noteRowId !== null) {
+        const note = entries.get(item.noteRowId);
+        if (note?.kind !== "note" || note.sectionId !== item.sectionId) return null;
+      }
+    } else if (item.noteRowId !== null) {
       const note = entries.get(item.noteRowId);
       if (note?.kind !== "note" || note.sectionId !== item.sectionId) return null;
       note.research.push(entry);
@@ -195,7 +211,7 @@ export function projectZ44(document) {
     section.count = section.research.length + section.entries.reduce((n, entry) =>
       n + 1 + (entry.attachment ? 1 : 0) + entry.research.length, 0);
   }
-  return { sections, counts, count };
+  return { sections, counts, count, ...(scriptResearch.length ? { scriptResearch } : {}) };
 }
 
 // Filter a section's validated preorder, keeping the folded note itself.

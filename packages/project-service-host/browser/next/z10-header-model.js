@@ -35,6 +35,7 @@ export function headerModel(receipt) {
     downtimeEditorPath: signedIn ? context.downtimeEditorPath : undefined,
     accountInitials: local ? "LB" : signedIn ? initials || "A" : "?",
     canSignOut: accountSignOutHeaders(receipt) !== null,
+    canOpenYourSettings: signedIn && receipt.youtubeCommentsSettings?.available() === true,
     saveStatus: isAuthoringReadOnly(role) ? "" : "Saved",
     presence: null,
   };

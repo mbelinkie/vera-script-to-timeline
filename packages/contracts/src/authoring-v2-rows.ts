@@ -1,7 +1,7 @@
 import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
-import { editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
+import { consumeRestoredResearchQuoteV2, editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 import { planDirectClipAudioV2, ROW_AUDIO_NOMINAL_GAIN_DB, type PlaceDirectClipAudioV2, type RowAudioRoleV2 } from "./row-audio-cue.js";
@@ -50,7 +50,8 @@ import {
   type StashSelectedWordsCommandV2,
 } from "./authoring-v2-stash-words.js";
 
-import { isDefaultYouTubeMoveV2, resolveYouTubePresentationV2 } from "./authoring-v2-youtube-presentation.js";
+import { isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, youtubePresentationModeV2,
+  youtubeNarrationCoverageV2, youtubeNarrationCueProblemsV2, validYouTubeNarrationCueEditV2 } from "./authoring-v2-youtube-presentation.js";
 import type { ResearchPresentationTiming } from "./research-presentation-timing.js";
 
 type Block = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -270,6 +271,7 @@ export type YouTubePresentationCommandV2 = {
   expectedSlotVersion: number | null;
   edit: { kind: "set_enabled"; enabled: boolean } |
     { kind: "set_authored"; frames: YouTubePresentationV2["frames"]; groups: YouTubePresentationV2["groups"] } |
+    ({ kind: "set_narration_authored" } & NonNullable<YouTubePresentationV2["narration"]>) |
     /** The writer's player rectangle in page units for the selected capture; null returns to the measured one. */
     { kind: "set_player"; rect: { x: number; y: number; width: number; height: number } | null };
 };
@@ -507,7 +509,7 @@ export function validYouTubePresentationCommandV2(value: unknown): value is YouT
     return exactKeys(edit, ["kind", "rect"]) && (rect === null || plainObject(rect) &&
       exactKeys(rect, ["x", "y", "width", "height"]) && Object.values(rect).every(Number.isFinite)) && isJsonValue(value);
   }
-  return edit.kind === "set_authored" && exactKeys(edit, ["kind", "frames", "groups"]) &&
+  return (edit.kind === "set_authored" || edit.kind === "set_narration_authored") && exactKeys(edit, ["kind", "frames", "groups"]) &&
     Array.isArray(edit.frames) && edit.frames.length <= 500 &&
     Array.isArray(edit.groups) && edit.groups.length <= 500 &&
     edit.groups.every(group => plainObject(group) && Array.isArray(group.boxes) && group.boxes.length <= 100) &&
@@ -2312,6 +2314,9 @@ export function applyRowEditV2(
   trustedTransitionMenu?: TrustedTransitionMenuV2,
   trustedYouTubePresentation?: TrustedYouTubePresentationV2,
   pairedPresenterTakeIds?: ReadonlyMap<string, string>,
+  // Exact previously saved intent, proved by the authorized document service.
+  // Never sourced from a row command or browser-provided evidence.
+  trustedYouTubeHistory?: YouTubePresentationV2,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -2545,6 +2550,8 @@ export function applyRowEditV2(
     }
     const old = payload.youtubePresentation;
     const edit = command.edit;
+    const restoring = trustedYouTubeHistory !== undefined &&
+      (edit.kind === "set_authored" || edit.kind === "set_narration_authored");
     if (edit.kind === "set_enabled" && (old?.enabled ?? false) === edit.enabled) {
       return refused(document, "ROW_EDIT_NO_CHANGE", "Presentation is already in this state.");
     }
@@ -2580,8 +2587,19 @@ export function applyRowEditV2(
       if (Object.keys(player).length) candidate.player = player;
       else delete candidate.player;
     } else {
-      candidate.frames = structuredClone(edit.frames);
-      candidate.groups = structuredClone(edit.groups);
+      const mode = youtubePresentationModeV2(old, row.type === "narration" && spokenTokensV2(row).length > 0);
+      if (edit.kind === "set_narration_authored") {
+        if (mode !== "narration" && !restoring) return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "Clear existing source cues before authoring narration cues.");
+        if (edit.frames.length || edit.groups.length) candidate.narration = { frames: structuredClone(edit.frames), groups: structuredClone(edit.groups) };
+        else delete candidate.narration;
+      } else {
+        if (mode !== "source" && !restoring) return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "This placement uses narration cues.");
+        candidate.frames = structuredClone(edit.frames);
+        candidate.groups = structuredClone(edit.groups);
+      }
+    }
+    if (trustedYouTubeHistory !== undefined && (!restoring || !sameAuthoringJsonV2(candidate, trustedYouTubeHistory))) {
+      return refused(document, "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED", "The presentation is not the verified history state.");
     }
     if (sameAuthoringJsonV2(old, candidate)) return refused(document, "ROW_EDIT_NO_CHANGE", "Presentation is unchanged.");
     payload.youtubePresentation = candidate;
@@ -2589,9 +2607,22 @@ export function applyRowEditV2(
     const candidateValidation = validateScriptDocumentV2(working);
     const invalid = candidateValidation.diagnostics.filter(d => ["SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "YOUTUBE_PRESENTATION_INVALID"].includes(d.code));
     if (invalid.length) return { ok: false, document, diagnostics: invalid };
-    if (!disabling && !isDefaultYouTubeMoveV2(candidate) &&
-        resolveYouTubePresentationV2(candidate, proof!.timing).status !== "ready") {
-      return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
+    // A replay restores only an exact previously saved state (which may need
+    // review); it does not assert that its old timing is currently valid.
+    // A default camera needs no word timing, but it does need a verified range.
+    const unverifiedRange = proof?.timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(proof.timing.reason);
+    if (!disabling && !restoring && (unverifiedRange || !isDefaultYouTubeMoveV2(candidate))) {
+      let ready: boolean;
+      if (candidate.narration && youtubePresentationModeV2(candidate, false) === "narration") {
+        const narrated = row.type === "narration" ? row : undefined;
+        const coverage = narrated && slot ? youtubeNarrationCoverageV2(working, row.id, slot.id, payload.payloadId) : [];
+        ready = edit.kind === "set_narration_authored"
+          ? validYouTubeNarrationCueEditV2(candidate.narration, old?.narration, narrated, coverage)
+          : youtubeNarrationCueProblemsV2(candidate.narration, narrated, coverage).length === 0;
+      } else {
+        ready = resolveYouTubePresentationV2(candidate, proof!.timing).status === "ready";
+      }
+      if (!ready) return refused(document, "YOUTUBE_PRESENTATION_REVIEW_REQUIRED", "The exact authored words or their timing need review.");
     }
     // Word identity did not change: fence narrated edits with slot/sequence
     // versions, without invalidating unrelated narration word anchors.
@@ -4236,6 +4267,19 @@ export function createRowEditSessionV2(initial: ScriptDocumentV2, projectHoldMs 
       revision++;
       current = { ...result.document, rowEditRevision: revision };
       return { ...result, document: structuredClone(current) };
+    },
+    /** A host-resolved quote transfer participates in the same atomic history. */
+    applyReviewedQuote(itemId: string, request: import("./research-quote-placement.js").ResearchQuotePlacementV2,
+      resolved: import("./research-quote-placement.js").AuthorizedResearchQuoteV2, makeId: () => string): RowEditResultV2 {
+      const result = consumeRestoredResearchQuoteV2(current, itemId, request, resolved, makeId);
+      if (result.ok) {
+        history.push(current);
+        redoHistory.length = 0;
+        lastSplit = null;
+        current = result.document;
+        revision++;
+      }
+      return { ...result, document: structuredClone(result.document) };
     },
     applyMusicCueEdit(edit: MusicCueEditV2, expectedRevision = revision): MusicCueEditResultV2 {
       const result = editMusicCueV2(current, expectedRevision, edit);
