@@ -384,6 +384,7 @@ class TimelineEventV2(TypedDict):
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]
     stillCredit: NotRequired[StillCredit]
     quoteBox: NotRequired[script_document_v2_schema.QuoteBoxV2]
+    backgroundEffect: NotRequired[script_document_v2_schema.GraphicBackgroundEffectV2]
     lowerThird: NotRequired[script_document_v2_schema.LowerThirdV2]
     quoteBackgroundParts: NotRequired[list[QuoteBackgroundPart]]
     marker: NotRequired[ScriptMarkerTreatmentV2]
