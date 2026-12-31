@@ -418,7 +418,7 @@ describe("preview plan for an unfinished script", () => {
     const id = freshIds(2549_500), row = narration(id, "One ferry leaves at dawn.", "r0"), slot = row.primaryVisualSequence!.slots[0] as ContentSlot;
     const automatic = { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .5, focusY: .5, scale: 1.2 } };
     const picture = (change: object, more: Partial<PreviewPlanInputV2> = {}) => {
-      const payload = { ...visual(id, 1), imageMotion: undefined, ...change } as NarratedVisualPayloadV2;
+      const payload = { ...visual(id, 1), imageMotion: undefined, ...change } as unknown as NarratedVisualPayloadV2;
       for (const key of ["framingPolicy", "imageMotion"] as const) if (payload[key] === undefined) delete payload[key];
       slot.payload = payload;
       const { framingPolicy, zoom } = buildPreviewPlanV2({ document: documentOf(freshIds(2549_800), [row]), frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000, ...more }).pictures[0]!;
