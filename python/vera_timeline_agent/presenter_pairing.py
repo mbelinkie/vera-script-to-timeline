@@ -62,8 +62,9 @@ class SoundCheck:
     """How one sound file compared with one clip.
 
     `offset_s` has the meaning it has in `SyncResult`: the time in the sound
-    file at which the clip starts. `covers` is the part of the clip, in clip
-    seconds, that the sound file reaches. `problem` is None for a clear match.
+    file at which the clip starts. `covers` is the part of the compared camera
+    track, in clip seconds, that the sound file reaches. `problem` is None for
+    a clear match.
     """
 
     sound: str
@@ -86,6 +87,13 @@ class ClipPairing:
     checks: tuple[SoundCheck, ...]  # every sound file, best first
     nudge_frames: int = 0
     camera_sound: bool = False  # a person chose the camera's own sound
+    picture_s: float | None = None  # picture length, not sync evidence
+
+    @property
+    def duration_s(self) -> float:
+        if self.picture_s is not None:
+            return self.picture_s
+        return self.chosen.clip_s if self.chosen is not None else 0.0
 
     @property
     def offset_s(self) -> float | None:
@@ -103,7 +111,7 @@ class ClipPairing:
         """The part of the clip the chosen sound reaches, with any nudge."""
         if self.chosen is None or self.offset_s is None:
             return None
-        return _covers(self.offset_s, self.chosen.clip_s, self.chosen.sound_s)
+        return _covers(self.offset_s, self.duration_s, self.chosen.sound_s)
 
 
 @dataclass(frozen=True)
@@ -274,13 +282,18 @@ def pair_files(paths: Iterable[Path]) -> PairingResult:
     paired: list[ClipPairing] = []
     for path, audio in clips:
         try:
-            fps = probe_video(path)[1]
+            picture_s, fps = probe_video(path)
             # With nothing to compare there is no need to decode the clip.
             tracks = _camera_tracks(path, audio if sounds else 0)
         except TakesError as error:
             unreadable.append(UnreadableFile(path, str(error)))
             continue
-        paired.append(pair_clip(str(path), (fps[0], fps[1]), tracks, sounds))
+        paired.append(
+            replace(
+                pair_clip(str(path), (fps[0], fps[1]), tracks, sounds),
+                picture_s=picture_s,
+            )
+        )
     used = {p.chosen.sound for p in paired if p.state == "paired" and p.chosen}
     return PairingResult(
         tuple(paired),
@@ -309,13 +322,14 @@ def describe(pairing: ClipPairing) -> str:
         f"{pairing.clip}: paired with {chosen.sound}, which starts "
         f"{abs(offset):.3f} seconds {order} the clip."
     )
-    if pairing.covers is None:
+    coverage = pairing.covers
+    if coverage is None:
         return f"{line} It covers none of the clip."
-    start, end = pairing.covers
-    if start > _GAP_S or chosen.clip_s - end > _GAP_S:
+    start, end = coverage
+    if start > _GAP_S or pairing.duration_s - end > _GAP_S:
         line += (
             f" It covers only {start:.1f} to {end:.1f} seconds"
-            f" of the {chosen.clip_s:.1f}-second clip."
+            f" of the {pairing.duration_s:.1f}-second clip."
         )
     return line
 

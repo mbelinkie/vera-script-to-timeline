@@ -312,6 +312,38 @@ def test_a_clip_is_unreadable_when_none_of_its_sound_can_be_decoded(
     assert [clip.state for clip in pair_files(files).clips] == ["unsure"]
 
 
+@pytest.mark.parametrize("sound_s", [20, 25, 30])
+def test_pairing_coverage_uses_picture_duration(
+    monkeypatch: pytest.MonkeyPatch, sound_s: int
+) -> None:
+    performance = _performance(30)
+    camera = _heard(_part(performance, 0, 20), 2)
+    sound = _heard(_part(performance, 0, sound_s), 3)
+    _fake_files(monkeypatch, [camera], sound)
+    monkeypatch.setattr(
+        presenter_pairing, "probe_video", lambda path: (25.0, [*FPS])
+    )
+    (paired,) = pair_files([Path("phone.mov"), Path("sound.wav")]).clips
+    assert paired.state == "paired"
+    assert paired.chosen is not None
+    assert paired.chosen.clip_s == 20.0
+    assert paired.chosen.covers == pytest.approx((0.0, 20.0), abs=0.01)
+    assert paired.covers == pytest.approx((0.0, min(25, sound_s)), abs=0.01)
+    if sound_s == 20:
+        assert describe(paired).endswith(
+            "It covers only 0.0 to 20.0 seconds of the 25.0-second clip."
+        )
+    else:
+        assert "covers" not in describe(paired)
+    delayed = nudge(paired, 30)
+    assert delayed.covers == pytest.approx(
+        (1.001, min(25.0, sound_s + 1.001)), abs=0.01
+    )
+    assert delayed.chosen == paired.chosen
+    assert use_camera_sound(delayed).covers is None
+    assert use_camera_sound(use_camera_sound(delayed), False) == delayed
+
+
 def test_sound_that_covers_only_part_of_the_clip_says_so() -> None:
     performance = _performance(60)
     camera = _heard(performance, 2)
