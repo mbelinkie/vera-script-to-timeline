@@ -310,13 +310,49 @@ def _check_requirements(needs: dict[str, Any], inputs: PreparedInputs) -> None:
         raise BuildJobError("prepared receipt mapping differs from media requirements")
 
 
+def _cut_unmeasured_swish(
+    document: Mapping[str, Any],
+    dependencies: dict[str, Any],
+    identity: tuple[str, str] | None,
+) -> bool:
+    missing = dependencies.get("missingResolveTransitions", [])
+    if (
+        identity is None
+        or identity in resolve_studio_versions.SWISH_IDENTITIES
+        or "Swish" in missing
+        or not any(
+            pair.get("effect") == "Swish" for pair in document.get("rowTransitions", [])
+        )
+    ):
+        return False
+    dependencies["missingResolveTransitions"] = [*missing, "Swish"]
+    return True
+
+
+def _installed_identity(resolve_app: Path | None) -> tuple[str, str] | None:
+    """The selected app's version and build from its bundle. Never starts Resolve."""
+    facts = studio_spike.detect_local_capabilities(
+        app_path=resolve_app or studio_spike.DEFAULT_APP_PATH
+    )
+    found = studio_spike._bundle_identity(facts.bundle_version, facts.bundle_build)
+    if found is None:
+        return None
+    major, minor, patch, build, _suffix = found
+    return f"{major}.{minor}.{patch}", str(build)
+
+
 def compile_prepared(
     options: BuildOptions,
     *,
     bridge: Bridge = invoke_bridge,
     timings: StageTimings | None = None,
+    resolve_identity: tuple[str, str] | None = None,
 ) -> CompileResult:
-    """Compile pinned inputs; never acquire media, spend money, or call Resolve."""
+    """Compile pinned inputs; never acquire media, spend money, or call Resolve.
+
+    ``resolve_identity`` is the installed Studio this Build will use, if known. A
+    Swish is a named Cut in any version it was not measured in (#2557).
+    """
     reporter = timings or StageTimings()
     inputs = reporter.run("preparation", lambda: select_prepared_inputs(options))
     output = allocate_output(options, inputs)
@@ -352,6 +388,7 @@ def compile_prepared(
     has_lower_thirds = freeze_lower_third_inputs(document, effective_deps)
     has_tables = freeze_table_inputs(document, effective_deps)
     has_still_credits = freeze_still_credit_inputs(document, effective_deps)
+    cuts_swish = _cut_unmeasured_swish(document, effective_deps, resolve_identity)
     if (
         hash_file(inputs.script) != source_hash
         or hash_file(inputs.dependencies) != original_deps_hash
@@ -362,6 +399,7 @@ def compile_prepared(
         or has_lower_thirds
         or has_tables
         or has_still_credits
+        or cuts_swish
         or music is not None
     ):
         dependencies = output / "effective-compiler-dependencies.json"
@@ -662,7 +700,7 @@ def _require_workflow_status(
             f"{', '.join(sorted({str(item) for item in found}))})"
             if isinstance(found, list) and found
             else ""
-        )
+        ) + "".join(f"; {line}" for line in result.get("sourceRangeDetails") or [])
         raise UncertainResult(
             (
                 "Resolve native write is uncertain; named existing project retained; "
@@ -964,7 +1002,11 @@ def deliver_compiled(
 
 def build_once(options: BuildOptions, *, timings: StageTimings) -> DeliveryResult:
     return deliver_compiled(
-        compile_prepared(options, timings=timings),
+        compile_prepared(
+            options,
+            timings=timings,
+            resolve_identity=_installed_identity(options.resolve_app),
+        ),
         timings=timings,
         existing_project=options.existing_project,
         package_cache=options.package_cache or default_cache_root(),

@@ -6,7 +6,7 @@ import { textRanges } from "../spellcheck-controller.js";
 // Undo outside the mounted text snapshot, redraw from the writer’s document.
 import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { row2Markers } from "./sidebar-navigation.js";
-import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
+import { pasteBlocks, textEditAt, undoTitle } from "./z50-script-writer.js";
 import { wallControl, wallFocus } from "./z32-wall-of-text.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -144,7 +144,7 @@ export function placeCaret(prose, offset, anchor = offset) {
 export function createEdits({ document, status, remount }) {
   let sessionIdentity = {}, writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
   const listeners = new Set(), receiptListeners = new Set();
-  let retainedInput = "";
+  let retainedInput = "", keepRefused;
   // Why the page is closing (Research #286), in front of any words still here to copy.
   let notice = () => "";
   let receiptSequence = 0;
@@ -170,11 +170,11 @@ export function createEdits({ document, status, remount }) {
     // Why the project closed comes before either (Research #286).
     const closed = notice();
     const instead = !closed && retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
-    // Words held to copy keep the one-line strip to themselves: a draft read warning gives way.
-    // Re-announce failed write replays even when the status wording is unchanged.
-    if (state) status.textContent = [!instead && (closed || state.message),
+    // Re-announce failed writes, but don't destroy a selection in words being copied.
+    const text = state && [!instead && (closed || state.message),
       !closed && !retainedInput && state.draftReadWarning,
       instead ? instead + retainedInput : retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    if (state && (!retainedInput || status.textContent !== text)) status.textContent = text;
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
@@ -193,10 +193,107 @@ export function createEdits({ document, status, remount }) {
   // Acquire before the first await; the old prose can receive input until
   // the authoritative focus is mounted. Region disposal does not own it.
   let writing = null;
-  const preserve = (inputs) => {
-    if (!inputs.length) return;
-    retainedInput += inputs.map(input => input.text ?? (input.kind === "paragraph" ? "\n" : "[" + input.kind + "]")).join("");
+  const retained = [], drafts = new Map();
+  const refreshRetained = stored => {
+    const words = entries => entries.map(entry => entry.text).filter(Boolean).join("\n");
+    retainedInput = words(retained);
+    // Loaded words already have their own records. Replace only this visit's copy.
+    if (!stored) keepRefused?.(words(retained.filter(entry => !entry.stored)));
     notify();
+  };
+  const preserve = inputs => {
+    const text = inputs.map(input => input.text ?? (input.kind === "paragraph" ? "\n" : "[" + input.kind + "]")).join("");
+    if (!text) return;
+    const tail = retained.at(-1);
+    if (tail?.fragment) tail.text += text;
+    else retained.push({ text, fragment: true });
+    refreshRetained(false);
+  };
+  const replaceDraft = (draft, start, end, text, visible) => {
+    draft.text = draft.text.slice(0, start) + text + draft.text.slice(end);
+    draft.caret = start + text.length;
+    draft.visible = visible;
+    // A selection touching an insertion excludes it at either edge.
+    const move = (at, edge) => at < start ? at : at <= end ? edge : at + draft.caret - end;
+    for (const point of draft.positions) {
+      point.before = move(point.before, start);
+      point.after = move(point.after, draft.caret);
+    }
+    refreshRetained(false);
+  };
+  const preserveRow = (rowId, before, edit) => {
+    let draft = drafts.get(rowId);
+    if (draft?.before !== before) {
+      draft = { before, text: before, positions: Array.from({ length: before.length + 1 }, (_, i) => ({ before: i, after: i })) };
+      drafts.set(rowId, draft);
+      retained.push(draft);
+    }
+    const { startOffset, endOffset, insertedText } = edit;
+    const start = draft.positions[startOffset].after;
+    replaceDraft(draft, start, Math.max(start, draft.positions[endOffset].before), insertedText, startOffset);
+    return startOffset;
+  };
+  const stepDraft = (text, at, backward, word) => {
+    const parts = new Intl.Segmenter(undefined, { granularity: word ? "word" : "grapheme" }).segment(text);
+    for (let part = parts.containing(backward ? at - 1 : at); part; part = parts.containing(backward ? at - 1 : at)) {
+      at = backward ? part.index : part.index + part.segment.length;
+      if (!word || part.isWordLike) break;
+    }
+    return at;
+  };
+  // Only Shift navigation from the unmoved caret extends through refused text.
+  // A pointer selection, even one with the same anchor, uses the visible row.
+  let extension;
+  const navigateDraft = (prose, event) => {
+    const previous = extension;
+    extension = null;
+    if (!event?.shiftKey) return;
+    const draft = drafts.get(prose.getAttribute("data-prose"));
+    if (!draft || draft.before !== prose.textContent) return;
+    const selection = document.getSelection();
+    if (previous?.draft !== draft && (!selection?.isCollapsed || caretOffset(prose, selection) !== draft.visible)) return;
+    const from = previous?.draft === draft ? previous.focus : draft.caret;
+    const left = event.key === "ArrowLeft", right = event.key === "ArrowRight";
+    let focus;
+    if (from != null) {
+      if (event.key === "Home" || (left && event.metaKey)) focus = draft.text.slice(0, from).lastIndexOf("\n") + 1;
+      else if (event.key === "End" || (right && event.metaKey)) focus = from + draft.text.slice(from).split("\n")[0].length;
+      else if (left || right) focus = stepDraft(draft.text, from, left, event.ctrlKey || event.altKey);
+    }
+    // Vertical movement depends on line wrapping we cannot see in the draft.
+    extension = { draft, focus };
+  };
+  // The redraw leaves the original row on screen. Only consult its offsets
+  // again when the writer moves the caret or selects a range.
+  const editDraft = (prose, event) => {
+    const draft = drafts.get(prose.getAttribute("data-prose"));
+    if (!draft || draft.before !== prose.textContent || !writer?.read().unstorable) return false;
+    const type = event.inputType, intent = writingIntent(event);
+    const deletion = /^delete(Content|Word)(Backward|Forward)$/u.exec(type);
+    if (!intent && !deletion) return false;
+    const range = type === "insertReplacementText" || type === "insertFromDrop"
+      ? inputRange(prose, event) : selectionOffsets(prose, document.getSelection());
+    if (!range) return false;
+    const extended = extension?.draft === draft && type !== "insertReplacementText" && type !== "insertFromDrop";
+    const collapsed = range.start === range.end;
+    const continuing = collapsed && range.start === draft.visible;
+    let start = continuing ? draft.caret : draft.positions[range.start].after;
+    let end = collapsed ? start : Math.max(start, draft.positions[range.end].before);
+    if (extended) {
+      const focus = extension.focus ?? draft.caret;
+      start = Math.min(draft.caret, focus);
+      end = Math.max(draft.caret, focus);
+    } else if (deletion && collapsed) {
+      const word = deletion[1] === "Word";
+      if (deletion[2] === "Backward") start = stepDraft(draft.text, start, true, word);
+      else end = stepDraft(draft.text, end, false, word);
+    }
+    extension = null;
+    const text = deletion ? "" : intent.kind === "paragraph" ? "\n"
+      : intent.kind === "paste" ? pasteBlocks(intent.text).join("\n\n") : intent.text;
+    replaceDraft(draft, start, end, text, range.start);
+    if (range.start !== range.end) placeCaret(prose, range.start);
+    return true;
   };
   const validTarget = (handoff, focus) => {
     const prose = editableProse(document.activeElement);
@@ -393,7 +490,9 @@ export function createEdits({ document, status, remount }) {
     onPaintedText(paint) { paintTyping = paint; },
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
     /** A whole row's words, on a line of their own. */
-    retain(text) { preserve([{ kind: "text", text: (retainedInput && "\n") + text }]); },
+    retain(text, stored = false) { retained.push({ text, stored }); refreshRetained(stored); },
+    editDraft, navigateDraft,
+    onRefused(keep) { keepRefused = keep; },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
       if (!writer || writing || composing || redraws) return;
@@ -426,7 +525,7 @@ export function createEdits({ document, status, remount }) {
     setNotice(text) { notice = text; notify(); },
     /** The words held to copy, and letting go of them once they are kept elsewhere. */
     retainedText: () => retainedInput,
-    dropRetained() { retainedInput = ""; notify(); },
+    dropRetained() { drafts.clear(); retained.length = 0; retainedInput = ""; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -708,13 +807,16 @@ export function createEdits({ document, status, remount }) {
       const stale = result.ok && prose?.textContent === after && resultText !== after;
       // Refusal is not a saved edit. Keep the attempted text available to copy
       // before restoring the authoritative row, including a model timing refusal.
-      if (!result.ok) preserve([{ kind: "text", text: result.unsaved ?? after }]);
+      const refused = !result.ok && result.unsaved == null && textEditAt(before, after, caret);
+      const refusedOffset = refused ? preserveRow(rowId, before, refused) : undefined;
+      if (!result.ok && !refused) preserve([{ kind: "text", text: result.unsaved ?? after }]);
+      if (result.ok) drafts.delete(rowId);
       if (!result.ok || stale) {
         await owner.settled();
         if (writer !== owner) return result;
         const stillFocused = prose && document.activeElement === prose;
         const offset = stillFocused ? caretOffset(prose, document.getSelection()) : null;
-        await redraw(stillFocused ? { rowId, offset: stale ? result.caret : offset ?? 0 } : null);
+        await redraw(stillFocused ? { rowId, offset: stale ? result.caret : refusedOffset ?? offset ?? 0 } : null);
       }
       return result;
     },
@@ -1126,6 +1228,7 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
     }
     if (composing || event.isComposing) return;
     const type = event.inputType;
+    if (edits.editDraft(prose, event)) { event.preventDefault(); return; }
     if (type === "historyUndo" || type === "historyRedo" || type.startsWith("format")) {
       event.preventDefault();
     } else if (type === "insertParagraph" || type === "insertLineBreak") {
@@ -1185,12 +1288,19 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
     if (range && event.key === "Backspace" && range.end === 0) {
       // Backspace at the row's start joins it to the row above as a new paragraph.
       event.preventDefault();
+      if (edits.editDraft(prose, { inputType: "deleteContentBackward" })) return;
       void edits.structural(prose.getAttribute("data-prose"), { kind: "join" });
       return;
     }
-    if (prose && navigationKeys.has(event.key)) edits.boundary();
+    if (prose && navigationKeys.has(event.key)) {
+      edits.navigateDraft(prose, event);
+      edits.boundary();
+    }
   };
-  const pointerdown = (event) => { if (editableProse(event.target)) edits.boundary(); };
+  const pointerdown = (event) => {
+    edits.navigateDraft(null);
+    if (editableProse(event.target)) edits.boundary();
+  };
   const focusin = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
@@ -1199,6 +1309,7 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
   };
   const focusout = (event) => {
     if (!editableProse(event.target)) return;
+    edits.navigateDraft(null);
     if (!edits.pendingWriting()) edits.boundary();
     if (editableProse(event.relatedTarget)) return;
     note.remove();

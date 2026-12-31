@@ -6368,6 +6368,16 @@ describe("#2557 Swish", () => {
       .toMatch(/^Swish .*21\.2\.1 build 7.*Built as Cut\.$/);
   });
 
+  it("cuts on an untested Resolve with clips already prepared for the swish", () => {
+    const { doc, deps } = swishRows("apply");
+    deps.missingResolveTransitions = ["Swish"];
+    // It asks for the same spare frames, or these prepared clips would be refused.
+    const cut = compileTimelineV2(doc, deps);
+    if (!cut.ok) throw new Error(JSON.stringify(cut.diagnostics));
+    expect(cut.manifest.transitions).toBeUndefined();
+    expect(cut.report.diagnostics.map(item => item.code)).toContain("ROW_TRANSITION_CUT_MISSING_EFFECT");
+  });
+
   it.each([{ durationFrames: 24 }, { durationFrames: 16, alignment: "left" }, { durationFrames: 16, angle: 180 }])(
     "refuses settings Resolve was never measured with: %o", (settings) => {
       const { doc, deps } = swishRows("apply", settings);
