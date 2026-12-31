@@ -92,6 +92,8 @@ def _seek(geometry: CutGeometry, start: int) -> list[str]:
     The seek only skips decoding. The filters select by the verified clock, so
     where the demuxer lands cannot move a boundary.
     """
+    if geometry.audio_origin is None:
+        return []
     offset = geometry.audio_origin - geometry.pts_origin
     position = start / geometry.rate - SEEK_PREROLL_SECONDS
     if not geometry.seekable or position <= max(Fraction(0), offset):
@@ -118,6 +120,7 @@ def _picture_filter(geometry: CutGeometry, start: int, end: int, seek: bool) -> 
 
 
 def _sound_filter(geometry: CutGeometry, start: int, end: int, seek: bool) -> str:
+    assert geometry.audio_origin is not None and geometry.sample_rate is not None
     offset = geometry.audio_origin - geometry.pts_origin
     first, last = preview_audio_bounds(start, end, geometry.rate, geometry.sample_rate)
     if seek:
@@ -179,8 +182,20 @@ def preview_command(
     if bounded and end - start > math.ceil(geometry.rate * LIBRARY_SEGMENT_SECONDS):
         raise ValueError("Library segment exceeds verified frame limit")
     seek = _seek(geometry, start) if bounded else []
-    audio = _sound_filter(geometry, start, end, bool(seek))
-    if bounded:
+    audio = (
+        _sound_filter(geometry, start, end, bool(seek))
+        if geometry.audio_origin is not None
+        else None
+    )
+    # The Library's fixed MSE codec requires an AAC track in every bounded
+    # segment. For a verified video-only source, synthesize transport silence,
+    # never a source audio mapping or an audible Script Preview cue.
+    transport_silence = bounded and audio is None
+    if transport_silence:
+        first, last = preview_audio_bounds(start, end, geometry.rate, 48000)
+        audio = f"atrim=end_sample={last - first},asetpts=PTS-STARTPTS"
+    elif bounded and audio is not None:
+        assert geometry.sample_rate is not None
         # A soundtrack may end before the picture; one media timeline still
         # needs a complete audio track in every segment.
         first, last = preview_audio_bounds(
@@ -195,14 +210,20 @@ def preview_command(
         *seek,
         "-i",
         str(path),
+        *(
+            ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono"]
+            if transport_silence
+            else []
+        ),
         "-vf",
         _picture_filter(geometry, start, end, bool(seek)),
-        "-af",
-        audio,
         "-map",
         "0:v:0",
-        "-map",
-        "0:a:0",
+        *(
+            ["-af", audio, "-map", "1:a:0" if transport_silence else "0:a:0"]
+            if audio is not None
+            else ["-an"]
+        ),
         "-c:v",
         "libx264",
         "-threads",

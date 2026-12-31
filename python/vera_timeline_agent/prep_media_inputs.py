@@ -354,6 +354,15 @@ def _verify_still_output(
     return output_hash, probe
 
 
+def _research_audio_index(descriptor: Json) -> int | None:
+    mappings = descriptor["sourceFrameMap"]["sourceAudioStreamMappings"]
+    if not mappings:
+        return None
+    if len(mappings) != 1 or mappings[0]["streamIndex"] != 1:
+        raise ValueError("Unexpected Research audio stream mapping")
+    return 1
+
+
 def _reuse_cut(
     source: Path,
     descriptor: Json,
@@ -368,7 +377,7 @@ def _reuse_cut(
         "sourceSnapshot": descriptor["sourceSnapshot"],
         "sourceFrameMap": descriptor["sourceFrameMap"],
         "videoStreamIndex": 0,
-        "audioStreamIndex": 1,
+        "audioStreamIndex": _research_audio_index(descriptor),
         "requestedRange": requested_range,
         "targetRate": target_rate,
     }
@@ -852,7 +861,7 @@ def prepare_cut_inputs(
                 target,
                 authorization=authorization,
                 video_stream_index=0,
-                audio_stream_index=1,
+                audio_stream_index=_research_audio_index(descriptor),
                 tools=tools,
             )
         binding = result.binding

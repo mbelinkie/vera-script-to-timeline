@@ -369,6 +369,7 @@ def inspect_media(
     video_stream_index: int,
     audio_stream_index: int | None,
     tools: MediaTools,
+    allow_missing_audio: bool = False,
 ) -> MediaInspection:
     return _inspect_media_checked(
         path,
@@ -376,6 +377,7 @@ def inspect_media(
         audio_stream_index=audio_stream_index,
         tools=tools,
         require_picture_profile=True,
+        allow_missing_audio=allow_missing_audio,
     )
 
 
@@ -385,6 +387,7 @@ def _inspect_media_checked(
     video_stream_index: int,
     audio_stream_index: int | None,
     tools: MediaTools,
+    allow_missing_audio: bool = False,
     require_picture_profile: bool,
 ) -> MediaInspection:
     try:
@@ -394,6 +397,7 @@ def _inspect_media_checked(
             audio_stream_index=audio_stream_index,
             tools=tools,
             require_picture_profile=require_picture_profile,
+            allow_missing_audio=allow_missing_audio,
         )
     except (KeyError, TypeError, ValueError, ZeroDivisionError, OverflowError) as error:
         raise MediaPreparationError(
@@ -407,6 +411,7 @@ def _inspect_media(
     video_stream_index: int,
     audio_stream_index: int | None,
     tools: MediaTools,
+    allow_missing_audio: bool = False,
     require_picture_profile: bool,
 ) -> MediaInspection:
     content_hash = file_hash(path)
@@ -461,6 +466,12 @@ def _inspect_media(
         raise MediaPreparationError("unsupported_profile", "MP4/MOV/MKV required")
     streams = {stream["index"]: stream for stream in probe["streams"]}
     video = streams.get(video_stream_index)
+    if (
+        allow_missing_audio
+        and audio_stream_index is not None
+        and not any(s["codec_type"] == "audio" for s in streams.values())
+    ):
+        audio_stream_index = None
     audio = streams.get(audio_stream_index) if audio_stream_index is not None else None
     if (
         not video
