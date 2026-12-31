@@ -21,8 +21,9 @@ export function introOutroRow(row) {
 
 /** The row's text with its silent stage directions blanked, every other character where it was. */
 const saidText = row => row.tokens.filter(token => token.spoken === false).reduce((text, { startOffset, endOffset }) =>
-  text.slice(0, startOffset) + " ".repeat(endOffset - startOffset) + text.slice(endOffset), row.text).replace(/[[\]]/gu, " ");
-const ENDING = /[.?!…]["'”’)\]]*\s*$/u;
+  text.slice(0, startOffset) + " ".repeat(endOffset - startOffset) + text.slice(endOffset), row.text);
+// Closing marks, and the brackets left by a silent direction, can follow the end of a sentence in any order.
+const ENDING = /[.?!…][\s"'”’)[\]]*$/u;
 
 /** Every spoken word with its estimated second, and where each row starts. */
 export function wordTimes(document, version, wordsPerMinute = 150) {

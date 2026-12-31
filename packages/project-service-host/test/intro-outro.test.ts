@@ -141,6 +141,13 @@ describe("the browser's estimates", () => {
     };
     expect(direct(". [beat.]")).toBe(rows[1]!.tokens[0]!.id);
     expect(direct(" [beat.]")).toBe(rows[0]!.tokens[2]!.id);
+    // Spoken words can stand in brackets and quotes too.
+    for (const ending of [" “[Stop!]”", " [Stop!]", " (“Stop!”)", "!” [beat]"]) {
+      rows[0] = narration(`I began. ${words(20)}${ending}`);
+      for (const token of rows[0].tokens) if (token.value === "[beat]") token.spoken = false;
+      expect(defaultOutroStart({ activeDraft: { blocks: rows, supportingItems: [] } } as unknown as ScriptDocumentV2, show, rows[2]!.id, 150), ending)
+        .toBe(rows[1]!.tokens[0]!.id);
+    }
     // The same inside one row.
     const inside = narration(`${words(3)}. [beat] Next ${words(56)}.`);
     inside.tokens.find(token => token.value === "[beat]")!.spoken = false;
