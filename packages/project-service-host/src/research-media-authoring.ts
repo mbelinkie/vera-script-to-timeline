@@ -158,6 +158,40 @@ export async function resolveResearchMedia(
   };
 }
 
+/** Reuse the protected resolver's evidence for a single saved occurrence, without materializing media. */
+export async function verifyStandaloneClipSound(
+  config: ResearchMediaConfig, research: AuthoringResearchAccess, projectId: string,
+  row: import("@vera/contracts/v2").VisualOnlyBlockV2, signal?: AbortSignal,
+): Promise<"audible" | "silent" | undefined> {
+  const pin = row.researchClip, binding = row.frameBinding;
+  if (config.projectId !== projectId || !pin || isPlainResearchClipV2(pin) || !binding ||
+      row.payload.source.kind !== "media_reference" || binding.mediaReferenceId !== row.payload.source.mediaReferenceId) return undefined;
+  const authorize = async () => {
+    signal?.throwIfAborted();
+    await research.authorizeTimelineProject(projectId, "edit_document");
+    if (!(await research.catalog.projects()).some(({ id }) => id.toLowerCase() === pin.researchProjectId.toLowerCase()))
+      throw new ResearchReadError(403, "Research project access was refused.");
+    const latest = snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId));
+    if (!isSavedOrTimedVersionV2(pin, latest)) throw new ResearchReadError(409, "The saved clip changed.");
+  };
+  await authorize();
+  const verified = await resolveResearchMedia(config, pin, row.id, row.payload.payloadId, false, false, signal);
+  const { descriptor, sourceFrameMap } = verified;
+  if (!isDeepStrictEqual(binding, verified.binding) || !descriptor ||
+      descriptor.owner?.kind !== "visual_only_block" || descriptor.owner.blockId !== row.id ||
+      descriptor.payloadId !== row.payload.payloadId || descriptor.mediaReferenceId !== binding.mediaReferenceId ||
+      descriptor.sourceSnapshot?.system !== "research" || descriptor.sourceSnapshot.snapshotId !== pin.clipId ||
+      descriptor.sourceSnapshot.version !== pin.clipVersion ||
+      descriptor.sourceSnapshot.probeHash !== sourceFrameMap?.probeHash ||
+      !isDeepStrictEqual(descriptor.sourceFrameMap, sourceFrameMap) ||
+      sourceFrameMap?.decodedPackageFrameCount !== binding.loggedEndFrame) return undefined;
+  const policy = verifiedResearchGapAudioPolicyV2(sourceFrameMap);
+  // The compiler requires exactly one verified source stream for audible clips.
+  if (policy === undefined || policy === "full" && sourceFrameMap.sourceAudioStreamMappings.length !== 1) return undefined;
+  await authorize();
+  return policy === "full" ? "audible" : "silent";
+}
+
 type VerifiedLibraryCut = Awaited<ReturnType<typeof resolveResearchMedia>>;
 // Fully inspecting a long cut takes many seconds. Remember what that proof said
 // about its exact bytes, never authority: every read still authorizes, re-reads

@@ -99,6 +99,33 @@ const movedMessage = "The script changed while that edit was being prepared. Try
 const savedAttempts = 6;
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
+// The gesture names the sole clip, not the Research pin shared by many uses.
+function soundOwner(script, rowId, payloadId) {
+  const matches = script?.activeDraft.blocks.filter(row => row.id === rowId) ?? [];
+  const row = matches[0];
+  if (matches.length !== 1 || row?.type !== "visual_only" || row.additionalVisuals?.length ||
+      row.clearedNarration || row.researchGapAudioDefaultPending || row.payload?.payloadId !== payloadId ||
+      row.payload.kind !== "visual" || row.payload.pictureKind !== "clip" || row.payload.source?.kind !== "media_reference" ||
+      !row.visualOnlyTiming?.selectedSourceRange || row.visualOnlyTiming.matchAudioDuration || row.visualOnlyTiming.placementDuration) return null;
+  if (row.researchClip && (!row.frameBinding || row.frameBinding.mediaReferenceId !== row.payload.source.mediaReferenceId ||
+      row.frameBinding.clipId !== row.researchClip.clipId || row.frameBinding.clipVersion !== row.researchClip.clipVersion)) return null;
+  return row;
+}
+function soundIdentity(row) {
+  return row && { rowId: row.id, payloadId: row.payload.payloadId, source: row.payload.source,
+    pin: row.researchClip, binding: row.frameBinding, timing: row.visualOnlyTiming };
+}
+function soundCandidate(document, row, policy) {
+  const next = structuredClone(document);
+  const target = soundOwner(next, row.id, row.payload.payloadId);
+  target.payload.audioPolicy = policy;
+  target.version++;
+  if (target.stashOrigin) target.stashOrigin.returnEligible = false;
+  next.rowEditRevision = (document.rowEditRevision ?? 0) + 1;
+  return next;
+}
+
+
 /** Replay the changed records on a newer script, keeping other editors' records. */
 async function mergePresenterHistory(current, expected, desired, replayPictures) {
   if (current.id !== expected.id || current.activeDraft.id !== expected.activeDraft.id) return null;
@@ -810,6 +837,75 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return { ok: true, saved: true };
     }
     return refuse(unconfirmed, true);
+  }
+  const soundChanged = "The saved clip changed. Open its menu again.";
+  async function writeStandaloneSound(intent, replay = false) {
+    for (let attempt = 0; attempt < (live ? savedAttempts : 1); attempt++) {
+      if (blocked() || !read().writable || !await (live ? takeSettledHead() : acknowledged()))
+        return refuse("Finish saving the script before changing clip sound.");
+      const at = live ? await live.settledHead() : headNow();
+      if (!at) return refuse(soundChanged);
+      const row = soundOwner(at.document, intent.rowId, intent.payloadId);
+      if (!row || row.payload.audioPolicy !== intent.expectedPolicy ||
+          (!replay && row.version !== intent.expectedRowVersion) ||
+          (intent.identity && !same(soundIdentity(row), intent.identity))) {
+        return { ...refuse(soundChanged), incompatible: true };
+      }
+      if (intent.policy === row.payload.audioPolicy) return { ok: true, noop: true };
+      const command = { kind: "set_visual_only_clip_audio_policy", rowId: row.id, payloadId: row.payload.payloadId,
+        expectedRowVersion: row.version, expectedPolicy: row.payload.audioPolicy, policy: intent.policy,
+        ...(intent.policy === "quiet" ? { historyRevision: intent.historyRevision } : {}) };
+      let response, result;
+      try {
+        response = await send("/authoring/command", "POST", { document: at.document, command,
+          expectedRowEditRevision: at.document.rowEditRevision ?? 0 }, undefined, 135_000);
+        result = await response.json();
+      } catch { return refuse("Verified clip sound is unavailable."); }
+      if (live && (result?.diagnostics?.[0]?.code === "CLIP_SOUND_STALE" || response.status === 409)) {
+        if (!await refreshPresenterHead()) break;
+        continue;
+      }
+      if (!response.ok || !result?.ok) return refuse(result?.diagnostics?.[0]?.message || "The clip sound change was refused.");
+      if (!read().writable || blocked()) return refuse("The script is no longer writable.");
+      if (!same(result.document, soundCandidate(at.document, row, intent.policy)))
+        return refuse("The prepared clip sound change could not be verified.");
+      const saved = await saveGuardedDocument(at, result.document, { stale: soundChanged,
+        refused: "The script refused the clip sound change.",
+        unconfirmed: "The clip sound save could not be confirmed. Reload the saved script." });
+      if (live && saved.stale) {
+        if (!await refreshPresenterHead()) break;
+        continue;
+      }
+      if (!saved.ok) return saved;
+      return { ok: true, history: { rowId: row.id, payloadId: row.payload.payloadId,
+        identity: soundIdentity(row), before: row.payload.audioPolicy, after: intent.policy, historyRevision: at.revision } };
+    }
+    return refuse(soundChanged);
+  }
+  async function replayStandaloneSound(entry, direction) {
+    const history = entry.sound;
+    const undoing = direction === "undo";
+    return writeStandaloneSound({ ...history, expectedPolicy: undoing ? history.after : history.before,
+      policy: undoing ? history.before : history.after }, true);
+  }
+  function changeStandaloneSound(rowId, command, label, focus) {
+    const intent = structuredClone(command);
+    const captured = soundOwner(live ? latest() : document, rowId, intent.payloadId);
+    if (captured) intent.identity = soundIdentity(captured);
+    return run(async () => {
+      group = null;
+      refusal = "";
+      if (!captured || intent.rowId !== rowId || !["full", "mute"].includes(intent.policy) || Object.hasOwn(intent, "historyRevision"))
+        return refuse("Choose Full sound or No sound on one standalone clip.");
+      const result = await writeStandaloneSound(intent);
+      if (!result.ok || result.noop) return result;
+      const entry = { sound: result.history, label, focus, reverseFocus: focus };
+      if (live) live.recordSaved(label, { ...entry, replay: direction => replayStandaloneSound(entry, direction) });
+      else { undo.push(entry); redo.length = 0; }
+      historyChanged();
+      changed();
+      return { ok: true, focus, undoToken: undoEpoch };
+    });
   }
   const saveRowAudio = (at, next) => saveGuardedDocument(at, next, {
     stale: rowAudioChanged, refused: "The script refused the audio save.", unconfirmed: rowAudioUnconfirmed,
@@ -1588,6 +1684,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   async function historyStep(from, to) {
     const entry = from.at(-1);
+    if (entry.sound) {
+      const result = await replayStandaloneSound(entry, from === undo ? "undo" : "redo");
+      if (result.ok) { from.pop(); to.push(entry); historyChanged(); changed(); }
+      return { ...result, focus: entry.focus };
+    }
     if (entry.shotReplacement) {
       if (!await acknowledged()) return refuse("Finish saving the script before changing shot history.");
       const { shotReplacement, label, focus } = entry;
@@ -3205,6 +3306,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * (no blockId) against the script's row-edit revision (classic applyBrowserCommand).
      */
     visual(rowId, command, label, focus, expectedCopy) {
+      if (command?.kind === "set_visual_only_clip_audio_policy") return changeStandaloneSound(rowId, command, label, focus);
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
@@ -3637,7 +3739,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const index = undo.length - steps;
         if (index < 0 || steps < 1 || blocked()) return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
-        if (!undo.slice(index).some(entry => entry.presentation || entry.range || entry.labelEdit || entry.page || entry.shotReplacement))
+        if (!undo.slice(index).some(entry => entry.presentation || entry.range || entry.labelEdit || entry.page || entry.shotReplacement || entry.sound))
           return swap(undo, redo, index);
         let result;
         const redoStart = redo.length, priorRefresh = labelRefresh;

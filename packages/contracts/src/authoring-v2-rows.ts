@@ -17,7 +17,7 @@ import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, t
   transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { editIntroOutroV2, validIntroOutroCommandV2, type IntroOutroCommandV2 } from "./authoring-v2-intro-outro.js";
-import { fullSoundTransitionReasonV2, rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
+import { standaloneClipSoundTransitionReasonV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -351,6 +351,7 @@ export type RowEditCommandV2 =
   | { kind: "rename_visual_placement"; rowId: string; payloadId: string; name: string }
   /** Reorder the first and additional visuals together without changing their metadata. */
   | { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] }
+  | StandaloneClipSoundCommandV2
   | { kind: "set_visual_only_hold"; rowId: string; payloadId: string; holdSeconds: number }
   /** Add a new source-free picture or promote an empty narration row, in one saved revision. */
   | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" | "web_capture" }
@@ -377,6 +378,59 @@ export type RowEditCommandV2 =
   | SplitRowCommandV2
   | JoinRowsCommandV2
   | StageDirectionEditCommandV2;
+
+/** A menu gesture addresses one exact saved clip, never another use of its source.
+ * Quiet is accepted only for an authorized replay of a previously saved Quiet policy. */
+export type StandaloneClipSoundCommandV2 = {
+  kind: "set_visual_only_clip_audio_policy";
+  rowId: string;
+  payloadId: string;
+  expectedRowVersion: number;
+  expectedPolicy: "full" | "quiet" | "mute";
+  policy: "full" | "mute";
+} | {
+  kind: "set_visual_only_clip_audio_policy";
+  rowId: string;
+  payloadId: string;
+  expectedRowVersion: number;
+  expectedPolicy: "full" | "quiet" | "mute";
+  policy: "quiet";
+  historyRevision: number;
+};
+
+export function validStandaloneClipSoundCommandV2(value: unknown): value is StandaloneClipSoundCommandV2 {
+  if (!plainObject(value) || !isJsonValue(value) || value.kind !== "set_visual_only_clip_audio_policy") return false;
+  const quiet = value.policy === "quiet";
+  return exactKeys(value, ["kind", "rowId", "payloadId", "expectedRowVersion", "expectedPolicy", "policy",
+      ...(quiet ? ["historyRevision"] : [])]) &&
+    uuid(value.rowId) && uuid(value.payloadId) &&
+    Number.isSafeInteger(value.expectedRowVersion) && Number(value.expectedRowVersion) > 0 &&
+    (value.expectedPolicy === "full" || value.expectedPolicy === "quiet" || value.expectedPolicy === "mute") &&
+    (value.policy === "full" || value.policy === "mute" ||
+      quiet && Number.isSafeInteger(value.historyRevision) && Number(value.historyRevision) >= 0);
+}
+
+/** Only a single bound clip in its own Draft row is a sound-switch owner. */
+export function standaloneClipSoundOwnerV2(document: ScriptDocumentV2, rowId: string, payloadId: string): VisualOnlyBlockV2 | undefined {
+  const matches = document.activeDraft.blocks.filter(block => block.id === rowId);
+  const row = matches[0];
+  if (matches.length !== 1 || row?.type !== "visual_only" || row.additionalVisuals?.length ||
+      row.clearedNarration || row.researchGapAudioDefaultPending || row.payload.payloadId !== payloadId ||
+      row.payload.kind !== "visual" || row.payload.pictureKind !== "clip" ||
+      row.payload.source.kind !== "media_reference" || !row.visualOnlyTiming.selectedSourceRange ||
+      row.visualOnlyTiming.matchAudioDuration || row.visualOnlyTiming.placementDuration) return undefined;
+  if (row.researchClip && (!row.frameBinding ||
+      row.frameBinding.mediaReferenceId !== row.payload.source.mediaReferenceId ||
+      row.frameBinding.clipId !== row.researchClip.clipId || row.frameBinding.clipVersion !== row.researchClip.clipVersion)) return undefined;
+  return row;
+}
+
+/** Trusted only when supplied by the authorized host, not by command JSON. */
+export interface TrustedStandaloneClipSoundV2 {
+  row: VisualOnlyBlockV2;
+  audio: "audible" | "silent";
+  quietHistoryRevision?: number;
+}
 
 /** Public bounded Stash ownership commands, used through applyRowEditV2. */
 export type StashFootageCommandV2 = Extract<RowEditCommandV2, {
@@ -2333,6 +2387,7 @@ export function applyRowEditV2(
   // Exact previously saved intent, proved by the authorized document service.
   // Never sourced from a row command or browser-provided evidence.
   trustedYouTubeHistory?: YouTubePresentationV2,
+  trustedStandaloneClipSound?: TrustedStandaloneClipSoundV2,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -2341,6 +2396,9 @@ export function applyRowEditV2(
     }
     if ((command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") &&
         (!isJsonValue(command) || !isResearchStashCommandV2(command))) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact saved Research occurrence and location.");
+    if (command.kind === "set_visual_only_clip_audio_policy" && !validStandaloneClipSoundCommandV2(command)) {
+      return refused(document, "ROW_COMMAND_INVALID", "Choose one exact standalone clip and sound policy.");
+    }
     if (command.kind === "edit_intro_outro" && !validIntroOutroCommandV2(command)) {
       return refused(document, "ROW_COMMAND_INVALID", "Provide one exact Intro or Outro change.");
     }
@@ -3481,6 +3539,27 @@ export function applyRowEditV2(
     markStashOriginEditedV2(source);
     const changedTarget = blocks[destinationIndex];
     if (changedTarget && changedTarget.type !== "section") markStashOriginEditedV2(changedTarget);
+  } else if (command.kind === "set_visual_only_clip_audio_policy") {
+    const row = standaloneClipSoundOwnerV2(working, command.rowId, command.payloadId);
+    if (!row || row.version !== command.expectedRowVersion || row.payload.audioPolicy !== command.expectedPolicy ||
+        !Number.isSafeInteger(row.version + 1) || grouped.has(command.rowId)) {
+      return refused(document, "CLIP_SOUND_STALE", "The saved clip changed. Open its menu again.");
+    }
+    if (row.payload.audioPolicy === command.policy) return refused(document, "ROW_EDIT_NO_CHANGE", "The clip already has that sound policy.");
+    if (command.policy !== "mute") {
+      const transitionReason = standaloneClipSoundTransitionReasonV2(document, row.id);
+      if (transitionReason) return refused(document, "CLIP_SOUND_TRANSITION", transitionReason);
+      if (!trustedStandaloneClipSound || !sameAuthoringJsonV2(trustedStandaloneClipSound.row, row)) {
+        return refused(document, "CLIP_SOUND_UNVERIFIED", "Verified clip audio is unavailable.");
+      }
+      if (trustedStandaloneClipSound.audio !== "audible") return refused(document, "CLIP_SOUND_NO_AUDIO", "This clip has no audio.");
+      if (command.policy === "quiet" && command.historyRevision !== trustedStandaloneClipSound.quietHistoryRevision) {
+        return refused(document, "CLIP_SOUND_HISTORY", "Quiet sound can only be restored from the saved history of this clip.");
+      }
+    }
+    row.payload.audioPolicy = command.policy;
+    row.version++;
+    markStashOriginEditedV2(row);
   } else if (command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match") {
     const candidates = command.kind === "set_visual_only_audio_match" && command.cueId === null
       ? [...blocks, ...(working.stash ?? []).flatMap((bundle) => bundle.rows)]
@@ -4224,7 +4303,7 @@ export function applyRowEditV2(
     ...(stashWordPlacements.length ? { stashWordPlacements } : {}),
     ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
   };
-  if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "set_quote_passage_highlight" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "set_visual_only_clip_audio_policy" || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "set_quote_passage_highlight" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);

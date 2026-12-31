@@ -29,6 +29,11 @@ export function hasSavedRowTransitionV2(document: Pick<ScriptDocumentV2, "rowTra
   return (document.rowTransitions ?? []).some(intent => intent.fromRowId === rowId || intent.toRowId === rowId);
 }
 
+/** Sound switches must preserve every saved transition, including review-state intents. */
+export function standaloneClipSoundTransitionReasonV2(document: Pick<ScriptDocumentV2, "rowTransitions">, rowId: string): string | undefined {
+  return hasSavedRowTransitionV2(document, rowId) ? "Remove the transition first." : undefined;
+}
+
 /** Structural eligibility only. The compiler still verifies media and handles. */
 export function qualifiedTransitionRowShapeV2(row: Row): boolean {
   if (row.type === "visual_only") {
