@@ -56,7 +56,7 @@ afterEach(async () => { for (const close of closers.splice(0)) await close(); })
 
 it("reports a request timeout when a valid request arrives on an expired idle connection", async () => {
   const handler = vi.fn(() => Promise.resolve(new Response("ok")));
-  const listen = Server.prototype.listen;
+  const listen = Reflect.get(Server.prototype, "listen") as Server["listen"];
   // Node schedules its timeout scan when the server starts listening.
   const configure = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
     Object.assign(this, { connectionsCheckingInterval: 20 });
