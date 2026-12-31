@@ -119,6 +119,33 @@ it.each(sizes)("shows a lower third, a quote, a table and a credit on their own 
   });
 }, 60_000);
 
+it("derives the quote backdrop from the scrubbed frame without filtering the graphic", async () => {
+  const opened = await open(sizes[0], (id, row) => {
+    row.overlayEvents.push(over(id, row, 2, 12, { ...quote(id, row, "The bell rang twice."), backgroundEffect: { enabled: true, blur: .015, darken: .4 } }));
+    return [row];
+  });
+  const { page, plan } = opened;
+  await finish(opened, async () => {
+    const span = only(plan(), "quote_box");
+    const picture = panel(page).locator(".script-preview-stage img").first();
+    const filter = () => picture.evaluate(node => getComputedStyle(node).filter);
+    await at(page, span.startFrame - 1);
+    expect(await filter()).toBe("none");
+    await at(page, span.startFrame + 2);
+    expect(await filter()).toBe("none");
+    await at(page, span.startFrame + 14);
+    const held = await filter();
+    expect(held).toMatch(/blur\([\d.]+px\) brightness\(0.6\)/u);
+    expect(await graphic(page, "quote_box").evaluate(node => getComputedStyle(node).filter)).toBe("none");
+    await at(page, span.endFrame - 1);
+    expect(await filter()).toBe("none");
+    await at(page, span.startFrame + 14);
+    expect(await filter()).toBe(held);
+    await at(page, span.endFrame);
+    expect(await filter()).toBe("none");
+  });
+}, 60_000);
+
 it("names an empty graphic in its place, and shrinks or shortens long text without spilling", async () => {
   const long = "Every boat in the harbor has a name and every name has a story that somebody on the dock still tells. ".repeat(3).trim();
   const essay = "The harbor was built by hand, stone by stone, over eleven winters. ".repeat(12).trim();

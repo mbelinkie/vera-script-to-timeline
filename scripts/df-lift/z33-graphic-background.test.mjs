@@ -33,3 +33,27 @@ test("invalid amount, wrong document, and unsupported graphics refuse", () => {
   assert.equal(graphicBackgroundCommand(fixture("lowerThird"), { basis, was: null, value: effect }), null);
   assert.equal(graphicBackgroundCommand(fixture(), { basis: { ...basis, draftId: "stale" }, was: null, value: effect }), null);
 });
+
+
+test("identity, active occurrence, safe revision and stale amount guards preserve current edits", () => {
+  for (const field of Object.keys(basis)) {
+    assert.equal(graphicBackgroundCommand(fixture(), { basis: { ...basis, [field]: "other" }, was: null, value: effect }), null, field);
+  }
+  for (const alter of [row => { row.state = "excluded"; }, row => { row.type = "visual_only"; },
+    row => { row.plainDirection = true; }, row => { row.overlayEvents = []; },
+    row => { row.overlayEvents[0].version = Number.MAX_SAFE_INTEGER; }]) {
+    const doc = fixture(); alter(doc.activeDraft.blocks[0]);
+    assert.equal(graphicBackgroundCommand(doc, { basis, was: null, value: effect }), null);
+  }
+  const doc = fixture(), row = doc.activeDraft.blocks[0];
+  row.text = "A collaborator's words";
+  row.overlayEvents[0].quoteBox.title = "A collaborator's graphic";
+  row.overlayEvents[0].backgroundEffect = { ...effect, darken: .6 };
+  const wanted = { ...effect, blur: .025 };
+  assert.equal(graphicBackgroundCommand(doc, { basis, was: effect, value: wanted }), null);
+  const command = graphicBackgroundCommand(doc, { basis, was: row.overlayEvents[0].backgroundEffect, value: wanted });
+  assert.equal(command.row.text, row.text);
+  assert.deepEqual(command.row.overlayEvents[0].quoteBox, row.overlayEvents[0].quoteBox);
+  assert.deepEqual(command.row.overlayEvents[0].backgroundEffect, wanted);
+  assert.equal(row.overlayEvents[0].backgroundEffect.darken, .6);
+});
