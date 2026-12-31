@@ -18,5 +18,7 @@ export function graphicBackgroundCommand(document, { basis, was, value } = {}) {
   const target = edited.overlayEvents.find(item => item.id === event.id);
   target.version++;
   target.backgroundEffect = structuredClone(value);
+  // The blur would hide a highlighted passage, so a quote uses one or the other.
+  if (value.enabled && target.quoteBox) delete target.quoteBox.highlightPassage;
   return { kind: "edit_row", rowId: row.id, row: edited };
 }

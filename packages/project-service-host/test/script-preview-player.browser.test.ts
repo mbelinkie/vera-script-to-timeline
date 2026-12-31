@@ -100,7 +100,8 @@ it("plays through cuts with the frame on screen matching the words being heard",
     expect(clipFile(sample.clip)).toBe(shot.file);
     expect(Math.abs(sample.frame / rate - (shot.source + now - shot.start))).toBeLessThan(0.1);
   }
-  expect(files.size).toBe(3);
+  // Two cuts at least. How far 70 samples reach depends on the machine: a slower one also sees the fourth clip, checked above like the rest.
+  expect(files.size).toBeGreaterThanOrEqual(3);
   expect(peak).toBeLessThan(0.55);
   expect(errors).toEqual([]);
 }, 60_000);

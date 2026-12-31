@@ -125,6 +125,9 @@ describe("place Research quote as one document edit", () => {
     const on = applyRowEditV2(result.document, 1, toggle);
     expect(on.ok, JSON.stringify(on.diagnostics)).toBe(true);
     expect(placed(on.document).overlay.quoteBox?.highlightPassage).toBe(true);
+    // A new quote starts with its background blurred; highlighting turns that off in the same edit and keeps its amounts.
+    expect(overlay.backgroundEffect?.enabled).toBe(true);
+    expect(placed(on.document).overlay.backgroundEffect).toEqual({ ...overlay.backgroundEffect, enabled: false });
     expect(placed(on.document).background.payload).toEqual(background.payload);
     const highlightedRow = placed(on.document).row;
     const sharedWord = highlightedRow.tokens[1]!.id;

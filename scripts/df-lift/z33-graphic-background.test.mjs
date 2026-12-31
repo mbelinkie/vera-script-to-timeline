@@ -26,6 +26,14 @@ test("quote and table own the setting, without changing words, timing or artwork
     assert.equal(graphicBackgroundCommand(doc, { basis, was: effect, value: { ...effect, enabled: false } }).row.overlayEvents[0].backgroundEffect.enabled, false);
   }
 });
+test("turning the effect on turns a highlighted passage off in the same edit; changing it while off does not", () => {
+  const doc = fixture(), event = doc.activeDraft.blocks[0].overlayEvents[0], off = { ...effect, enabled: false };
+  event.quoteBox.highlightPassage = true;
+  event.backgroundEffect = off;
+  assert.deepEqual(graphicBackgroundCommand(doc, { basis, was: off, value: effect }).row.overlayEvents[0].quoteBox, { title: "Keep sharp" });
+  assert.equal(graphicBackgroundCommand(doc, { basis, was: off, value: { ...off, darken: .6 } }).row.overlayEvents[0].quoteBox.highlightPassage, true);
+  assert.equal(event.quoteBox.highlightPassage, true);
+});
 test("invalid amount, wrong document, and unsupported graphics refuse", () => {
   for (const value of [{ ...effect, blur: -1 }, { ...effect, darken: 1.01 }, { ...effect, enabled: "true" }, { ...effect, time: 1 }]) {
     assert.equal(graphicBackgroundCommand(fixture(), { basis, was: null, value }), null);
