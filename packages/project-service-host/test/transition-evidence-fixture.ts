@@ -39,8 +39,10 @@ export function transitionEvidenceFixture(document: ScriptDocumentV2, revision =
     if (row.state !== "active") continue;
     const sequence = row.primaryVisualSequence;
     const slot = sequence?.slots[0];
-    if (!sequence || slot?.kind !== "content" || slot.payload.kind !== "visual" ||
-        slot.payload.source.kind !== "media_reference") throw new Error("Expected a synthetic clip root.");
+    // An On Camera row has words to time and no clip.
+    const presenter = slot?.kind === "content" && slot.payload.kind === "on_camera";
+    if (!presenter && (!sequence || slot?.kind !== "content" || slot.payload.kind !== "visual" ||
+        slot.payload.source.kind !== "media_reference")) throw new Error("Expected a synthetic clip root.");
     const map = structuredClone(timingTemplate);
     const tokens = row.tokens.map((token, index) => ({
       tokenId: token.id, quotedText: token.value, startOffset: token.startOffset, endOffset: token.endOffset,
@@ -57,6 +59,8 @@ export function transitionEvidenceFixture(document: ScriptDocumentV2, revision =
     map.audio.narrationAssetId = map.narrationAssetId;
     map.audio.durationSamples = 48_000 * Math.max(4, tokens.length + 1);
     dependencies.narrationTimingMaps.push(map);
+    if (!sequence || slot?.kind !== "content" || slot.payload.kind !== "visual" ||
+        slot.payload.source.kind !== "media_reference") continue;
     const occurrence = structuredClone(occurrenceTemplate);
     occurrence.payloadId = slot.payload.payloadId;
     occurrence.owner = { kind: "primary_slot", sequenceId: sequence.id, slotId: slot.id };

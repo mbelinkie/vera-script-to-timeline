@@ -3711,7 +3711,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     for (const pair of frozenTransitions.missing) {
       const boundary = pair.fromRowId === undefined ? `opening -> ${pair.toRowId}` : `${pair.fromRowId} -> ${pair.toRowId}`;
       const message = pair.effect === "Swish"
-        ? `Swish (${boundary}): this computer's Resolve doesn't have it, or isn't Studio 21.2.1 build 7, the version it is tested in. Built as Cut.`
+        ? `Swish (${boundary}): this computer's last Resolve check didn't find it in Studio 21.2.1 build 7, the version it is tested in. Built as Cut.`
         : `${pair.effect} (${boundary}): missing from this computer's last Resolve check. Built as Cut.`;
       resolved.diagnostics.push(diagnostic("ROW_TRANSITION_CUT_MISSING_EFFECT", message,
         entity("row_transition", pair.id, `rowTransitions/${pair.id}`), { kind: "details", message }, ["none"], "warning"));

@@ -195,6 +195,21 @@ def test_builds_on_the_tested_resolve_only_when_a_swish_needs_it(
     assert result["status"] == "stopped_safely"
     assert "unsupported connected Resolve" in result["refusal"]
 
+    # A Swish that became a named Cut still builds there, and places nothing.
+    short = {**_swish(), "disposition": "cut_insufficient_handles", "reason": "short"}
+    result, adapter = _issue769_run(tmp_path / "c", monkeypatch, TESTED, [short])
+    assert result["status"] == "verified"
+    assert "apply_v2_transition" not in adapter.calls
+
+    def asked_for_swish(package: Any) -> None:
+        object.__setattr__(package, "swish_cut", True)
+
+    result, adapter = _issue769_run(
+        tmp_path / "d", monkeypatch, TESTED, [], configure_package=asked_for_swish
+    )
+    assert result["status"] == "verified"
+    assert "apply_v2_transition" not in adapter.calls
+
 
 @pytest.mark.parametrize(
     "change",
@@ -232,6 +247,6 @@ def test_reviews_call_it_swish_and_messages_match_the_compiler() -> None:
     assert missing_transition_message(
         {"effect": "Swish", "fromRowId": "a", "toRowId": "b"}
     ) == (
-        "Swish (a -> b): this computer's Resolve doesn't have it, or isn't Studio "
+        "Swish (a -> b): this computer's last Resolve check didn't find it in Studio "
         "21.2.1 build 7, the version it is tested in. Built as Cut."
     )
