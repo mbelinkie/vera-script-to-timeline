@@ -10,9 +10,13 @@ import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { placePreparedRowAudioV2 } from "../src/authoring.js";
 import { captureResearchStashItemV2 } from "@vera/contracts/authoring-v2";
 
+import { shareChromium, type ContextBrowser } from "./shared-chromium.js";
+
+const launchShared = shareChromium();
+
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 
-async function editorPage(browser: Browser, h: Fixture, who: string, beforeLoad?: (page: Page) => Promise<void>): Promise<Page> {
+async function editorPage(browser: ContextBrowser, h: Fixture, who: string, beforeLoad?: (page: Page) => Promise<void>): Promise<Page> {
   const context = await browser.newContext();
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
     url: h.origin, httpOnly: true, sameSite: "Strict" }]);
@@ -499,9 +503,9 @@ it.each([false, true])("#872 settles interrupted Extras Undo after reconnect (co
 
 it.each([false, true])("#872 clears Extras history across checkpoint restore (demoted: %s)", async (demoted) => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   try {
-    browser = await chromium.launch();
+    browser = await launchShared();
     const owner = await editorPage(browser, h, "owner");
     const editor = await editorPage(browser, h, "editor");
     let ownerLease: string | undefined;
@@ -585,9 +589,9 @@ it.each([false, true])("#872 clears Extras history across checkpoint restore (de
 async function sameRowStash(peer: "none" | "text" | "token") {
   const peerEdit = peer !== "none";
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   try {
-    browser = await chromium.launch();
+    browser = await launchShared();
     const owner = await editorPage(browser, h, "owner");
     const editor = await editorPage(browser, h, "editor");
     const rows = (page: Page) => page.locator("[data-narration-editor]");
@@ -903,9 +907,9 @@ it.each([false, true])("#825 settles an uncertain Stash retry (original committe
 
 it("observes acknowledged saved heads without forcing materialization while typing", async () => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   try {
-    browser = await chromium.launch();
+    browser = await launchShared();
     const owner = await editorPage(browser, h, "owner");
     const editor = await editorPage(browser, h, "editor");
     console.log("saved-head fixture actors ready");
@@ -960,12 +964,12 @@ it("observes acknowledged saved heads without forcing materialization while typi
 it("#785 previews the typed words promptly after typing stops, on the scheduled save alone", async () => {
   // The host keeps its own two-second save delay, and nothing here flushes it.
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   try {
     await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
       clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
         projectId: h.projectId, version: 1, settingsHash: "sha256:" + "a".repeat(64) } });
-    browser = await chromium.launch();
+    browser = await launchShared();
     const editor = await editorPage(browser, h, "editor");
     const original = await firstNarration(editor).innerText();
     const baseline = await h.documents.getDocument(h.projectId, h.actors.owner!);
@@ -1032,7 +1036,7 @@ it("#785 previews the typed words promptly after typing stops, on the scheduled 
 it("#785 names the live edit in the page's own Preview, which a client outside the editor need not", async () => {
   // Nothing is saved on a schedule here, so typed words stay unsaved until a request needs them.
   const h = await accountFixture(false, 3_600_000);
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   try {
     await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
       clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
@@ -1049,7 +1053,7 @@ it("#785 names the live edit in the page's own Preview, which a client outside t
       buildClass: "preview", mode: "free", expectedRevision: head.revision, expectedDigest: head.digest,
       idempotencyKey: randomUUID(), selectedSources: [], render: false, delivery: false }));
 
-    browser = await chromium.launch();
+    browser = await launchShared();
     const first = await editorPage(browser, h, "editor");
     await first.context().close();
     // Opened and closed without an edit: the saved script is still all there is to name.
@@ -1090,12 +1094,12 @@ it("#785 names the live edit in the page's own Preview, which a client outside t
 
 it("#785 asks again by itself, once, when a colleague types just before Preview arrives", async () => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   try {
     await h.documents.putSettings(h.projectId, h.actors.owner!, { expectedSettingsRevision: 0,
       clientMutationId: randomUUID(), settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(),
         projectId: h.projectId, version: 1, settingsHash: "sha256:" + "a".repeat(64) } });
-    browser = await chromium.launch();
+    browser = await launchShared();
     const editor = await editorPage(browser, h, "editor");
     const colleague = await editorPage(browser, h, "owner");
     const original = await firstNarration(colleague).innerText();
@@ -1596,7 +1600,7 @@ it("#870 backs off refused tickets and reconnects with buffered narration exactl
 it.each(["search and retry", "late insert refusal", "Research denial", "account denial"] as const)(
   "#953 handles %s through the collaborator's classic Library", async scenario => {
     const h = await accountFixture();
-    let browser: Browser | undefined;
+    let browser: ContextBrowser | undefined;
     let release = () => {};
     try {
       const seed = structuredClone(h.document);
@@ -1610,7 +1614,7 @@ it.each(["search and retry", "late insert refusal", "Research denial", "account 
       });
       const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
       const before = await saved();
-      browser = await chromium.launch();
+      browser = await launchShared();
       await editorPage(browser, h, "owner");
       const researchId = randomUUID(), clipId = randomUUID();
       const root = `**/authoring/research/${h.projectId}/projects`;
@@ -1730,14 +1734,14 @@ function twoRowSeed(h: Fixture): ScriptDocumentV2 {
 
 it.each([false, true])("#961 leaves live edits and Undo free during acquisition (stale=%s)", async (stale) => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   let release = () => {};
   try {
     const seed = twoRowSeed(h);
     await h.documents.putDocument(h.projectId, h.actors.owner!, {
       expectedRevision: 0, clientMutationId: randomUUID(), document: seed,
     });
-    browser = await chromium.launch();
+    browser = await launchShared();
     const owner = await editorPage(browser, h, "owner");
     const editor = await editorPage(browser, h, "editor");
     const rows = (page: Page) => page.locator("[data-narration-editor]");
@@ -1861,10 +1865,10 @@ it.each([false, true])("#961 leaves live edits and Undo free during acquisition 
 // without sleeping: the test aborts every signal whose budget has elapsed.
 it("#1024 lets slow Stash audio preparation finish while edits and Undo stay free", async () => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   let release = () => {};
   try {
-    browser = await chromium.launch();
+    browser = await launchShared();
     const editor = await editorPage(browser, h, "editor");
     await editor.evaluate(() => {
       const budgets: { ms: number; controller: AbortController }[] = [];
@@ -1932,13 +1936,13 @@ it("#1024 lets slow Stash audio preparation finish while edits and Undo stay fre
 
 it.each([false, true])("#2444 leaves live edits and Undo free while a saved Library file prepares (stale=%s)", async (stale) => {
   const h = await accountFixture();
-  let browser: Browser | undefined;
+  let browser: ContextBrowser | undefined;
   let release = () => {};
   try {
     await h.documents.putDocument(h.projectId, h.actors.owner!, {
       expectedRevision: 0, clientMutationId: randomUUID(), document: twoRowSeed(h),
     });
-    browser = await chromium.launch();
+    browser = await launchShared();
     const editor = await editorPage(browser, h, "editor");
     const rows = editor.locator("[data-narration-editor]");
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);

@@ -1,5 +1,5 @@
 type Block = { id: string; type?: string };
-type SavedScript = { activeDraft?: { blocks?: readonly Block[] }; stash?: readonly { rows?: readonly Block[] }[] };
+type SavedScript = { activeDraft?: { blocks?: readonly Block[] }; stash?: readonly { rows?: readonly Block[] }[]; stashResearchItems?: readonly Block[] };
 
 export function sortingTouchedIds(baseline: SavedScript, operations: readonly unknown[]): {
   moved: Set<string>; edited: Set<string>;

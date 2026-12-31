@@ -1,3 +1,5 @@
+import { plainResearchCard } from "../plain-research-card.js";
+
 // TL1107 r4: outgoing rows belong to the verified private trial, never to
 // the saved Stash model. Native drag authority stays in this page's memory.
 const drags = new WeakMap();
@@ -20,7 +22,11 @@ export function pendingStashRows(state) {
     const bundle = state.document?.stash?.find(bundle => bundle.id === entry.bundleId);
     return entry.rowIds.flatMap(id => {
       const row = bundle?.rows.find(row => row.id === id);
-      return row ? [{ id, sectionId: entry.sectionId ?? null, text: row.text || row.researchClip?.video?.title || row.payload?.displayName || "Visual-only row" }] : [];
+      if (!row) return [];
+      const plain = plainResearchCard(row.researchClip);
+      const text = plain ? [plain.title, plain.range, plain.words].filter(Boolean).join(" · ") :
+        row.text || row.researchClip?.video?.title || row.payload?.displayName || "Visual-only row";
+      return [{ id, sectionId: entry.sectionId ?? null, text }];
     });
   });
 }

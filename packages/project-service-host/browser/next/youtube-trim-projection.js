@@ -1,7 +1,8 @@
 import { compareTrim } from "./youtube-trim-impact.js";
 
 // Nothing authored means a trim has nothing to exclude, whether or not words are timed.
-const defaultMove = saved => saved.frames.length === 0 && saved.groups.length === 0;
+const defaultMove = saved => saved.frames.length === 0 && saved.groups.length === 0 &&
+  !saved.narration?.frames.length && !saved.narration?.groups.length;
 const ints = (...xs) => xs.every(Number.isSafeInteger);
 const span = r => r && Number.isFinite(r.startSeconds) && Number.isFinite(r.endSeconds) &&
   r.startSeconds >= 0 && r.startSeconds < r.endSeconds;
@@ -97,7 +98,7 @@ export function trimItems(input, use) {
 // verifies its document head/owner via matchesPresentationProjection.
 export function trimSnapshot(projection, saved = projection?.trimRange) {
   try {
-    if (projection?.timing?.status !== "word" || projection.resolution?.status !== "ready" ||
+    if (projection?.narrationClock || projection?.timing?.status !== "word" || projection.resolution?.status !== "ready" ||
         !sameInterval(saved, projection.trimRange) || !projection.trimRange.mediaReferenceId) return null;
     const { input, frames, groups } = projection.resolution;
     const footage = projection.timeline?.footage;

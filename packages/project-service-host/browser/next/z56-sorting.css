@@ -36,6 +36,16 @@
   background-position: center;
 }
 
+#next-sort-body [data-orow]:has([data-z56-clip-details]) {
+  grid-template-rows: minmax(38px, auto);
+}
+#next-sort-body [data-z56-clip-details] {
+  height: auto;
+  min-height: 36px;
+  padding: 2px;
+  overflow-wrap: anywhere;
+}
+
 /* Not wired yet: the control looks exactly as designed and says so only on
    hover or keyboard focus. The note is a pseudo-element at the control's own
    place (no offsets), nudged just below it, so nothing in the row moves. */

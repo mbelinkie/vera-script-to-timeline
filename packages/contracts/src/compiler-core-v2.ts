@@ -49,7 +49,9 @@ import type {
 import { pageSpotlight } from "./page-spotlight.js";
 import { planArticleShot, type ArticleShotPlan } from "./article-presentation-timing.js";
 import { ordinaryPdfComposite, savedPageEnlargement, savedPageSoftMessage } from "./ordinary-pdf-composite.js";
-import { youTubePageComposite } from "./youtube-page-composite.js";
+import { youTubePageComposite, youTubeStillFraming } from "./youtube-page-composite.js";
+import { youtubeNarrationCoverageV2 } from "./authoring-v2-youtube-presentation.js";
+import { planYouTubeNarrationTiming, youtubeVisibleRanges, type YouTubeNarrationPlan, type YouTubeNarrationWordTiming } from "./youtube-narration-timing.js";
 import genericTorso from "./assets/generic-torso-v1.json" with { type: "json" };
 import { canonicalJson, sha256CanonicalJson } from "./compiler-core.js";
 import { placementAnchorKeyV2, resolveTimedPlacementV2 } from "./authoring-v2-placement.js";
@@ -672,12 +674,51 @@ function authoredVisualPayloads(document: ScriptDocumentV2): Map<string, Authore
   return payloads;
 }
 
+/** Derive narration-clock cues from the exact compiled picture and verified word marks. */
+function youtubeNarrationShotPlans(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2,
+  rows: ProgramRow[], events: TimelineEventV2[]): { payloadId: string; eventId: string; plan: YouTubeNarrationPlan }[] {
+  const entries: { payloadId: string; eventId: string; plan: YouTubeNarrationPlan }[] = [];
+  for (const [payloadId, payload] of authoredVisualPayloads(document)) {
+    const state = payload.youtubePresentation;
+    if (!state?.enabled || !(state.narration?.frames.length || state.narration?.groups.length)) continue;
+    const matches = events.filter(event => event.kind === "primary_visual" && event.provenance.payloadId === payloadId);
+    for (const event of matches) {
+      const row = rows.find(candidate => candidate.kind === "narration" && candidate.block.id === event.provenance.blockId);
+      const slotId = event.provenance.slotId;
+      let plan: YouTubeNarrationPlan = { status: "review", issues: [{ id: "presentation", edge: "picture", reason: "outside" }] };
+      if (matches.length === 1 && row?.kind === "narration" && slotId) {
+        const trim = narrationTrimV2(row.block, row.map.audio!.audioHash).startFrame ?? 0;
+        const rowEnd = row.startFrame + row.durationFrames;
+        const absolute = (frame: number) => row.startFrame + frame - trim;
+        const tokens = spokenTokensV2(row.block);
+        const words: YouTubeNarrationWordTiming[] = tokens.flatMap((word, index) => {
+          const start = row.tokenFrames.get(word.id);
+          const next = tokens[index + 1];
+          const end = next ? row.tokenFrames.get(next.id) : undefined;
+          if (start === undefined || (next && end === undefined)) return [];
+          return [{ tokenId: word.id, text: word.value, startFrame: absolute(start),
+            endFrame: next ? Math.min(rowEnd, absolute(end!)) : rowEnd, timing: "measured" as const }];
+        });
+        const interruptions = events.filter(child => event.trackRole === "primary_root" && child.trackRole === "child" &&
+          child.provenance.sequenceId === event.provenance.sequenceId);
+        plan = planYouTubeNarrationTiming({ state, row: row.block,
+          coverage: youtubeNarrationCoverageV2(document, row.block.id, slotId, payloadId),
+          words, picture: event.recordRange, visible: youtubeVisibleRanges(event.recordRange, interruptions.map(child => child.recordRange)),
+          frameRate: dependencies.timeline.frameRate, timing: "measured", requireMeasured: true });
+      }
+      entries.push({ payloadId, eventId: event.eventId, plan });
+    }
+  }
+  return entries;
+}
+
 /**
  * Put each enabled clip inside its frozen page. The event keeps its own source,
  * range and sound; an enabled page never quietly builds as plain Footage.
  */
-function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
+function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2, rows: ProgramRow[], events: TimelineEventV2[], diagnostics: BuildDiagnosticV2[]): void {
   const payloads = authoredVisualPayloads(document);
+  const narrationPlans = new Map(youtubeNarrationShotPlans(document, dependencies, rows, events).map(entry => [entry.eventId, entry.plan]));
   const pages = new Map<string, YouTubePageInputV1>();
   for (const page of dependencies.youtubePages ?? []) {
     if (pages.has(page.payloadId) || !payloads.get(page.payloadId)?.youtubePresentation?.enabled) {
@@ -690,9 +731,11 @@ function attachYouTubePages(document: ScriptDocumentV2, dependencies: CompilerDe
     const payloadId = event.provenance.payloadId ?? "";
     const state = payloads.get(payloadId)?.youtubePresentation;
     if (!state?.enabled) continue;
+    const plan = narrationPlans.get(event.eventId);
+    const framing = plan?.status === "ready" ? youTubeStillFraming(plan.input) : null;
     const composite = event.kind === "overlay_visual"
       ? "A YouTube page can't be built on an overlay clip. Make it a main picture or turn the page off."
-      : youTubePageComposite(state, pages.get(payloadId));
+      : youTubePageComposite(state, pages.get(payloadId), framing);
     if (typeof composite === "string") {
       diagnostics.push(diagnostic("YOUTUBE_PAGE_UNAVAILABLE", composite, entity("occurrence", payloadId, "youtubePresentation"), undefined, ["prepare_media"]));
       continue;
@@ -3468,6 +3511,26 @@ export function planArticleShotsV2(documentInput: unknown, dependenciesInput: un
   }
 }
 
+/** Measured timing only; a ready plan is not proof of dynamic rendering. */
+export function planYouTubeNarrationShotsV2(documentInput: unknown, dependenciesInput: unknown):
+  | Extract<CompileTimelineResultV2, { ok: false }>
+  | { ok: true; entries: ReturnType<typeof youtubeNarrationShotPlans> } {
+  const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
+  if (!validated.ok) return validated;
+  const { document, dependencies } = validated;
+  try {
+    const frozenTransitions = freezeRowTransitions(document, dependencies);
+    const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
+    const blocking = countdownPictureBlockers(resolved);
+    if (blocking.length) return fail(...blocking.map(item => ({
+      code: item.code, message: item.message, ...(item.entity.id ? { entityId: item.entity.id } : {}),
+    })));
+    return { ok: true, entries: youtubeNarrationShotPlans(document, dependencies, resolved.timedRows, resolved.events) };
+  } catch (error) {
+    return fail({ code: "COMPILATION_PRECONDITION_FAILED", message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
   // A saved Table stays visible beside any input or planning precondition that stops the build first.
@@ -3482,7 +3545,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
     resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
-    attachYouTubePages(document, dependencies, resolved.events, resolved.diagnostics);
+    attachYouTubePages(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
     // Resolve authored anchors against the same recorded clock that owns the
     // visual event. Never substitute older motion/cues for new article intent.
