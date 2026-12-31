@@ -2191,10 +2191,10 @@ it("#2428 a Quote Box's menu deletes that box and the empty picture made for it,
     const placed = await read(), box = placed.boxes[0]!;
     expect(placed.pictures).toContain(box.quoteBox!.backgroundPayloadId);
     const card = page.locator(`#z20-script [data-z33-card="${box.id}"]`), more = card.locator("[data-vmore]");
-    const menu = page.locator('[data-menu-pop][aria-label="Graphic actions"]');
+    const menu = page.locator('[data-menu-pop][aria-label="Quote actions"]');
     await card.hover();
     await more.click();
-    expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual(["Comment", "Delete"]);
+    expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual(["Stash", "Comment", "Delete"]);
     expect(await more.evaluate(node => getComputedStyle(node, "::after").content)).toBe("none");
     await page.keyboard.press("Escape");
     await page.keyboard.press("Enter");
