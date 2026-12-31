@@ -262,7 +262,11 @@ export function mountStashAdd({ host, edits, onResize }) {
       if (current(state)) showPicker(trigger, null);
       else close(true);
     });
-    menu.append(clip);
+    const still = button("Add still", { "data-addstill": "", role: "menuitem" }, () => {
+      if (current(state)) showStillPicker(trigger);
+      else close(true);
+    });
+    menu.append(clip, still);
     trigger.parentElement.append(menu);
     trigger.setAttribute("aria-expanded", "true");
     clip.focus();
@@ -420,6 +424,74 @@ export function mountStashAdd({ host, edits, onResize }) {
     trigger.parentElement.after(ui);
     trigger.setAttribute("aria-expanded", "true");
     rename.focus();
+  }
+  // Stills also need an entry point without a script selection. Use the same
+  // authenticated paged catalog as the visual picker, and capture to top-level Stash.
+  function showStillPicker(trigger) {
+    const ui = node("div", undefined, { "data-picker": "", role: "dialog", "aria-label": "Add a Research still to Stash" });
+    const state = start(trigger, "still", null, ui);
+    if (!state) return;
+    const header = node("div", undefined, { "data-z44-picker-head": "" });
+    header.append(node("strong", "Add a Research still to Stash"),
+      button("✕", { "data-pickerx": "", "aria-label": "Cancel adding a still" }, () => { if (!state.busy) close(true); }));
+    const source = node("select", undefined, { "aria-label": "Research project" });
+    const status = node("span", "Loading Research stills…", { role: "status" });
+    const list = node("div", undefined, { "data-z44-picker-list": "" });
+    ui.append(header, source, status, list);
+    root().append(ui);
+    let generation = 0;
+    async function choose(projectId, item) {
+      if (state.busy) return;
+      if (!current(state) || source.value !== projectId) {
+        status.textContent = "The saved Stash or Research project changed. Choose the item again.";
+        return;
+      }
+      state.busy = true;
+      source.disabled = true;
+      for (const choice of list.querySelectorAll("button")) choice.disabled = true;
+      try {
+        const result = await edits.captureResearch({ kind: "still", researchProjectId: projectId,
+          itemId: item.itemId, itemVersion: item.itemVersion, credit: item.credit }, false,
+          { current: () => active === state && writable() });
+        if (active === state) {
+          if (result?.ok || result?.committed) close();
+          else status.textContent = result?.message || "Research still could not be saved. Choose again.";
+        }
+      } finally {
+        if (active === state) {
+          state.busy = false; source.disabled = false;
+          for (const choice of list.querySelectorAll("button")) choice.disabled = false;
+        }
+      }
+    }
+    async function load(offset = 0) {
+      const started = ++generation, projectId = source.value;
+      if (!offset) list.replaceChildren();
+      status.textContent = "Loading Research stills…";
+      try {
+        const page = await edits.stashStillCatalog(projectId, offset);
+        if (active !== state || started !== generation || source.value !== projectId) return;
+        status.textContent = page.stills.length || offset ? "" : "No saved Research stills.";
+        for (const item of page.stills) {
+          const choice = button("Add still " + item.title, { "data-z44-capture-still": item.itemId },
+            () => void choose(projectId, item));
+          if (item.credit) choice.append(node("small", item.credit));
+          list.append(choice);
+        }
+        if (page.nextOffset !== null && page.nextOffset > offset) {
+          const more = button("Load more stills", {}, () => { more.remove(); void load(page.nextOffset); });
+          list.append(more);
+        }
+      } catch { if (active === state && started === generation) status.textContent = "Research stills are unavailable."; }
+    }
+    source.addEventListener("change", () => void load());
+    void Promise.resolve().then(() => edits.stashCatalog()).then(projects => {
+      if (active !== state) return;
+      for (const project of projects) source.append(node("option", project.title, { value: project.id }));
+      if (!projects.length) { status.textContent = "No authorized Research project."; source.hidden = true; }
+      else { source.hidden = projects.length === 1; void load(); }
+    }).catch(() => { if (active === state) status.textContent = "Research stills are unavailable."; });
+    ui.querySelector("[data-pickerx]").focus();
   }
   function showPicker(trigger, sectionId) {
     const basis = model();

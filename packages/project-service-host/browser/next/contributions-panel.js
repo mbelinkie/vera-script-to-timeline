@@ -23,6 +23,7 @@ export function mountContributionsPanel({
   let choice = null, range = "rev", actorId = null, showRemoved = true;
   let from = "", to = "", timeframeOpen = false, index = 0;
   let frozen = null, reviewed = null, busy = false, reviewMessage = "", filterError = "";
+  let unconfirmedReview = null;
   let disposed = false, filterVersion = 0, awaitingProjection = false;
 
   const open = () => !sorting && (choice ?? (autoOpen && latestCount > 0));
@@ -76,7 +77,21 @@ export function mountContributionsPanel({
       .find(el => el.dataset.contributionControl === key)?.focus({ preventScroll: true });
   };
 
+  function retireFrozen() {
+    if (unconfirmedReview === frozen) {
+      unconfirmedReview = null;
+      reviewMessage = "";
+    }
+    reviewed = frozen;
+    frozen = null;
+  }
+
   function acceptProjection(next) {
+    if (frozen && next.boundaryToken === frozen && next.pendingCount === 0) {
+      // Another tab marked what is on show reviewed (#793). Go on to whatever has arrived since.
+      retireFrozen();
+      if (range === "rev" && latestProjection.boundaryToken !== reviewed) next = latestProjection;
+    }
     projection = next;
     awaitingProjection = false;
     filterError = "";
@@ -85,6 +100,12 @@ export function mountContributionsPanel({
       actorId = null; index = 0;
     }
     index = Math.min(index, Math.max(0, references().length - 1));
+  }
+  /** Something on show is no longer pending in this newer look: another tab may have marked it reviewed. */
+  function lostSome(next) {
+    const left = new Set(next.visibleReferences.map(ref => ref.referenceId));
+    return next.pendingCount !== projection.pendingCount && next.boundaryToken === frozen ||
+      projection.visibleReferences.some(ref => !left.has(ref.referenceId));
   }
   function applyFilterResult(next) {
     const previousActor = actorId;
@@ -153,7 +174,7 @@ export function mountContributionsPanel({
   async function markReviewed() {
     if (!canReview() || busy) return;
     const token = frozen;
-    busy = true; reviewMessage = ""; render();
+    busy = true; unconfirmedReview = null; reviewMessage = ""; render();
     try {
       const next = await acknowledge(token);
       if (disposed) return;
@@ -165,9 +186,16 @@ export function mountContributionsPanel({
       if (next) { latestProjection = next; latestCount = next.pendingCount; acceptProjection(next); }
       else { awaitingProjection = true; }
       reviewMessage = "Marked reviewed. Anything later stays pending.";
-    } catch {
+    } catch (error) {
       if (disposed) return;
-      reviewMessage = "Couldn’t save your review. Nothing was marked reviewed. Try again.";
+      if (error?.status === 0) {
+        if (reviewed !== token) {
+          unconfirmedReview = token;
+          reviewMessage = "Couldn’t confirm your review. You can try again.";
+        }
+      } else {
+        reviewMessage = "Couldn’t save your review. Nothing was marked reviewed. Try again.";
+      }
     } finally {
       if (!disposed) { busy = false; publish(); }
     }
@@ -347,8 +375,15 @@ export function mountContributionsPanel({
         if (range !== "rev" && (!frozen || !wasOpen && !wasSorting)) reread = true;
         else if (!frozen || !wasOpen && !wasSorting || next.projection.boundaryToken === frozen && !awaitingProjection && !actorId && range === "rev") {
           ++filterVersion; acceptProjection(next.projection);
-        } else if (filterError && next.projection.boundaryToken === frozen) {
+        } else if (filterError) {
+          // Back after a failed read, often with newer work too: read what was on show again.
           publish(true); return;
+        } else if (range === "rev" && next.projection.pendingCount === 0) {
+          retireFrozen();
+          ++filterVersion; acceptProjection(next.projection);
+        } else if (range === "rev" && !busy && (unconfirmedReview === frozen || lostSome(next.projection))) {
+          // Ask what is left of what is on show. Only the server knows how far the review went.
+          capture(); publish(false, true); return;
         }
       }
       capture();
