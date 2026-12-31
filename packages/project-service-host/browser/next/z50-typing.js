@@ -209,22 +209,55 @@ export function createEdits({ document, status, remount }) {
     else retained.push({ text, fragment: true });
     refreshRetained(false);
   };
+  const replaceDraft = (draft, start, end, text, visible) => {
+    draft.text = draft.text.slice(0, start) + text + draft.text.slice(end);
+    draft.caret = start + text.length;
+    draft.visible = visible;
+    // Original row boundaries follow the text, including insertions at that boundary.
+    draft.positions = draft.positions.map(at => at < start ? at : at <= end ? draft.caret : at + draft.caret - end);
+    refreshRetained(false);
+  };
   const preserveRow = (rowId, before, edit) => {
-    // Redraw puts the original row back after each refusal. Keep insertions at
-    // those original UTF-16 offsets, even when the writer moves between rows.
     let draft = drafts.get(rowId);
     if (draft?.before !== before) {
-      draft = { before, letters: [...before.split(""), ""], insertions: new Map() };
+      draft = { before, text: before, positions: Array.from({ length: before.length + 1 }, (_, i) => i) };
       drafts.set(rowId, draft);
       retained.push(draft);
     }
     const { startOffset, endOffset, insertedText } = edit;
-    draft.letters.fill("", startOffset, endOffset);
-    const { insertions } = draft;
-    insertions.set(startOffset, (insertions.get(startOffset) ?? "") + insertedText);
-    draft.text = draft.letters.map((letter, i) => (insertions.get(i) ?? "") + letter).join("");
-    refreshRetained(false);
+    replaceDraft(draft, draft.positions[startOffset], draft.positions[endOffset], insertedText, startOffset);
     return startOffset;
+  };
+  // The redraw leaves the original row on screen. Only consult its offsets
+  // again when the writer moves the caret or selects a range.
+  const editDraft = (prose, event) => {
+    const draft = drafts.get(prose.getAttribute("data-prose"));
+    if (!draft || draft.before !== prose.textContent) return false;
+    const type = event.inputType, intent = writingIntent(event);
+    const deletion = /^delete(Content|Word)(Backward|Forward)$/u.exec(type);
+    if (!intent && !deletion) return false;
+    const range = type === "insertReplacementText" || type === "insertFromDrop"
+      ? inputRange(prose, event) : selectionOffsets(prose, document.getSelection());
+    if (!range) return false;
+    const continuing = range.start === range.end && range.start === draft.visible;
+    let start = continuing ? draft.caret : draft.positions[range.start];
+    let end = continuing ? draft.caret : draft.positions[range.end];
+    if (deletion && range.start === range.end) {
+      const word = deletion[1] === "Word", backward = deletion[2] === "Backward";
+      const parts = new Intl.Segmenter(undefined, { granularity: word ? "word" : "grapheme" }).segment(draft.text);
+      let part = parts.containing(backward ? start - 1 : end);
+      while (part) {
+        if (backward) start = part.index;
+        else end = part.index + part.segment.length;
+        if (!word || part.isWordLike) break;
+        part = parts.containing(backward ? start - 1 : end);
+      }
+    }
+    const text = deletion ? "" : intent.kind === "paragraph" ? "\n"
+      : intent.kind === "paste" ? pasteBlocks(intent.text).join("\n\n") : intent.text;
+    replaceDraft(draft, start, end, text, range.start);
+    if (range.start !== range.end) placeCaret(prose, range.start);
+    return true;
   };
   const validTarget = (handoff, focus) => {
     const prose = editableProse(document.activeElement);
@@ -422,6 +455,7 @@ export function createEdits({ document, status, remount }) {
     paintedText(rowId, text) { typedSinceMount = true; paintTyping?.(rowId, text); },
     /** A whole row's words, on a line of their own. */
     retain(text, stored = false) { retained.push({ text, stored }); refreshRetained(stored); },
+    editDraft,
     onRefused(keep) { keepRefused = keep; },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
@@ -1128,6 +1162,7 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
     }
     if (composing || event.isComposing) return;
     const type = event.inputType;
+    if (edits.editDraft(prose, event)) { event.preventDefault(); return; }
     if (type === "historyUndo" || type === "historyRedo" || type.startsWith("format")) {
       event.preventDefault();
     } else if (type === "insertParagraph" || type === "insertLineBreak") {
@@ -1187,6 +1222,7 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
     if (range && event.key === "Backspace" && range.end === 0) {
       // Backspace at the row's start joins it to the row above as a new paragraph.
       event.preventDefault();
+      if (edits.editDraft(prose, { inputType: "deleteContentBackward" })) return;
       void edits.structural(prose.getAttribute("data-prose"), { kind: "join" });
       return;
     }
