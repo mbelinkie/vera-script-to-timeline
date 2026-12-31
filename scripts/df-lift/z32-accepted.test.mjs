@@ -32,8 +32,8 @@ test("only the default still card locks at both sizes", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z32-"));
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
     "s03.dfz-z32-still.default": "locked",
-    // Left (#1529): the Reselect label's "still image" where r36 says "footage",
-    // and at 1024x768 the ⋯ button's dots, 16 px outside the approved numeral.
+    // Left at 1024x768 (#1529): the Reselect label's "still image" where r36 says "footage",
+    // and r36's connector dot, which keeps its 1280 position after the size switch.
     "s03.dfz-z32-unpicked.default": "pending",
     // The seed saves c2 as a narration row, so the Hold card is not drawn.
     "s03.dfz-z32-hold.default": "pending",

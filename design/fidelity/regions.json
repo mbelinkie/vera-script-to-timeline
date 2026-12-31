@@ -4348,22 +4348,6 @@
             "target": {
               "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]"
             }
-          },
-          {
-            "action": "press",
-            "key": "Enter",
-            "target": {
-              "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]"
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "press",
-            "key": "Enter",
-            "target": {
-              "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]"
-            },
-            "viewport": "1024x768"
           }
         ]
       },
@@ -4373,7 +4357,7 @@
         "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])",
         "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])" } }]
       },
-      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 the design's own size button is pressed from the keyboard, so the pointer never parks over the page and both sizes compare the same focused card, with its ring and Reselect range button. Opening and closing the card there makes r36 place its connector dot by its own rule: its size switch alone leaves the dot at its 1280 position. 0 px at 1280x800 without the older mask; at 1024x768 the 40 px left are header glyph edges from the page's fractional position, 0 px when both sides are drawn at the same vertical position. Of those 40, 24 are in the approved header numeral and 16 are in the ⋯ button's three dots (rows 18 and 20), which no approved exception covers. The CI runner draws 32 px at 1280x800 and 55 px at 1024x768, each with the numeral's approved 6.61/6.63 px width. Pending on the dots at 1024x768 and, at both sizes, on one word: the Reselect label says still image where r36 says footage (#1529)."
+      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 the design's own size button is pressed from the keyboard, so the pointer never parks over the page and both sizes compare the same focused card, with its ring and Reselect range button. Pending: the Reselect label says still image where r36 says footage, and at 1024x768 r36 leaves the connector dot at its 1280 position after the switch (left 44px at both sizes), 8 px from where its own rule puts it (#1529)."
     },
     {
       "id": "s03.dfz-z32-hold.default",
