@@ -15,15 +15,22 @@ Json = dict[str, Any]
 def highlighted_quotes(document: Json) -> Iterator[tuple[Json, list[Json]]]:
     for row in document.get("activeDraft", {}).get("blocks", []):
         if row.get("type") == "narration" and row.get("state") == "active":
+            # The quote box can outlive its background. Undo restores the link.
+            payloads = {
+                slot["payload"].get("payloadId"): slot["payload"]
+                for slot in row.get("primaryVisualSequence", {}).get("slots", [])
+                if slot["kind"] == "content"
+            }
             boxes = [
                 event["quoteBox"]
                 for event in row["overlayEvents"]
                 if "quoteBox" in event
             ]
             for box in boxes:
-                if box.get("highlightPassage"):
+                payload = payloads.get(box["backgroundPayloadId"])
+                if box.get("highlightPassage") and payload is not None:
                     yield (
-                        row,
+                        payload,
                         [
                             other
                             for other in boxes
@@ -81,7 +88,7 @@ def quote_passage_revision(box: Json) -> Json:
 
 def bind_quote_passages(document: Json, dependencies: Json) -> None:
     """Project enabled backgrounds onto an ordinary still and the #169 matte path."""
-    for row, boxes in highlighted_quotes(document):
+    for payload, boxes in highlighted_quotes(document):
         if len(boxes) != 1:
             raise NeedsAction(
                 "This quote background is shared. "
@@ -90,17 +97,7 @@ def bind_quote_passages(document: Json, dependencies: Json) -> None:
         box = boxes[0]
         payload_id = box["backgroundPayloadId"]
         revision = quote_passage_revision(box)
-        slots = row.get("primaryVisualSequence", {}).get("slots", [])
-        payload = next(
-            (
-                slot["payload"]
-                for slot in slots
-                if slot["kind"] == "content"
-                and slot["payload"].get("payloadId") == payload_id
-            ),
-            None,
-        )
-        if not payload or payload["kind"] != "visual":
+        if payload["kind"] != "visual":
             raise NeedsAction(
                 "Attach the quote's background before building its passage highlight."
             )

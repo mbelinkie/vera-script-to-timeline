@@ -867,6 +867,9 @@ function attachPageSpotlights(document: ScriptDocumentV2, dependencies: Compiler
     for (const { quoteBox: box } of row.overlayEvents) {
       if (!box?.highlightPassage) continue;
       const payloadId = box.backgroundPayloadId;
+      // The quote box can outlive its background. Undo restores the same link.
+      if (!row.primaryVisualSequence?.slots.some(slot => slot.kind === "content" &&
+          "payloadId" in slot.payload && slot.payload.payloadId === payloadId)) continue;
       used.add(payloadId);
       if (row.overlayEvents.filter(({ quoteBox }) => quoteBox?.backgroundPayloadId === payloadId).length !== 1) {
         refuse(payloadId, "This quote background is shared. Highlighting the passage needs a background for just one quote.");

@@ -1318,7 +1318,7 @@ it("#2226 a visuals-only card can be renamed, commented on and stashed, each sav
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 180_000);
 
-it.each(["local", "shared", "missing"] as const)("shows the saved quote passage in the %s editor", async mode => {
+it.each(["local", "shared", "missing", "classic"] as const)("shows the saved quote passage in the %s editor", async mode => {
   const { doc, row } = boundPrimaryFixture();
   const quoteId = randomUUID();
   const projectId = randomUUID();
@@ -1348,20 +1348,33 @@ it.each(["local", "shared", "missing"] as const)("shows the saved quote passage 
   const box = quoteRow.overlayEvents[0]!.quoteBox!;
   const h = await pinnedFixture(result.document, mode !== "shared");
   const run = async (page: Page, peer: Page | undefined, passageReads: number[]) => {
+    const classic = mode === "classic";
     const highlight = async () => (await saved(h)).document.activeDraft.blocks
       .flatMap(block => block.type === "narration" ? block.overlayEvents : [])
       .find(event => event.quoteBox?.researchQuoteId === quoteId)?.quoteBox?.highlightPassage;
     const card = page.locator(`[data-rowid="${quoteRow.id}"] [data-z32-occurrence]`);
-    const checked = page.getByRole("menuitemcheckbox", { name: /Highlight the passage/u });
-    const openMenu = async () => { await card.hover(); await card.locator("[data-vmore]").click(); };
-    const imageOf = (target: Page) => target.locator(`[data-rowid="${quoteRow.id}"] img.z32-quote-picture`);
+    const checked = page.getByRole(classic ? "checkbox" : "menuitemcheckbox", { name: /Highlight the passage/u });
+    const checkedValue = async () => classic ? String(await checked.isChecked()) : checked.getAttribute("aria-checked");
+    const openMenu = async () => { if (!classic) { await card.hover(); await card.locator("[data-vmore]").click(); } };
+    const imageOf = (target: Page) => target.locator(classic
+      ? `[data-row-id="${quoteRow.id}"] [data-quote-picture-media] img`
+      : `[data-rowid="${quoteRow.id}"] img.z32-quote-picture`);
     const picture = imageOf(page);
     await picture.waitFor();
     const topSrc = await picture.getAttribute("src");
-    expect(topSrc).toBe("data:image/png;base64," + topPng.toString("base64"));
+    const firstPixel = () => picture.evaluate(async node => {
+      const rendered = node as HTMLImageElement;
+      await rendered.decode();
+      const canvas = document.createElement("canvas");
+      const context = canvas.getContext("2d")!;
+      context.drawImage(rendered, 0, 0);
+      return Array.from(context.getImageData(0, 0, 1, 1).data);
+    });
+    if (classic) expect(await firstPixel()).toEqual([255, 255, 255, 255]);
+    else expect(topSrc).toBe("data:image/png;base64," + topPng.toString("base64"));
     if (peer) await imageOf(peer).waitFor();
     await openMenu();
-    expect(await checked.getAttribute("aria-checked")).toBe("false");
+    expect(await checkedValue()).toBe("false");
     await checked.click();
     if (mode === "missing") {
       await expect.poll(() => status(page), poll).toContain("saved passage picture and highlight rectangles");
@@ -1370,21 +1383,37 @@ it.each(["local", "shared", "missing"] as const)("shows the saved quote passage 
     }
     await expect.poll(highlight, poll).toBe(true);
     const passageSrc = "data:image/png;base64," + passagePng.toString("base64");
-    await expect.poll(() => picture.getAttribute("src"), poll).toBe(passageSrc);
+    if (classic) await expect.poll(firstPixel, poll).toEqual([0, 255, 255, 255]);
+    else await expect.poll(() => picture.getAttribute("src"), poll).toBe(passageSrc);
     if (peer) await expect.poll(() => imageOf(peer).getAttribute("src"), poll).toBe(passageSrc);
-    expect(passageReads.slice(0, peer ? 2 : 1).every(reads => reads >= 2)).toBe(true);
+    if (!classic) expect(passageReads.slice(0, peer ? 2 : 1).every(reads => reads >= 2)).toBe(true);
     await openMenu();
-    expect(await checked.getAttribute("aria-checked")).toBe("true");
+    expect(await checkedValue()).toBe("true");
     await checked.click();
     await expect.poll(highlight, poll).toBeUndefined();
-    await expect.poll(() => picture.getAttribute("src"), poll).toBe(topSrc);
+    if (classic) await expect.poll(firstPixel, poll).toEqual([255, 255, 255, 255]);
+    else await expect.poll(() => picture.getAttribute("src"), poll).toBe(topSrc);
     if (peer) await expect.poll(() => imageOf(peer).getAttribute("src"), poll).toBe(topSrc);
+    if (classic) expect(await checked.isChecked()).toBe(false);
+    if (mode === "local") {
+      await openMenu();
+      await checked.click();
+      await expect.poll(highlight, poll).toBe(true);
+      await openMenu();
+      await page.locator('[data-menu-pop] [data-z51-action="delete"]').click();
+      await picture.waitFor({ state: "hidden" });
+      expect(await highlight()).toBe(true);
+      await undo(page);
+      await expect.poll(() => picture.getAttribute("src"), poll).toBe(passageSrc);
+      await openMenu();
+      expect(await checkedValue()).toBe("true");
+    }
   };
   const passageReads = [0, 0];
   const pictures = (index: number) => async (page: Page) => {
     await page.route(url => url.pathname.endsWith("/quote-pictures/" + box.backgroundPayloadId), async route => {
       const revision = new URL(route.request().url()).searchParams.get("revision")!;
-      if (revision === passage && ++passageReads[index]! === 1) {
+      if (mode !== "classic" && revision === passage && ++passageReads[index]! === 1) {
         // One viewer reaches the saved-head gate early. The other loses a response.
         if (index === 1) await route.fulfill({ status: 404 });
         else await route.abort("connectionreset");
@@ -1413,8 +1442,8 @@ it.each(["local", "shared", "missing"] as const)("shows the saved quote passage 
       await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
       await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
       await pictures(0)(page);
-      await page.goto(`${h.origin}/next/?project=${h.projectId}`);
-      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.goto(`${h.origin}/${mode === "classic" ? "classic" : "next/"}?project=${h.projectId}`);
+      if (mode !== "classic") await page.locator('#next-frame[data-state="ready"]').waitFor();
       await run(page, undefined, passageReads);
     } finally {
       try { await browser.close(); } finally { await h.stop(); }

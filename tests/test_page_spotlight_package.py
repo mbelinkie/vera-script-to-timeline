@@ -740,8 +740,17 @@ def test_each_fade_continues_from_whatever_already_shows() -> None:
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("image_format", "color_mode", "orientation"),
-    [("PNG", "RGB", 1), ("PNG", "RGBA", 1), ("JPEG", "RGB", 1), ("JPEG", "RGB", 3)],
+    ("image_format", "color_mode", "orientation", "scenario"),
+    [
+        ("PNG", "RGB", 1, "original"),
+        ("PNG", "RGBA", 1, "original"),
+        ("JPEG", "RGB", 1, "original"),
+        ("JPEG", "RGB", 3, "original"),
+        ("PNG", "RGB", 1, "first paragraph"),
+        ("PNG", "RGB", 1, "last paragraph"),
+        ("PNG", "RGB", 1, "oversized passage"),
+        ("PNG", "RGB", 1, "deleted background"),
+    ],
 )
 def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
     tmp_path: Path,
@@ -749,6 +758,7 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
     image_format: str,
     color_mode: str,
     orientation: int,
+    scenario: str,
 ) -> None:
     from vera_timeline_agent import quote_box_inputs
     from vera_timeline_agent.prep_media_research_still import (
@@ -768,7 +778,17 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
     )
     case = _Case(tmp_path)
     passage = BytesIO()
-    picture_bytes = Image.new(color_mode, (80, 50), "white")
+    paragraphs = {
+        "first paragraph": [{"x": 26, "y": 22, "width": 238, "height": 55}],
+        "last paragraph": [
+            {"x": 30, "y": 530, "width": 250, "height": 34},
+            {"x": 25, "y": 590, "width": 230, "height": 35},
+        ],
+        "oversized passage": [{"x": 30, "y": 75, "width": 250, "height": 470}],
+    }
+    size = (510, 660) if scenario in paragraphs else (80, 50)
+    rectangles = paragraphs.get(scenario, [{"x": 8, "y": 6, "width": 19, "height": 9}])
+    picture_bytes = Image.new(color_mode, size, "white")
     if orientation == 1:
         picture_bytes.save(passage, image_format)
     else:
@@ -788,8 +808,8 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
             "sha256": digest,
             "byteCount": len(data),
             "mimeType": "image/png" if image_format == "PNG" else "image/jpeg",
-            "width": 80,
-            "height": 50,
+            "width": size[0],
+            "height": size[1],
         },
     }
     quote: Json = {
@@ -807,7 +827,7 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
         "backgroundPayloadId": case.payload["payloadId"],
         "passage": {
             "picture": picture,
-            "rectangles": [{"x": 8, "y": 6, "width": 19, "height": 9}],
+            "rectangles": rectangles,
         },
         "highlightPassage": True,
     }
@@ -845,10 +865,25 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
             "description": "Find a picture for this Research quote.",
         },
     )
+    if scenario == "deleted background":
+        # The card is gone, but the authored quote still carries its setting for Undo.
+        case.payload.update(
+            payloadId=_id(912),
+            pictureKind="intentional_placeholder",
+            source={"kind": "intentional_placeholder", "text": "Underlying visual"},
+        )
+    if scenario in paragraphs:
+        del case.payload["framingPolicy"]  # Exercise default cover with its slow zoom.
     case.entry = {}
     del case.document["liveContentHash"]
     case.document["liveContentHash"] = _compiler_hash(case.document)
     case.dependencies["document"]["contentHash"] = case.document["liveContentHash"]
+    if scenario == "deleted background":
+        package, _ = case.package()
+        assert any("quoteBox" in event for event in case.manifest["events"])
+        assert any(event["kind"] == "placeholder" for event in case.manifest["events"])
+        assert not _highlights(package)
+        return
     retained = (
         tmp_path
         / ".local/state/vera/research-quote-pictures"
@@ -877,10 +912,36 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
     ]
     (matte,) = _highlights(package)
     with Image.open(matte) as image:
-        assert image.size == (80, 50)
-        assert image.getpixel((12, 10)) == (255, 255, 255)
+        assert image.size == size
+        first = rectangles[0]
+        middle = (
+            (first["x"] + first["width"] // 2, first["y"] + first["height"] // 2)
+            if scenario in paragraphs
+            else (12, 10)
+        )
+        assert image.getpixel(middle) == (255, 255, 255)
         assert image.getpixel((0, 0)) == (115, 115, 115)
-    assert len(list(matte.parent.glob("*.comp"))) == 1
+    (recipe,) = matte.parent.glob("*.comp")
+    if scenario in paragraphs:
+        timeline = json.loads((package / "timeline.otio").read_bytes())
+        event_id = event["eventId"]
+        (clip,) = [
+            item
+            for track in timeline["tracks"]["children"]
+            for item in track["children"]
+            if item.get("metadata", {}).get("vera", {}).get("event_id") == event_id
+        ]
+        # Resolve must apply the camera only once.
+        assert not clip["effects"]
+        _check_passage_frames(
+            recipe.read_text(),
+            size,
+            (case.manifest["timeline"]["width"], case.manifest["timeline"]["height"]),
+            rectangles,
+            scenario == "oversized passage",
+            event["recordRange"]["endFrame"] - event["recordRange"]["startFrame"] - 1,
+        )
+        return
 
     authored = {"documentJson": json.dumps(case.document)}
     frozen, paths = _freeze_page_inputs(
@@ -921,3 +982,37 @@ def test_saved_quote_passage_uses_retained_raster_and_spotlight_matte(
             case.inputs,
             None,
         )
+
+
+def _check_passage_frames(
+    recipe: str,
+    source: tuple[int, int],
+    output: tuple[int, int],
+    boxes: list[Json],
+    oversized: bool,
+    last: int,
+) -> None:
+    # Read the actual camera expressions delivered by the package. Fusion's
+    # Merge places the scaled source center relative to the output canvas.
+    camera = re.findall(r"\(([-.\de]+) \+ ([-.\de]+) \* \(time / (\d+)\)\)", recipe)
+    assert len(camera) == 3
+    assert last > 0 and all(int(duration) == last for _, _, duration in camera)
+    assert float(camera[2][1]) > 0  # The zoom actually moves.
+    width, height = output
+    for frame in (0, last):
+        x, y, scale = (
+            float(start) + float(delta) * frame / int(duration)
+            for start, delta, duration in camera
+        )
+        left = x * width - source[0] * scale / 2
+        top = (1 - y) * height - source[1] * scale / 2
+        for box in boxes:
+            assert left + box["x"] * scale >= -1e-6
+            assert left + (box["x"] + box["width"]) * scale <= width + 1e-6
+            first_line = top + box["y"] * scale
+            assert first_line >= -1e-6
+            if oversized:
+                assert first_line == pytest.approx(0, abs=1e-6)
+                assert top + (box["y"] + box["height"]) * scale > height
+            else:
+                assert top + (box["y"] + box["height"]) * scale <= height + 1e-6
