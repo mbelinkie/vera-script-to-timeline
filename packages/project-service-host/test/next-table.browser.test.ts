@@ -124,6 +124,23 @@ it("a Table is pasted, placed, edited and undone, and quick changes are not lost
     await expect.poll(() => saved(s)).toMatchObject([{ title: "The top three", highlightRows: [1, 2], layout: "auto" }]);
     await expect.poll(() => at(page, "layout-auto").getAttribute("aria-pressed")).toBe("true");
 
+    // #2549: the Table card has the same background row; each change saves and is its own Undo step.
+    const effect = async () => {
+      const block = (await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!)).document.activeDraft.blocks.find(({ id }) => id === s.rows[0]);
+      return block?.type === "narration" ? block.overlayEvents.find(event => event.table)?.backgroundEffect : undefined;
+    };
+    const blur = page.locator(panel).getByRole("checkbox", { name: "Blur and darken the background" });
+    expect(await blur.isChecked()).toBe(false);
+    await blur.check();
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
+    await page.locator(panel).getByRole("slider", { name: "Darken", exact: true }).fill("60");
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .6 });
+    await page.locator("[data-undo]").click();
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
+    await page.locator("[data-undo]").click();
+    await expect.poll(effect).toBeUndefined();
+    await expect.poll(() => blur.isChecked()).toBe(false);
+
     // The highlight word: from the script with the mouse, or from the panel with the keyboard.
     await at(page, "pick").click();
     await page.keyboard.press("Tab");

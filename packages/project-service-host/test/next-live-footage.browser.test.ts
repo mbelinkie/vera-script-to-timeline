@@ -1694,18 +1694,26 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
     const switcher = card(page).getByRole("checkbox", { name: "Blur and darken the background" });
     expect(await switcher.isChecked()).toBe(true);
     const other = await open("owner");
-    await card(other).click({ position: { x: 12, y: 12 } });
     const otherSwitch = card(other).getByRole("checkbox", { name: "Blur and darken the background" });
-    expect(await otherSwitch.isChecked()).toBe(true);
+    const otherBlur = card(other).getByRole("slider", { name: "Blur", exact: true });
+    // As on main (#1979), an open card holds back a collaborator's redraw: close it, then reopen until the change has arrived.
+    const reopened = async <T>(shows: () => Promise<T>) => {
+      if (await otherSwitch.count()) await card(other).press("Escape");
+      await otherSwitch.waitFor({ state: "detached" });
+      await card(other).click({ position: { x: 12, y: 12 } });
+      return shows();
+    };
+    expect(await reopened(() => otherSwitch.isChecked())).toBe(true);
     await switcher.uncheck();
     await expect.poll(effect).toEqual({ enabled: false, blur: .015, darken: .4 });
-    await expect.poll(() => otherSwitch.isChecked()).toBe(false);
+    await expect.poll(() => reopened(() => otherSwitch.isChecked())).toBe(false);
     await page.locator("[data-undo]").click();
     await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
-    await expect.poll(() => otherSwitch.isChecked()).toBe(true);
+    await expect.poll(() => reopened(() => otherSwitch.isChecked())).toBe(true);
+    if (!await switcher.count()) await card(page).click({ position: { x: 12, y: 12 } });
     await card(page).getByRole("slider", { name: "Blur", exact: true }).fill("2.5");
     await expect.poll(effect).toEqual({ enabled: true, blur: .025, darken: .4 });
-    await expect.poll(() => card(other).getByRole("slider", { name: "Blur", exact: true }).inputValue()).toBe("2.5");
+    await expect.poll(() => reopened(() => otherBlur.inputValue())).toBe("2.5");
     await page.reload();
     await card(page).click({ position: { x: 12, y: 12 } });
     expect(await switcher.isChecked()).toBe(true);
