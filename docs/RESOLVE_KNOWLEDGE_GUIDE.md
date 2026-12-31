@@ -1648,6 +1648,8 @@ verified the archive, new baseline, later clip identities, and the scripted
 trim, Inspector zoom, clip color, narration level, marker and color node count.
 The same plain 288-frame Build passed on 21.2.0 build 6 with the shipping
 admission and matching track positions and durations for all eight items.
+On 21.2.1, Update admits lengthening one existing row at a time on a plain
+24 fps picture-and-narration timeline.
 
 Carry forward the measured Local CLI profiles only. Existing-project Build,
 injected Build, standalone source audio, quote templates and other combinations

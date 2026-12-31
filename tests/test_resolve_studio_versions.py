@@ -5,12 +5,17 @@ from vera_timeline_agent import resolve_studio_versions as studio
 @pytest.mark.parametrize(
     ("identity", "accepted"),
     [
-        pytest.param(("21.1.0", "14"), {"legacy_build", "build"}, id="21.1.0.14"),
+        pytest.param(
+            ("21.1.0", "14"),
+            {"legacy_build", "build", "quote_template"},
+            id="21.1.0.14",
+        ),
         pytest.param(
             ("21.1.1", "10"),
             {
                 "legacy_build",
                 "build",
+                "quote_template",
                 "cross_dissolve",
                 "opening_fade",
                 "image_motion",
@@ -22,6 +27,7 @@ from vera_timeline_agent import resolve_studio_versions as studio
             ("21.2.0", "6"),
             {
                 "build",
+                "quote_template",
                 "cross_dissolve",
                 "opening_fade",
                 "restricted_transition",
@@ -37,7 +43,25 @@ from vera_timeline_agent import resolve_studio_versions as studio
             },
             id="21.2.0.6",
         ),
-        pytest.param(("21.2.1", "7"), {"swish"}, id="21.2.1.7"),
+        pytest.param(
+            ("21.2.1", "7"),
+            {
+                "build",
+                "cross_dissolve",
+                "opening_fade",
+                "restricted_transition",
+                "edge_wipe",
+                "swish",
+                "still_with_music",
+                "row_audio",
+                "image_motion",
+                "expanded_still_otio",
+                "bar_removal",
+                "update_in_place",
+                "retime",
+            },
+            id="21.2.1.7",
+        ),
     ],
 )
 def test_studio_qualification_by_ability(
@@ -46,6 +70,7 @@ def test_studio_qualification_by_ability(
     qualifications = {
         "legacy_build": studio.LEGACY_BUILD_IDENTITIES,
         "build": studio.BUILD_IDENTITIES,
+        "quote_template": studio.QUOTE_TEMPLATE_IDENTITIES,
         "cross_dissolve": studio.CROSS_DISSOLVE_IDENTITIES,
         "opening_fade": studio.OPENING_FADE_IDENTITIES,
         "restricted_transition": studio.RESTRICTED_TRANSITION_IDENTITIES,

@@ -125,7 +125,7 @@ print(json.dumps({
     for (const bad of [
       { ...target, edition: "free" },
       { ...target, build: "21.2.0.7" },
-      { ...target, build: "21.2.1.7" },
+      { ...target, build: "21.2.1.6" },
       { ...target, selectedIdentityVerified: false },
       { ...target, scripting: "Network" },
       { ...target, route: "other" },
@@ -152,6 +152,17 @@ print(json.dumps({
     expect(transitionMenuRequestAvailabilityV2(cross, target, { ...opening, durationFrames: 12 }, []).available).toBe(false);
     expect(transitionMenuRequestAvailabilityV2(cross, oldTarget, { ...adjacent, durationFrames: 11 }, []).available).toBe(false);
     expect(transitionMenuRequestAvailabilityV2(cross, target, edge, []).available).toBe(false);
+  });
+
+  it("offers only measured transition settings on a qualified 21.2.1 Build", () => {
+    const tested = { ...target, build: "21.2.1.7" };
+    const opening = { ...adjacent, placement: "opening", alignment: "right" } as const;
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, adjacent, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, opening, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(wipe, tested, edge, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, { ...adjacent, durationFrames: 12 }, []).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, { ...opening, alignment: "left" }, []).available).toBe(false);
+    expect(transitionMenuAvailabilityV2(cross, { ...tested, edgeWipeCompositionQualified: false }).available).toBe(false);
   });
 
   it("only selects Edge Wipe with fixed settings and refuses mixed candidate effects", () => {
@@ -182,6 +193,5 @@ print(json.dumps({
     }
     expect(transitionMenuRequestAvailabilityV2(swish, target, ask, []).available).toBe(false);
     expect(transitionMenuRequestAvailabilityV2(swish, tested, ask, ["Cross Dissolve"]).available).toBe(false);
-    expect(transitionMenuAvailabilityV2(cross, tested).available).toBe(false);
   });
 });

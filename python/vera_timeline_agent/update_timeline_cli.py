@@ -43,6 +43,7 @@ from .production_notes import (
 )
 from .resolve_studio_versions import (
     RETIME_IDENTITIES,
+    STUDIO_21_2_1,
     UPDATE_IN_PLACE_IDENTITIES,
     unsupported_resolve_message,
 )
@@ -95,6 +96,7 @@ from .workflow_v2 import (
     _frame_rate,
     _marker_stamp,
     _package_path,
+    _plain_video_timeline,
     _stamp,
 )
 
@@ -381,6 +383,32 @@ def _run_update(
                 )
             )
         can_retime = identity in RETIME_IDENTITIES
+        row_edits = row_changes(baseline_document, current_document)
+        if identity == STUDIO_21_2_1 and (
+            row_edits.added
+            or row_edits.removed
+            or row_edits.moved
+            or not all(
+                _plain_video_timeline(view) for view in (baseline.view, current.view)
+            )
+            or any(
+                plan["disposition"] == "apply"
+                for manifest in (baseline.manifest, current.manifest)
+                for plan in manifest.get("transitions", ())
+            )
+            or any(
+                isinstance(removal := event.get("barRemoval"), Mapping)
+                and removal.get("decision") == "apply"
+                for view in (baseline.view, current.view)
+                for event in view["events"]
+            )
+            or any(split_markers(view)[0] for view in (baseline.view, current.view))
+        ):
+            raise NeedsAction(
+                "Studio 21.2.1 build 7 Update is qualified for an existing 24 fps "
+                "picture-and-narration timeline without native effects, production "
+                "notes, or added, removed or reordered rows."
+            )
 
         def read(
             *, first: bool = False
@@ -491,6 +519,14 @@ def _run_update(
         manager, timeline, observation, before, plan_digest = read(first=True)
         if not isinstance(before["markers"], Mapping):
             raise NeedsAction("Resolve did not return this timeline's markers")
+        if identity == STUDIO_21_2_1 and (
+            any(item["type"] == "transition" for item in before["items"])
+            or live_note_markers(before["markers"])
+        ):
+            raise NeedsAction(
+                "Studio 21.2.1 build 7 Update has not been checked with "
+                "Resolve transitions or production-note markers."
+            )
         old_notes, old_script = split_markers(baseline.view)
         new_notes, _ = split_markers(current.view)
         base_manifest, base_view = (
@@ -562,7 +598,6 @@ def _run_update(
         script_stamps = {
             marker["frame"]: _marker_stamp(marker) for marker in old_script
         }
-        row_edits = row_changes(baseline_document, current_document)
         comparison, plans = make_plan(
             current.manifest, current.view, current_document, row_edits
         )
@@ -663,6 +698,24 @@ def _run_update(
         ) -> planning.Evaluation:
             """Plan exactly these rows against the live timeline. Writes nothing."""
             by_id = {plan["rowId"]: plan for plan in plans}
+            if (
+                identity == STUDIO_21_2_1
+                and chosen
+                and (
+                    len(chosen) != 1
+                    or not any(
+                        plan["rowId"] in chosen
+                        and plan["group"] == planning.ROUTE_RETIME
+                        and plan["lengthDelta"] > 0
+                        for plan in plans
+                    )
+                )
+            ):
+                reason = (
+                    "Studio 21.2.1 build 7 Update can lengthen "
+                    "one existing row at a time."
+                )
+                return planning.Evaluation([], [reason], chosen)
             # Half of one change, such as a join, would lose or repeat words. This
             # holds however the rows were chosen.
             own = {p["rowId"] for p in plans if p["own"]} - idle
