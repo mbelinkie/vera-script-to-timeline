@@ -227,10 +227,20 @@ function content(doc: ScriptDocumentV2) {
 
 it("detects an Undo that captures the peer's insertion too", async () => {
   const undo: Gesture = { kind: "undo", by: 0, row: 0, at: 1, id: 7 };
-  await expect(session(1, [], [undo], true)).rejects.toThrow(/undo: expected .*bob7.*got .*one two three"/u);
+  await expect(session(1, [], [undo], { capturePeer: true })).rejects.toThrow(/undo: expected .*bob7.*got .*one two three"/u);
 }, 15_000);
 
-async function session(seed: number, trace: Step[], replay?: Step[], capturePeer = false) {
+it("keeps the earlier word when two scripted gestures fall in one capture window", async () => {
+  // Reduced from 361704645. A wide window forces the same overlap as a clock
+  // moving backwards, without changing the clock used by the hub or test runner.
+  await session(361704645, [], [
+    { kind: "different", by: 1, row: 1, at: 0, id: 0 },
+    { kind: "undo", by: 0, row: 2, at: 1, id: 2 },
+  ], { undoCaptureMs: 60_000 });
+}, 15_000);
+
+async function session(seed: number, trace: Step[], replay?: Step[],
+  { capturePeer = false, undoCaptureMs = 0 }: { capturePeer?: boolean; undoCaptureMs?: number } = {}) {
   const options = { materializeDelayMs: 60_000 };
   const opening = openings.get(seed) ?? [];
   const initial = [opening.length ? "could explain and the caretaker wrote every answer" : "one two three",
@@ -239,7 +249,7 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
   const { projectId, owner, editor } = h;
   let running = h as ReturnType<typeof server>;
   const keptDrafts: RetainedRestoreDraft[] = [];
-  const create = (by: 0 | 1) => new CollaborationClient({ undoCaptureMs: 0,
+  const create = (by: 0 | 1) => new CollaborationClient({ undoCaptureMs,
     ...(by === 1 && { restoreDraftStore: {
       load: () => keptDrafts, save: draft => { keptDrafts.push(structuredClone(draft)); },
     } }),
@@ -318,6 +328,9 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
     for (let i = 0; i < (replay?.length ?? opening.length + 15); i++) {
       const step = replay ? replay[i]! : opening[i] ?? generate(i);
       trace.push(step);
+      // Each step is a separate user gesture for either writer. A zero Yjs
+      // timeout alone can still group edits if the wall clock moves backwards.
+      for (const writer of clients) writer.undoManager.stopCapturing();
       if (typeof step === "string") {
         const [alice, bob] = clients;
         switch (step) {
