@@ -471,19 +471,21 @@ describe("structured History comparison", () => {
       schemaVersion: "document", id: "identity", projectId: "identity", title: "document",
       scriptSettings: "document", activeDraft: "children", stash: "children", stashSections: "children",
       stashOutline: "document", stashGroups: "document", stashResearchItems: "children",
-      rowTransitions: "children", rowAudioSpans: "children", rowReferences: "children",
+      introOutro: "document", rowTransitions: "children", rowAudioSpans: "children", rowReferences: "children",
       ideaOutline: "ignored", extras: "ignored", liveHeadSequence: "ignored", liveStateVector: "ignored",
       liveContentHash: "ignored", rowEditRevision: "ignored",
     } satisfies Record<keyof ScriptDocumentV2, string>;
-    expect(Object.keys(ownership)).toHaveLength(20);
+    expect(Object.keys(ownership)).toHaveLength(21);
     const before = doc(row(1));
     const after: ScriptDocumentV2 = { ...before, title: "New", scriptSettings: { transitionMenu: [] },
+      introOutro: [{ id: id(93), kind: "intro", rowId: id(1), version: { id: "made-up-show-1", name: "Made-up Show" },
+        placement: { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 } }],
       stashSections: [{ id: id(90), title: "Saved", rowIds: [] }],
       rowReferences: [{ id: id(91), rowId: id(1), kind: "reference", anchor: {} }],
       stashResearchItems: [{ id: id(92), sectionId: id(90), noteRowId: null,
         kind: "audio", role: "music", source }] };
     expect(compare(before, after).map(change => [change.surface, change.fields])).toEqual([
-      ["document", ["scriptSettings", "title"]], ["section", []], ["reference", []], ["stash_item", []],
+      ["document", ["introOutro", "scriptSettings", "title"]], ["section", []], ["reference", []], ["stash_item", []],
     ]);
   });
 
