@@ -505,15 +505,6 @@
       ]
     },
     {
-      "id": "stash.edit-item",
-      "area": "library",
-      "control": "Edit note or saved row",
-      "issue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/2270",
-      "sites": [
-        "z44-stash.js#z44Inert"
-      ]
-    },
-    {
       "id": "stash.find-source",
       "area": "library",
       "control": "Find missing source",
@@ -637,6 +628,9 @@
       "z44-stash.js#z44Inert"
     ],
     "stash.section-menu.read-only": [
+      "z44-stash.js#z44Inert"
+    ],
+    "stash.edit-item.read-only": [
       "z44-stash.js#z44Inert"
     ],
     "stash.item-menu.read-only": [

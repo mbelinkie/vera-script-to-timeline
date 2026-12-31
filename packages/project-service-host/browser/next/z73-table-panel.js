@@ -1,3 +1,5 @@
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/browser/graphic-background-effect.js";
+import { graphicBackgroundControls } from "./z33-graphic-background-controls.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { control, el, setTableCardOpen, tableCardOpenTarget } from "./z73-table-card.js";
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
@@ -129,9 +131,16 @@ function createSession(document, schema) {
     if (!basis) return false;
     return start({ rowId, overlayId, fromCard, basis, values: structuredClone(basis.event.table.values) }, "heading");
   }
+  // A new Table starts with its background blurred, at the project's starting amounts. Read as the panel opens, so placing rarely waits.
+  async function startingBackground() {
+    const setting = ctx.savedProject.projectSettings?.graphicBackground;
+    if (["idle", "ready", "unavailable"].includes(setting?.state().phase)) await setting.reload();
+    return { enabled: true, ...(setting?.state().current?.value ?? DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE) };
+  }
   function begin(snapshot) {
     if (!schema || !resolveSelection(model(), snapshot)) return false;
-    return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: draft ?? blankTable(schema) }, "heading") && !(draft = null);
+    return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: draft ?? blankTable(schema),
+      background: startingBackground() }, "heading") && !(draft = null);
   }
 
   /** Take the saved version (this edit, or an Undo). False once the Table is gone. */
@@ -260,8 +269,9 @@ function createSession(document, schema) {
     busy = true;
     state.message = "";
     render();
+    const backgroundEffect = await state.background;
     const result = await ctx.edits.panel(state.rowId, { kind: "table_intent", schema,
-      intent: { type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values } }, "Place Table",
+      intent: { type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values, backgroundEffect } }, "Place Table",
     { selector: `[data-prose="${view.CSS.escape(state.rowId)}"]` },
       "Placed on " + quote(range.length > 3 ? range.slice(0, 2).map(word => word.value).join(" ") + " … " + range.at(-1).value : range.map(word => word.value).join(" ")) + " · EV24 Table revision 1")
       .catch(() => ({ ok: false }));
@@ -481,6 +491,21 @@ function createSession(document, schema) {
       settings.append(text("z73-label", "Layout"), row("z73-row z73-layout", layoutButtons(), text("z73-note", layoutNote(check.layout))),
         text("z73-label", "Text size"), row("z73-row z73-sizing", ...sizing(), text("z73-grow", ""), fitText()));
       body.append(drawn.wrap, state.fit && !state.fit.ok ? misfit() : highlightRow(), settings, advanced());
+    }
+    if (state.overlayId) {
+      const effect = state.basis.event.backgroundEffect ?? null;
+      const controls = graphicBackgroundControls(document, effect, async value => {
+        controls.update(value, false);
+        const basis = { ...state.basis, eventId: state.overlayId };
+        const result = await ctx.edits.panel(state.rowId, { kind: "graphic_background_intent",
+          intent: { basis, was: effect, value } }, "Edit graphic background",
+          { selector: `[data-z33-card="${view.CSS.escape(state.overlayId)}"] button` }).catch(() => ({ ok: false }));
+        if (active === state && refresh(state)) {
+          if (!result.ok && !result.committed) state.message = result.message || "The graphic background could not be saved.";
+          render();
+        }
+      }, writable() && !busy);
+      body.append(controls.node);
     }
     if (state.message) {
       const alert = row("z73-refusal", text("", state.message));

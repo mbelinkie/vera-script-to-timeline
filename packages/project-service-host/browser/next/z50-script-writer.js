@@ -11,6 +11,7 @@ import { normalizeResearchStillPage } from "../research-still-panel.js";
 
 import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "./z44-research-capture.js";
 import { footageCatalogCards } from "./z41-library-data.js";
+import { graphicBackgroundCommand } from "./z33-graphic-background-action.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
 import { quoteBoxRequest } from "./z33-quote-box-action.js";
@@ -3111,6 +3112,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
+      const backgroundIntent = command?.kind === "graphic_background_intent" ? structuredClone(command.intent) : null;
       const quoteBoxAction = command?.kind === "quote_box_action";
       const passageHighlight = command?.kind === "set_quote_passage_highlight";
       const quoteBox = quoteBoxAction ? structuredClone(command.intent) : null;
@@ -3213,6 +3215,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: true, focus, undoToken: undoEpoch };
         }
         if (command?.kind === "rename_visual_placement") return refuse("Reopen Rename on the current placement.");
+        if (backgroundIntent) {
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before editing the graphic background.");
+          if (live && latest() !== document) throw scriptMoved;
+          const before = document;
+          const edit = backgroundIntent.basis?.rowId === rowId ? graphicBackgroundCommand(before, backgroundIntent) : null;
+          if (!edit) return refuse("This graphic background changed. Open it again.");
+          let next;
+          try { next = await apply(before, edit, {}); }
+          catch (error) { return refuse(error.message || "The graphic background could not be saved."); }
+          if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          if (next.id !== before.id || same(next, before)) return refuse("The graphic background could not be saved.");
+          commit({ document: before, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
         if (quoteBoxAction) {
           if (!await acknowledged() || !read().writable || blocked())
             return refuse("Finish saving the script before editing this quote box.");

@@ -1407,6 +1407,46 @@ it.each(["local", "shared", "missing", "classic"] as const)("shows the saved quo
       await expect.poll(() => picture.getAttribute("src"), poll).toBe(passageSrc);
       await openMenu();
       expect(await checkedValue()).toBe("true");
+      await page.keyboard.press("Escape");
+
+      // #2549: a quote uses the highlight or the blur. Each swap is one edit and one Undo step.
+      const both = async () => {
+        const event = (await saved(h)).document.activeDraft.blocks
+          .flatMap(block => block.type === "narration" ? block.overlayEvents : [])
+          .find(item => item.quoteBox?.researchQuoteId === quoteId)!;
+        return { highlight: event.quoteBox!.highlightPassage ?? false, blur: event.backgroundEffect?.enabled };
+      };
+      const highlighted = { highlight: true, blur: false }, blurred = { highlight: false, blur: true };
+      const quoteCard = page.locator(`[data-rowid="${quoteRow.id}"] [data-z33-quote]`);
+      const blur = quoteCard.getByRole("checkbox", { name: "Blur and darken the background" });
+      const openQuoteCard = async () => {
+        if (!await blur.isVisible()) await quoteCard.click({ position: { x: 12, y: 12 } });
+        await blur.waitFor();
+      };
+      await openQuoteCard();
+      expect(await both()).toEqual(highlighted);
+      expect(await blur.isChecked()).toBe(false);
+      await blur.check();
+      await expect.poll(both, poll).toEqual(blurred);
+      await expect.poll(() => picture.getAttribute("src"), poll).toBe(topSrc);
+      await undo(page);
+      await expect.poll(both, poll).toEqual(highlighted);
+      await openQuoteCard();
+      expect(await blur.isChecked()).toBe(false);
+      await blur.check();
+      await expect.poll(both, poll).toEqual(blurred);
+      // The reverse, from the picture's menu. Close the quote box card first: closing it redraws the row, which drops an open menu.
+      await quoteCard.click({ position: { x: 12, y: 12 } });
+      await blur.waitFor({ state: "detached" });
+      await openMenu();
+      await checked.click();
+      await expect.poll(both, poll).toEqual(highlighted);
+      await openQuoteCard();
+      expect(await blur.isChecked()).toBe(false);
+      await undo(page);
+      await expect.poll(both, poll).toEqual(blurred);
+      await openQuoteCard();
+      expect(await blur.isChecked()).toBe(true);
     }
   };
   const passageReads = [0, 0];

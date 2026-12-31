@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import { createRowEditSessionV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { compileTimelineV2, planWallCountdownsV2 } from "../src/compiler-core-v2.js";
 import { EV24_SETTING_HASH } from "../src/ev24-identity.js";
 import { readEv24AutomaticText } from "../src/ev24-lower-third.js";
+import { graphicBackgroundAt } from "../browser/graphic-background-effect.js";
 import type {
   CompilerDependenciesV2, ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, NarrationTokenTimingMapV2, OverlayEventV2, RowAudioSpanIntentV2,
   ScriptDocumentV2, TimelineManifestV2, VisualOnlyBlockV2,
@@ -359,17 +360,58 @@ describe("preview plan for an unfinished script", () => {
     const { id, input, rows } = unfinished();
     const slot = rows.last.primaryVisualSequence!.slots[0] as ContentSlot;
     slot.payload = { ...visual(id, 1), displayName: "Calm", showResearchStillCredit: true, researchStill: { title: "Calm", credit: " Photo: A. Keeper " } } as NarratedVisualPayloadV2;
-    const quote = { ...overlay(id, rows.last, 0, 1), quoteBox: { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4", italicSpan: null, templateRevision: digest("t"), backgroundPayloadId: id() } };
-    const table = { ...overlay(id, rows.last, 2, 3), table: { templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274" as const,
+    const quote = { ...overlay(id, rows.last, 0, 1), backgroundEffect: { enabled: true, blur: .015, darken: .4 }, quoteBox: { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4", italicSpan: null, templateRevision: digest("t"), backgroundPayloadId: id() } };
+    const table = { ...overlay(id, rows.last, 2, 3), backgroundEffect: { enabled: false, blur: .02, darken: .5 }, table: { templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274" as const,
       values: { title: "Tides", tableData: [["Day", "High"], ["Mon", "4.1"]] as [[string, string], [string, string]], layout: "auto" as const, highlightRows: [1], tableTextSize: 60, shrinkToFit: false, highlightWord: wordAnchor(rows.last, 3) } } };
     // Overlapping graphics are kept too, although the build would ask for a change.
     rows.last.overlayEvents.push(quote, table, overlay(id, rows.last, 1, 2, { ...visual(id, 1), displayName: "Over the photo" }));
     const plan = buildPreviewPlanV2(input);
     const last = plan.rows.at(-1)!;
     expect(plan.graphics.find((item) => item.kind === "quote_box")).toMatchObject({ quote: "It rang twice.", speaker: "Ada", speakerTitle: "Keeper", citation: "Log, p. 4", startFrame: last.startFrame });
-    expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, highlightFrame: last.words[3]!.startFrame });
+    expect(plan.graphics.find((item) => item.kind === "quote_box")?.backgroundEffect).toEqual(quote.backgroundEffect);
+    expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, backgroundEffect: table.backgroundEffect, highlightFrame: last.words[3]!.startFrame });
     // The credit leaves when another picture covers the photo.
     expect(plan.graphics.filter((item) => item.kind === "photo_credit")).toEqual([expect.objectContaining({ text: "Photo: A. Keeper", startFrame: last.startFrame, endFrame: last.words[1]!.startFrame })]);
+  });
+
+  it("moves the background effect when the graphic's first or last word changes, and Undo puts both back", () => {
+    const id = freshIds(2549_000);
+    const row = narration(id, "One ferry leaves at dawn and nine more follow it before the harbor bell rings twice at noon.", "r0");
+    const quoteBox = { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4",
+      italicSpan: null, templateRevision: digest("quote"), backgroundPayloadId: id() };
+    row.overlayEvents.push({ ...overlay(id, row, 2, 14), quoteBox, backgroundEffect: { enabled: true, blur: .015, darken: .4 } });
+    const session = createRowEditSessionV2(documentOf(id, [row]));
+    const look = () => {
+      const plan = buildPreviewPlanV2({ document: session.document, frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000 });
+      const { startFrame, endFrame } = plan.graphics.find((item) => item.kind === "quote_box")!;
+      return { startFrame, endFrame, words: plan.rows[0]!.words, darken: Array.from({ length: plan.durationFrames }, (_, frame) => graphicBackgroundAt(frame, plan.graphics, RATE).darken) };
+    };
+    const move = (from: number, to: number) => {
+      const now = narrationRows(session.document)[0]!, event = now.overlayEvents[0]!;
+      const result = session.apply({ kind: "edit_row", rowId: now.id, row: { ...now, overlayEvents: [{ ...event, version: event.version + 1, timing: overlay(id, now, from, to).timing }] } });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    };
+    const expectOn = ({ startFrame, endFrame, words, darken }: ReturnType<typeof look>, first: number) => {
+      expect(startFrame).toBe(words[first]!.startFrame);
+      expect(darken.findIndex(Boolean)).toBe(startFrame + 3);
+      expect(darken[startFrame + 14]).toBeCloseTo(.4, 9);
+      expect(darken[endFrame - 10]).toBeCloseTo(.4, 9);
+      expect(darken.slice(endFrame - 1).every((value) => value === 0)).toBe(true);
+    };
+    const before = look();
+    expectOn(before, 2);
+    move(6, 14);
+    const later = look();
+    expectOn(later, 6);
+    expect(later.endFrame).toBe(before.endFrame);
+    move(6, 10);
+    const shorter = look();
+    expectOn(shorter, 6);
+    expect(shorter.endFrame).toBeLessThan(later.endFrame);
+    expect(session.undo().ok).toBe(true);
+    expect(look()).toEqual(later);
+    expect(session.undo().ok).toBe(true);
+    expect(look()).toEqual(before);
   });
 
   it("plays music across rows, past an empty one, and says when the file is missing", () => {

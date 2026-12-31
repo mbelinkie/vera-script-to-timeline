@@ -35,7 +35,7 @@ function field(title, control) {
 const editorOf = request => request.editorName ?? "the Editor";
 
 /** One project surface, independent of the script/tab redraws. All actions go through the signed-in API. */
-export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, onGuard }) {
+export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, scriptDocument, onGuard }) {
   const lifetime = new AbortController(), { signal } = lifetime;
   const projectPath = "/authoring/projects/" + projectId;
   const requests = "/build-requests";
@@ -229,6 +229,13 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
 
   function headingText(text) { heading.textContent = text; }
   function describe(text) { body.append(node("p", text)); }
+  /** Said before the press, because the build report is not shown here. #2550 and #2553 deliver the effect and remove this. */
+  function describeBackgrounds() {
+    const count = (scriptDocument()?.activeDraft.blocks ?? []).flatMap(block => block.type === "narration" && block.state === "active" ? block.overlayEvents ?? [] : [])
+      .filter(event => event.backgroundEffect?.enabled).length;
+    if (count) describe("The blurred and darkened background behind " + (count === 1 ? "1 graphic" : count + " graphics") +
+      " isn’t available in Resolve yet. The build leaves the background as it is.");
+  }
   function note(request) {
     if (request.note) body.append(node("blockquote", request.note));
   }
@@ -370,6 +377,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     if (!request) {
       if (lastResult === "approved") describe("You approved the video. The request is closed and the script is unlocked.");
       else describe("Ask the person who has Resolve. They get the script exactly as it is when you send it.");
+      describeBackgrounds();
       actions(button("Ask someone to build", () => compose(), { primary: true }),
         button("Build in Resolve", () => void act(async () => {
           const head = await shownHead();
@@ -426,6 +434,7 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
     if (request.status === "sent") {
       describe(request.reusesTimeline ? "The script hasn’t changed. Keep working in the same timeline." :
         finished ? "Build it, polish it in Resolve, then export." : "Build and export. Don’t polish.");
+      if (!request.reusesTimeline) describeBackgrounds();
       const caption = request.reusesTimeline ? "Continue in Resolve" : request.updateFromJobId ? "Build new timeline" : "Build in Resolve";
       actions(button(caption, () => request.updateFromJobId ? show("new-timeline") : void start(request), { primary: true }));
     } else if (request.status === "building") {

@@ -256,5 +256,17 @@
   grid-column: 2 / 4;
 }
 
+/* Editing the compact note replaces only its text, not its attachment or outline. */
+[data-cmt-stash] [data-open][hidden] { display: none !important; }
+[data-cmt-stash] [data-z44-edit-note] { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; font: 500 12.5px/1.35 Inter, sans-serif; }
+[data-cmt-stash] [data-z44-edit-note] textarea,
+[data-cmt-stash] [data-z44-edit-note] [role="status"] { flex-basis: 100%; }
+[data-cmt-stash] [data-z44-edit-note] [role="status"]:empty { display: none; }
+[data-cmt-stash] [data-z44-edit-note] [role="status"] { margin: 0; font-size: 11.5px; }
+[data-cmt-stash] [data-z44-edit-note] button {
+  height: 26px; padding: 0 9px; border: 1px solid #c9cdd3; border-radius: 5px;
+  background: #fff; color: #16181c; font: 600 12px/1 Inter, sans-serif; cursor: pointer;
+}
+[data-cmt-stash] [data-z44-edit-note] button:focus-visible { outline: 2px solid #c49b50; outline-offset: 1px; }
 [data-cmt-stash] [data-z44-capture-still] { display: grid; gap: 4px; padding: 8px; text-align: left; border: 1px solid #c9cdd3; border-radius: 5px; background: #fff; color: #16181c; cursor: pointer; font: inherit; }
 [data-cmt-stash] [data-z44-capture-still] small { color: #5b626c; }

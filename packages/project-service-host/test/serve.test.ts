@@ -1890,7 +1890,9 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   const projects = vi.fn<(request: Request) => Promise<Response>>((request) =>
     Promise.resolve(new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/quote-template-options`
       ? Response.json({ projectId: TIMELINE_PROJECT, settings: null, choices: [] })
-      : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+      : new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/settings`
+        ? Response.json({ settings: null })
+        : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
   const readSavedHead = vi.fn<(request: Request) => Promise<Response>>(() =>
     Promise.resolve(Response.json({ error: "unexpected_saved_head" }, { status: 500 })));
   // Keep the shared fake for tests that replace methods during a request.
@@ -3167,6 +3169,7 @@ describe("protected Research quote placement", () => {
     const forgedItem = forged.stashResearchItems![0]!;
     if (forgedItem.kind !== "quote") throw new Error("Expected quote");
     delete forgedItem.originalQuoteCue;
+    delete forgedItem.backgroundEffect;
     expect((await send({ ...common, document: forged, action: "place", placement })).status).toBe(409);
     const response = await send(reviewRequest);
     expect(response.status).toBe(200);
@@ -3259,6 +3262,7 @@ describe("protected Research quote placement", () => {
     h.projects.mockResolvedValueOnce(Response.json({ revision: 2 }));
     expect((await h.read(settingsRoute, { method: "PUT", body: { settings } })).status).toBe(200);
     h.projects.mockResolvedValueOnce(Response.json(options));
+    h.projects.mockResolvedValueOnce(Response.json({ settings: { schemaVersion: "authoring-project-settings/v2", graphicBackgroundAppearance: { blur: .025, darken: .6 } } }));
     const response = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
     expect(response.status).toBe(200);
     const result = await response.json() as CommandResult;
@@ -3267,6 +3271,7 @@ describe("protected Research quote placement", () => {
     expect(row.overlayEvents[0]!.quoteBox).toMatchObject({
       templateRevision: choice.settingSha256, templateProjectRevisionId: choice.projectRevisionId,
     });
+    expect(row.overlayEvents[0]!.backgroundEffect).toEqual({ enabled: true, blur: .025, darken: .6 });
     h.projects.mockResolvedValueOnce(Response.json({ ...options, choices: [] }));
     const refused = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
     expect(refused.status).toBe(409);
