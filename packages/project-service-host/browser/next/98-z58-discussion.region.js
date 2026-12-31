@@ -370,6 +370,12 @@ function mountDiscussion(ctx) {
     }
     return {posted:false, keepsChanging:true};
   };
+  // A post can finish after the writer has already placed the caret in the script.
+  const afterPost = () => {
+    const name = restoredDiscussionFocus(document.activeElement, document.body, node, "data-cmt-composer");
+    if (name) redraw(name);
+    else render();
+  };
   const create = async () => {
     const draft = drafts.get(newId);
     if (!createCapture || createStale || work.sending || refreshRequired || statusRetry || !draft?.text.trim()) return;
@@ -412,7 +418,7 @@ function mountDiscussion(ctx) {
       }
     } finally {
       work.sending = false;
-      if (alive && openId) redraw("data-cmt-composer");
+      if (alive && openId) afterPost();
     }
   };
 
@@ -442,7 +448,7 @@ function mountDiscussion(ctx) {
       }
     } finally {
       work.sending = false;
-      if (alive && openId === id) redraw("data-cmt-composer");
+      if (alive && openId === id) afterPost();
       else if (alive && openId) render();
     }
   };
