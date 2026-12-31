@@ -86,7 +86,7 @@ from .timeline_update_baseline import (
     write_backup,
     write_baseline,
 )
-from .transition_delivery_v2 import is_edge_wipe
+from .transition_delivery_v2 import is_edge_wipe, is_swish
 from .update_plan_job import remember_update_baseline
 from .workflow_v2 import (
     _UNVERIFIED_2997_RATE,
@@ -345,6 +345,14 @@ def _run_update(
     ):
         raise NeedsAction(
             "Edge Wipe is unavailable for in-place Update. Use a fresh Build."
+        )
+    if any(
+        is_swish(plan) and plan["disposition"] == "apply"
+        for manifest in (baseline.manifest, current.manifest)
+        for plan in manifest.get("transitions", ())
+    ):
+        raise NeedsAction(
+            "Swish is unavailable for in-place Update. Use a fresh Build."
         )
     output = options.output.absolute()
 

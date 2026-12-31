@@ -11,7 +11,7 @@ import { DEFAULT_FADE_SECONDS } from "./youtube-presentation-evaluator.js";
 const FADE_MS = DEFAULT_FADE_SECONDS * 1000;
 
 /** Rounded up like every compiled time: eight frames at 24 fps, as proved in Resolve. */
-const fadeFrames = ({ numerator, denominator }: RationalRate): number =>
+export const fadeFrames = ({ numerator, denominator }: RationalRate): number =>
   Math.ceil(FADE_MS * numerator / (1000 * denominator));
 
 export interface PageSpotlightPlacement {

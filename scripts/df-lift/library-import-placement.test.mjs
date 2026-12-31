@@ -292,13 +292,14 @@ test("recapturing a different selection during target read retains the copy with
   } finally { close(); }
 });
 
-test("a clip can be placed from the import window in its own row, on a row or on words; a still not in its own row", async () => {
+test("a clip or still can be placed from the import result in its own row, on a row or on words", async () => {
   const clips = { status: "available", projectId: id(2), cards: [{ projectId: id(2), clipId: id(6), clipVersion: 2 }] };
   const stills = { status: "available", projectId: id(2), stills: [{ itemId: id(6), itemVersion: 2 }] };
   const gap = { sectionId: null, afterRowId: row.id, beforeRowId: null };
   for (const [kind, target, mode] of [["clip", { gap }, "gap"], ["clip", { rowId: row.id }, "unattached"],
     ["clip", { rowId: row.id, selection: raw }, "selected"], ["still", { rowId: row.id }, "unattached"],
-    ["still", { rowId: row.id, selection: raw }, "selected"], ["still", { gap }, null],
+    ["still", { rowId: row.id, selection: raw }, "selected"], ["still", { gap }, "gap"],
+    ["still", { gap: { ...gap, beforeRowId: id(99) } }, null],
     ["clip", { gap: { ...gap, afterRowId: id(99) } }, null], ["clip", { rowId: id(99) }, null]]) {
     const h = harness({ readTarget: async () => kind === "clip" ? clips : stills }), opened = [];
     h.edits.captureSelection = async value => captureSelection(h.edits.state().document, value);

@@ -138,6 +138,7 @@
         "spokenText"
       ],
       "properties": {
+        "passage": { "$ref": "#/$defs/ResearchQuotePassageV2" },
         "researchQuoteId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -401,7 +402,7 @@
           "items": {
             "type": "string",
             "maxLength": 100,
-            "pattern": "^resolve/native/simple/[a-z0-9]+(?:-[a-z0-9]+)*$"
+            "pattern": "^resolve/(native/simple|fusion/transition)/[a-z0-9]+(?:-[a-z0-9]+)*$"
           }
         }
       }
@@ -2859,6 +2860,8 @@
         "backgroundPayloadId"
       ],
       "properties": {
+        "passage": { "$ref": "#/$defs/ResearchQuotePassageV2" },
+        "highlightPassage": { "const": true },
         "researchQuoteId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -3953,6 +3956,10 @@
             { "$ref": "#/$defs/WallOfTextSource" }
           ]
         },
+        "researchStill": {
+          "$ref": "#/$defs/ResearchStillSnapshotV2",
+          "description": "Immutable Research kept-still identity and original asset pin for this image occurrence."
+        },
         "audioPolicy": {
           "type": "string",
           "enum": [
@@ -3979,6 +3986,15 @@
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "researchStill": {} }, "required": ["researchStill"] },
+          "then": {
+            "properties": {
+              "pictureKind": { "const": "image" },
+              "source": { "type": "object", "properties": { "kind": { "const": "media_reference" } }, "required": ["kind"] }
+            }
+          }
+        },
         {
           "if": {
             "type": "object",
@@ -5153,6 +5169,30 @@
         },
         "original": {
           "$ref": "#/$defs/ResearchStillAssetV2"
+        }
+      }
+    },
+    "ResearchQuotePassageV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["picture", "rectangles"],
+      "properties": {
+        "picture": { "$ref": "#/$defs/ResearchQuotePictureV2" },
+        "rectangles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "width", "height"],
+            "properties": {
+              "x": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+              "y": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+              "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+              "height": { "$ref": "#/$defs/PositiveSafeInteger" }
+            }
+          }
         }
       }
     },

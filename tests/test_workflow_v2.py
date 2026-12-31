@@ -4633,6 +4633,7 @@ def test_fractional_multiframe_video_still_refuses_before_adapter(
             manifest=manifest,
             view=verified_package.view,
             attestation=verified_package.attestation,
+            swish_cut=False,
         )
 
     single_frame_package = package_with_frame_count(1)

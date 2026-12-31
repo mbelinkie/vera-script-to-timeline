@@ -2,8 +2,10 @@
 // timing calculation, target attestation, or inferred native availability.
 export const crossDissolve = "resolve/native/simple/cross-dissolve";
 export const edgeWipe = "resolve/native/simple/13";
+export const swish = "resolve/fusion/transition/pan-left-26f060971b70";
 
-export const effectForMenuId = id => id === crossDissolve ? "Cross Dissolve" : id === edgeWipe ? "Edge Wipe" : null;
+export const effectForMenuId = id => id === crossDissolve ? "Cross Dissolve" : id === edgeWipe ? "Edge Wipe" : id === swish ? "Swish" : null;
+export const startingFrames = id => id === edgeWipe ? 24 : id === swish ? 16 : 12;
 
 export function transitionChoice(projection, entry, placement = "adjacent") {
   if (!projection || !entry) return null;

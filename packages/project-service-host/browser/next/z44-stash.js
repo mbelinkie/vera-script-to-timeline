@@ -281,7 +281,7 @@ function entryPart(document, viewport, path, entry, options) {
 
 function researchNode(document, saved) {
   // No quote/still/audio sample shape exists in the locked Stash states.
-  // Preserve the real saved content in a plain, explicitly typed read-only item.
+  // Preserve the real saved content in a plain, explicitly typed item; the placement controller owns actions.
   const node = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
   node.setAttribute("data-z44-research-id", saved.id);
   node.setAttribute("data-z44-research-kind", saved.kind);

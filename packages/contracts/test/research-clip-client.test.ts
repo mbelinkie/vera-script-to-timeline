@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   createResearchClient, researchOrigin, resolveProjectName, matchingResearchClipCues, matchingResearchCutTranscript, publicResearchQuote,
   type ResearchProject,
@@ -197,6 +198,51 @@ describe("authorized Research quote records", () => {
     await expect(wrongSource.quote(PROJECT, quoteId)).rejects.toThrow("different Library source");
     const wrongProject = client(fakeService(() => Response.json([{ ...quote, projectId: sourceId }])).request);
     await expect(wrongProject.quotes(PROJECT, 0)).rejects.toThrow("different Library item");
+  });
+
+  it.each(["extension", "strip", "pdf"])("reads the exact saved %s passage for this quote", async kind => {
+    const captureId = researchId(730003), revisionId = researchId(730004);
+    const savedPage = JSON.parse(readFileSync(new URL("./fixtures/research-saved-page-v1.json", import.meta.url), "utf8")) as {
+      strips: [string, string]; details: { strips: [{ width: number; height: number }] };
+    };
+    const bytes = kind === "strip" ? Buffer.from(savedPage.strips[0], "base64") : Buffer.from("synthetic passage bytes");
+    const { width, height } = kind === "strip" ? savedPage.details.strips[0] : { width: 80, height: 50 };
+    const original = { versionId: "kept-passage-version", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: kind === "strip" ? "image/jpeg" : "image/png", width, height };
+    const rectangles = [{ x: 1, y: 6, width: 19, height: 23 }, { x: 1, y: 30, width: 12, height: 5 }];
+    const project = `/api/projects/${PROJECT}`;
+    const query = new URLSearchParams({ quoteId, versionId: original.versionId, sha256: original.sha256 });
+    const path = kind === "extension" ? `${project}/extension-captures/${captureId}/assets/passage?revisionId=${revisionId}`
+      : kind === "strip" ? `${project}/saved-pages/${captureId}/strips/1?${query}`
+        : `${project}/pdfs/${sourceId}/pages/2/picture?${query}`;
+    const asset = { ...original, state: "available", path, pixelRectangles: rectangles,
+      normalizedRectangles: rectangles.map(rect => ({ x: rect.x / width, y: rect.y / height, width: rect.width / width, height: rect.height / height })),
+      ...(kind === "extension" ? { revisionId } : {}) };
+    const record = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null, sourceKind: "web_page" as const };
+    const fake = fakeService(url => {
+      if (url.pathname.endsWith("/extension-captures")) {
+        expect(url.pathname + url.search).toBe(`${project}/sources/${sourceId}/extension-captures?role=top`);
+        return Response.json({ captures: [], passagePicture: asset });
+      }
+      expect(url.pathname + url.search).toBe(path);
+      return new Response(bytes, { headers: { "Content-Type": original.mimeType } });
+    });
+    const kept = await client(fake.request).readQuotePassage(PROJECT, record);
+    expect(new Headers(fake.calls[0]?.init?.headers).get("x-vera-quote-id")).toBe(quoteId);
+    expect(kept).toMatchObject({ passage: { picture: { ownerId: quoteId, ownerKind: "quote",
+      researchProjectId: PROJECT, original }, rectangles }, bytes: new Uint8Array(bytes) });
+    if (kind === "extension") expect(kept?.passage.picture.revisionId).toBe(revisionId);
+    expect(fake.calls).toHaveLength(2);
+
+    for (const discovery of [[], { captures: [], passagePicture: { state: "none" } },
+      { captures: [], passagePicture: { ...asset, pixelRectangles: [] } },
+      { captures: [], passagePicture: { ...asset, pixelRectangles: [{ x: width - 1, y: 0, width: 2, height: 1 }] } },
+      { captures: [], passagePicture: { ...asset, path: path.replace(project, project + "/other") } }]) {
+      const unavailable = fakeService(() => Response.json(discovery));
+      expect(await client(unavailable.request).readQuotePassage(PROJECT, record)).toBeNull();
+      expect(unavailable.calls).toHaveLength(1);
+    }
   });
 
   it("reads only the exact article top revision from the quote's authorized source", async () => {

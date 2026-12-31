@@ -9,7 +9,7 @@ import type { FootageReplacementRequest, ProjectQuoteTemplates } from "@vera/pro
 import type { Locator, Page, Response as PlaywrightResponse } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
-import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
+import { researchCandidate, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
 import { caret, narration, opened, prose, savedTexts, status, texts, type Fixture, type Studio } from "./next-live-studio.js";
 import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
@@ -424,7 +424,9 @@ it("marks imported Library items, filters by where they came from, and lets a Re
         await sound.waitFor();
         expect(await sound.locator("[data-amark]").innerText()).toBe(mark);
         expect(await own.locator("[data-amark]").count()).toBe(0);
-        expect(await sound.getByRole("button").count()).toBe(who === "owner" ? 1 : 0);
+        // #2518: an editor can also send the sound to Stash; nobody else gets either button.
+        expect(await sound.getByRole("button").allTextContents())
+          .toEqual(who === "owner" ? ["Place on selected words", "Add audio to Stash"] : []);
         await clip.locator("[data-ftitle]").click();
         const preview = page.locator(".z55-player");
         expect(await preview.locator("[data-amark]").innerText()).toBe(mark);
@@ -2045,6 +2047,132 @@ it("replaces footage from a normal signed-in project link and keeps Undo after a
     });
   } finally { await rm(root, { recursive: true, force: true }); }
 }, 60_000);
+
+it("#2518 adds a Research quote to Stash without selected words, reloads and undoes once", async () => {
+  const { doc } = researchStashFixture(false);
+  doc.activeDraft.blocks = [narration("Choose these spoken words")];
+  delete doc.stash;
+  delete doc.stashOutline;
+  const base = presentationSeedCatalog();
+  const selected = { ...quote, researchProjectId: researchCandidate().projectId };
+  const catalog = { ...base, quotes: () => Promise.resolve({ quotes: [selected], nextOffset: null }),
+    quote: () => Promise.resolve(selected), quotePicture: () => Promise.resolve(null) };
+  const host = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, false,
+    undefined, undefined, { accountResearchCatalog: () => catalog }, doc);
+  await opened(host, async ({ h, open, rows }) => {
+    let opening: Page | undefined;
+    const pending = new Set<string>();
+    // Exercise capture from the normal Library tab after the editor has
+    // finished starting. The deep-link bootstrap also waits for optional
+    // thumbnail reads; do not race that separate path against this Stash test.
+    const page = await open("owner", "&panel=stash", page => {
+      opening = page;
+      page.on("request", request => pending.add(new URL(request.url()).pathname));
+      page.on("requestfinished", request => pending.delete(new URL(request.url()).pathname));
+      page.on("requestfailed", request => pending.delete(new URL(request.url()).pathname));
+      page.on("pageerror", error => console.error("#2518 startup page error:", error.message));
+      page.on("response", response => {
+        if (response.status() >= 400) console.error("#2518 HTTP:", response.status(), new URL(response.url()).pathname);
+      });
+      return Promise.resolve();
+    }).catch(async error => {
+      console.error("#2518 startup pending paths:", [...pending]);
+      console.error("#2518 startup DOM:", await opening?.evaluate(() => ({
+        readyState: document.readyState, frame: document.querySelector("#next-frame")?.getAttribute("data-state"),
+        status: document.querySelector("#next-status")?.textContent?.slice(0, 200),
+        rendered: !!document.querySelector("[data-prose]"),
+      })).catch(() => null));
+      throw error;
+    });
+    const card = page.locator(`[data-z42-card="${quote.itemId}"]`);
+    await page.locator("[data-foot-btn]").click();
+    await card.waitFor();
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const before = await read();
+    await card.getByRole("button", { name: "Add quote to Stash", exact: true }).click();
+    await expect.poll(async () => (await read()).stashResearchItems?.length ?? 0)
+      .toBe((before.stashResearchItems?.length ?? 0) + 1);
+    const after = await read();
+    const added = after.stashResearchItems!.find(item => !before.stashResearchItems?.some(old => old.id === item.id))!;
+    expect(added).toMatchObject({ kind: "quote", sectionId: null, noteRowId: null,
+      quote: { researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion } });
+    expect(after.activeDraft).toEqual(before.activeDraft);
+    // Prove direct server denial before opening another browser context.
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const response = await h.request("/authoring/research-stash", "viewer", { method: "POST",
+      headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ action: "capture_quote", timelineProjectId: h.projectId, document: after,
+        expectedDocumentRevision: after.rowEditRevision ?? 0, researchProjectId: researchCandidate().projectId,
+        itemId: quote.itemId, itemVersion: quote.itemVersion, location: { sectionId: null, noteRowId: null, afterItemId: added.id } }) });
+    expect(response.status).toBe(403);
+    expect(await read()).toEqual(after);
+
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual(before.stashResearchItems ?? []);
+    await card.getByRole("button", { name: "Add quote to Stash", exact: true }).click();
+    await expect.poll(async () => (await read()).stashResearchItems?.length ?? 0).toBe(1);
+    const kept = (await read()).stashResearchItems![0]!;
+    await page.locator("[data-stash-btn]").click();
+    const saved = page.locator(`[data-z44-research-id="${kept.id}"]`);
+    await saved.waitFor();
+    // The editor's ready frame and the restored card, not the window load
+    // event for every incidental Library resource, are the reload contract.
+    // Keep the existing readiness timeout and require a successful navigation.
+    try {
+      expect((await page.reload({ waitUntil: "commit" }))?.status()).toBe(200);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await saved.waitFor();
+    } catch (error) {
+      console.error("#2518 reload pending paths:", [...pending]);
+      console.error("#2518 reload DOM:", await page.evaluate(() => ({
+        readyState: document.readyState, frame: document.querySelector("#next-frame")?.getAttribute("data-state"),
+        status: document.querySelector("#next-status")?.textContent?.slice(0, 200),
+      })).catch(() => null));
+      throw error;
+    }
+    expect((await read()).stashResearchItems).toEqual([kept]);
+    await caret(page, rows[0]!, 0, 6);
+    const placeQuote = saved.getByRole("button", { name: "Place on selected words", exact: true });
+    // An abandoned mouse press on Choose, then keyboard activation on these,
+    // must not reuse the old first-word selection.
+    await placeQuote.dispatchEvent("pointerdown", { button: 0, pointerId: 1 });
+    await caret(page, rows[0]!, 7, 12);
+    const currentRow = (await read()).activeDraft.blocks[0]!;
+    if (currentRow.type !== "narration") throw new Error("Missing narration");
+    await placeQuote.press("Enter");
+    await expect.poll(async () => (await read()).stashResearchItems ?? []).toEqual([]);
+    const placed = (await read()).activeDraft.blocks[0]!;
+    expect(placed).toMatchObject({ type: "narration", overlayEvents: [{ quoteBox: {
+      researchQuoteId: quote.itemId, researchQuoteVersion: quote.itemVersion }, timing: {
+      start: { anchor: { tokenId: currentRow.tokens[1]!.id } },
+      end: { anchor: { tokenId: currentRow.tokens[1]!.id } } } }] });
+    // Restore the frozen item, then close the owner's tab before opening a
+    // separate Viewer. This keeps the permission assertion, not two live loads.
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await read()).stashResearchItems).toEqual([kept]);
+    const browser = page.context().browser()!;
+    await page.close();
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    try {
+      await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+      const viewer = await context.newPage();
+      viewer.setDefaultTimeout(10_000);
+      const url = h.origin + "/next/?project=" + h.projectId;
+      await viewer.goto(url + "&panel=stash");
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      await viewer.locator("[data-foot-btn]").click();
+      const viewerCard = viewer.locator(`[data-z42-card="${quote.itemId}"]`);
+      await viewerCard.waitFor();
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(await viewerCard.getByRole("button", { name: "Add quote to Stash", exact: true }).count()).toBe(0);
+      await viewer.locator("[data-stash-btn]").click();
+      const visible = viewer.locator(`[data-z44-research-id="${kept.id}"]`);
+      await visible.waitFor();
+      expect(await visible.getByRole("button", { name: "Place on selected words", exact: true }).count()).toBe(0);
+    } finally { await context.close(); }
+  });
+}, 90_000);
 
 it("#2428 a Quote Box's menu deletes that box and the empty picture made for it, survives a reload and undoes in one step", async () => {
   await footage(true, async ({ h, rows, open }) => {
