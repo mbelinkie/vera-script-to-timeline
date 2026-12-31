@@ -4986,6 +4986,25 @@ describe("Quote box compiler bindings", () => {
     expect(compiled.manifest.sources.some((source) => source.id === quote!.provenance.sourceId)).toBe(false);
   });
 
+  it("builds without an enabled background effect and warns that Resolve cannot show it yet", () => {
+    const { doc, deps } = quoteBoxFixture();
+    const plain = compileTimelineV2(doc, deps);
+    if (!plain.ok) throw new Error("Expected the plain quote box to build");
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const box = row.overlayEvents[0]!;
+    box.backgroundEffect = { enabled: true, blur: .015, darken: .4 };
+    const warned = compileTimelineV2(doc, deps);
+    if (!warned.ok) throw new Error("The effect must not stop the build");
+    expect(warned.report.readiness.release).toBe("ready");
+    expect(warned.report.diagnostics.filter(item => item.code === "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE")).toEqual([
+      expect.objectContaining({ severity: "warning", message: expect.stringContaining("behind 1 graphic is not available in Resolve yet") as string }),
+    ]);
+    expect(warned.manifest.events.map(event => event.recordRange)).toEqual(plain.manifest.events.map(event => event.recordRange));
+    box.backgroundEffect.enabled = false;
+    const off = compileTimelineV2(doc, deps);
+    expect(off.ok && off.report.diagnostics.some(item => item.code === "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE")).toBe(false);
+  });
+
   it("carries the edited publication span from Research through compilation", () => {
     const { doc, deps, overlayId } = quoteBoxFixture();
     const citation = researchQuoteCitation({

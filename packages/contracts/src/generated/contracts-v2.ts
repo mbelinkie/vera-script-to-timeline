@@ -140,6 +140,7 @@ export type OverlayEventV2 = {
   quoteBox?: QuoteBoxV2;
   lowerThird?: LowerThirdV2;
   table?: TableV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -1812,6 +1813,14 @@ export interface WordInpointAnchor1 {
   quotedWord: string;
   anchorVersion: number;
 }
+/**
+ * Picture effect owned by a Quote Box or Table; absence means off.
+ */
+export interface GraphicBackgroundEffectV2 {
+  enabled: boolean;
+  blur: number;
+  darken: number;
+}
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
   parentRowId: string | null;
@@ -2175,6 +2184,7 @@ export interface StashResearchQuoteV2 {
   noteRowId: null | string;
   kind: "quote";
   quote: StashResearchQuoteSnapshotV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   originalQuoteCue?: OriginalVisualCueV21;
   background: null | {
     kind: "still_image";
@@ -3754,6 +3764,7 @@ export interface BuildDiagnosticV2 {
     | "PRESENTER_ALIGNMENT_UNRESOLVED"
     | "TEMPORARY_PRESENTER_STILL"
     | "WALL_COUNTDOWN_NOT_SET"
+    | "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE"
     | "BOUNDARY_EVIDENCE_REQUIRED"
     | "GRAPHIC_PROVENANCE_INCOMPLETE"
     | "GRAPHIC_PROVENANCE_MISMATCH"
@@ -3951,6 +3962,13 @@ export interface AuthoringProjectSettingsV2 {
   highlightAppearance?: {
     dimPercent: number;
     featherPageUnits: number;
+  };
+  /**
+   * Starting amounts for newly placed quote backgrounds; blur is a share of frame height and darken is an opacity.
+   */
+  graphicBackgroundAppearance?: {
+    blur: number;
+    darken: number;
   };
   transitions?: ProjectTransitionsV2;
   renderPresets?: ProjectRenderPresetsV2;

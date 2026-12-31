@@ -1,5 +1,5 @@
 /** Compact Research occurrences are saved independently of row/footage ownership. */
-import type { ScriptDocumentV2, NarrationBlockV2, QuoteBoxV2, OriginalVisualCueV2 } from "./generated/contracts-v2.js";
+import type { ScriptDocumentV2, NarrationBlockV2, QuoteBoxV2, OriginalVisualCueV2, GraphicBackgroundEffectV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2 } from "./authoring-v2.js";
 import { applyRowEditV2, serializeAuthoringDocumentV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
 import { placeResearchQuoteV2, type ResearchQuotePlacementV2, type AuthorizedResearchQuoteV2 } from "./research-quote-placement.js";
@@ -195,7 +195,7 @@ function refuseResearchStash(document: ScriptDocumentV2, message: string): RowEd
 
 /** The host has checked the saved source. Keep the occurrence reserved until placement succeeds. */
 export function consumeResearchStashItemV2(
-  document: ScriptDocumentV2, itemId: string, target: ResearchStashDraftTargetV2,
+  document: ScriptDocumentV2, itemId: string, target: ResearchStashDraftTargetV2, backgroundEffect?: GraphicBackgroundEffectV2,
 ): RowEditResultV2 {
   const items = document.stashResearchItems?.filter((item) => item.id === itemId) ?? [];
   if (items.length !== 1) return refuseResearchStash(document, "Choose one current saved Research occurrence.");
@@ -204,7 +204,7 @@ export function consumeResearchStashItemV2(
     return refuseResearchStash(document, "Review the saved quote before attaching it to spoken words.");
   }
   const result = item.kind === "quote" && target.kind === "quote"
-    ? placeResearchQuoteV2(document, item.quote, item.background, target.request)
+    ? placeResearchQuoteV2(document, item.quote, item.background, target.request, undefined, backgroundEffect ? { backgroundEffect } : {})
     : item.kind === "still" && target.kind === "still"
       ? insertResearchStillBrowserV2(document, item.still, {
         expectedDocumentRevision: target.expectedDocumentRevision, researchProjectId: item.still.researchProjectId,
@@ -271,7 +271,7 @@ export function consumeRestoredResearchQuoteV2(
     return refuseResearchStash(document, "The reviewed quote must preserve its saved source and template.");
   }
   return finishResearchStashPlacementV2(document, itemId,
-    placeResearchQuoteV2(document, resolved, item.background, request, makeId, { reuseCoveredBackground: true }));
+    placeResearchQuoteV2(document, resolved, item.background, request, makeId, { reuseCoveredBackground: true, backgroundEffect: item.backgroundEffect ?? null }));
 }
 
 /** The host has reauthorized and placed the exact saved pin using the Library's
@@ -428,6 +428,7 @@ export function captureResearchQuoteBoxV2(
   };
   const captured = captureResearchStashItemV2(document, request.expectedDocumentRevision, {
     ...location, id: itemId, kind: "quote", background, originalQuoteCue: origin,
+    ...(event.backgroundEffect && { backgroundEffect: structuredClone(event.backgroundEffect) }),
     quote: { ...fields, researchProjectId: box.researchProjectId!, researchSourceId: box.researchSourceId!,
       researchQuoteVersion: box.researchQuoteVersion!, spokenText: frozenSpokenText },
   }, afterItemId);

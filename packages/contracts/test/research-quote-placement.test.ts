@@ -125,6 +125,9 @@ describe("place Research quote as one document edit", () => {
     const on = applyRowEditV2(result.document, 1, toggle);
     expect(on.ok, JSON.stringify(on.diagnostics)).toBe(true);
     expect(placed(on.document).overlay.quoteBox?.highlightPassage).toBe(true);
+    // A new quote starts with its background blurred; highlighting turns that off in the same edit and keeps its amounts.
+    expect(overlay.backgroundEffect?.enabled).toBe(true);
+    expect(placed(on.document).overlay.backgroundEffect).toEqual({ ...overlay.backgroundEffect, enabled: false });
     expect(placed(on.document).background.payload).toEqual(background.payload);
     const highlightedRow = placed(on.document).row;
     const sharedWord = highlightedRow.tokens[1]!.id;
@@ -175,6 +178,7 @@ describe("place Research quote as one document edit", () => {
     }), generator());
     expect(first.ok, JSON.stringify(first.diagnostics)).toBe(true);
     const wide = placed(first.document);
+    expect(wide.row.overlayEvents[0]!.backgroundEffect).toEqual({ enabled: true, blur: .015, darken: .4 });
     const narrow = placeResearchQuoteV2(first.document, { ...quote(), displayText: "A second authored box", sourceRemoved: true },
       picture(), { ...request(wide.row, {
         kind: "selected_words", startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[1]!.id,
@@ -194,6 +198,7 @@ describe("place Research quote as one document edit", () => {
         endTokenId: row.tokens[1]!.id, tokenIds: [row.tokens[1]!.id] },
       quote: { ...quote(), spokenText: "A second authored box", displayText: "A second authored box", sourceRemoved: true },
       background: picture(),
+      backgroundEffect: { enabled: true, blur: .015, darken: .4 },
     }]);
     const remaining = placed(capture.document).row;
     expect(remaining.tokens).toEqual(row.tokens);
@@ -209,6 +214,7 @@ describe("place Research quote as one document edit", () => {
     expect(final.primaryVisualSequence).toEqual(remaining.primaryVisualSequence);
     expect(final.overlayEvents[1]!.quoteBox).toMatchObject({ sourceRemoved: true,
       backgroundPayloadId: wide.background.payload.payloadId });
+    expect(final.overlayEvents[1]!.backgroundEffect).toEqual(event.backgroundEffect);
     expect(restored.document.stashResearchItems).toBeUndefined();
   });
 

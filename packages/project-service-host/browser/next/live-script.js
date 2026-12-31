@@ -1505,6 +1505,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   takeEarlier();
   const page = {
     writer, reading, withComments, keepComments, shownHead,
+    /** The shared script as it is here now, or null while it is not connected. */
+    scriptDocument: () => ready() ? binding.readDocument() : null,
     clipBreakerHead() {
       const live = binding.readState();
       return ended || live.held || live.hasUnsyncedChanges ? null : savedHead();

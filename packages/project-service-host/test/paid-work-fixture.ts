@@ -194,6 +194,8 @@ export function paidCatalog() {
         </script>` }));
       await page.route(url => url.origin === origin && (/^\/(?:member-controls|spellcheck-[\w-]+|plain-research-card)\.js$/u.test(url.pathname) || /^\/next\/[\w.-]+\.(?:js|css|woff2)$/u.test(url.pathname)),
         route => route.fulfill({ path: fileURLToPath(new URL("../browser" + new URL(route.request().url()).pathname, import.meta.url)) }));
+      await page.route(url => url.origin === origin && /^\/contracts\/browser\/[\w-]+\.js$/u.test(url.pathname),
+        route => route.fulfill({ path: fileURLToPath(new URL("../.." + new URL(route.request().url()).pathname, import.meta.url)) }));
       await page.route("**/api/session", route => route.fulfill({ json: { authenticated: true, user: { id: ids[who] }, csrfToken: "synthetic-catalog-csrf" } }));
       await page.route("**/api/projects", route => route.fulfill({ json: [{ id: projectId, name: "Harbor lights", version: 1, currentUserRole: people[who].role }] }));
       await page.route(url => url.pathname.startsWith("/api/projects/" + projectId + "/"), route => answer(route, who));
