@@ -286,8 +286,9 @@ export async function listenQaHttp(
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;
   server.maxHeadersCount = 48;
-  server.on("clientError", (_error, socket) => {
-    if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+  server.on("clientError", (error, socket) => {
+    const status = error.code === "ERR_HTTP_REQUEST_TIMEOUT" ? "408 Request Timeout" : "400 Bad Request";
+    if (socket.writable) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   });
   server.on("upgrade", (request, socket, head) => {
     if (admits && !admits(request, "upgrade")) {
