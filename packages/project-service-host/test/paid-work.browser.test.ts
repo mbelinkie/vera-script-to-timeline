@@ -168,12 +168,12 @@ describe("starting one paid job directly", () => {
       await act(page, "online").click();
       fake.state.fault = { path: /^POST \/transcription-batches$/u, how: "drop" };
       await act(page, "start").click();
-      await expect.poll(() => job(page).getByRole("alert").textContent()).toContain("couldn’t confirm");
-      await act(page, "online").click();
-      await act(page, "start").click();
       await mode(page, "running");
+      expect(await job(page).innerText()).toContain("Recovered the existing job");
       expect(fake.state.started).toHaveLength(1);
-      expect(fake.writes[0]!.body).toEqual(fake.writes[1]!.body);
+      expect(fake.state.charges).toHaveLength(1);
+      expect(fake.writes).toHaveLength(1);
+      expect(await act(page, "start").count()).toBe(0);
       expect(fake.writes[0]!.body).toMatchObject({ inputs: [fake.videos[0]!.canonicalUrl], acceptedEstimateMicros: 916_800, sourcePolicy: "force-generate",
         transcriptionConsent: { providerId: "fixture-transcription", service: "transcription", disclosureVersion: 1, consentAccepted: true } });
 
@@ -190,6 +190,113 @@ describe("starting one paid job directly", () => {
       await act(page, "again").click();
       await mode(page, "can");
       expect(fake.state.started).toHaveLength(1);
+      await act(page, "online").click();
+      await mode(page, "confirm");
+      await act(page, "start").click();
+      await mode(page, "running");
+      expect(fake.state.started).toHaveLength(2);
+      expect(fake.state.charges).toHaveLength(2);
+    });
+  }, 30_000);
+
+  it.each(["received", "dropped"] as const)("recovers the same paid job after a %s response, reload and newer other service", async outcome => {
+    const fake = paidCatalog();
+    Object.assign(fake.state.policies, { transcription: "producers_and_editors", translation: "producers_and_editors" });
+    await using(await fake.open(browser, "jonah"), async page => {
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo", "transcription");
+      await mode(page, "can");
+      await act(page, "online").click();
+      await mode(page, "confirm");
+      if (outcome === "dropped") {
+        fake.state.fault = { path: /^POST \/transcription-batches$/u, how: "drop" };
+        // Prevent even same-page recovery: the next lookup fails, then the page is reloaded.
+        await page.route("**/paid-service-jobs?*", route => route.fulfill({ status: 503, json: { error: { code: "internal_error" } } }), { times: 1 });
+      }
+      await act(page, "start").click();
+      await mode(page, outcome === "dropped" ? "lookup-error" : "running");
+      expect(await act(page, "start").count()).toBe(0);
+      const first = fake.state.started[0]!;
+      expect(fake.state.charges).toEqual([{ batchId: first, sourceId: fake.videos[0]!.id, service: "transcription" }]);
+
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo", "transcription");
+      await mode(page, "running");
+      expect(await job(page).innerText()).toContain("existing paid job");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(fake.state.started).toEqual([first]);
+
+      // A separate service is legitimately startable; its newer receipt must not hide the first.
+      await choose(page, "Ferry crew interview, Fogo", "translation");
+      await mode(page, "can");
+      await act(page, "online").click();
+      await mode(page, "confirm");
+      await act(page, "start").click();
+      await mode(page, "running");
+      expect(fake.state.started).toHaveLength(2);
+      const second = fake.state.started[1]!;
+      expect(fake.state.charges).toEqual([
+        { batchId: first, sourceId: fake.videos[0]!.id, service: "transcription" },
+        { batchId: second, sourceId: fake.videos[0]!.id, service: "translation" },
+      ]);
+
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo", "transcription");
+      await mode(page, "running");
+      expect(await job(page).innerText()).toContain("Transcribing online");
+      expect(await job(page).innerText()).toContain("existing paid job");
+      expect(await act(page, "online").count()).toBe(0);
+      expect(await act(page, "start").count()).toBe(0);
+      expect(fake.state.started).toEqual([first, second]);
+      expect(fake.state.charges.filter(charge => charge.service === "transcription")).toHaveLength(1);
+      expect(fake.writes.filter(write => write.path === "/transcription-batches")).toHaveLength(2);
+
+      await choose(page, "Ferry crew interview, Fogo", "translation");
+      await mode(page, "running");
+      expect(await job(page).innerText()).toContain("Translating online");
+      expect(await act(page, "start").count()).toBe(0);
+      await choose(page, "Fogo fishing cooperative meeting", "transcription");
+      await mode(page, "can");
+    });
+  }, 30_000);
+
+  it("fails closed on an unavailable or malformed lookup and rechecks after another tab starts", async () => {
+    const fake = paidCatalog();
+    fake.state.policies.transcription = "producers_and_editors";
+    await using(await fake.open(browser, "jonah"), async page => {
+      await openPaid(page);
+      fake.state.fault = { path: /^GET \/paid-service-jobs$/u, how: "refuse" };
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "lookup-error");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(await act(page, "online").count()).toBe(0);
+      await page.route("**/paid-service-jobs?*", route => route.fulfill({ json: { job: null, blocksStart: true } }), { times: 1 });
+      await act(page, "lookup").click();
+      await mode(page, "lookup-error");
+      expect(await act(page, "start").count()).toBe(0);
+      await act(page, "lookup").click();
+      await mode(page, "can");
+      await act(page, "online").click();
+      await mode(page, "confirm");
+
+      await using(await fake.open(browser, "jonah"), async other => {
+        await openPaid(other);
+        await choose(other, "Ferry crew interview, Fogo");
+        await mode(other, "can");
+        await act(other, "online").click();
+        await mode(other, "confirm");
+        await act(other, "start").click();
+        await mode(other, "running");
+      });
+      // The original page had a stale negative lookup. Server guard rejects its new ID.
+      await act(page, "start").click();
+      await mode(page, "running");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(fake.state.started).toHaveLength(1);
+      expect(fake.state.charges).toHaveLength(1);
+      expect(fake.writes.filter(write => write.path === "/transcription-batches")).toHaveLength(2);
     });
   }, 30_000);
 
