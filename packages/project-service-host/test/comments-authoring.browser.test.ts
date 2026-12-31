@@ -9,6 +9,10 @@ import type { CommentView } from "../../project-documents/src/comments.js";
 import { accountFixture } from "./account-fixture.js";
 import { ProjectCommentService } from "@vera/project-documents";
 
+import { shareChromium, type ContextBrowser } from "./shared-chromium.js";
+
+const launchShared = shareChromium();
+
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const wait = { timeout: 15_000 };
 const panel = (page: Page) => page.locator("#comments-panel");
@@ -25,7 +29,7 @@ async function view(h: Fixture, project = h.projectId): Promise<CommentView> {
   expect(response.status).toBe(200);
   return await response.json() as CommentView;
 }
-async function actor(browser: Browser, h: Fixture, who: string, project = h.projectId) {
+async function actor(browser: ContextBrowser, h: Fixture, who: string, project = h.projectId) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
     url: h.origin, httpOnly: true, sameSite: "Strict" }]);
@@ -462,13 +466,14 @@ async function reviewProject(h: Fixture, sectionId?: string) {
   await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
   return { projectId, ids: blocks.map(block => block.id) };
 }
-async function withReview(run: (h: Fixture, project: Awaited<ReturnType<typeof reviewProject>>, open: (who: string) => ReturnType<typeof actor>) => Promise<void>) {
+type Review = (h: Fixture, project: Awaited<ReturnType<typeof reviewProject>>, open: (who: string) => ReturnType<typeof actor>) => Promise<void>;
+async function withReview(run: Review, launch: () => Promise<ContextBrowser> = () => chromium.launch()) {
   const h = await accountFixture();
-  const browsers: Browser[] = [];
+  const browsers: ContextBrowser[] = [];
   try {
     const project = await reviewProject(h);
     await run(h, project, async who => {
-      const browser = await chromium.launch(); browsers.push(browser);
+      const browser = await launch(); browsers.push(browser);
       return actor(browser, h, who, project.projectId);
     });
   } finally {
@@ -476,6 +481,7 @@ async function withReview(run: (h: Fixture, project: Awaited<ReturnType<typeof r
     await h.stop();
   }
 }
+const withSharedReview = (run: Review) => withReview(run, launchShared);
 const rowOf = (page: Page, id: string) => page.locator('[data-row-id="' + id + '"]');
 async function commentOnRow(page: Page, id: string, body: string) {
   const row = rowOf(page, id);
@@ -863,7 +869,7 @@ it.each(["direct", "inline", "sorting"] as const)("#1279 reattaches a live word 
 }, 180_000);
 
 it("#786 review: a second Comment on the same card reopens the active discussion; navigation clears the sticky app bar", async () => {
-  await withReview(async (h, { projectId, ids }, open) => {
+  await withSharedReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");
     const target = ids[4]!;
     await commentOnCard(page, target);
@@ -971,7 +977,7 @@ it("#1070 F1: a create accepted while Comments is closed returns to the discussi
 }, 180_000);
 
 it("#1070 F2: a peer card discussion requires explicit draft transfer and a separate reply", async () => {
-  await withReview(async (h, { projectId, ids }, open) => {
+  await withSharedReview(async (h, { projectId, ids }, open) => {
     const editor = await open("editor");
     const peer = await open("viewer");
     const page = editor.page;
@@ -1179,7 +1185,7 @@ it("#786 review: a discussion opened while Sorting rebases still expands its row
 }, 180_000);
 
 it("#786 review: opening a discussion never redraws refused Sorting text; it applies once the text is discarded", async () => {
-  await withReview(async (h, { projectId, ids }, open) => {
+  await withSharedReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");
     await commentOnRow(page, ids[0]!, "Block discussion");
     await openList(page);
@@ -1474,7 +1480,7 @@ it("#786 final: narration typed in Sorting survives a collaborator save that lan
 }, 180_000);
 
 it("#786 final: signing out with an unposted comment draft asks first, like other unsaved work", async () => {
-  await withReview(async (_h, { ids }, open) => {
+  await withSharedReview(async (_h, { ids }, open) => {
     const { page, errors } = await open("editor");
     const row = rowOf(page, ids[2]!);
     await row.hover();
@@ -1553,7 +1559,7 @@ it("#786 round 4: a confirmed receipt for comment A does not pull the panel off 
 }, 180_000);
 
 it("#786 review: an unposted discussion stays listed and reopens after a collaborator removes its row", async () => {
-  await withReview(async (_h, { ids }, open) => {
+  await withSharedReview(async (_h, { ids }, open) => {
     const editor = await open("editor");
     const owner = await open("owner");
     const row = rowOf(editor.page, ids[2]!);
@@ -1579,7 +1585,7 @@ it("#786 review: an unposted discussion stays listed and reopens after a collabo
 }, 180_000);
 
 it("#786 review: a recaptured draft moves to the new target and requires confirmation", async () => {
-  await withReview(async (h, { projectId, ids }, open) => {
+  await withSharedReview(async (h, { projectId, ids }, open) => {
     const { page } = await open("viewer");
     const editor = await open("editor");
     await selectWords(rowOf(page, ids[0]!).locator(".narration-text"));
@@ -1608,7 +1614,7 @@ it("#786 review: a recaptured draft moves to the new target and requires confirm
 }, 180_000);
 
 it.each(["block", "card"] as const)("#786 review: a stale %s draft recaptures its original target", async kind => {
-  await withReview(async (h, { projectId, ids }, open) => {
+  await withSharedReview(async (h, { projectId, ids }, open) => {
     const { page } = await open("viewer");
     const editor = await open("editor");
     const row = rowOf(page, ids[0]!);
@@ -1694,8 +1700,9 @@ it("#786 a collaborator's synced edit does not rebuild the panel or drop keyboar
 
 it("#786 opening Comments keeps an unsaved Stash note edit", async () => {
   const h = await accountFixture();
-  const browser = await chromium.launch();
+  let browser: ContextBrowser | undefined;
   try {
+    browser = await launchShared();
     const { page, errors } = await actor(browser, h, "editor");
     await page.getByRole("button", { name: "Stash", exact: true }).click();
     await page.locator("#stash-note").fill("Saved Stash note");
@@ -1712,7 +1719,9 @@ it("#786 opening Comments keeps an unsaved Stash note edit", async () => {
     await expect.poll(() => reopened.getByRole("textbox", { name: /^Edit note:/u }).inputValue(), wait)
       .toBe("Unsaved edit survives");
     expect(errors).toEqual([]);
-  } finally { await browser.close(); }
+  } finally {
+    try { await browser?.close(); } finally { await h.stop(); }
+  }
 }, 60_000);
 
 it.each([1280, 1024])("#1047 Sorting drops deferred text navigation after evidence changes and restores it on trial Undo at %i px", async width => {
@@ -2026,7 +2035,7 @@ it("#1070 F3/F11: saved row and section gaps navigate and remain readable when o
 }, 180_000);
 
 it("#1070 F9: Sorting scrolls offscreen row and card discussions at both widths", async () => {
-  await withReview(async (h, { projectId, ids }, open) => {
+  await withSharedReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");
     await commentOnRow(page, ids[8]!, "Far row");
     await openList(page);
@@ -2065,7 +2074,7 @@ it("#1070 F9: Sorting scrolls offscreen row and card discussions at both widths"
 }, 180_000);
 
 it("#1070 F7: deleted deferred Sorting destination preserves the previously expanded row", async () => {
-  await withReview(async (h, { projectId, ids }, open) => {
+  await withSharedReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");
     const owner = await open("owner");
     const target = ids[9]!, previous = ids[0]!;

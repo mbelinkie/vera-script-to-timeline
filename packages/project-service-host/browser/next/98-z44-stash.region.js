@@ -113,7 +113,7 @@ export default {
         complete: !trial && ctx.edits?.writable && ctx.edits.stashCommand
           ? (entry, checked) => complete(entry, checked, basis) : null };
       const next = renderZ44Shell(ctx.document, viewport, saved, template, Boolean(!trial && ctx.edits?.writable), pictures, preferences, folding, trial?.read(), id => putPendingRowBack(ctx.document, saved, id), checklist);
-      if (trial || ["viewer", "researcher"].includes(saved.headerContext?.role)) {
+      if (trial || projectZ44(saved.head.document)?.scriptResearch?.length || ["viewer", "researcher"].includes(saved.headerContext?.role)) {
         const picker = ctx.document.createElementNS("http://www.w3.org/1999/xhtml", "button");
         picker.setAttribute("type", "button");
         picker.setAttribute("data-z44-readonly-extras", "");

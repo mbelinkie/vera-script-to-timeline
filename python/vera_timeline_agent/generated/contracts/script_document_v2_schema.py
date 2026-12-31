@@ -484,6 +484,7 @@ class QuoteBoxV2(TypedDict):
     researchSourceId: NotRequired[EntityId]
     researchQuoteUseId: NotRequired[EntityId]
     researchQuoteVersion: NotRequired[PositiveSafeInteger]
+    sourceRemoved: NotRequired[Literal[True]]
     displayText: str
     speakerName: str
     speakerTitle: str
@@ -849,6 +850,7 @@ class StashResearchQuoteSnapshotV2(TypedDict):
     researchProjectId: EntityId
     researchSourceId: EntityId
     researchQuoteVersion: PositiveSafeInteger
+    sourceRemoved: NotRequired[Literal[True]]
     displayText: str
     speakerName: str
     speakerTitle: str
@@ -939,6 +941,24 @@ class ArticlePresentationFrameV2(TypedDict):
     preset: NotRequired[Literal["wide", "top_center"]]
     automatic: NotRequired[bool]
     matchedGroupIds: NotRequired[list[EntityId]]
+
+
+class YouTubeNarrationFrameV2(TypedDict):
+    id: EntityId
+    first: WordInpointAnchor
+    last: WordInpointAnchor
+    crop: YouTubePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["whole_player", "video", "details", "top_comment"]]
+
+
+class YouTubeNarrationHighlightV2(TypedDict):
+    id: EntityId
+    on: WordInpointAnchor
+    off: NotRequired[WordInpointAnchor]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[YouTubePresentationBoxV2]
 
 
 class YouTubePresentationPlayerV2(TypedDict):
@@ -1101,6 +1121,7 @@ class StashResearchQuoteV2(TypedDict):
     noteRowId: EntityId | None
     kind: Literal["quote"]
     quote: StashResearchQuoteSnapshotV2
+    originalQuoteCue: NotRequired[OriginalVisualCueV2]
     background: StashResearchQuoteBackgroundV2
 
 
@@ -1151,6 +1172,65 @@ class ArticlePresentationV2(TypedDict):
     groups: list[ArticlePresentationHighlightV2]
 
 
+class YouTubeNarrationCuesV2(TypedDict):
+    frames: list[YouTubeNarrationFrameV2]
+    groups: list[YouTubeNarrationHighlightV2]
+
+
+class SupportingItemV2(TypedDict):
+    id: EntityId
+    version: EntityVersion
+    orderKey: str
+    role: Literal[
+        "picture", "audio_cue", "citation", "editor_note", "draft_note", "reference"
+    ]
+    content: str
+    pictureKind: NotRequired[
+        Literal[
+            "unresolved_visual",
+            "clip",
+            "image",
+            "capture",
+            "graphic",
+            "intentional_placeholder",
+        ]
+    ]
+    source: NotRequired[SourceReference]
+    placement: SupportingItemPlacement
+    displayAttachment: NotRequired[DisplayAttachment]
+
+
+class DirectionBlock(TypedDict):
+    type: Literal["direction"]
+    id: EntityId
+    orderKey: str
+    text: str
+    buildBehavior: Literal["none", "timeline_marker"]
+    stashOrigin: NotRequired[StashOriginV2]
+    version: EntityVersion
+
+
+class NoteDraftBlock(TypedDict):
+    type: Literal["note_draft"]
+    id: EntityId
+    orderKey: str
+    text: str
+    state: Literal["excluded"]
+    stashOrigin: NotRequired[StashOriginV2]
+    version: EntityVersion
+
+
+class RowAudioSpanIntentV2(TypedDict):
+    id: EntityId
+    startRowId: EntityId
+    endRowId: EntityId
+    source: RowAudioSourceV2
+    role: NotRequired[RowAudioRoleV2]
+    settings: Settings
+    timing: NotRequired[MusicCueTimingV2]
+    review: NotRequired[RowAudioReviewV2]
+
+
 class YouTubePresentationV2(TypedDict):
     enabled: bool
     capture: YouTubePresentationCapturePinV2
@@ -1158,6 +1238,7 @@ class YouTubePresentationV2(TypedDict):
     player: NotRequired[YouTubePresentationPlayerV2]
     topComment: NotRequired[YouTubePresentationCommentRectV2]
     frames: list[YouTubePresentationFrameV2]
+    narration: NotRequired[YouTubeNarrationCuesV2]
     groups: list[YouTubePresentationHighlightV2]
 
 
@@ -1218,29 +1299,6 @@ class PrimaryVisualSequence(TypedDict):
     version: EntityVersion
 
 
-class SupportingItemV2(TypedDict):
-    id: EntityId
-    version: EntityVersion
-    orderKey: str
-    role: Literal[
-        "picture", "audio_cue", "citation", "editor_note", "draft_note", "reference"
-    ]
-    content: str
-    pictureKind: NotRequired[
-        Literal[
-            "unresolved_visual",
-            "clip",
-            "image",
-            "capture",
-            "graphic",
-            "intentional_placeholder",
-        ]
-    ]
-    source: NotRequired[SourceReference]
-    placement: SupportingItemPlacement
-    displayAttachment: NotRequired[DisplayAttachment]
-
-
 class OverlayEventV2(TypedDict):
     id: EntityId
     payload: NarratedVisualPayloadV2
@@ -1248,16 +1306,6 @@ class OverlayEventV2(TypedDict):
     quoteBox: NotRequired[QuoteBoxV2]
     lowerThird: NotRequired[LowerThirdV2]
     table: NotRequired[TableV2]
-    version: EntityVersion
-
-
-class DirectionBlock(TypedDict):
-    type: Literal["direction"]
-    id: EntityId
-    orderKey: str
-    text: str
-    buildBehavior: Literal["none", "timeline_marker"]
-    stashOrigin: NotRequired[StashOriginV2]
     version: EntityVersion
 
 
@@ -1291,27 +1339,6 @@ class VisualOnlyAdditionalV2(TypedDict):
     visualOnlyTiming: VisualOnlyTimingV2
     researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
     frameBinding: NotRequired[ResearchFrameBindingV2]
-
-
-class NoteDraftBlock(TypedDict):
-    type: Literal["note_draft"]
-    id: EntityId
-    orderKey: str
-    text: str
-    state: Literal["excluded"]
-    stashOrigin: NotRequired[StashOriginV2]
-    version: EntityVersion
-
-
-class RowAudioSpanIntentV2(TypedDict):
-    id: EntityId
-    startRowId: EntityId
-    endRowId: EntityId
-    source: RowAudioSourceV2
-    role: NotRequired[RowAudioRoleV2]
-    settings: Settings
-    timing: NotRequired[MusicCueTimingV2]
-    review: NotRequired[RowAudioReviewV2]
 
 
 class VisualOnlyBlockV2(TypedDict):

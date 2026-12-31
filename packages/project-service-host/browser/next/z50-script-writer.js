@@ -16,7 +16,7 @@ import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, res
 import { documentStashSnapshot, captureSavedPlacement, captureStashGroupPlacement, savedNotice, savedPlacementCommand, stashGroupPlacementCommand } from "../stash-actions.js";
 import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { articleEdit, articleProjectionMatches } from "./article-presentation-model.js";
-import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
+import { presentationReadBody, matchesPresentationProjection, remeasured, toggleBody, setAuthoredBody, narrationAuthored, withAuthoredPresentation, acquisitionBody, captureFailureMessage } from "./youtube-presentation-model.js";
 
 import { rangeChoiceBody, rangeFailure, rangeRefusal, savedRangeUse } from "./z36-range-model.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
@@ -62,8 +62,8 @@ function presentationOf(doc, card) {
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
-import { resolveExtraCueRestore, matchesExtraCueRestore } from "./z68-extras-model.js";
-import { renameFor, stashFor, removeGraphicOverlayFor } from "./z51-card-action-model.js";
+import { resolveExtraCueRestore, matchesExtraCueRestore, resolveQuoteCueRestore, matchesQuoteRestore, sameExtraSource } from "./z68-extras-model.js";
+import { renameFor, stashFor, removeGraphicOverlayFor, quoteStashFor } from "./z51-card-action-model.js";
 import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
@@ -964,8 +964,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     const { liveHeadSequence: _sequence, liveStateVector: _vector, liveContentHash: _hash, ...content } = script;
     return content;
   };
-  async function savePresentation(card, projection, edit) {
-    if (!live) return savePresentationOnce(card, projection, edit);
+  async function savePresentation(card, projection, edit, history) {
+    if (!live) return savePresentationOnce(card, projection, edit, history);
     // Someone else's words do not change this footage. Read it again on the newest
     // saved script, and stop only if the presentation or its footage did change.
     for (let attempt = 0; attempt < savedAttempts; attempt++) {
@@ -975,29 +975,31 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!newest) continue;
       if (!same(newest.saved ?? null, projection.saved ?? null) || !same(presentationPin(newest), presentationPin(projection)))
         return refuse("The saved presentation changed. Reopen this footage.");
-      const result = await savePresentationOnce(card, newest, edit);
+      const result = await savePresentationOnce(card, newest, edit, history);
       if (!result.moved) return result;
     }
     return refuse("Presentation was not confirmed. Reopen this footage.");
   }
-  async function savePresentationOnce(card, projection, edit) {
+  async function savePresentationOnce(card, projection, edit, history, captured) {
     group = null;
     refusal = "";
     if (!live && !await acknowledged()) return refuse("Finish saving before changing presentation.");
-    const authored = edit.kind === "set_authored";
-    const body = authored
-      ? setAuthoredBody(projectId, headNow(), card, projection, edit.frames, edit.groups, newId())
+    const authored = edit.kind === "set_authored" || edit.kind === "set_narration_authored";
+    if (captured && (!captured.current() || !matchesPresentationProjection(headNow(), card, projection)))
+      return { ok: false, message: "The saved footage changed. Check the box again." };
+    const body = captured ? captured.body : authored
+      ? setAuthoredBody(projectId, headNow(), card, projection, edit.frames, edit.groups, newId(), edit.kind, history)
       : toggleBody(projectId, headNow(), card, projection, edit.enabled, newId());
     if (!body) return refuse("The saved footage changed or presentation is unavailable. Reopen this footage.");
     const prior = presentationOf(document, card);
     if (!same(prior ?? null, projection.saved ?? null)) return refuse("The saved presentation changed. Reopen this footage.");
-    // Build the exact document the authored operation is allowed to change.
+    // Build the exact document the authored or acquired operation is allowed to change.
     // The contract increments only the owner versions and row edit revision,
     // and marks a returned stash origin no longer eligible for return.
-    const expected = authored ? structuredClone(document) : null;
+    const expected = authored || captured ? structuredClone(document) : null;
     if (expected) {
       const owner = presentationOwner(expected, card);
-      owner.payload.youtubePresentation = { ...prior, frames: edit.frames, groups: edit.groups };
+      if (authored) owner.payload.youtubePresentation = withAuthoredPresentation(prior, edit);
       expected.rowEditRevision = body.expectedRowEditRevision + 1;
       if (owner.sequence && owner.slot) { owner.sequence.version++; owner.slot.version++; }
       else owner.row.version++;
@@ -1006,7 +1008,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     trustedPending = true;
     changed();
     try {
+      if (captured && !captured.current()) return { ok: false, message: "Capture cancelled. Footage is unchanged." };
+      // Once dispatched, the save must consume its receipt even if the panel closes.
       const response = await send("/authoring/youtube-presentation", "POST", body, undefined, 125_000);
+      if (captured && [400, 401, 403, 404, 409, 422].includes(response.status))
+        return { ok: false, message: response.status === 409 ? "The saved footage changed. Check the box again."
+          : captureFailureMessage((await response.json().catch(() => null))?.error) };
       if (live && response.status === 409) return { ok: false, moved: true };
       if (response.status === 429) {
         const words = limited(response, await response.json().catch(() => null));
@@ -1023,20 +1030,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         target.row.version === command.expectedRowVersion + (target.sequence ? 0 : 1) &&
         (target.sequence?.version ?? null) === (command.expectedSequenceVersion === null ? null : command.expectedSequenceVersion + 1) &&
         (target.slot?.version ?? null) === (command.expectedSlotVersion === null ? null : command.expectedSlotVersion + 1);
+      if (captured && state) presentationOwner(expected, card).payload.youtubePresentation = state;
       if (receipt?.projectId !== projectId || receipt.clientMutationId !== body.clientMutationId ||
           receipt.revision !== revision + 1 || !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) ||
           next?.projectId !== projectId || next.id !== document.id || !versioned ||
           !state?.capture || !state.template || !Array.isArray(state.frames) || !Array.isArray(state.groups) ||
-          (authored ? !same(live ? savedContent(expected) : expected, live ? savedContent(next) : next) :
-            state.enabled !== edit.enabled ||
-            (prior ? !same({ ...prior, enabled: edit.enabled }, edit.enabled ? remeasured(prior, state) : state) : state.frames.length !== 0 || state.groups.length !== 0))) {
+          (expected && !same(live ? savedContent(expected) : expected, live ? savedContent(next) : next)) ||
+          (!authored && (state.enabled !== edit.enabled ||
+            (prior ? !same({ ...prior, enabled: edit.enabled }, edit.enabled ? remeasured(prior, state) : state) : state.frames.length !== 0 || state.groups.length !== 0)))) {
         return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
       }
       // Already committed by the dedicated endpoint. Never PUT the receipt.
+      const originalHistory = authored ? history ?? { originalMutationId: body.clientMutationId, originalCommand: structuredClone(body.command) } : undefined;
       if (live) {
         await live.arrived(receipt.revision);
         document = latest();
-        return { ok: true, document, savedPresentation: state };
+        return { ok: true, document, savedPresentation: state, history: originalHistory };
       }
       historyChanged();
       document = next;
@@ -1047,7 +1056,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         entry.batch?.forEach(rebase);
       };
       [...undo, ...redo].forEach(rebase);
-      return { ok: true, document, savedPresentation: state };
+      return { ok: true, document, savedPresentation: state, history: originalHistory };
     } catch {
       return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
     } finally {
@@ -1055,14 +1064,75 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       changed();
     }
   }
+  // Acquisition observes an exact saved head without occupying the writer queue.
+  // Only its final ordinary save enters the queue; never rebase a capture gesture.
+  async function acquirePresentation(card, projection, focus, options = {}) {
+    const { signal, current = () => true, onProgress = () => {}, review = async () => false } = options;
+    const target = structuredClone(card);
+    const active = () => !signal?.aborted && !disposed && current() && read().writable;
+    const exact = () => active() && read().settled && matchesPresentationProjection(read(), target, projection);
+    const stale = () => ({ ok: false, message: "The saved footage changed or capture was cancelled. Check the box again." });
+    const failed = reason => ({ ok: false, message: captureFailureMessage(reason) });
+    if (!exact()) return stale();
+    const body = acquisitionBody(projectId, read(), target, projection, newId());
+    if (!body) return stale();
+    // Freeze identity and saved state: live projection refreshes may mutate identity.
+    projection = structuredClone({ identity: projection.identity, saved: projection.saved,
+      canAcquireCapture: projection.canAcquireCapture, canEnable: projection.canEnable });
+    const { acquisition: _begin, ...saveBody } = body;
+    const deadline = Date.now() + 5 * 60_000;
+    let observation, jobId, step = body.acquisition;
+    const wait = () => new Promise(resolve => {
+      const finish = () => { clearTimeout(timer); signal?.removeEventListener("abort", finish); resolve(); };
+      const timer = setTimeout(finish, 1000);
+      signal?.addEventListener("abort", finish, { once: true });
+      if (signal?.aborted) finish();
+    });
+    try {
+      onProgress("pending");
+      for (;;) {
+        if (!exact()) return stale();
+        if (Date.now() >= deadline) return failed("timeout");
+        const response = await send("/authoring/youtube-presentation", "POST", { ...saveBody, acquisition: step }, signal, 125_000);
+        observation = await response.json().catch(() => null);
+        if (!exact()) return stale();
+        if (!response.ok) return response.status === 409 ? stale() : failed(observation?.error);
+        if (step.kind === "begin" && observation?.status === "reusable") break;
+        if (typeof observation?.jobId !== "string" || !observation.jobId || jobId && observation.jobId !== jobId)
+          return failed("invalid_response");
+        jobId = observation.jobId;
+        if (observation.status === "failed") return failed(observation.reason);
+        if (observation.status === "ready" || observation.status === "review_required") break;
+        if (observation.status !== "pending") return failed("invalid_response");
+        step = { kind: "status", jobId };
+        await wait();
+      }
+      const acknowledgeWarnings = observation.status === "review_required";
+      if (acknowledgeWarnings && !await review(observation)) return stale();
+      if (!exact()) return stale();
+      const finalBody = observation.status === "reusable" ? saveBody : { ...saveBody,
+        acquisition: { kind: "finalize", jobId, acknowledgeWarnings } };
+      onProgress("saving");
+      return run(async () => {
+        if (!active() || live && !await takeSettledHead() || !active() ||
+            !matchesPresentationProjection(headNow(), target, projection)) return stale();
+        const prior = presentationOf(document, target);
+        const result = await savePresentationOnce(target, projection, { kind: "set_enabled", enabled: true }, undefined,
+          { body: finalBody, current: active });
+        if (result.ok) rememberPresentation(target, projection, "set_enabled", prior, "Enable YouTube presentation", focus);
+        return result;
+      });
+    } catch { return exact() ? failed("capture_failed") : stale(); }
+  }
+
   const presentationPin = projection => {
     const { researchProjectId, clipId, clipVersion } = projection.identity;
     return { researchProjectId, clipId, clipVersion };
   };
-  function rememberPresentation(card, projection, kind, prior, label, focus) {
+  function rememberPresentation(card, projection, kind, prior, label, focus, history) {
     const current = presentationOf(document, card);
     const presentation = {
-      card: structuredClone(card), pin: presentationPin(projection), kind,
+      card: structuredClone(card), pin: presentationPin(projection), kind, history,
       expected: structuredClone(current),
       // An initialized presentation remains stored after Undo of its enable.
       desired: structuredClone(prior ?? { ...current, enabled: false }),
@@ -1487,12 +1557,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     } catch { /* no mutation */ }
     // Footage that has left the script, or this person's reach, can never answer again.
     if (!projection) return { ...refuse("Presentation history is unavailable. Reopen this footage."), incompatible: gone };
-    const { card, expected, desired, pin, kind } = entry.presentation;
+    const { card, expected, desired, pin, kind, history } = entry.presentation;
     if (!same(projection.saved, expected) || !same(presentationPin(projection), pin))
       return { ...refuse("The saved presentation changed. Reopen this footage."), incompatible: true };
-    const edit = kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
+    const edit = kind === "set_narration_authored" ? { kind, frames: desired.narration?.frames ?? [], groups: desired.narration?.groups ?? [] }
+      : kind === "set_authored" ? { kind, frames: desired.frames, groups: desired.groups }
       : { kind: "set_enabled", enabled: desired.enabled };
-    const result = await savePresentation(card, projection, edit);
+    const result = await savePresentation(card, projection, edit, history);
     // Turning the page back on can bring in measurements during replay.
     if (result.ok) entry.presentation = { ...entry.presentation,
       expected: structuredClone(result.savedPresentation), desired: expected };
@@ -1687,7 +1758,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
 
   const presentationHistoryEntry = (card, direction) => {
     const entry = (live ? live.top(direction) : (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1))?.presentation;
-    return entry?.kind === "set_authored" && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
+    return ["set_authored", "set_narration_authored"].includes(entry?.kind) && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
   };
 
   // The chooser's availability and the removal confirmation belong to one
@@ -1847,7 +1918,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return !signal?.aborted && read().writable && read().save === "saved" &&
         matchesPresentationProjection(live ? at : headNow(), card, projection) ? projection : null;
     },
-    togglePresentation(card, projection, enabled, focus) {
+    togglePresentation(card, projection, enabled, focus, options) {
+      if (enabled && projection?.canAcquireCapture && !projection.canEnable)
+        return acquirePresentation(card, projection, focus, options);
       return run(async () => {
         const prior = presentationOf(document, card);
         const result = await savePresentation(card, projection, { kind: "set_enabled", enabled });
@@ -1861,13 +1934,14 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // queue. Freeze only the authored basis, not the large capture raster.
       const target = structuredClone(card);
       const basis = projection && structuredClone({ identity: projection.identity, saved: projection.saved,
-        resolution: { status: projection.resolution?.status } });
-      const edit = structuredClone({ kind: "set_authored", frames, groups });
+        resolution: { status: projection.resolution?.status }, narrationClock: projection.narrationClock });
+      const edit = structuredClone(projection?.narrationClock ? narrationAuthored(projection, frames, groups) : { kind: "set_authored", frames, groups });
+      if (!edit) return Promise.resolve(refuse("The narration words changed. Reopen this footage."));
       return run(async () => {
         const prior = presentationOf(document, target);
         const result = await savePresentation(target, basis, edit);
         if (result.ok) {
-          rememberPresentation(target, basis, edit.kind, prior, label || "Edit YouTube presentation", focus);
+          rememberPresentation(target, basis, edit.kind, prior, label || "Edit YouTube presentation", focus, result.history);
           return { ...result, undoToken: undoEpoch };
         }
         return result;
@@ -1974,6 +2048,54 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (!result.ok || choice !== "update") return result;
         recordRange("Use changed range", result.range, focus);
         return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /** One protected prepare, one ordinary durable edit; never recapture a nearby cue. */
+    restoreQuoteCue(intent, source, label, { undoFocus = null, redoFocus = null } = {}) {
+      const captured = structuredClone(intent), reviewed = structuredClone(source);
+      return run(async () => {
+        group = null;
+        if (!read().writable || !await (live ? takeSettledHead() : acknowledged()) || !read().writable)
+          return refuse("Finish saving the script before restoring the quote.");
+        const prior = document;
+        if (!reviewed?.quoteReview || reviewed.id !== captured.source.id || !sameExtraSource(prior, reviewed))
+          return refuse("The saved quote changed. Review it again.");
+        const target = resolveQuoteCueRestore(prior, captured);
+        if (!target.ok) return target;
+        try {
+          // The collaborative binding omits server-owned live bookkeeping. Use
+          // the exact durable head, not a reconstructed browser document, for
+          // the protected review/restore boundary. A moved head is a refusal.
+          let basis = prior;
+          if (live) {
+            const headResponse = await send(`/authoring/projects/${projectId}/document`, "GET");
+            const saved = headResponse.ok && await headResponse.json();
+            const content = value => {
+              const { rowEditRevision: _revision, ...rest } = savedContent(value);
+              return rest;
+            };
+            if (!saved?.document || saved.revision !== revision || saved.digest !== digest ||
+                latest() !== prior || !same(content(saved.document), content(prior))) throw scriptMoved;
+            basis = saved.document;
+          }
+          const response = await send("/authoring/research-stash", "POST", {
+            action: "place", timelineProjectId: projectId, document: basis, expectedDocumentRevision: basis.rowEditRevision ?? 0,
+            itemId: reviewed.id, placement: target.placement, review: reviewed.quoteReview, seed: newId(),
+          });
+          const result = await response.json();
+          if (live && latest() !== prior) throw scriptMoved;
+          if (!read().writable || blocked()) return refuse("The script is no longer editable.");
+          if (!response.ok || !result.ok || result.document?.rowEditRevision !== (basis.rowEditRevision ?? 0) + 1 ||
+              !matchesQuoteRestore(basis, result.document, reviewed, target.placement))
+            return refuse(result?.diagnostics?.[0]?.message || result?.error || "Quote restoration was refused. Review the saved quote again.");
+          commit({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus },
+            live ? savedContent(result.document) : result.document);
+          if (!await acknowledged()) return { ok: false, committed: true, focus: redoFocus, message: read().message };
+          return { ok: true, document, focus: redoFocus, undoToken: undoEpoch };
+        } catch (error) {
+          if (error === scriptMoved) throw error;
+          return refuse(error.message || "The quote restore could not be applied.");
+        }
       });
     },
     /** #2239: exact original words, one queued batch and one history entry. */
@@ -2356,6 +2478,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!Number.isSafeInteger(pin?.clipVersion) || pin.clipVersion < 1) return null;
       const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
       return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
+    },
+    async stashSourcePreview(state, rowId, signal) {
+      const current = () => {
+        const head = read();
+        return head.settled && head.revision === state.revision && head.digest === state.digest && !!head.digest;
+      };
+      const stale = () => Object.assign(new Error("The saved script changed."), { body: { error: "research_media_stale" } });
+      if (!current()) throw stale();
+      const response = await send("/authoring/research-media", "POST", {
+        timelineProjectId: projectId, expectedRevision: state.revision, expectedDigest: state.digest,
+        expectedRowEditRevision: state.document.rowEditRevision ?? 0, stashClipRowId: rowId, action: "saved",
+      }, signal, 125_000);
+      if (!response.ok) throw Object.assign(new Error("Source preview unavailable."), {
+        status: response.status, body: await response.json().catch(() => null),
+      });
+      const blob = await response.blob();
+      if (!current()) throw stale();
+      return blob;
     },
     async stashTrimBinding(state, row) {
       const response = await send("/authoring/research-media", "POST", {
@@ -2829,7 +2969,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
-      const cardIntent = ["stash_card_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent"].includes(command?.kind)
+      const cardIntent = ["stash_card_intent", "stash_quote_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent"].includes(command?.kind)
         ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
@@ -2855,10 +2995,39 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (blocked()) return { ok: false, message: blockedMessage() };
         if (command.kind === "replace_research_clip") return refuse("Open Change type to review this shot replacement.");
         if (cardIntent) {
-          if (!await acknowledged() || !read().writable || blocked())
+          if (!await (live && cardIntent.kind === "stash_quote_intent" ? takeSettledHead() : acknowledged()) || !read().writable || blocked())
             return refuse("Finish saving the script before editing this card.");
           if (live && latest() !== document) throw scriptMoved;
           const before = document;
+          if (cardIntent.kind === "stash_quote_intent") {
+            const basis = cardIntent.basis;
+            const capture = basis?.rowId === rowId && quoteStashFor(before, basis);
+            if (!capture) return refuse("This quote changed. Choose it again.");
+            try {
+              const next = await applyDocument("/authoring/research-stash", {
+                timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0, ...capture,
+              });
+              if (live && latest() !== before) throw scriptMoved;
+              const row = next.activeDraft?.blocks.find(row => row.id === rowId);
+              const existing = before.stashResearchItems ?? [];
+              const added = (next.stashResearchItems ?? []).filter(item => !existing.some(old => old.id === item.id));
+              const box = before.activeDraft.blocks.find(row => row.id === rowId)?.overlayEvents.find(event => event.id === basis.occurrenceId)?.quoteBox;
+              if (!read().writable || blocked() || next.id !== before.id || next.rowEditRevision !== (before.rowEditRevision ?? 0) + 1 ||
+                  added.length !== 1 || added[0].kind !== "quote" || added[0].originalQuoteCue?.rowId !== rowId ||
+                  !same(added[0].originalQuoteCue.tokenIds, basis.tokenIds) ||
+                  !same((next.stashResearchItems ?? []).filter(item => item.id !== added[0].id), existing) ||
+                  !box || !["researchProjectId", "researchSourceId", "researchQuoteId", "researchQuoteVersion", "displayText", "speakerName", "speakerTitle", "citationText", "italicSpan", "templateRevision", "templateProjectRevisionId", "citationOverridden", "sourceRemoved"].every(key => same(added[0].quote[key], box[key])) ||
+                  !row || row.overlayEvents?.some(event => event.id === basis.occurrenceId) ||
+                  !same(row.tokens, before.activeDraft.blocks.find(row => row.id === rowId).tokens))
+                return refuse("The prepared Stash quote could not be verified.");
+              commit({ document: before, label, focus }, next);
+              if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+              return { ok: true, focus, undoToken: undoEpoch };
+            } catch (error) {
+              if (error === scriptMoved) throw error;
+              return refuse(error.message || "This quote could not be stashed.");
+            }
+          }
           let edit;
           if (cardIntent.kind === "stash_card_intent" && cardIntent.basis?.rowId === rowId)
             edit = stashFor(before, cardIntent.basis, newId);

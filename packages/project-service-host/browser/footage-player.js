@@ -5,7 +5,7 @@ const WIDGET_ID = 1;
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/u;
 const MAX_VIDEO_MS = 24 * 60 * 60 * 1000;
 
-/** Playback responses contain exactly one requested half-open frame interval. */
+/** Playback responses contain one requested frame interval, or a stored source preview. */
 export function mountVerifiedFootagePlayer(mount, request, onFrame, onStatus, onPlaying) {
   const doc = mount.ownerDocument;
   let operation, objectUrl, video, frameCallback;
@@ -52,7 +52,8 @@ export function mountVerifiedFootagePlayer(mount, request, onFrame, onStatus, on
       const element = doc.createElement("video");
       video = element;
       element.playsInline = true;
-      element.setAttribute("aria-label", action === "saved" ? "Saved range video" : "Logged cut video");
+      element.setAttribute("aria-label", !bounds ? "Source preview video" :
+        action === "saved" ? "Saved range video" : "Logged cut video");
       element.addEventListener("error", () => {
         if (operation !== started) return;
         clear();
@@ -78,7 +79,7 @@ export function mountVerifiedFootagePlayer(mount, request, onFrame, onStatus, on
       };
       element.src = objectUrl;
       mount.replaceChildren(element);
-      if (element.requestVideoFrameCallback) frameCallback = element.requestVideoFrameCallback(presented);
+      if (bounds && element.requestVideoFrameCallback) frameCallback = element.requestVideoFrameCallback(presented);
       await element.play().catch(() => {
         if (operation === started) onStatus("Press Play again to start playback.");
       });
