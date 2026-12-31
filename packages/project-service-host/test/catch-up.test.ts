@@ -74,6 +74,22 @@ it("does not let an answer from before the acknowledgment bring the old count ba
   expect(catchUp.state).toMatchObject({ status: "ready", pendingCount: 1 });
 });
 
+it("looks again once when the interrupted read settles after reconnect", async () => {
+  const catchUp = open();
+  await answer(view(1, 2));
+  void catchUp.look();
+  page.defaultView.dispatchEvent(new Event("offline"));
+  page.defaultView.dispatchEvent(new Event("online"));
+  page.defaultView.dispatchEvent(new Event("online"));
+  expect(sent).toHaveLength(2);
+  await answer(new TypeError("interrupted"));
+  expect(sent).toHaveLength(3);
+  expect(Object.fromEntries(sent[2]!.query)).toMatchObject({ viewToken: "v1", refresh: "true" });
+  await answer(view(2, 3));
+  expect(catchUp.state).toMatchObject({ status: "ready", pendingCount: 3 });
+  expect(sent).toHaveLength(3);
+});
+
 it("keeps the count when the save fails, and repeats the same request when tried again", async () => {
   const catchUp = open();
   await answer(view(1, 2));
