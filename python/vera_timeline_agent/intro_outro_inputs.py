@@ -29,9 +29,9 @@ from .v2_package import INTRO_ANIMATION_KEY, INTRO_PICTURE_KEY, _compiler_hash
 
 Json = dict[str, Any]
 SHOT_SWISH_FRAMES = 6
-# The held first frame before the closing animation, so a Swish into it has spare frames.
+# The first frame, held before the closing animation to feed a Swish into it.
 LEAD_FRAMES = 8
-# More than a Swish needs after the row, and room to trim in Resolve.
+# More than a Swish needs, and room to trim in Resolve.
 TAIL_SECONDS = Fraction(2)
 
 
