@@ -80,7 +80,7 @@ it("refuses a relative, missing, public or symlinked shared picture root before 
     await mkdir(publicRoot, { mode: 0o755 });
     await symlink(scratch, linked);
     for (const root of ["relative", join(scratch, "missing"), publicRoot, linked]) {
-      await expect(prepareSharedStart({ VERA_STT_SHARED_PICTURES_ROOT: root }))
+      await expect(prepareSharedStart({ VERA_SHARED_PICTURES_ROOT: root }))
         .rejects.toThrow("the retained pictures folder must be an absolute, private directory");
     }
   } finally {

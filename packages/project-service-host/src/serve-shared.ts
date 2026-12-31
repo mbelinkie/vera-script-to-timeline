@@ -35,7 +35,7 @@ const ALLOWED = new Set(["MODE", "SHARED_HOST", "SHARED_PORT", "SOURCE_SHA", "SH
   "SHARED_PASSWORD_FILE", "SHARED_FRONT_DOOR_SECRET_FILE", "SHARED_COUNTDOWN_ROOT", "SHARED_ADMISSION_ROOT",
   "SHARED_IDENTITY", "SHARED_PENDING_FILE", "SHARED_INTAKE_TOKEN_FILE", "SHARED_PAGE_CAPTURE_FILE", "SHARED_RESEARCH_ORIGIN",
   "SHARED_RESEARCH_MEDIA_ROOT", "SHARED_RESEARCH_EXPORT_ROOT", "SHARED_RESEARCH_PYTHON",
-  "SHARED_RESEARCH_PREPARED_ROOT", "SHARED_PICTURES_ROOT"].map(name => "VERA_STT_" + name));
+  "SHARED_RESEARCH_PREPARED_ROOT"].map(name => "VERA_STT_" + name));
 
 export function sharedResearchSettings(env: NodeJS.ProcessEnv, cwd: string) {
   const origin = env.VERA_STT_SHARED_RESEARCH_ORIGIN;
@@ -114,7 +114,9 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
   };
   const passwordFile = path("SHARED_PASSWORD_FILE"), secretFile = path("SHARED_FRONT_DOOR_SECRET_FILE");
   const countdownRoot = path("SHARED_COUNTDOWN_ROOT"), admissionRoot = path("SHARED_ADMISSION_ROOT");
-  const retainedPicturesRoot = env.VERA_STT_SHARED_PICTURES_ROOT;
+  // This optional storage setting is outside the strict host protocol so older
+  // Authoring releases can still start with a newer Research launcher.
+  const retainedPicturesRoot = env.VERA_SHARED_PICTURES_ROOT;
   if (retainedPicturesRoot !== undefined) try {
     if (!isAbsolute(retainedPicturesRoot)) throw new Error();
     const info = lstatSync(retainedPicturesRoot);
