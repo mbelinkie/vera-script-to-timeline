@@ -915,6 +915,24 @@ class ArticlePresentationFrameV2(TypedDict):
     matchedGroupIds: NotRequired[list[EntityId]]
 
 
+class YouTubeNarrationFrameV2(TypedDict):
+    id: EntityId
+    first: WordInpointAnchor
+    last: WordInpointAnchor
+    crop: YouTubePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["whole_player", "video", "details", "top_comment"]]
+
+
+class YouTubeNarrationHighlightV2(TypedDict):
+    id: EntityId
+    on: WordInpointAnchor
+    off: NotRequired[WordInpointAnchor]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[YouTubePresentationBoxV2]
+
+
 class YouTubePresentationPlayerV2(TypedDict):
     measured: NotRequired[YouTubePresentationPlayerRectV2]
     correction: NotRequired[YouTubePresentationPlayerRectV2]
@@ -1111,71 +1129,9 @@ class ArticlePresentationV2(TypedDict):
     groups: list[ArticlePresentationHighlightV2]
 
 
-class YouTubePresentationV2(TypedDict):
-    enabled: bool
-    capture: YouTubePresentationCapturePinV2
-    template: YouTubePresentationTemplatePinV2
-    player: NotRequired[YouTubePresentationPlayerV2]
-    topComment: NotRequired[YouTubePresentationCommentRectV2]
-    frames: list[YouTubePresentationFrameV2]
-    groups: list[YouTubePresentationHighlightV2]
-
-
-class NarratedVisualPayloadV2(TypedDict):
-    kind: Literal["visual"]
-    payloadId: EntityId
-    youtubePresentation: NotRequired[YouTubePresentationV2]
-    displayName: NotRequired[str]
-    pictureKind: Literal[
-        "unresolved_visual",
-        "clip",
-        "image",
-        "capture",
-        "graphic",
-        "intentional_placeholder",
-    ]
-    source: SourceReference
-    sourceUsage: SourceUsage | None
-    audioPolicy: Literal["mute", "quiet"]
-    pagePin: NotRequired[PagePlacementPinV2]
-    pageCues: NotRequired[list[PageSpotlightCueV2]]
-    pageFraming: NotRequired[PageFramingV2]
-    articlePresentation: NotRequired[ArticlePresentationV2]
-    framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
-    imageMotion: NotRequired[ImageMotionV1]
-    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
-    researchStill: NotRequired[ResearchStillSnapshotV2]
-    showResearchStillCredit: NotRequired[bool]
-    researchQuotePicture: NotRequired[ResearchQuotePictureV2]
-    frameBinding: NotRequired[ResearchFrameBindingV2]
-    selectedSourceRange: NotRequired[SelectedSourceRange]
-
-
-type PrimaryVisualPayload = (
-    PrimaryVisualPayload1 | NarratedVisualPayloadV2 | PrimaryVisualPayload2
-)
-
-
-class ContentSlot(TypedDict):
-    id: EntityId
-    kind: Literal["content"]
-    relation: SlotRelation
-    boundaryBefore: BoundaryBefore
-    payload: PrimaryVisualPayload
-    playoutPolicy: Literal["match_structural_interval", "complete_logged_clip"]
-    version: EntityVersion
-
-
-class UnattachedVisualV2(TypedDict):
-    slotId: EntityId
-    payload: NarratedVisualPayloadV2
-    version: EntityVersion
-
-
-class PrimaryVisualSequence(TypedDict):
-    id: EntityId
-    slots: list[ContentSlot | ReturnSlot]
-    version: EntityVersion
+class YouTubeNarrationCuesV2(TypedDict):
+    frames: list[YouTubeNarrationFrameV2]
+    groups: list[YouTubeNarrationHighlightV2]
 
 
 class SupportingItemV2(TypedDict):
@@ -1209,37 +1165,6 @@ class DirectionBlock(TypedDict):
     buildBehavior: Literal["none", "timeline_marker"]
     stashOrigin: NotRequired[StashOriginV2]
     version: EntityVersion
-
-
-class StandaloneVisualPayloadV2(TypedDict):
-    kind: Literal["visual"]
-    payloadId: EntityId
-    youtubePresentation: NotRequired[YouTubePresentationV2]
-    displayName: NotRequired[str]
-    pictureKind: Literal[
-        "clip",
-        "image",
-        "capture",
-        "graphic",
-        "intentional_placeholder",
-        "unresolved_visual",
-        "wall_of_text",
-    ]
-    source: SourceReference | WallOfTextSource
-    audioPolicy: Literal["mute", "quiet", "full"]
-    pagePin: NotRequired[PagePlacementPinV2]
-    pageCues: NotRequired[list[PageSpotlightCueV2]]
-    pageFraming: NotRequired[PageFramingV2]
-    articlePresentation: NotRequired[ArticlePresentationV2]
-    framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
-    imageMotion: NotRequired[ImageMotionV1]
-
-
-class VisualOnlyAdditionalV2(TypedDict):
-    payload: StandaloneVisualPayloadV2
-    visualOnlyTiming: VisualOnlyTimingV2
-    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
-    frameBinding: NotRequired[ResearchFrameBindingV2]
 
 
 class NoteDraftBlock(TypedDict):
@@ -1301,6 +1226,74 @@ type StashResearchItemV2 = (
 )
 
 
+class YouTubePresentationV2(TypedDict):
+    enabled: bool
+    capture: YouTubePresentationCapturePinV2
+    template: YouTubePresentationTemplatePinV2
+    player: NotRequired[YouTubePresentationPlayerV2]
+    topComment: NotRequired[YouTubePresentationCommentRectV2]
+    frames: list[YouTubePresentationFrameV2]
+    narration: NotRequired[YouTubeNarrationCuesV2]
+    groups: list[YouTubePresentationHighlightV2]
+
+
+class NarratedVisualPayloadV2(TypedDict):
+    kind: Literal["visual"]
+    payloadId: EntityId
+    youtubePresentation: NotRequired[YouTubePresentationV2]
+    displayName: NotRequired[str]
+    pictureKind: Literal[
+        "unresolved_visual",
+        "clip",
+        "image",
+        "capture",
+        "graphic",
+        "intentional_placeholder",
+    ]
+    source: SourceReference
+    sourceUsage: SourceUsage | None
+    audioPolicy: Literal["mute", "quiet"]
+    pagePin: NotRequired[PagePlacementPinV2]
+    pageCues: NotRequired[list[PageSpotlightCueV2]]
+    pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
+    framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
+    imageMotion: NotRequired[ImageMotionV1]
+    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
+    researchStill: NotRequired[ResearchStillSnapshotV2]
+    showResearchStillCredit: NotRequired[bool]
+    researchQuotePicture: NotRequired[ResearchQuotePictureV2]
+    frameBinding: NotRequired[ResearchFrameBindingV2]
+    selectedSourceRange: NotRequired[SelectedSourceRange]
+
+
+type PrimaryVisualPayload = (
+    PrimaryVisualPayload1 | NarratedVisualPayloadV2 | PrimaryVisualPayload2
+)
+
+
+class ContentSlot(TypedDict):
+    id: EntityId
+    kind: Literal["content"]
+    relation: SlotRelation
+    boundaryBefore: BoundaryBefore
+    payload: PrimaryVisualPayload
+    playoutPolicy: Literal["match_structural_interval", "complete_logged_clip"]
+    version: EntityVersion
+
+
+class UnattachedVisualV2(TypedDict):
+    slotId: EntityId
+    payload: NarratedVisualPayloadV2
+    version: EntityVersion
+
+
+class PrimaryVisualSequence(TypedDict):
+    id: EntityId
+    slots: list[ContentSlot | ReturnSlot]
+    version: EntityVersion
+
+
 class QuoteBoxV2(TypedDict):
     passage: NotRequired[ResearchQuotePassageV2]
     highlightPassage: NotRequired[Literal[True]]
@@ -1329,6 +1322,37 @@ class OverlayEventV2(TypedDict):
     lowerThird: NotRequired[LowerThirdV2]
     table: NotRequired[TableV2]
     version: EntityVersion
+
+
+class StandaloneVisualPayloadV2(TypedDict):
+    kind: Literal["visual"]
+    payloadId: EntityId
+    youtubePresentation: NotRequired[YouTubePresentationV2]
+    displayName: NotRequired[str]
+    pictureKind: Literal[
+        "clip",
+        "image",
+        "capture",
+        "graphic",
+        "intentional_placeholder",
+        "unresolved_visual",
+        "wall_of_text",
+    ]
+    source: SourceReference | WallOfTextSource
+    audioPolicy: Literal["mute", "quiet", "full"]
+    pagePin: NotRequired[PagePlacementPinV2]
+    pageCues: NotRequired[list[PageSpotlightCueV2]]
+    pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
+    framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
+    imageMotion: NotRequired[ImageMotionV1]
+
+
+class VisualOnlyAdditionalV2(TypedDict):
+    payload: StandaloneVisualPayloadV2
+    visualOnlyTiming: VisualOnlyTimingV2
+    researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
+    frameBinding: NotRequired[ResearchFrameBindingV2]
 
 
 class VisualOnlyBlockV2(TypedDict):

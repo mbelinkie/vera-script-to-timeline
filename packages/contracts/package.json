@@ -55,6 +55,7 @@
     "./article-presentation": "./src/article-presentation.ts",
     "./authoring-v2-page": "./src/authoring-v2-page.ts",
     "./page-revision": "./src/page-revision.ts",
+    "./youtube-narration-timing": "./src/youtube-narration-timing.ts",
     "./youtube-page-composite": "./src/youtube-page-composite.ts",
     "./youtube-camera-presets": "./src/youtube-camera-presets.ts",
     "./transition-menu-v2": "./src/transition-menu-v2.ts",

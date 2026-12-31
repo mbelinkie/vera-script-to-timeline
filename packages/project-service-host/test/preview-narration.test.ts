@@ -388,6 +388,14 @@ it("reads already made speech in the cached plan without starting the voice", as
     const after = await preview.plan(base(document), rows[0]!.id, true);
     expect(after.preparing).toBe(0);
     expect(after.plan.sounds).toMatchObject([{ rowId: rows[0]!.id, kind: "narration", voice: "computer" }]);
+    const whole = await preview.plan(base(document), undefined, true);
+    expect(whole.preparing).toBe(0);
+    expect(whole.plan.sounds).toMatchObject(rows.map(row => ({ rowId: row.id, kind: "narration", voice: "computer" })));
+    expect(whole.plan.rows[1]!.startFrame).toBe(whole.plan.rows[0]!.endFrame);
+    const edited = retyped(document, rows[1]!, "A new second sentence.");
+    const readOnly = await preview.plan(base(edited), undefined, true);
+    expect(readOnly.plan.rows.map(row => row.voice)).toEqual(["computer", "silent"]);
+    await preview.settled();
     expect(voice.spoken).toHaveLength(2);
   } finally { await preview.close(); }
 });
