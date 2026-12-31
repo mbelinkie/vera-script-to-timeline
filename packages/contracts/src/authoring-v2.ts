@@ -619,7 +619,7 @@ export {
 } from "./authoring-v2-placement.js";
 
 export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
-export { captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
+export { consumeRestoredResearchQuoteV2, resolveReviewedResearchQuoteV2, type ResearchQuoteReviewChoiceV2, type ResearchQuoteReviewSourceV2, captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
 
 export {
   editSpotlightCues,
@@ -638,10 +638,12 @@ export {
 
 export {
   adaptYouTubePresentationV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+  youtubePresentationModeV2, youtubeNarrationCoverageV2, lookupYouTubeNarrationAnchorV2,
+  youtubeNarrationCueProblemsV2, validYouTubeNarrationCueEditV2,
 } from "./authoring-v2-youtube-presentation.js";
 export type {
   AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,
-  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2,
+  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2, YouTubeNarrationAnchorLookupV2,
 } from "./authoring-v2-youtube-presentation.js";
 
 export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT } from "./youtube-presentation-evaluator.js";

@@ -20,7 +20,11 @@ import { LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
 const MAX_EDITS = 1000;
 const MAX_SAVED_CHARACTERS = 5_000_000;
 type VisualAction = { kind: "visual"; command: VisualSequenceEditCommandV2; expectedSequenceVersion: number };
-type Action = RowEditCommandV2 | VisualAction | { kind: "undo" };
+type ReviewedQuoteAction = { kind: "reviewed_quote"; itemId: string;
+  request: import("./research-quote-placement.js").ResearchQuotePlacementV2;
+  resolved: import("./research-quote-placement.js").AuthorizedResearchQuoteV2; ids: string[] };
+type Action = RowEditCommandV2 | VisualAction | ReviewedQuoteAction | { kind: "undo" };
+function replayIds(ids: string[]) { let index = 0; return () => ids[index++] ?? ""; }
 type Phase = "sorting" | "preview" | "accepted" | "discarded";
 export type SortingAcceptanceV2 = "all" | "edits_only" | "sorting_only";
 export type SortingResultV2 = RowEditResultV2 & { changed: boolean; comments?: CommentStateV2 };
@@ -269,7 +273,7 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
   const actions: Action[] = [];
   const placementHistory: StashWordPlacementV2[][] = [];
   const markHistory: Set<string>[] = [];
-  const activeTransfers: Array<RowEditCommandV2 | null> = [];
+  const activeTransfers: Array<RowEditCommandV2 | ReviewedQuoteAction | null> = [];
   let movedRows = new Set<string>();
   let phase: Phase = "sorting";
   let finalDocument: ScriptDocumentV2 | undefined;
@@ -370,6 +374,22 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
       }
       return result;
     },
+    /** Trusted host operation, never accepted as an ordinary browser row command. */
+    applyReviewedQuote(action: ReviewedQuoteAction): RowEditResultV2 {
+      if (phase !== "sorting") return failure("SORTING_READ_ONLY", "Return to Sorting before restoring a quote.");
+      if (actions.filter(a => a.kind !== "undo").length >= MAX_EDITS) return failure("SORTING_TRIAL_LIMIT", "Finish this bounded trial.");
+      const before = session.document;
+      const result = session.applyReviewedQuote(action.itemId, action.request, action.resolved, replayIds(action.ids));
+      if (result.ok) {
+        projectionHistory.push(projection);
+        // Selective projection replays without transfers; all uses the full session.
+        actions.push(structuredClone(action));
+        markHistory.push(movedRows);
+        placementHistory.push([]);
+        activeTransfers.push(structuredClone(action));
+      }
+      return result.ok ? result : { ...result, document: before };
+    },
     undo(): RowEditResultV2 {
       if (phase !== "sorting") return failure("SORTING_READ_ONLY", "Return to Sorting before undoing a trial operation.");
       const result = session.undo();
@@ -381,7 +401,7 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
       if (!sameJson(canonical, baseline)) return { ...failure("SORTING_BASELINE_CHANGED", "The saved script or Stash changed. Start a new trial from that document.", canonical), changed: false };
       if (!["all", "edits_only", "sorting_only"].includes(outcome)) return { ...failure("SORTING_OUTCOME_INVALID", "Choose all changes, edits only, or sorting only.", canonical), changed: false };
       if (outcome !== "all" && actions.some((action) => action.kind === "stash_visual" ||
-          action.kind === "insert_stash_visual")) {
+          action.kind === "insert_stash_visual" || action.kind === "reviewed_quote")) {
         const withoutTransfers = createSortingTrialV2(baseline, projectHoldMs);
         const active: boolean[] = [];
         for (const action of actions) {
@@ -394,9 +414,9 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
             active.push(false);
             replay = withoutTransfers.applyVisual(action.command, action.expectedSequenceVersion);
           } else {
-            const transfer = isStashVisualTransfer(action);
+            const transfer = action.kind === "reviewed_quote" || isStashVisualTransfer(action);
             active.push(transfer);
-            if (!transfer) replay = withoutTransfers.apply(action);
+            if (action.kind !== "reviewed_quote" && !transfer) replay = withoutTransfers.apply(action);
           }
           if (replay && !replay.ok) return { ...failure("SORTING_PROJECTION_DEPENDENCY_INVALID",
             "A selective result depends on the Stash visual transfer. Accept all changes or undo the dependent operation.", canonical), changed: false };
@@ -407,7 +427,10 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
         if (outcome === "sorting_only") {
           for (const transfer of activeTransfers) {
             if (!transfer) continue;
-            const moved = applyRowEditV2(intended, intended.rowEditRevision ?? 0, transfer, projectHoldMs);
+            const moved = transfer.kind === "reviewed_quote"
+              ? createRowEditSessionV2(intended, projectHoldMs).applyReviewedQuote(transfer.itemId,
+                { ...transfer.request, expectedDocumentRevision: intended.rowEditRevision ?? 0 }, transfer.resolved, replayIds(transfer.ids))
+              : applyRowEditV2(intended, intended.rowEditRevision ?? 0, transfer, projectHoldMs);
             if (!moved.ok) return { ...failure("SORTING_PROJECTION_DEPENDENCY_INVALID",
               "A Stash visual transfer cannot be applied to the selected organization. Accept all changes or undo the transfer.", canonical), changed: false };
             intended = moved.document;
@@ -490,6 +513,10 @@ export function resumeSortingTrialV2(json: string, projectHoldMs = LEGACY_VISUAL
     } else if (action?.kind === "visual") {
       if (Object.keys(action).length !== 3) throw new Error("Invalid saved Sorting operation.");
       result = trial.applyVisual(action.command, action.expectedSequenceVersion);
+    } else if (action?.kind === "reviewed_quote") {
+      // Serialized local trial is not an authorization boundary. The protected
+      // host re-resolves each public operation, never these trusted fields.
+      result = trial.applyReviewedQuote(action);
     } else {
       result = trial.apply(action);
     }

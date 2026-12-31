@@ -945,6 +945,19 @@ export function createResearchClient(options: {
       return describeResearchQuote(quote, await source(projectId, quote.sourceId, signal));
     },
 
+    /** Only an exact item GET's 404 is evidence of removal. A missing
+     * source record (or any other failed read) is not a removed quote. */
+    async quoteForReview(projectId: string, quoteId: string, signal?: AbortSignal): Promise<ResearchQuoteRecord | null> {
+      let raw: unknown;
+      try { raw = await get(libraryPath(projectId, "items", quoteId), signal); }
+      catch (error) {
+        if (error instanceof ResearchReadError && error.status === 404) return null;
+        throw error;
+      }
+      const quote = readResearchQuote(raw, projectId, quoteId);
+      return describeResearchQuote(quote, await source(projectId, quote.sourceId, signal));
+    },
+
     async setQuoteDisplayText(this: void, projectId: string, quoteId: string, expectedVersion: number, latestDisplayText: string) {
       if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
           typeof latestDisplayText !== "string" || latestDisplayText.length > 20_000 ||

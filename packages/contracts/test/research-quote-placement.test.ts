@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { NarratedVisualPayloadV2, NarrationBlockV2, ResearchQuotePictureV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
+import { captureResearchQuoteBoxV2, consumeRestoredResearchQuoteV2 } from "../src/research-stash-v2.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import { createRowEditSessionV2 } from "../src/authoring-v2-rows.js";
 import { attachVisualToWordsV2 } from "../src/authoring-v2-visual-lifecycle.js";
@@ -108,6 +109,50 @@ function placed(document: ScriptDocumentV2, rowId?: string) {
 }
 
 describe("place Research quote as one document edit", () => {
+  it("captures the selected overlay words, not the wider shared background or any inserted narration", () => {
+    const { doc, row } = fixture();
+    const first = placeResearchQuoteV2(doc, quote(), picture(), request(row, {
+      kind: "selected_words", startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[1]!.id,
+    }), generator());
+    expect(first.ok, JSON.stringify(first.diagnostics)).toBe(true);
+    const wide = placed(first.document);
+    const narrow = placeResearchQuoteV2(first.document, { ...quote(), displayText: "A second authored box", sourceRemoved: true },
+      picture(), { ...request(wide.row, {
+        kind: "selected_words", startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[1]!.id,
+      }), expectedDocumentRevision: 1 }, generator(901000), { reuseCoveredBackground: true });
+    expect(narrow.ok, JSON.stringify(narrow.diagnostics)).toBe(true);
+    const both = placed(narrow.document).row;
+    const event = both.overlayEvents[1]!;
+    expect(event.quoteBox!.backgroundPayloadId).toBe(wide.background.payload.payloadId);
+    const basis = { expectedDocumentRevision: 2, rowId: both.id, expectedRowVersion: both.version,
+      overlayId: event.id, expectedOverlayVersion: event.version };
+    const capture = captureResearchQuoteBoxV2(narrow.document, basis, { sectionId: null, noteRowId: null },
+      researchId(902000), null, null);
+    expect(capture.ok, JSON.stringify(capture.diagnostics)).toBe(true);
+    expect(capture.document.stashResearchItems).toEqual([{
+      id: researchId(902000), sectionId: null, noteRowId: null, kind: "quote",
+      originalQuoteCue: { rowId: both.id, sectionId: null, startTokenId: row.tokens[1]!.id,
+        endTokenId: row.tokens[1]!.id, tokenIds: [row.tokens[1]!.id] },
+      quote: { ...quote(), spokenText: "A second authored box", displayText: "A second authored box", sourceRemoved: true },
+      background: picture(),
+    }]);
+    const remaining = placed(capture.document).row;
+    expect(remaining.tokens).toEqual(row.tokens);
+    expect(remaining.overlayEvents).toEqual([both.overlayEvents[0]]);
+    expect(remaining.primaryVisualSequence).toEqual(both.primaryVisualSequence);
+    const restored = consumeRestoredResearchQuoteV2(capture.document, researchId(902000), {
+      ...request(remaining, { kind: "selected_words", startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[1]!.id }),
+      expectedDocumentRevision: 3,
+    }, { ...quote(), displayText: "A second authored box", sourceRemoved: true }, generator(903000));
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    const final = placed(restored.document).row;
+    expect(final.tokens).toEqual(remaining.tokens);
+    expect(final.primaryVisualSequence).toEqual(remaining.primaryVisualSequence);
+    expect(final.overlayEvents[1]!.quoteBox).toMatchObject({ sourceRemoved: true,
+      backgroundPayloadId: wide.background.payload.payloadId });
+    expect(restored.document.stashResearchItems).toBeUndefined();
+  });
+
   it("inserts spoken text and linked still/box on the exact new words; preserves other coverage", () => {
     const { doc, row } = fixture(true);
     const before = structuredClone(doc);

@@ -135,6 +135,38 @@ export function captureGraphicOverlay(doc, rowId, occurrenceId, payloadId) {
     eventVersion: found.event.version, eventSnapshot: JSON.stringify(found.event) });
 }
 
+// A quote is a separate overlay, not its supporting picture. Capture the exact
+// occurrence and its actual timed spoken endpoints before opening any writer.
+export function captureQuoteStash(doc, rowId, occurrenceId, payloadId) {
+  const basis = captureGraphicOverlay(doc, rowId, occurrenceId, payloadId);
+  const found = basis && graphicOverlayFor(doc, rowId, occurrenceId, payloadId);
+  const row = found?.row, event = found?.event, box = event?.quoteBox;
+  if (!box || ![box.researchProjectId, box.researchSourceId, box.researchQuoteId].every(id) ||
+      !Number.isSafeInteger(box.researchQuoteVersion) || box.researchQuoteVersion < 1 ||
+      !Number.isSafeInteger(row.version) || row.version < 1 ||
+      event.timing?.kind !== "timed" || event.timing.start?.kind !== "word" ||
+      event.timing.end?.kind !== "audible_word_end") return null;
+  const start = event.timing.start.anchor, end = event.timing.end.anchor;
+  const words = (row.tokens ?? []).filter(token => token.spoken !== false);
+  const first = words.findIndex(token => token.id === start?.tokenId);
+  const last = words.findIndex(token => token.id === end?.tokenId);
+  if (start?.blockId !== rowId || end?.blockId !== rowId ||
+      start.affinity !== "before" || end.affinity !== "after" || first < 0 || last < first ||
+      start.quotedWord !== words[first].value || end.quotedWord !== words[last].value ||
+      new Set(words.map(token => token.id)).size !== words.length ||
+      words.slice(first, last + 1).some(token => !id(token.id))) return null;
+  return Object.freeze({ ...basis, rowVersion: row.version,
+    tokenIds: Object.freeze(words.slice(first, last + 1).map(token => token.id)) });
+}
+
+export function quoteStashFor(doc, basis) {
+  const current = basis && captureQuoteStash(doc, basis.rowId, basis.occurrenceId, basis.payloadId);
+  if (!current || JSON.stringify(current) !== JSON.stringify(basis)) return null;
+  return { action: "capture_quote_box", rowId: basis.rowId, overlayId: basis.occurrenceId,
+    expectedRowVersion: basis.rowVersion, expectedOverlayVersion: basis.eventVersion,
+    location: { sectionId: null, noteRowId: null, afterItemId: null } };
+}
+
 export function removeGraphicOverlayFor(doc, basis) {
   if (!basis) return null;
   const current = captureGraphicOverlay(doc, basis.rowId, basis.occurrenceId, basis.payloadId);
