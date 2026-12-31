@@ -23,12 +23,20 @@ export default {
     const mounted = mountConnectors(root, ctx.savedProject.head.document,
       ctx.viewport(), scriptPageRole(ctx.savedProject));
     ctx.defer(mounted.dispose);
-    // r36 hoverSlot: a hovered card, or else the focused one, lights its own connector.
+    // r36 enter and focusCard: the card the pointer or the keyboard reached last lights its own
+    // connector, so focus moves the light while the pointer still rests on another card (#1529).
+    const slotOf = card => card?.getAttribute("data-next-card-slot") ?? null;
+    let hovered = null, focused = null, chosen = null;
     const light = () => {
-      const slot = "[data-next-card-slot]", focused = ctx.document.activeElement;
-      const card = root.querySelector(slot + ":hover") ??
-        (focused?.matches?.(slot) && root.contains(focused) ? focused : null);
-      mounted.light(card?.getAttribute("data-next-card-slot") ?? null);
+      const slot = "[data-next-card-slot]";
+      const over = slotOf(root.querySelector(slot + ":hover"));
+      const held = ctx.document.activeElement?.closest?.(slot);
+      const focus = held && root.contains(held) ? slotOf(held) : null;
+      if (over !== hovered) chosen = over ?? focus;
+      if (focus !== focused) chosen = focus ?? over;
+      hovered = over;
+      focused = focus;
+      mounted.light(chosen);
     };
     const lightEvents = ["pointerover", "pointerleave", "focusin", "focusout"];
     for (const name of lightEvents) ctx.frame?.addEventListener(name, light);
