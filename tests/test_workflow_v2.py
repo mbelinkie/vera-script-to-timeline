@@ -26,6 +26,7 @@ from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
     lower_third_native,
+    native_image_motion,
     prep_media_inputs,
     quote_box_inputs,
     workflow_v2,
@@ -5023,7 +5024,7 @@ def test_studio_2121_still_and_music_requires_the_measured_profile(
         "pictureTreatment": {
             "framingPolicy": "cover",
             "imageMotion": (
-                workflow_v2.native_image_motion.DEFAULT_IMAGE_MOTION
+                native_image_motion.DEFAULT_IMAGE_MOTION
                 if default_zoom
                 else {"mode": "none"}
             ),
