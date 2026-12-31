@@ -139,6 +139,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination, closeContext = true }) {
   const doc = host.ownerDocument, win = doc.defaultView;
   let plan = null, segments = [], sounds = [];
+  let backdropGraphics = [], backdropFilter = "";
   let status = "paused";
   let destroyed = false;
   /** Every play, pause and seek gets a new number, so work begun for an earlier one can tell it is out of date. */
@@ -548,10 +549,17 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     parkCovered(now);
     // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
     const frame = Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1));
-    const effect = graphicBackgroundAt(frame, plan.graphics ?? [], plan.frameRate);
-    const filter = effect.blur || effect.darken
-      ? `blur(${effect.blur * stage.clientHeight}px) brightness(${1 - effect.darken})` : "";
-    for (const picture of [...videos, ...images, onCamera.element]) picture.style.filter = filter;
+    // Keep the legacy/no-effect playback path free of layout reads and style writes.
+    // A replacement plan may remove the last enabled graphic; clear its filter once.
+    if (backdropGraphics.length || backdropFilter) {
+      const effect = graphicBackgroundAt(frame, backdropGraphics, plan.frameRate);
+      const filter = effect.blur || effect.darken
+        ? `blur(${effect.blur ? effect.blur * stage.clientHeight : 0}px) brightness(${1 - effect.darken})` : "";
+      if (filter !== backdropFilter) {
+        for (const picture of [...videos, ...images, onCamera.element]) picture.style.filter = filter;
+        backdropFilter = filter;
+      }
+    }
     onFrame(frame);
     report(now);
     schedule();
@@ -684,6 +692,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     const oldSurfaces = [...surfaces.values()], oldVoices = [...voices.values()];
     if (wasPlaying) origin = contextTimeAt(now);
     plan = next;
+    backdropGraphics = (next.graphics ?? []).filter(graphic => graphic.backgroundEffect?.enabled);
     segments = previewSegments(next);
     sounds = previewSounds(next, quietGainDb);
     base = latest = Math.min(place.seconds, duration());

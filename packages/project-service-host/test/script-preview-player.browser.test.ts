@@ -105,6 +105,28 @@ it("plays through cuts with the frame on screen matching the words being heard",
   expect(errors).toEqual([]);
 }, 60_000);
 
+it("clears the picture backdrop when a replacement plan removes the effect", async () => {
+  await open();
+  const filters = () => page.locator(".script-preview-stage video, .script-preview-stage img, .script-preview-on-camera")
+    .evaluateAll(nodes => nodes.map(node => getComputedStyle(node).filter));
+  const seek = (frame: number) => page.evaluate(value => (window as unknown as Page_).preview.player.seek(value), frame);
+  const quote: PreviewPlanV2["graphics"][number] = { id: "backdrop-test", rowId: row(0).rowId, timing: "measured",
+    startFrame: 0, endFrame: 90, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
+    speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
+  await seek(25);
+  expect((await filters()).every(filter => filter === "none")).toBe(true);
+  await load({ ...plan, graphics: [quote] });
+  const active = await filters();
+  expect(active.length).toBeGreaterThan(0);
+  expect(active.every(filter => /blur\([\d.]+px\) brightness\(0.6\)/u.test(filter))).toBe(true);
+  await seek(26);
+  expect(await filters()).toEqual(active);
+  await load({ ...plan, graphics: [] });
+  expect(await filters()).toEqual(active.map(() => "none"));
+  await seek(27);
+  expect(await filters()).toEqual(active.map(() => "none"));
+}, 60_000);
+
 it("pauses on the frame it reports, and keeps to it when a cutaway is removed", async () => {
   await open();
   const main = expected.shots.find(shot => shot.file === clipFile(2))!, cutaway = expected.shots[expected.shots.indexOf(main) + 1]!;
