@@ -2,7 +2,7 @@
 
 The manifest is an *intent*, never authority to choose a different installed
 effect. Portable OTIO remains cut-only. A qualified Edge Wipe is bound to
-its own host-local import; direct placement is reserved for Cross Dissolve.
+its own host-local import; direct placement is for Cross Dissolve and Swish.
 """
 
 from __future__ import annotations
@@ -15,6 +15,14 @@ from typing import Any, TypeGuard, cast
 
 class TransitionRefusal(ValueError):
     """No native write is permitted for this transition declaration."""
+
+
+class SwishRefusal(TransitionRefusal):
+    """Resolve did not make the Swish. ``code`` names why in the build result."""
+
+    def __init__(self, code: str, reason: str) -> None:
+        self.code = code
+        super().__init__(reason)
 
 
 QUALIFIED_EFFECT: dict[str, str] = {
@@ -37,8 +45,33 @@ QUALIFIED_EDGE_WIPE: dict[str, str] = {
 }
 
 
+# Swish is Resolve's own Pan Left with its motion blur turned on (#2557).
+QUALIFIED_SWISH: dict[str, str] = {
+    "category": "fusion",
+    "name": "Pan Left",
+    "sourceIdentity": "resolve/fusion/Pan Left",
+    "fingerprint": "issue-2557/studio-21.2.1.7/fusion-pan-left-motion-blur",
+    "resolveBuild": "21.2.1.7",
+    "route": "direct_add_transition",
+}
+SWISH_TOOL = "PanLeft"
+# Motion Blur on, Quality, Shutter Angle. Resolve's own default is no blur.
+SWISH_BLUR: dict[str, float] = {"Input1": 1.0, "Input2": 24.0, "Input3": 360.0}
+SWISH_FRAMES = range(6, 17, 2)
+
+_IDENTITIES: dict[str, dict[str, str]] = {
+    "Cross Dissolve": QUALIFIED_EFFECT,
+    "Edge Wipe": QUALIFIED_EDGE_WIPE,
+    "Swish": QUALIFIED_SWISH,
+}
+
+
 def is_edge_wipe(plan: Mapping[str, Any]) -> bool:
     return plan.get("effectIdentity") == QUALIFIED_EDGE_WIPE
+
+
+def is_swish(plan: Mapping[str, Any]) -> bool:
+    return plan.get("effectIdentity") == QUALIFIED_SWISH
 
 
 def _need(ok: object, reason: str) -> None:
@@ -140,6 +173,12 @@ MISSING_TRANSITION_CODE = "ROW_TRANSITION_CUT_MISSING_EFFECT"
 
 
 def missing_transition_message(pair: Mapping[str, Any]) -> str:
+    if pair["effect"] == "Swish":
+        return (
+            f"Swish ({pair.get('fromRowId', 'opening')} -> {pair['toRowId']}): "
+            "this computer's Resolve doesn't have it, or isn't Studio 21.2.1 "
+            "build 7, the version it is tested in. Built as Cut."
+        )
     return (
         f"{pair['effect']} ({pair.get('fromRowId', 'opening')} -> {pair['toRowId']}): "
         "missing from this computer's last Resolve check. Built as Cut."
@@ -243,15 +282,15 @@ def validate_signed_transitions(
         pair = by_id[ident]
         effect = pair.get("effect")
         edge_wipe = effect == "Edge Wipe"
+        swish = effect == "Swish"
         _need(
             plan.get("fromRowId") == pair.get("fromRowId")
             and plan.get("toRowId") == pair.get("toRowId")
-            and (edge_wipe or effect == "Cross Dissolve"),
+            and effect in _IDENTITIES,
             "transition row pair or effect differs from authoring",
         )
         _need(
-            plan.get("effectIdentity")
-            == (QUALIFIED_EDGE_WIPE if edge_wipe else QUALIFIED_EFFECT),
+            plan.get("effectIdentity") == _IDENTITIES[cast(str, effect)],
             "transition category, fingerprint or Studio build is unqualified",
         )
         settings = pair.get("settings")
@@ -283,6 +322,15 @@ def validate_signed_transitions(
             )
         else:
             _need("angle" not in plan, "Cross Dissolve has no qualified Angle setting")
+        if swish:
+            _need(
+                not opening
+                and duration in SWISH_FRAMES
+                and alignment == "center"
+                and _fraction(manifest["timeline"]["frameRate"]) == 24
+                and set(settings) <= {"durationFrames", "durationSeconds", "alignment"},
+                "signed Swish length or placement is outside what was measured",
+            )
         if opening:
             first = next(
                 (
@@ -401,13 +449,18 @@ def validate_signed_transitions(
             record = event.get("recordRange", {})
             provenance = event.get("provenance", {})
             _need(
-                event.get("kind") == "primary_visual"
+                (
+                    (
+                        event.get("kind") == "primary_visual"
+                        and isinstance(event.get("sourceRange"), Mapping)
+                    )
+                    or (swish and _on_camera_still(event))
+                )
                 and event.get("trackId") == root_track
                 and event.get("trackRole") == "primary_root"
                 and provenance.get("blockId") == row_id
                 and (record.get("endFrame") if end_side else record.get("startFrame"))
-                == boundary
-                and isinstance(event.get("sourceRange"), Mapping),
+                == boundary,
                 "signed transition does not identify exact adjacent root video events",
             )
         _need(
@@ -423,10 +476,29 @@ def validate_signed_transitions(
                 not has_opening or (boundary > 24 and plan["startFrame"] >= 24),
                 "the opening fade is too close to the next transition",
             )
+            _need(
+                not swish
+                or not any(
+                    other.get("kind") == "lower_third"
+                    and other["recordRange"]["startFrame"] < plan["endFrame"]
+                    and other["recordRange"]["endFrame"] > plan["startFrame"]
+                    for other in manifest.get("events", [])
+                ),
+                "a lower third overlaps the Swish",
+            )
             for event, needed, side in (
                 (outgoing, right, "postHandle"),
                 (incoming, left, "preHandle"),
             ):
+                if _on_camera_still(event):
+                    # A still lasts as long as it is asked to, but the shared
+                    # length rule below still needs the row to cover the effect.
+                    record = event["recordRange"]
+                    _need(
+                        record["endFrame"] - record["startFrame"] >= duration,
+                        "On Camera row is shorter than its transition",
+                    )
+                    continue
                 source = event["sourceRange"]
                 source_id = event["provenance"].get("sourceId")
                 manifest_source = next(
@@ -493,6 +565,8 @@ def validate_signed_transitions(
                 (outgoing, right, True),
                 (incoming, left, False),
             ):
+                if _on_camera_still(event):
+                    continue
                 provenance = event["provenance"]
                 descriptor = occurrences.get(provenance.get("payloadId"))
                 _need(
@@ -567,8 +641,46 @@ def validate_signed_transitions(
     return tuple(raw)
 
 
+def _on_camera_still(event: Mapping[str, Any]) -> bool:
+    """The temporary presenter picture. It has no source frames to run short of."""
+    return (
+        event.get("kind") == "placeholder"
+        and event.get("sourceRange") is None
+        and (event.get("pictureTreatment") or {}).get("kind") == "still"
+    )
+
+
+def _swish_tool(item: Any) -> Any:
+    comp = item.GetFusionCompByIndex(1)
+    tool = comp.FindTool(SWISH_TOOL) if comp is not None else None
+    if tool is None:
+        raise SwishRefusal("swish-motion-blur", "Swish has no Pan Left controls")
+    return tool
+
+
+def swish_blur_matches(item: Any) -> bool:
+    """The three values that make Pan Left a Swish, read back from Resolve."""
+    tool = _swish_tool(item)
+    return all(
+        type(actual := tool.GetInput(name)) in (int, float) and actual == value
+        for name, value in SWISH_BLUR.items()
+    )
+
+
+def set_swish_blur(item: Any) -> None:
+    tool = _swish_tool(item)
+    for name, value in SWISH_BLUR.items():
+        tool.SetInput(name, value)
+    # What Resolve reports back is the proof, not what the call returned.
+    if not swish_blur_matches(item):
+        raise SwishRefusal(
+            "swish-motion-blur", "Resolve did not keep the Swish motion blur"
+        )
+
+
 def observe_native_transition(item: Any, plan: Mapping[str, Any]) -> bool:
     """Only real getters, not AddTransition's boolean, prove exact geometry."""
+    swish = is_swish(plan)
     return (
         item is not None
         and item.GetType() == "transition"
@@ -576,13 +688,15 @@ def observe_native_transition(item: Any, plan: Mapping[str, Any]) -> bool:
         == (
             QUALIFIED_EDGE_WIPE["name"]
             if is_edge_wipe(plan)
+            else QUALIFIED_SWISH["name"]
+            if swish
             else QUALIFIED_EFFECT["name"]
         )
         and (
             not is_edge_wipe(plan)
             or item.GetProperties().get("TransitionCategory") == "simple"
         )
-        and item.GetFusionCompCount() == 0
+        and item.GetFusionCompCount() == (1 if swish else 0)
         and item.GetStart() == plan["startFrame"]
         and item.GetEnd() == plan["endFrame"]
         and item.GetDuration() == plan["requestedDurationFrames"]
@@ -721,7 +835,7 @@ def apply_guarded_transition(plan: Mapping[str, Any], locate_boundary: Any) -> s
     """Precheck live UID/stamp/adjacency/handles; single write; no retry/rollback."""
     _need(
         plan["disposition"] == "apply"
-        and plan.get("effectIdentity") == QUALIFIED_EFFECT,
+        and plan.get("effectIdentity") in (QUALIFIED_EFFECT, QUALIFIED_SWISH),
         "only exact qualified direct plans may be applied",
     )
     before = locate_boundary(plan)
@@ -769,9 +883,11 @@ def apply_guarded_transition(plan: Mapping[str, Any], locate_boundary: Any) -> s
     )
     left = plan["boundaryFrame"] - plan["startFrame"]
     right = plan["endFrame"] - plan["boundaryFrame"]
+    # Resolve's own answer below decides for a still, whose offsets say nothing.
+    stills = before.get("stills", ()) if is_swish(plan) else ()
     _need(
-        out.GetRightOffset() >= right
-        and inc.GetLeftOffset() >= left
+        ("outgoing" in stills or out.GetRightOffset() >= right)
+        and ("incoming" in stills or inc.GetLeftOffset() >= left)
         and min(out.GetDuration(False), inc.GetDuration(False))
         >= plan["requestedDurationFrames"],
         "live transition handles or clip duration are insufficient",
@@ -779,13 +895,18 @@ def apply_guarded_transition(plan: Mapping[str, Any], locate_boundary: Any) -> s
     # No probes or mutation after this point may be retried automatically.
     result = out.AddTransition(
         {
-            "type": QUALIFIED_EFFECT["name"],
-            "category": QUALIFIED_EFFECT["category"],
+            "type": plan["effectIdentity"]["name"],
+            "category": plan["effectIdentity"]["category"],
             "position": "end",
             "alignment": plan["alignment"],
             "duration": plan["requestedDurationFrames"],
         }
     )
+    if is_swish(plan) and (result is None or result is False):
+        raise SwishRefusal(
+            "swish-not-placed",
+            "Resolve did not place the Swish, usually for want of spare frames",
+        )
     _need(
         result is not None and result is not False,
         "AddTransition was uncertain; no retry",
@@ -801,4 +922,6 @@ def apply_guarded_transition(plan: Mapping[str, Any], locate_boundary: Any) -> s
         observe_native_transition(actual, plan),
         "native transition did not retain exact geometry or identity",
     )
+    if is_swish(plan):
+        set_swish_blur(actual)
     return str(actual.GetUniqueId())

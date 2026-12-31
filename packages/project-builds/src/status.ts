@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 
-import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, SWISH_MENU_ID, TRANSITION_MENU_BUILDS_V2, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, fingerprint, ProjectDocumentError, sha256, type ProjectSettings } from "@vera/project-documents";
 
@@ -685,13 +685,20 @@ export class ProjectBuildStatusService {
       // An item absent from a partial inventory has unknown availability.
       const missing = await db.query<{ item_id: string }>(
         "SELECT item_id FROM stt_resolve_items WHERE project_id=$1 AND agent_id=$2 " +
-          "AND item_id IN ($3,$4) AND missing_since IS NOT NULL ORDER BY item_id",
-        [projectId, agentId, CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID],
+          "AND item_id IN ($3,$4,$5) AND missing_since IS NOT NULL ORDER BY item_id",
+        [projectId, agentId, CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, SWISH_MENU_ID],
       );
       const missingResolveTransitions = missing.rows.flatMap(({ item_id }) => {
         const effect = transitionMenuDescriptorV2(item_id)?.effect;
         return effect ? [effect] : [];
       });
+      // Swish is tested in one Resolve version. In any other the Build uses a named Cut (#2557).
+      // A computer that has never been checked is asked at the Build itself, which can still refuse.
+      const computer = await db.query<{ resolve_version: string | null }>(
+        "SELECT resolve_version FROM stt_resolve_computers WHERE project_id=$1 AND agent_id=$2", [projectId, agentId]);
+      const version = computer.rows[0]?.resolve_version;
+      if (version && !missingResolveTransitions.includes("Swish") &&
+          !TRANSITION_MENU_BUILDS_V2.swish.some(build => build === version)) missingResolveTransitions.push("Swish");
       return { submitter: frozen.row.submitted_by, manifest: {
           ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
           jobId, targetId: frozen.row.target_id, projectId,

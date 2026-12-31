@@ -2431,7 +2431,7 @@ export interface CompilerDependenciesV2 {
   /**
    * Build computer's frozen inventory evidence for previously seen transition effects now missing.
    */
-  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe")[];
+  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe" | "Swish")[];
   /**
    * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
    */

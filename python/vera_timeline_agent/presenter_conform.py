@@ -337,6 +337,16 @@ def plan_takes(snapshot: Json, manifest: Json) -> Plan:
             )
         replaced.append(event["eventId"])
         replaced.extend(other["eventId"] for other in stand_ins)
+    # A take goes on its own track, and a transition can't join two tracks.
+    if any(
+        plan["disposition"] == "apply"
+        and {plan.get("outgoingEventId"), plan["incomingEventId"]} & set(replaced)
+        for plan in manifest.get("transitions", [])
+    ):
+        raise ConformError(
+            "A Swish into or out of On Camera can't join a recorded take yet. "
+            "Change that Swish to Cut, then freeze the takes again."
+        )
     if not takes:
         raise ConformError("No row has an approved take, so there is nothing to cut.")
     return Plan(tuple(takes), tuple(replaced))

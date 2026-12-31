@@ -104,6 +104,16 @@ export function transitionClipRow(row) {
     mutedClip(slot.payload);
 }
 
+// Swish can also join a row that is On Camera from start to end (#2557).
+export function onCameraRow(row) {
+  const slots = row.primaryVisualSequence?.slots;
+  const slot = slots?.length === 1 ? slots[0] : null;
+  return row.type === "narration" && row.state === "active" && row.plainDirection !== true &&
+    row.overlayEvents.every(overlay => overlay.lowerThird) && slot?.kind === "content" && slot.relation.kind === "base" &&
+    slot.boundaryBefore.kind === "row_start" && slot.playoutPolicy === "match_structural_interval" &&
+    slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId === null;
+}
+
 export function deleteRowsCommand(rowIds) {
   return { kind: "delete_rows", rowIds: [...rowIds] };
 }

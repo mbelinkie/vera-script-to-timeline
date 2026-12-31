@@ -13,9 +13,9 @@ import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearch
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { transcriptResearchClipV2 } from "./research-plain-clip.js";
 import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
-  transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
+  transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
-import { rowTransitionDividerV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
+import { rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -231,7 +231,7 @@ export type TransitionMenuCommandV2 = {
 export type TrustedTransitionMenuV2 = {
   menuIds?: readonly string[];
   target?: TransitionBuildTargetV2;
-  /** The host has no Resolve target, its normal state. Cross Dissolve then needs only current
+  /** The host has no Resolve target, its normal state. Cross Dissolve and Swish then need only current
    * prepared timing, as it does before a project saves its own list. Other effects stay refused. */
   timingOnly?: boolean;
   validateCandidate: (original: ScriptDocumentV2, candidate: ScriptDocumentV2,
@@ -629,7 +629,7 @@ export function validTransitionCommand(value: unknown): boolean {
 }
 
 function validMenuId(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 100 && /^resolve\/native\/simple\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
+  return typeof value === "string" && value.length <= 100 && /^resolve\/(?:native\/simple|fusion\/transition)\/[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(value);
 }
 function validMenuList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every(validMenuId) && new Set(value).size === value.length;
@@ -728,7 +728,7 @@ function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocument
       else {
         const descriptor = transitionMenuDescriptorV2(action.menuId);
         if (!command.menu.includes(action.menuId) || !descriptor) return fail("ROW_TRANSITION_UNAVAILABLE", "Choose a verified replacement in the proposed menu.");
-        if (!divider || !qualifiedTransitionRowShapeV2(divider.to) || divider.from && !qualifiedTransitionRowShapeV2(divider.from)) {
+        if (!divider || !transitionRowShapeForEffectV2(divider.to, descriptor.effect) || divider.from && !transitionRowShapeForEffectV2(divider.from, descriptor.effect)) {
           return fail("ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip.");
         }
         const availability = transitionMenuRequestAvailabilityV2(action.menuId, trusted?.target, {
@@ -2665,8 +2665,9 @@ export function applyRowEditV2(
     }
     const selectedIndex = exactTransitionIndex(transitions, command.transitionId, command.fromRowId, command.toRowId);
     if (command.kind !== "remove_row_transition") {
-      if (!qualifiedTransitionRowShapeV2(divider.to) || divider.from && !qualifiedTransitionRowShapeV2(divider.from)) {
-        return refused(document, "ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip for this transition.");
+      const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ? "Swish" : undefined;
+      if (!transitionRowShapeForEffectV2(divider.to, swish) || divider.from && !transitionRowShapeForEffectV2(divider.from, swish)) {
+        return refused(document, "ROW_TRANSITION_INELIGIBLE", swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition.");
       }
       const fromId = divider.from?.id;
       const toId = divider.to.id;
@@ -2687,8 +2688,11 @@ export function applyRowEditV2(
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose a verified effect in the current menu.");
         }
         const byTiming = trustedTransitionMenu?.timingOnly === true && trustedTransitionMenu.target === undefined &&
-          command.choice.menuId === CROSS_DISSOLVE_MENU_ID;
+          (swish !== undefined || command.choice.menuId === CROSS_DISSOLVE_MENU_ID);
         const { durationFrames, alignment, angle } = command.choice.settings;
+        const swishProblem = byTiming && swish ? swishSettingsProblemV2({
+          placement: fromId === undefined ? "opening" : "adjacent", ...command.choice.settings }) : null;
+        if (swishProblem) return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", swishProblem);
         if (byTiming && (angle !== undefined || fromId === undefined && (durationFrames !== 24 || alignment !== "right"))) {
           return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", "Cross Dissolve has no angle, and an opening fade supports only 24 frames aligned right.");
         }

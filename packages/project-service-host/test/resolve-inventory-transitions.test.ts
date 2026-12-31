@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { transitionUseSnapshotsV2 } from "@vera/contracts/authoring-v2-rows";
-import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, SWISH_MENU_ID as swish } from "@vera/contracts/transition-menu-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { AGENT_PROTOCOL_VERSION, ProjectResolveInventoryService } from "@vera/project-builds";
 import type { DocumentView } from "@vera/project-documents";
@@ -241,5 +241,27 @@ describe("Cross Dissolve needs only prepared timing on a host with no Resolve ta
       await refused({ menuId: wipe, settings: { durationFrames: 24, alignment: "center", angle: 180 } });
       await t.saveList([{ id: wipe, startingDurationFrames: 24 }]);
       await refused({ menuId: cross, settings });
+    });
+
+  it.each([{ host: "a local host", account: false }, { host: "a signed-in host", account: true }])(
+    "$host offers, saves, reloads and removes Swish (#2557)", async ({ account }) => {
+      const t = await app(undefined, undefined, account);
+      await t.saveList([{ id: cross, startingDurationFrames: 16 }, { id: swish, startingDurationFrames: 16 }]);
+      const settings = { durationFrames: 16, alignment: "center" };
+      const menu = await t.readMenu() as Menu;
+      expect(adjacent(menu, swish)).toEqual([16, 6].map(durationFrames =>
+        ({ placement: "adjacent", settings: { ...settings, durationFrames }, availability: { available: true } })));
+      const choose = async (chosen: unknown) => await t.command({ ...t.add, choice: { menuId: swish, settings: chosen } });
+      for (const bad of [{ ...settings, durationFrames: 24 }, { ...settings, alignment: "left" }]) {
+        expect(await choose(bad)).toMatchObject({ ok: false, document: t.document });
+      }
+      const added = await choose(settings);
+      expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+      const saved = await t.save(added.document);
+      expect(saved.rowTransitions).toEqual([{ id: t.pair.transitionId, fromRowId: t.pair.fromRowId, toRowId: t.pair.toRowId,
+        effect: "Swish", state: "active", settings }]);
+      const removed = await t.command({ ...t.add, kind: "remove_row_transition" }, saved);
+      expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
+      expect(removed.document.rowTransitions).toBeUndefined();
     });
 });
