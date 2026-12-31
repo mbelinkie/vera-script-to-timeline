@@ -420,6 +420,91 @@ describe("live collaboration", () => {
     writer.change(root => { root.document = result.document as unknown as JsonObject; });
   }
 
+  it("#2539 saves one removal of 500 rows after 1,000 editing sessions", async () => {
+    const h = await harness(Array.from({ length: 500 }, () => "Narration"));
+    const history = new Y.Doc();
+    try {
+      // The size limit depends on distinct Yjs session clocks. Seed those
+      // clocks in one update without opening 1,000 sockets.
+      const session = await h.collaboration.open(h.projectId, h.owner);
+      for (let i = 0; i < 1_000; i += 1) {
+        const past = new Y.Doc();
+        past.clientID = 0xffff_ffff - i;
+        past.getMap("fixture-history").set("last-session", i);
+        Y.applyUpdate(history, Y.encodeStateAsUpdate(past));
+        past.destroy();
+      }
+      await h.collaboration.applyUpdate(h.projectId, h.owner, session.writeSessionId!,
+        Y.encodeStateAsUpdate(history), session.status.restoreRevision ?? 0);
+      await h.collaboration.closeWriteSession(h.projectId, session.writeSessionId!);
+
+      const writer = client();
+      const connection = await link(h.hub, h.projectId, h.owner, writer);
+      await settle(connection);
+      expect(Y.decodeStateVector(Y.encodeStateVector(writer.doc)).size).toBeGreaterThanOrEqual(1_000);
+      expect(documentOf(writer).activeDraft.blocks).toHaveLength(501);
+      writer.change(root => {
+        const draft = (root.document as unknown as ScriptDocumentV2).activeDraft;
+        draft.blocks = draft.blocks.filter(row => row.type === "section");
+      });
+      await expect(writer.whenSynced()).resolves.toBeUndefined();
+      const saved = await h.documents.getDocument(h.projectId, h.viewer);
+      expect(saved.document.activeDraft.blocks.map(row => row.id)).toEqual([h.document.activeDraft.blocks[0]!.id]);
+      expect(writer.doc.getMap("vera-remove-row").size).toBe(1);
+    } finally { history.destroy(); await h.hub.close(); }
+  }, 20_000);
+
+  it.each([
+    { legacy: true, unseen: false },
+    { legacy: true, unseen: true },
+    { legacy: false, unseen: true },
+  ])("#2539 reopens a removal draft (legacy receipt: $legacy, unseen writing: $unseen)", async ({ legacy, unseen }) => {
+    const h = await harness(["First row", "Second row"]);
+    const writer = client(), peer = client();
+    const writerLink = await link(h.hub, h.projectId, h.owner, writer);
+    const peerLink = await link(h.hub, h.projectId, h.editor, peer);
+    const reopened = server(h.db);
+    try {
+      await settle(writerLink, peerLink);
+      writerLink.drop();
+      if (legacy) {
+        const blocks = findDraftRowText(writer.doc, h.rowIds[0]!)?.parent?.parent;
+        if (!(blocks instanceof Y.Map)) throw new Error("Missing row map");
+        writer.doc.transact(() => {
+          for (const rowId of h.rowIds) {
+            // The receipt stored by the previous client, one full vector per row.
+            const key = `${writer.doc.clientID}:${Y.getState(writer.doc.store, writer.doc.clientID)}`;
+            writer.doc.getMap("vera-remove-row").set(key, { rowId, seen: Y.encodeStateVector(writer.doc) });
+            blocks.delete(rowId);
+          }
+        });
+      } else {
+        writer.change(root => {
+          const draft = (root.document as unknown as ScriptDocumentV2).activeDraft;
+          draft.blocks = draft.blocks.filter(row => row.type === "section");
+        });
+      }
+      const draft = writer.unsentUpdate()!;
+      if (unseen) {
+        editRow(peer, h.rowIds[1]!, text => text + " with more words");
+        await settle(peerLink);
+      }
+
+      const reader = client();
+      const readerLink = await link(h.hub, h.projectId, h.owner, reader);
+      await settle(readerLink);
+      expect(reader.adopt(draft)).toBe(true);
+      await settle(readerLink);
+      expect(reader.updateRefusals).toBe(unseen ? 1 : 0);
+
+      const latest = client();
+      await settle(await link(reopened.hub, h.projectId, h.viewer, latest));
+      expect(documentOf(latest).activeDraft.blocks.filter(row => row.type === "narration").map(row => row.text))
+        .toEqual(unseen ? ["First row", "Second row with more words"] : []);
+      if (legacy && !unseen) expect(latest.doc.getMap("vera-remove-row").size).toBe(2);
+    } finally { await h.hub.close(); await reopened.hub.close(); }
+  });
+
   it.each(["join", "delete", "join again"])("#2501 saves an offline replacement followed by %s", async action => {
     const h = await harness(["first row", "second paragraph"]);
     const [target, source] = h.rowIds as [string, string];
