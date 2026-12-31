@@ -493,8 +493,9 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       for (const overlay of block.overlayEvents) leave(overlay.id, overlayName(overlay), "This row has no spoken words to place it on.");
       row.notices.push(placed ? "Nothing is spoken here; the picture is held for the default time." : "Nothing to see or hear in this row yet.");
       if (!placed) return;
+      row.timing = "estimated";
       row.endFrame = cursor + holdFrames(holdMs);
-      addSlot({ id: placed.id, rowId: block.id, startFrame: row.startFrame, endFrame: row.endFrame, timing: "estimated" }, placed);
+      addSlot({ id: placed.id, rowId: block.id, startFrame: row.startFrame, endFrame: row.endFrame, timing: row.timing }, placed);
       return;
     }
 

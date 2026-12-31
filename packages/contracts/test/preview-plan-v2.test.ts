@@ -364,6 +364,34 @@ describe("preview plan for an unfinished script", () => {
     expect(plan.sounds.filter((sound) => sound.kind === "narration").map((sound) => sound.rowId)).toEqual([plan.rows[0]!.rowId]);
   });
 
+  it.each(["", "[Show harbor]"])("marks a default picture hold estimated in a no-spoken-words row (%j)", text => {
+    const id = freshIds(77200);
+    const empty = narration(id, "", "a");
+    const held = narration(id, text, "b", visual(id, 1));
+    const next = narration(id, "Then the harbor calms.", "c");
+    const document = documentOf(id, [empty, held, next]);
+    const holdMs = 3000;
+    const frames = Math.ceil(holdMs / 1000 * RATE.numerator / RATE.denominator);
+    const plan = buildPreviewPlanV2({ document, frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: holdMs });
+    expect(plan.rows[0]).toMatchObject({
+      rowId: empty.id, startFrame: 0, endFrame: 0, timing: "measured",
+      wordTiming: null, narration: "none", voice: "silent", words: [],
+    });
+    expect(plan.rows[1]).toMatchObject({
+      rowId: held.id, startFrame: 0, endFrame: frames, timing: "estimated",
+      wordTiming: null, narration: "none", voice: "silent", words: [],
+    });
+    expect(plan.pictures.find(item => item.id === baseId(held))).toMatchObject({
+      rowId: held.id, startFrame: 0, endFrame: frames, timing: "estimated",
+    });
+    expect(plan.rows[1]!.notices).toContain("Nothing is spoken here; the picture is held for the default time.");
+    expect(plan.sounds.some(sound => sound.rowId === held.id)).toBe(false);
+    expect(plan.rows[2]).toMatchObject({ rowId: next.id, startFrame: frames,
+      endFrame: frames + Math.ceil(4 * 60 / 150 * RATE.numerator / RATE.denominator),
+      timing: "estimated", narration: "missing", voice: "silent", wordTiming: "estimated" });
+    expectSound(plan, document);
+  });
+
   it("stacks pictures, returns from a cutaway, and carries one picture over a row boundary", () => {
     const { input, rows, mapPicture, spanning } = unfinished();
     const plan = buildPreviewPlanV2(input);
