@@ -71,7 +71,7 @@ import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, r
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
-import { crossDissolve, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
+import { effectForMenuId, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
@@ -189,9 +189,14 @@ export function undoTitle(state) {
 
 /** r36 r12Paste: plain text, blank lines start rows, one line break is a paragraph break. */
 export function pasteBlocks(text) {
-  return text.replace(/\r\n?|[\u2028\u2029]/gu, "\n").replace(/[ \t]+$/gmu, "").trim().split(/\n[ \t]*\n+/u)
+  const blocks = text.replace(/\r\n?|[\u2028\u2029]/gu, "\n").replace(/[ \t]+$/gmu, "").trim().split(/\n[ \t]*\n+/u)
     .map(block => block.split("\n").map(line => line.replace(/\s+/gu, " ").trim()).filter(Boolean).join("\n"))
     .filter(Boolean);
+  if (blocks.length === 1) {
+    if (/^[ \t]/u.test(text)) blocks[0] = " " + blocks[0];
+    if (/[ \t]$/u.test(text)) blocks[0] += " ";
+  }
+  return blocks;
 }
 
 // The smallest valid empty row (classic rows-editor createBlankNarrationRow), and
@@ -372,6 +377,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       commentUndo: !disposed && !sortingOwner && state.commentUndo === true,
       commentRedo: !disposed && !sortingOwner && state.commentRedo === true,
       save: queued && state.save === "saved" ? "saving" : state.save,
+      unstorable: state.unstorable,
+      recoveryHead: queued ? undefined : state.recoveryHead,
       restoreDraftReadState: state.restoreDraftReadState, draftReadWarning: state.draftReadWarning,
       draftReadRetry: !disposed && !sortingOwner && state.draftReadRetry === true,
       message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, lock: state.lock, refused: !!state.refused, kept: state.kept, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
@@ -1429,6 +1436,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!await takeSettledHead()) return refuse("Finish saving before changing this footage.");
     if (undoing && digest !== history.digest) return { ok: false, incompatible: true };
     const identity = undoing ? null : resolveLibraryCard(document, libraryCatalog(), intent.source);
+    if (identity?.form) return { ...refuse("Only a clip with a saved transcript can replace placed footage."), incompatible: true };
     const { rowId, placementId, payloadId } = intent.target;
     if (!undoing && (!identity || !same(captureReplacement(document, rowId, placementId, payloadId), intent.target))) {
       return { ...refuse("The footage or drop target changed. Choose it again."), incompatible: true };
@@ -1877,8 +1885,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // enqueueing an edit. The opaque token is retained through uncertain delivery.
     beginRestore(basis, token) {
       const at = live ? read() : { revision, digest };
+      const head = at.recoveryHead ?? at;
       if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
-          basis.revision !== at.revision || basis.digest !== at.digest || live && !at.writable && !restoreLock ||
+          basis.revision !== head.revision || basis.digest !== head.digest || live && !at.writable && !restoreLock ||
           queued || saving || dirty || pending || failure || sortingOwner || placementPending) return false;
       if (restoreLock) return restoreLock === token;
       if (live) restoring = at;
@@ -2676,7 +2685,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           basis.projection.transitionMenu.inMenu.find(entry => entry.id === menuId)) : null;
         if (adding && basis && !choice) return refuse("The chosen transition is not available at this divider.");
         if (editing && ![...basis.projection.transitionMenu.inMenu, ...basis.projection.transitionMenu.outsideMenu]
-          .find(entry => entry.id === crossDissolve)?.recoveries?.some(candidate => same(candidate, requestedSettings)))
+          .find(entry => effectForMenuId(entry.id) === bound.saved?.effect)?.recoveries?.some(candidate => same(candidate, requestedSettings)))
           return refuse("The requested settings are not available at this divider.");
         const command = insert ? { kind, row: blankRow(newId(), newId), destination: bound.gap }
           : gapTransitionCommand(prior, snapshot, kind, newId, adding && basis ? {

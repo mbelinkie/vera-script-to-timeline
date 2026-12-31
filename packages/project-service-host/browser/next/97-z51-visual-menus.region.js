@@ -60,7 +60,7 @@ export default {
       placementOwns: () => ctx.slots.get("quotePlacement")?.owns() }) : null;
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,
-      viewport: ctx.viewport, commentable: () => ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
+      introOutro: () => ctx.slots.get("introOutro"), viewport: ctx.viewport, commentable: () => ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
       onPicker: (type, rowId, snapshot, basis) => {
         clearRange();
         return beginVisualPicker(ctx, type, rowId, snapshot, basis);

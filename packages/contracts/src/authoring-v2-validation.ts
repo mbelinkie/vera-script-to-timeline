@@ -708,6 +708,13 @@ function validateDocumentV2(
       referenceProblem(pair.id, `/rowTransitions/${index}`);
     }
   }
+  const introOutroKinds = new Set<string>();
+  for (const [index, item] of (document.introOutro ?? []).entries()) {
+    addId(item.id, `/introOutro/${index}/id`);
+    if (introOutroKinds.has(item.kind)) diagnostics.push({ code: "INTRO_OUTRO_DUPLICATE", message: "A script has one Intro and one Outro.",
+      jsonPath: `/introOutro/${index}`, entityId: item.id });
+    introOutroKinds.add(item.kind);
+  }
   for (const [index, span] of (document.rowAudioSpans ?? []).entries()) {
     addId(span.id, `/rowAudioSpans/${index}/id`);
     const clipAudio = span.source.researchClipAudio;

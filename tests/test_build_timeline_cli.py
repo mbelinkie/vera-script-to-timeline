@@ -2123,7 +2123,8 @@ def test_only_real_audio_and_fractional_refusals_get_specific_messages() -> None
             existing_project=True,
         )
     with pytest.raises(
-        UncertainResult, match=r"retained.*\(verify: event-source-range, track-name\)"
+        UncertainResult,
+        match=r"retained.*\(verify: event-source-range, track-name\); placeholder at",
     ):
         build_timeline_once._require_workflow_status(
             {
@@ -2131,6 +2132,7 @@ def test_only_real_audio_and_fractional_refusals_get_specific_messages() -> None
                 "partialTargetRetained": True,
                 "failureStage": "verify",
                 "discrepancies": ["track-name", "event-source-range", "track-name"],
+                "sourceRangeDetails": ["placeholder at frame 216 for 72"],
             },
             "verified",
             existing_project=True,

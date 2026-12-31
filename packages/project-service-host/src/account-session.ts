@@ -1,5 +1,6 @@
 import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
+import { introOutroRoute } from "./intro-outro-authoring.js";
 import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
@@ -343,7 +344,8 @@ export function createAccountAuthoringHandler(
       // The first open edits no script and any member may do it, so it needs no document lease.
       const firstOpen = request.method === "POST" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/open$/u.test(url.pathname);
-      const imageRoute = presenterImageRoute(url.pathname.slice("/authoring".length), request.method);
+      const imageRoute = presenterImageRoute(url.pathname.slice("/authoring".length), request.method) ??
+        introOutroRoute(url.pathname.slice("/authoring".length), request.method);
       const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
       // The dictionary service checks the current role in its own transaction;
       // it does not acquire or require a script write session.

@@ -45,6 +45,17 @@
     margin-right: 305px;
   }
 }
+/* Refused words take their own space above the rows. Even a long unbroken
+   paste fits the visible width when the script itself is wider than the window. */
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status[data-copy]:not(:empty) {
+  flex-basis: auto;
+  margin-bottom: 0;
+  max-height: 25vh;
+  max-width: calc(100vw - 2px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
 /* While a script loads, the logo's two sides take turns beside the words. Once the
    script is on screen the message is the 32 px strip above, with its words only. */
 #next-frame:has(> #next-body-row) > #next-status > .vera-logo {

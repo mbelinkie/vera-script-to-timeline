@@ -1983,7 +1983,7 @@ describe("Library badge counts", () => {
           startMs: player.selection.sourceStartMs, endMs: player.selection.sourceEndMs }] });
       const badge = await h.read(path);
       expect(badge.status).toBe(200);
-      expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 1 : 0 });
+      expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 2 : 1 });
     }
     expect(head).toEqual(before);
     expect(h.projects).not.toHaveBeenCalled();
@@ -1999,10 +1999,11 @@ describe("Library badge counts", () => {
     ];
     const list = await h.read(`${catalog}/clips`);
     expect(list.status).toBe(200);
-    const { clips } = await list.json() as { clips: unknown[] };
+    const { clips, plainClips } = await list.json() as { clips: unknown[]; plainClips: unknown[] };
     expect(clips).toHaveLength(502);
+    expect(plainClips).toMatchObject([{ form: "player_range", clipId: playerResearchCandidate().id }]);
     expect(clips.at(-1)).toEqual(oldest);
-    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 502 });
+    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 503 });
     expect(h.fake.calls.filter(call => call.pathname.endsWith("/clip-catalog"))).toHaveLength(22);
     h.fake.state.lateClipStatus = 403;
     expect((await h.read(`${catalog}/clips`)).status).toBe(503);

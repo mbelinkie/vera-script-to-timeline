@@ -28,8 +28,12 @@ export function gapBoundary(document, requested) {
   const occupied = intents.some(intent => samePair(intent, from, to) ||
     (intent.fromRowId !== undefined && intent.state === "active" &&
       [intent.fromRowId, intent.toRowId].some(id => id === from.id || id === to.id)));
+  // The Intro's row has no words, and still swishes out (#2558).
+  const introRow = !!document.introOutro?.some(item => item.kind === "intro" && item.rowId === from.id);
   return { gap, from, to, saved: saved ?? null,
-    canAdd: !occupied && transitionRow(from) && transitionRow(to) };
+    // The Swish that came with the Intro (#2558). It is an ordinary transition, drawn as the Intro's own.
+    introSwish: saved?.effect === "Swish" && introRow,
+    canAdd: !occupied && (introRow || transitionRow(from)) && transitionRow(to) };
 }
 
 export function captureGap(document, destination) {
@@ -66,7 +70,7 @@ export function gapTransitionCommand(document, capture, kind, newId, selection) 
     transitionId = selection?.transitionId ?? newId();
   } else if (kind === "edit_row_transition") {
     if (!selection?.settings || !capture.transitionId || bound.saved?.id !== capture.transitionId ||
-        bound.saved.effect !== "Cross Dissolve") return null;
+        !["Cross Dissolve", "Swish"].includes(bound.saved.effect)) return null;
     transitionId = capture.transitionId;
   } else if (kind === "remove_row_transition") {
     if (!capture.transitionId || bound.saved?.id !== capture.transitionId) return null;

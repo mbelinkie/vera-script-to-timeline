@@ -166,7 +166,7 @@ export function mountVisualPicker(ctx, interior, footageList) {
         row(item, item.title, meta, item.transcript, () => {
           const source = captureLibraryCard(edits.state()?.document, ctx.savedProject.libraryFootage, item);
           void choose(source);
-        }, saved.actorId && saved.requestHeaders ? async signal => {
+        }, saved.actorId && saved.requestHeaders && !item.form ? async signal => {
           const read = createLibraryMediaRead({requestHeaders: saved.requestHeaders, actorId: saved.actorId, role: saved.headerContext?.role,
             projectId: edits.state()?.document?.projectId, card: item});
           const description = verifiedDescription(item, await read("describe", {}, signal));

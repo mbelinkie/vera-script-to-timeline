@@ -66,6 +66,7 @@ import { selectedPageIdentity } from "./authoring-v2-page.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { isPlainResearchClipV2, plainResearchClipBuildRefusalV2 } from "./research-plain-clip.js";
 import { checkedCrossDissolveEditV2, decideTransitionBoundary, defaultCrossDissolveV2, requestedTransitionFrames, sourceHandleRecordFramesV2, type V2BoundaryGeometry, type V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
+import { introOutroItemV2 } from "./authoring-v2-intro-outro.js";
 import { onCameraTransitionSlotV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, resolveMusicFadeOutFrames, planRowAudioFrames, resolveRowAudioFadeFrames, fitRowAudioFadeOutFrames, defaultRowAudioFadeFrames, planAmbienceFrames, planSpeechSpanFrames, assignSoundLanes, spareSoundTrack, ROW_AUDIO_LANES } from "./row-audio-music.js";
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2 } from "./row-audio-cue.js";
@@ -1095,11 +1096,16 @@ function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] 
       diagnostics.push(diagnostic("TABLE_BUILD_UNAVAILABLE", "The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.", entity("overlay_event", id, "table"), undefined, ["repair_document"]));
     }
   }
+  // #2559 replaces this with the Resolve build of the version each script records.
+  for (const kind of ["intro", "outro"] as const) {
+    const item = introOutroItemV2(document, kind);
+    if (item) diagnostics.push(diagnostic("INTRO_OUTRO_BUILD_UNAVAILABLE", `The Resolve build for the ${kind === "intro" ? "Intro" : "Outro"} is not available yet. Remove it to build this script, or build again once its Resolve build has landed.`, entity("block", item.rowId, "introOutro"), undefined, ["repair_document"]));
+  }
   return diagnostics;
 }
 
 function tableCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
-  return tableBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
+  return tableBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: item.code === "INTRO_OUTRO_BUILD_UNAVAILABLE" ? "/introOutro" : `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
 }
 
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
@@ -1528,7 +1534,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
       document.stash?.some((bundle) => rowTransitionDividerV2(bundle.rows, pair.fromRowId, pair.toRowId))));
   const missingEffects = new Set<string>(dependencies.missingResolveTransitions);
   const missing = activePairs.filter(pair => missingEffects.has(pair.effect));
-  if (missing.length === activePairs.length) return { pairs: [], handles: new Map(), missing };
+  if (missing.length === activePairs.length && !missing.some(pair => pair.effect === "Swish")) return { pairs: [], handles: new Map(), missing };
   const rows = buildTimedRows(document, dependencies, requireVerifiedMusicBinding).rows;
   const pairs: FrozenTransitionPair[] = [];
   const handles = new Map<string, TransitionHandles>();
@@ -1537,7 +1543,10 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
   const rate = dependencies.timeline.frameRate;
 
   for (const pair of activePairs) {
-    if (missingEffects.has(pair.effect)) continue;
+    // A Swish this computer can't build still asks for its spare frames. The same prepared
+    // clips then serve either outcome, so the Cut can be chosen after preparation (#2557).
+    const spareOnly = missingEffects.has(pair.effect);
+    if (spareOnly && pair.effect !== "Swish") continue;
     const { fromRowId } = pair;
     const edgeWipe = pair.effect === "Edge Wipe";
     const swish = pair.effect === "Swish";
@@ -1555,6 +1564,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
         swishSettingsProblemV2({ placement: fromRowId === undefined ? "opening" : "adjacent",
           durationFrames: requestedTransitionFrames(pair.settings, rate),
           alignment: (pair.settings.alignment ?? "center") as FrozenTransitionPair["alignment"] });
+      if (problem && spareOnly) continue;
       if (problem) throw new RangeError(`Swish on ${pair.id} is unavailable for this request. ${problem} Change it or choose Cut.`);
     }
     if (usedIds.has(pair.id)) throw new RangeError(`Duplicate transition identity ${pair.id}`);
@@ -1597,7 +1607,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
     const frozen: FrozenTransitionPair = { pair: { ...pair, fromRowId }, fromPayloadId: outgoing.payloadId, toPayloadId: incoming.payloadId, boundaryFrame, durationFrames, alignment, disposition: decision.kind,
       ...(angle === undefined ? {} : { angle }),
       ...(decision.kind === "cut_insufficient_handles" ? { reason: `${edgeWipe || swish ? pair.effect : "Transition"} ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
-    pairs.push(frozen);
+    if (!spareOnly) pairs.push(frozen);
     if (decision.kind === "apply") {
       if (handles.has(outgoing.payloadId) || handles.has(incoming.payloadId) || outgoing.payloadId === incoming.payloadId) throw new RangeError(`Transition ${pair.id} overlaps another occurrence handle reservation`);
       if (outgoing.descriptor) handles.set(outgoing.payloadId, { pre: frac(0n, 1n), post: right ? recordDurationInSeconds(right, rate) : frac(0n, 1n) });
