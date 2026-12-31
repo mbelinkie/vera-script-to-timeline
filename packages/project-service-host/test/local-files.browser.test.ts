@@ -27,10 +27,17 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
   make("-f", "lavfi", "-i", "sine=duration=1", sound);
   const picks: (string | null)[] = [];
   let holdChooser: AbortSignal | undefined;
+  let duringReplacementRead: (() => Promise<void>) | undefined;
   const unused = () => Promise.reject(new Error("unused"));
   const h = await accountFixture(false, undefined, undefined, { catalog: {
     projects: () => Promise.resolve([{ id: RESEARCH, name: "Synthetic research" }]), clips: () => Promise.resolve([replacement]),
-    clip: async (projectId, clipId) => projectId === RESEARCH && clipId === replacement.id ? replacement : unused(),
+    clip: async (projectId, clipId) => {
+      if (projectId !== RESEARCH || clipId !== replacement.id) return unused();
+      const beforeReturn = duringReplacementRead;
+      duringReplacementRead = undefined;
+      await beforeReturn?.();
+      return replacement;
+    },
   } }, undefined, undefined, undefined, undefined, true, undefined, undefined, undefined, undefined, {
     store: new LocalFileStore(root), tools: { ffmpeg: "ffmpeg", ffprobe: "ffprobe" },
     // The stand-in for the Mac's own Open window.
@@ -182,15 +189,44 @@ it("adds a checked file from this Mac to the Library, places it, undoes it, and 
     expect(await saved()).toEqual(savedStash.document);
     // An available file cannot be declared missing by the browser to force replacement.
     const stashProof = await page.evaluate(() => localStorage.getItem("vera.authoring.sessionProof"));
-    const refused = await fetch(h.origin + "/authoring/research-insert", { method: "POST",
+    await page.goto("about:blank");
+    const stashedRow = savedStash.document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === videoRow.id);
+    if (stashedRow?.type !== "visual_only") throw Error("Expected a saved Stash video");
+    const replaceRequest = (document = savedStash.document) => fetch(h.origin + "/authoring/research-insert", { method: "POST",
       headers: { Origin: h.origin, "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1", "X-VERA-Session": stashProof!,
         "Content-Type": "application/json" }, body: JSON.stringify({ timelineProjectId: h.projectId,
-        document: savedStash.document, expectedDocumentRevision: savedStash.document.rowEditRevision ?? 0,
+        document, expectedDocumentRevision: document.rowEditRevision ?? 0,
         researchProjectId: RESEARCH, clipId: replacement.id, clipVersion: replacement.version,
-        placement: { kind: "stash_replacement", rowId: videoRow.id, expectedRowVersion: videoRow.version, missingFileId: fileId } }) });
+        placement: { kind: "stash_replacement", rowId: videoRow.id, expectedRowVersion: stashedRow.version, missingFileId: fileId } }) });
+    const refused = await replaceRequest();
     expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: "The original is no longer confirmed missing. Choose the item again." });
     expect(await saved()).toEqual(savedStash.document);
     await rename(movedAgain, moved);
+    // A forged client document with the same row ID, version and file ID must not
+    // substitute unsaved content for the current authorized Stash row.
+    const forged = structuredClone(savedStash.document);
+    const forgedRow = forged.stash?.flatMap(bundle => bundle.rows).find(row => row.id === videoRow.id);
+    if (forgedRow?.type !== "visual_only") throw Error("Expected a Stash video to forge");
+    forgedRow.payload.displayName = "Unsaved replacement target";
+    const stale = await replaceRequest(forged);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "The saved Stash changed. Choose the item again." });
+    expect(await saved()).toEqual(savedStash.document);
+    // Revoke write authority while the authorized Research clip is being read,
+    // after the first edit check but before the final replacement is returned.
+    duringReplacementRead = async () => {
+      await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    };
+    try {
+      const revoked = await replaceRequest();
+      expect(duringReplacementRead).toBeUndefined();
+      expect(revoked.status).toBe(403);
+      expect(await saved()).toEqual(savedStash.document);
+    } finally {
+      duringReplacementRead = undefined;
+      await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
+    }
     await page.setViewportSize({ width: 1024, height: 768 });
     await open("&panel=stash");
     await stashReplace.click();
