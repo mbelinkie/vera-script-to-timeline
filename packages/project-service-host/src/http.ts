@@ -287,7 +287,7 @@ export async function listenQaHttp(
   server.keepAliveTimeout = 3_000;
   server.maxHeadersCount = 48;
   server.on("clientError", (error, socket) => {
-    if (error.code === "ERR_HTTP_REQUEST_TIMEOUT") {
+    if ("code" in error && error.code === "ERR_HTTP_REQUEST_TIMEOUT") {
       // A late request can arrive while the timeout response is being flushed.
       socket.pause();
       if (socket.writable) {
