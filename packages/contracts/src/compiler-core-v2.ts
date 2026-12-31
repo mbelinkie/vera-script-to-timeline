@@ -1534,7 +1534,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
       document.stash?.some((bundle) => rowTransitionDividerV2(bundle.rows, pair.fromRowId, pair.toRowId))));
   const missingEffects = new Set<string>(dependencies.missingResolveTransitions);
   const missing = activePairs.filter(pair => missingEffects.has(pair.effect));
-  if (missing.length === activePairs.length) return { pairs: [], handles: new Map(), missing };
+  if (missing.length === activePairs.length && !missing.some(pair => pair.effect === "Swish")) return { pairs: [], handles: new Map(), missing };
   const rows = buildTimedRows(document, dependencies, requireVerifiedMusicBinding).rows;
   const pairs: FrozenTransitionPair[] = [];
   const handles = new Map<string, TransitionHandles>();
@@ -1543,7 +1543,10 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
   const rate = dependencies.timeline.frameRate;
 
   for (const pair of activePairs) {
-    if (missingEffects.has(pair.effect)) continue;
+    // A Swish this computer can't build still asks for its spare frames. The same prepared
+    // clips then serve either outcome, so the Cut can be chosen after preparation (#2557).
+    const spareOnly = missingEffects.has(pair.effect);
+    if (spareOnly && pair.effect !== "Swish") continue;
     const { fromRowId } = pair;
     const edgeWipe = pair.effect === "Edge Wipe";
     const swish = pair.effect === "Swish";
@@ -1561,6 +1564,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
         swishSettingsProblemV2({ placement: fromRowId === undefined ? "opening" : "adjacent",
           durationFrames: requestedTransitionFrames(pair.settings, rate),
           alignment: (pair.settings.alignment ?? "center") as FrozenTransitionPair["alignment"] });
+      if (problem && spareOnly) continue;
       if (problem) throw new RangeError(`Swish on ${pair.id} is unavailable for this request. ${problem} Change it or choose Cut.`);
     }
     if (usedIds.has(pair.id)) throw new RangeError(`Duplicate transition identity ${pair.id}`);
@@ -1603,7 +1607,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
     const frozen: FrozenTransitionPair = { pair: { ...pair, fromRowId }, fromPayloadId: outgoing.payloadId, toPayloadId: incoming.payloadId, boundaryFrame, durationFrames, alignment, disposition: decision.kind,
       ...(angle === undefined ? {} : { angle }),
       ...(decision.kind === "cut_insufficient_handles" ? { reason: `${edgeWipe || swish ? pair.effect : "Transition"} ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
-    pairs.push(frozen);
+    if (!spareOnly) pairs.push(frozen);
     if (decision.kind === "apply") {
       if (handles.has(outgoing.payloadId) || handles.has(incoming.payloadId) || outgoing.payloadId === incoming.payloadId) throw new RangeError(`Transition ${pair.id} overlaps another occurrence handle reservation`);
       if (outgoing.descriptor) handles.set(outgoing.payloadId, { pre: frac(0n, 1n), post: right ? recordDurationInSeconds(right, rate) : frac(0n, 1n) });

@@ -29,6 +29,7 @@ from vera_timeline_agent.workflow_v2 import (
     _assert_readback_target,
     _current_readback_target,
     load_verified_package_v2,
+    native_source_readings,
     observe_current_timeline_v2,
 )
 
@@ -119,14 +120,47 @@ def verify_reopened(root: Path, app: Path) -> None:
             assert manager.CloseProject(project)
 
 
+def inspect(root: Path, app: Path) -> None:
+    """Print what the open, kept project reports for each clip. Changes nothing."""
+    attestation = root / "built/v2-attestation.json"
+    names = json.loads(attestation.read_bytes())
+    with exclusive_resolve_build():
+        _manager, timeline, _project, _timeline = _current_readback_target(
+            _external_resolve(app),
+            project_name=names["projectName"],
+            timeline_name=names["timelineName"],
+            project_uid=None,
+            timeline_uid=None,
+        )
+        for kind in ("video", "audio"):
+            for index in range(1, timeline.GetTrackCount(kind) + 1):
+                for item in timeline.GetItemListInTrack(kind, index):
+                    start, length = item.GetStart(False), item.GetDuration(False)
+                    print(f"{kind} {index} at {start} for {length}: ", end="")
+                    if kind == "video" and item.GetType() == "transition":
+                        print("transition", item.GetName())
+                    else:
+                        print(native_source_readings(item))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help=f"unused directory in {SCRATCH}")
+    parser.add_argument(
+        "--inspect",
+        action="store_true",
+        help="with --resolve-app: only read a kept case whose project is open",
+    )
     route = parser.add_mutually_exclusive_group(required=True)
     route.add_argument("--prepare-only", action="store_true")
     route.add_argument("--resolve-app", type=Path)
     args = parser.parse_args()
     root = args.directory.resolve()
+    if args.inspect:
+        if args.resolve_app is None or root.parent != SCRATCH.resolve():
+            parser.error("--inspect needs --resolve-app and a kept case directory")
+        inspect(root, args.resolve_app.resolve(strict=True))
+        return
     if root.parent != SCRATCH.resolve() or root.exists():
         parser.error(f"choose an unused child directory of {SCRATCH}")
     root.mkdir(parents=True)

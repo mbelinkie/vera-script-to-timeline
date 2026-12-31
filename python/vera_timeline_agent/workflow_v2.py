@@ -2634,6 +2634,37 @@ def _native_otio_single_frame_hold(
     )
 
 
+_SOURCE_GETTERS = (
+    "GetSourceStartFrame",
+    "GetSourceEndFrame",
+    "GetSourceStartTime",
+    "GetSourceEndTime",
+    "GetLeftOffset",
+    "GetRightOffset",
+    "GetSpeed",
+)
+
+
+def native_source_readings(item: Any) -> str:
+    """Every source number Resolve reports for one clip. Read only."""
+
+    def reading(owner: Any, name: str, *arguments: str) -> str:
+        try:
+            return repr(getattr(owner, name)(*arguments))
+        except Exception as error:  # A report must not hide the first failure.
+            return type(error).__name__
+
+    parts = [f"{name[3:]}={reading(item, name)}" for name in _SOURCE_GETTERS]
+    try:
+        media = item.GetMediaPoolItem()
+    except Exception:
+        media = None
+    parts += [
+        f"{key}={reading(media, 'GetClipProperty', key)}" for key in ("Frames", "FPS")
+    ]
+    return ", ".join(parts)
+
+
 class PublicResolveAdapter(AcceptedDeliveryAdapter):
     """The accepted #109 target guard with v2-only placement and readback."""
 
@@ -2666,7 +2697,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self._capture_row_map = False
         self._reopened_row_items: list[dict[str, Any]] = []
         self._v2_transition_uids: dict[str, str] = {}
+        self.source_range_details: list[str] = []
         self._bar_removal_runtime_enabled = False
+        self._exclusive_narration_end = False
 
     def _locate_v2_boundary(self, plan: Mapping[str, Any]) -> dict[str, Any]:
         """Locate by exact timeline stamp and record geometry, never clip name."""
@@ -2739,6 +2772,21 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             raise WorkflowV2Error("a native transition was already applied; no retry")
         self._v2_transition_uids[ident] = apply_guarded_transition(
             plan, self._locate_v2_boundary
+        )
+
+    def _note_source_range(
+        self,
+        event: Mapping[str, Any],
+        item: Any,
+        handles: Mapping[str, tuple[int, int]],
+    ) -> None:
+        """Say which clip differed and what Resolve reported. Numbers only (#2557)."""
+        record = event["recordRange"]
+        pre, post = handles.get(cast(str, event["id"]), (0, 0))
+        self.source_range_details.append(
+            f"{event['kind']} at frame {record['startFrame']} for "
+            f"{record['durationFrames']}, transition frames {pre}/{post}: "
+            + native_source_readings(item)
         )
 
     def _verify_v2_transitions(self, discrepancies: list[str]) -> None:
@@ -3459,6 +3507,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
 
     def verify(self, view: Mapping[str, Any]) -> tuple[str, ...]:
         discrepancies: list[str] = []
+        self.source_range_details = []
         transition_source_handles: dict[str, tuple[int, int]] = {}
         for plan in self._v2_transition_plans:
             if plan["disposition"] != "apply" or "outgoingEventId" not in plan:
@@ -3622,6 +3671,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                             media_item = item.GetMediaPoolItem()
                             if media_item is None:
                                 discrepancies.append("event-source-range")
+                                self._note_source_range(
+                                    event, item, transition_source_handles
+                                )
                             else:
                                 source_times = {
                                     method_name: getattr(item, method_name)()
@@ -3656,10 +3708,16 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                         record_duration=cast(
                                             int, record["durationFrames"]
                                         ),
+                                        exclusive_narration_end=(
+                                            self._exclusive_narration_end
+                                        ),
                                     )
                                 )
                                 if not source_range_matches:
                                     discrepancies.append("event-source-range")
+                                    self._note_source_range(
+                                        event, item, transition_source_handles
+                                    )
                         else:
                             if source_range is not None:
                                 expected_source_range = self.expected_source_ranges.get(
@@ -3736,6 +3794,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                     )
                                     if not source_range_matches:
                                         discrepancies.append("event-source-range")
+                                        self._note_source_range(
+                                            event, item, transition_source_handles
+                                        )
                                 else:
                                     if event["kind"] in _SOUND_KINDS:
                                         discrepancies.extend(
@@ -4245,6 +4306,7 @@ def _fractional_source_range_matches(
     allow_24fps: bool = False,
     allow_25fps_video: bool = False,
     transition_handles: tuple[int, int] = (0, 0),
+    exclusive_narration_end: bool = False,
 ) -> bool:
     """Check qualified fractional, 24 fps and observed 25 fps video clocks."""
     try:
@@ -4417,7 +4479,10 @@ def _fractional_source_range_matches(
                         and (
                             actual_end == source_end - 2
                             or (
-                                rate == _QUALIFIED_FRACTIONAL_RATE
+                                (
+                                    rate == _QUALIFIED_FRACTIONAL_RATE
+                                    or exclusive_narration_end
+                                )
                                 and actual_end == source_end
                             )
                         )
@@ -4425,7 +4490,11 @@ def _fractional_source_range_matches(
                         and abs(eof_error) <= 1
                     )
                     or (
-                        actual_end == source_end - 1
+                        (
+                            actual_end == source_end - 1
+                            # Studio 21.2.1 names the frame after the last one (#2557).
+                            or (exclusive_narration_end and actual_end == source_end)
+                        )
                         and source_end_error is not None
                         and abs(source_end_error) <= 1
                     )
@@ -5243,6 +5312,9 @@ def run_workflow_delivery_v2(
             ).lower_third_badge_hashes = package.lower_third_badge_hashes
             cast(Any, adapter).lower_third_badges = package.lower_third_badges
         cast(Any, adapter)._v2_transition_plans = transition_plans
+        cast(Any, adapter)._exclusive_narration_end = (
+            connected_identity in SWISH_IDENTITIES
+        )
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:
             nonlocal mutation_started, stage
@@ -5428,6 +5500,8 @@ def run_workflow_delivery_v2(
             )
         observe_next(None, succeeded=not discrepancies)
         result["discrepancies"] = list(discrepancies)
+        if details := getattr(adapter, "source_range_details", None):
+            result["sourceRangeDetails"] = list(details)
         result["verified"] = not discrepancies
         result["status"] = "verified" if not discrepancies else "verification_failed"
         if not discrepancies:
