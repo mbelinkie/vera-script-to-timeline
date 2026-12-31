@@ -46,4 +46,11 @@ export interface StashRowEditor {
 export function createStashRowEditorDocument(document: ScriptDocumentV2,
   members: StashRowEditorMember[], groupId?: string | null): ScriptDocumentV2;
 
+export function refusedMemberTexts(baselineMembers: StashRowEditorMember[], attemptedMembers: StashRowEditorMember[],
+  refusedInputs?: ReadonlyMap<string, string>): { rowId: string; text: string }[];
+
+export function retainRefusedMembers(baselineMembers: StashRowEditorMember[], attemptedMembers: StashRowEditorMember[],
+  seen: Map<string, Set<string>>, retain: (text: string) => boolean | void,
+  refusedInputs?: ReadonlyMap<string, string>): boolean;
+
 export function mountStashRowEditor(options: StashRowEditorOptions): StashRowEditor;

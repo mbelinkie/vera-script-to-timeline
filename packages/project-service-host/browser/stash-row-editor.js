@@ -84,6 +84,32 @@ function stagedRows(documentModel) {
   return blocks.slice(marker + 1).filter(isRow);
 }
 
+/** Copy-only text, compared with the members at open time, in attempted order. */
+export function refusedMemberTexts(baselineMembers, attemptedMembers, refusedInputs = new Map()) {
+  const baseline = new Map(baselineMembers.map((row) => [row.id, row.text ?? ""]));
+  return attemptedMembers.flatMap((row) => {
+    const text = refusedInputs.has(row.id) ? refusedInputs.get(row.id) : row.text;
+    return typeof text === "string" && text !== "" && text !== (baseline.get(row.id) ?? "")
+      ? [{ rowId: row.id, text }] : [];
+  });
+}
+
+/** One editor opening owns the ledger. Equal words in distinct rows are distinct. */
+export function retainRefusedMembers(baselineMembers, attemptedMembers, seen, retain, refusedInputs) {
+  if (typeof retain !== "function") return false;
+  const fresh = refusedMemberTexts(baselineMembers, attemptedMembers, refusedInputs)
+    .filter(({ rowId, text }) => !seen.get(rowId)?.has(text));
+  if (!fresh.length) return false;
+  // Retention must be synchronous so a reload cannot race the recovery mirror.
+  if (retain(fresh.map(({ text }) => text).join("\n")) === false) return false;
+  for (const { rowId, text } of fresh) {
+    let versions = seen.get(rowId);
+    if (!versions) seen.set(rowId, versions = new Set());
+    versions.add(text);
+  }
+  return true;
+}
+
 function selectionOffset(root, selection) {
   if (!selection?.rangeCount || !root.contains(selection.anchorNode)) return null;
   try {
@@ -221,6 +247,7 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     for (const cell of rowsRoot.querySelectorAll(".script-row .narration-cell")) {
       cleanup.push(mountNarration(cell, renderedDocument,
         (command, caption, meta) => stageCommand(command, caption, meta), {
+          captureAttemptedText: true,
           projection: projection?.rows?.find((row) => row.blockId === cell.closest("[data-row-id]")?.dataset.rowId),
           visualCommand: (command, caption) => stageVisualCommand(command, caption),
           requestRender: () => {
@@ -292,6 +319,12 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       const current = getDocument();
       if (current?.projectId !== sessionAtInput.projectId || current?.id !== sessionAtInput.documentId ||
           documentStashSnapshot(current) !== sessionAtInput.stashSnapshot) {
+        // Narration has already painted the complete optimistic words. Keep
+        // only this editor's rejected text, never apply it to the stage/model.
+        const rowId = meta.expectedRow?.id;
+        if (typeof meta.attemptedText === "string" && allStageRows().some((row) => row.id === rowId)) {
+          sessionAtInput.refusedInputs.set(rowId, meta.attemptedText);
+        }
         status.textContent = "The saved rows changed while you were editing. Reopen them before continuing.";
         return false;
       }
@@ -314,6 +347,7 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
         if (session !== sessionAtInput) return false;
         if (!result?.ok || !result.document) throw new Error("The saved row edit was refused.");
         stageDocument = result.document;
+        if (typeof meta.attemptedText === "string") sessionAtInput.refusedInputs.delete(meta.expectedRow?.id);
         sessionAtInput.splitProof = resolved.kind === "split_row" ? result.splitProof : undefined;
         if (["split_row", "join_rows"].includes(resolved.kind) && meta.focusAfter) {
           requestedFocus = { rowId: meta.focusAfter.rowId, offset: meta.focusAfter.offset };
@@ -586,6 +620,8 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       originalBundles: clone(current.stash ?? []),
       originalOutline: clone(current.stashOutline ?? []),
       originalSections: clone(current.stashSections ?? []),
+      refusedInputs: new Map(),
+      refusedVersions: new Map(),
       splitProof: undefined,
     };
     if (JSON.stringify(session.expectedRowIds) !== JSON.stringify(members.map((row) => row.id))) {
