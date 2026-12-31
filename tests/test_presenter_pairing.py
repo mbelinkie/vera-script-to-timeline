@@ -320,9 +320,7 @@ def test_pairing_coverage_uses_picture_duration(
     camera = _heard(_part(performance, 0, 20), 2)
     sound = _heard(_part(performance, 0, sound_s), 3)
     _fake_files(monkeypatch, [camera], sound)
-    monkeypatch.setattr(
-        presenter_pairing, "probe_video", lambda path: (25.0, [*FPS])
-    )
+    monkeypatch.setattr(presenter_pairing, "probe_video", lambda path: (25.0, [*FPS]))
     (paired,) = pair_files([Path("phone.mov"), Path("sound.wav")]).clips
     assert paired.state == "paired"
     assert paired.chosen is not None
