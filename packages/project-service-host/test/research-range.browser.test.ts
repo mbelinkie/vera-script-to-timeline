@@ -145,6 +145,30 @@ it("takes up a version that only timed the words without asking, and still asks 
   }, f => f.change(timedRange(24_100, 31_900)));
 });
 
+it.each(["rights_basis_changed", "confirmation_missing"] as const)(
+  "uses the existing Compare action to confirm missing timed footage (%s)",
+  async reason => {
+    await opened(sizes[0]!, async (page, f) => {
+      const before = await f.head();
+      await compare(page, f);
+      expect(await pinned(f)).toEqual([3, 96]);
+      expect(f.cutRequests).toEqual([]);
+      const update = page.getByRole("button", { name: "Use this range" });
+      expect(await update.isEnabled()).toBe(false);
+
+      await page.getByRole("checkbox", { name: "I confirm I am authorized to process this exact YouTube source for export." }).check();
+      await update.click();
+      await card(page, f).locator('[data-z36-message="ok"]').waitFor();
+      expect(await pinned(f)).toEqual([4, 96]);
+      expect((await f.head()).revision).toBe(before.revision + 1);
+      expect(f.cutRequests).toHaveLength(1);
+    }, async f => {
+      f.change(timedRange(), reason);
+      await f.media("missing");
+    }, { confirmFootage: true, singleUse: true });
+  },
+);
+
 it("takes up timed words for a clip placed without footage, while the one with footage waits for its cut", async () => {
   await opened(sizes[0]!, async (page, f) => {
     await expect.poll(async () => (await f.head()).document.activeDraft.blocks.at(-1), { timeout: 20_000 })
@@ -163,7 +187,11 @@ it("doesn't tell a viewer about a version that only timed the words", async () =
     await page.waitForTimeout(500);
     expect(await page.locator(flag).count()).toBe(0);
     expect((await f.head()).revision).toBe(1);
-  }, async f => { f.change(timedRange()); await f.setRole("viewer"); });
+  }, async f => {
+    f.change(timedRange(), "rights_basis_changed");
+    await f.media("missing");
+    await f.setRole("viewer");
+  }, { confirmFootage: true });
 });
 
 it("asks for no timed footage while a local script has Undo steps", async () => {

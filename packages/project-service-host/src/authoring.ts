@@ -55,7 +55,7 @@ import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { readAuthorizedAudioSelection, resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { acquireConfirmedTimedFootage, handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
@@ -1586,8 +1586,12 @@ export function createAuthoringHandler(
     }
     if (isScriptPreview) return preview ? preview.command(request) : researchResponse(404, { error: "preview_unconfigured" });
     if (researchRange) {
+      const credentials = research?.catalog.clipAudioCredentials;
       const response = await handleResearchRange(request, path, { origin, authorization, projects, media: researchMedia,
         authorizeEdit: authorizeTimelineProject && ((projectId) => authorizeTimelineProject(projectId, "edit_document")),
+        ...(credentials && researchMedia?.exportRoot && {
+          acquireTimedCut: (pin, signal) => acquireConfirmedTimedFootage(credentials, pin, signal),
+        }),
         saveUndo: saveFootageReplacement,
         signUndo: (...basis) => footageUndoProof(...basis).toString("hex"),
         verifyUndo: (proof, ...basis) => matchesProof(proof, footageUndoProof(...basis)) });
