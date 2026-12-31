@@ -1,0 +1,208 @@
+/* #2558: the approved Intro / Outro design (December 31, 2026). */
+#z20-script [data-z83-owner] > :is([data-next-card-slot], [data-addzone], [data-z35-card-gap]) { display: none; }
+#z20-script .z83-card {
+  display: grid;
+  gap: 7px;
+  box-sizing: border-box;
+  margin: 10px 0 12px;
+  padding: 9px 10px;
+  border: 1px solid #a78fc0;
+  border-radius: 8px;
+  background: #f7f3fa;
+  color: #16181c;
+  font: 400 12px/1.45 Inter, sans-serif;
+}
+#z20-script .z83-card[role="button"] { cursor: pointer; }
+#z20-script .z83-card[role="button"]:hover,
+#next-frame:has(> [data-z83-panel]) #z20-script [data-z83-card="intro"] { border-color: #6e4b8f; }
+#z20-script .z83-card:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
+.z83-head { display: flex; align-items: center; gap: 8px; }
+.z83-tag {
+  padding: 2px 7px;
+  border: 1px solid #6e4b8f;
+  border-radius: 999px;
+  color: #6e4b8f;
+  font: 600 10.5px/1.2 Inter, sans-serif;
+  letter-spacing: 0.04em;
+}
+.z83-name { font-size: 12.5px; font-weight: 600; }
+.z83-gap { flex: 1; }
+.z83-remove {
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid #c9cdd3;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #3f4650;
+  font: 600 11.5px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+.z83-shots { display: flex; align-items: center; gap: 8px; }
+.z83-shot {
+  position: relative;
+  flex: 0 1 128px;
+  width: 128px;
+  min-width: 0;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 5px;
+  background: #cdd4ec;
+  object-fit: cover;
+}
+.z83-photo { position: absolute; }
+.z83-bubble { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+:is(.z83-photo, .z83-bubble, img.z83-shot):not([src]) { visibility: hidden; }
+.z83-swish { color: #6e4b8f; font-size: 11.5px; font-weight: 600; }
+.z83-picture { font-weight: 600; }
+.z83-card .z83-missing { color: #8a5206; }
+.z83-note, .z83-says { color: #3f4650; }
+.z83-ending { display: flex; align-items: flex-start; gap: 10px; }
+.z83-ending .z83-shot { flex: 0 0 128px; }
+.z83-says { display: grid; gap: 4px; min-width: 0; }
+.z83-says strong { color: #16181c; font-weight: 600; }
+.z83-early {
+  display: grid;
+  gap: 7px;
+  justify-items: start;
+  padding: 8px 10px;
+  border: 1px solid #d9b260;
+  border-radius: 6px;
+  background: #fdf5e2;
+  color: #5c3c06;
+}
+.z83-fix {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid #b98a2e;
+  border-radius: 5px;
+  background: #ffffff;
+  color: #5c3c06;
+  font: 600 12px/1.2 Inter, sans-serif;
+  cursor: pointer;
+}
+:is(.z83-remove, .z83-fix):focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
+
+/* The pill sits on the row's own top edge, beside the bracket's rail. */
+#z20-script [data-z20-mount="left"]:has(> .z83-hit) { position: relative; }
+.z83-hit {
+  position: absolute;
+  right: 24px;
+  top: -11px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: #6e4b8f;
+  color: #ffffff;
+  font: 600 11px/1 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* The words the music plays under, painted without touching the text. */
+::highlight(z83-music) { background-color: #f3eef8; }
+::highlight(z83-drag) { background-color: #e6dcf0; }
+::highlight(z83-silent) { background-color: #fbe7bd; }
+
+/* The Outro's start bracket is a control: z23's own cap, with a grip. */
+[data-z83-start][data-z23-cap][data-df-lift][data-df-variant][data-df-node] {
+  display: inline-block;
+  box-sizing: border-box;
+  height: 24px;
+  margin: 0 4px 0 2px;
+  padding: 0 7px 0 5px;
+  border: 1px solid #6e4b8f;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #6e4b8f;
+  font: 700 14px/22px Inter, sans-serif;
+  vertical-align: baseline;
+  white-space: nowrap;
+  cursor: ew-resize;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+[data-z83-start]::before { content: "⋮⋮"; margin-right: 4px; font-size: 11px; letter-spacing: -1px; opacity: 0.65; }
+[data-z83-start="drag"][data-z23-cap][data-df-lift][data-df-variant][data-df-node] { background: #6e4b8f; color: #ffffff; }
+[data-z83-start="early"][data-z23-cap][data-df-lift][data-df-variant][data-df-node] { border-color: #b98a2e; background: #fdf5e2; color: #7a4f08; }
+[data-z83-start][data-z23-cap][data-df-lift][data-df-variant][data-df-node]:focus-visible { outline: 2px solid #6e4b8f; outline-offset: 2px; }
+.z83-chip {
+  position: absolute;
+  z-index: 7;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: #2a2233;
+  color: #ffffff;
+  font: 600 12px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 6px 16px rgb(20 24 30 / 25%);
+}
+.z83-chip[hidden] { display: none; }
+
+/* The Swish that came with the Intro, on the edge between the two cards. */
+#z20-script .z20-gap[data-z83-swish] { transform: translateY(-50%); }
+#z20-script .z20-gap[data-z83-swish] > button:not([data-z20-gap-action="edit-transition"]) { display: none; }
+#z20-script [data-z83-swish] .z20-gap-chip {
+  height: 22px;
+  padding: 0 9px;
+  border-color: #6e4b8f;
+  border-radius: 999px;
+  background: #ffffff;
+}
+#z20-script [data-z83-swish] .z20-gap-chip button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  color: #6e4b8f;
+  font: 600 11px/1 Inter, sans-serif;
+  text-decoration: none;
+}
+#z20-script .z20-gap[data-z83-swish] .z20-gap-chip [data-z20-gap-action="remove-transition"] { display: none; }
+#z20-script [data-z83-swish] .z20-gap-chip button::before {
+  content: "";
+  width: 12px;
+  height: 8px;
+  background: linear-gradient(#6e4b8f 0 0) 0 1px / 7px 1.5px no-repeat, linear-gradient(#6e4b8f 0 0) 2px 3.25px / 9px 1.5px no-repeat,
+    linear-gradient(#6e4b8f 0 0) 0 5.75px / 7px 1.5px no-repeat;
+}
+
+/* The panel's body inside the shared floating shell. */
+/* Over a hovered row's own ⋯ button (9), which the shell's 6 would leave showing through it. */
+[data-z83-panel][data-df-lift][data-df-variant][data-df-node="0"] { z-index: 10; }
+.z83-body { display: grid; gap: 12px; color: #e7e4dd; }
+.z83-line { display: flex; align-items: center; gap: 10px; }
+.z83-file { flex: 1; min-width: 0; overflow-wrap: anywhere; color: #c3c8d0; font: 400 12px/1.4 Inter, sans-serif; }
+.z83-file.z83-missing { color: #e7c780; }
+.z83-choose {
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #f2efe8;
+  font: 600 12px/1 Inter, sans-serif;
+  cursor: pointer;
+}
+.z83-controls { display: flex; gap: 14px; }
+.z83-mover { flex: none; padding: 0; border: none; border-radius: 5px; background: none; cursor: grab; touch-action: none; }
+.z83-stage { position: relative; display: block; width: 256px; height: 144px; overflow: hidden; border-radius: 5px; background: #cdd4ec; }
+.z83-sliders { flex: 1; min-width: 0; display: grid; gap: 10px; align-content: center; }
+.z83-slider {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+  color: #c3c8d0;
+  font: 400 12px/1.3 Inter, sans-serif;
+}
+.z83-slider input { width: 100%; margin: 0; accent-color: #c49b50; }
+.z83-value { color: #f2efe8; font-weight: 600; text-align: right; }
+.z83-hint { color: #9aa1ab; font: 400 11.5px/1.45 Inter, sans-serif; }
+.z83-status { color: #e7c780; font: 400 12px/1.4 Inter, sans-serif; }
+.z83-status:empty { display: none; }
+[data-z83-panel] :is(button, input):focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }

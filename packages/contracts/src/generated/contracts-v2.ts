@@ -2331,7 +2331,10 @@ export interface OutroMusicStartV2 {
   tokenId: string;
   quotedWord: string;
   wordsBefore: number;
-  previousTokenId: string | null;
+  /**
+   * The next 20 spoken words, nearest first.
+   */
+  followingTokenIds: string[];
   nextBlockId: string | null;
 }
 export interface RowAudioSpanIntentV2 {

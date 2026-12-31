@@ -1,4 +1,5 @@
 import { createPresenterImage } from "./presenter-image.js";
+import { createIntroOutro } from "./z83-intro-outro-data.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
 import { createSpellcheckSettings } from "./spellcheck-settings-model.js";
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
@@ -173,6 +174,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   };
   const settings = {
     presenterImage: createPresenterImage(access),
+    introOutro: createIntroOutro(access),
     dictionary: createSpellcheckSettings(access, onDictionaryChanged),
     appearance: createAppearanceSettings(access),
     countdown: createCountdownSettings(access),

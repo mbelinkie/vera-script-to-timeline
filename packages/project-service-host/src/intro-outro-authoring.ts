@@ -110,7 +110,7 @@ export function createIntroOutroHandler(auth: ProjectAuthorizationService, ident
       }
       const version = saved?.versions.find(item => item.id === route.version);
       if (!version) return reply(404, "image_unavailable");
-      const image = route.name === "closing" ? version.outro.closing : version.intro[route.name!];
+      const image = route.name === "closing" ? version.outro.closing : version.intro[route.name];
       return await serveProjectImage(root, INTRO_OUTRO_FOLDER, { projectRelativeLocator: image.file, contentHash: image.sha256 });
     } catch (error) {
       if (error instanceof ProjectAuthError) return reply(error.status, error.code);

@@ -61,9 +61,9 @@ export function outroMusicStartV2(document: ScriptDocumentV2, outro: OutroV2): {
   const start = outro.musicStart;
   const chosen = words.find((word) => word.tokenId === start.tokenId);
   if (chosen) return { ...chosen, moved: false };
-  const previous = words.findIndex((word) => word.tokenId === start.previousTokenId);
-  const inRow = words.filter((word) => word.blockId === start.blockId);
-  const next = (previous >= 0 ? words[previous + 1] : inRow[start.wordsBefore]) ??
+  const byId = new Map(words.map((word) => [word.tokenId, word]));
+  const following = start.followingTokenIds.find((id) => byId.has(id));
+  const next = (following === undefined ? words.filter((word) => word.blockId === start.blockId)[start.wordsBefore] : byId.get(following)) ??
     words.find((word) => word.blockId === start.nextBlockId) ?? words.at(-1);
   return next ? { ...next, moved: true } : null;
 }
@@ -75,7 +75,7 @@ function musicStart(document: ScriptDocumentV2, outroRowId: string, tokenId: str
   if (!at) return null;
   const inRow = words.filter((word) => word.blockId === at.blockId);
   return { blockId: at.blockId, tokenId, quotedWord: at.word, wordsBefore: inRow.indexOf(at),
-    previousTokenId: words[index - 1]?.tokenId ?? null,
+    followingTokenIds: words.slice(index + 1, index + 21).map((word) => word.tokenId),
     nextBlockId: words.slice(index).find((word) => word.blockId !== at.blockId)?.blockId ?? null };
 }
 

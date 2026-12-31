@@ -29,6 +29,8 @@ export function gapBoundary(document, requested) {
     (intent.fromRowId !== undefined && intent.state === "active" &&
       [intent.fromRowId, intent.toRowId].some(id => id === from.id || id === to.id)));
   return { gap, from, to, saved: saved ?? null,
+    // The Swish that came with the Intro (#2558). It is an ordinary transition, drawn as the Intro's own.
+    introSwish: saved?.effect === "Swish" && !!document.introOutro?.some(item => item.kind === "intro" && item.rowId === from.id),
     canAdd: !occupied && transitionRow(from) && transitionRow(to) };
 }
 

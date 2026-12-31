@@ -67,6 +67,24 @@ describe("shared document mapping", () => {
     expect(validateScriptDocumentV2(draft(doc)).diagnostics).toEqual([]);
   });
 
+  it("merges two people's changes to one Intro, and their Intros added at once (#2558)", () => {
+    const document = scriptFor(randomUUID(), ["", "Welcome back."]);
+    const row = document.activeDraft.blocks[1]!, id = randomUUID(), version = { id: "made-up-show-1", name: "Made-up Show" };
+    const placement = { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 };
+    const add = (next: ScriptDocumentV2) => { next.introOutro = [{ id, kind: "intro", rowId: row.id, version, placement }]; };
+    const mine = shared(document), theirs = copy(mine);
+    edit(mine, add);
+    edit(theirs, add);
+    merge(mine, theirs);
+    expect(draft(mine).introOutro).toEqual([{ id, kind: "intro", rowId: row.id, version, placement }]);
+    edit(mine, (next) => { (next.introOutro![0] as { placement: unknown }).placement = { ...placement, size: 120 }; });
+    edit(theirs, (next) => { (next.introOutro![0] as { version: unknown }).version = { ...version, name: "Renamed" }; });
+    merge(mine, theirs);
+    expect(draft(mine).introOutro).toMatchObject([{ version: { name: "Renamed" }, placement: { size: 120 } }]);
+    expect(sameJson(draft(theirs), draft(mine))).toBe(true);
+    expect(validateScriptDocumentV2(draft(mine)).diagnostics).toEqual([]);
+  });
+
   it("keeps tokens it would not have produced itself until the text changes", () => {
     const document = scriptFor(randomUUID(), ["hello, world"]);
     const row = document.activeDraft.blocks[1] as NarrationBlockV2;

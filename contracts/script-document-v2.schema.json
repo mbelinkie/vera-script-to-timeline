@@ -4897,13 +4897,13 @@
       "description": "The word the music fades in on, as the writer chose it. If that word is deleted, the other fields find the word that followed it.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["blockId", "tokenId", "quotedWord", "wordsBefore", "previousTokenId", "nextBlockId"],
+      "required": ["blockId", "tokenId", "quotedWord", "wordsBefore", "followingTokenIds", "nextBlockId"],
       "properties": {
         "blockId": { "$ref": "#/$defs/EntityId" },
         "tokenId": { "$ref": "#/$defs/EntityId" },
         "quotedWord": { "type": "string", "minLength": 1 },
         "wordsBefore": { "$ref": "#/$defs/NonNegativeSafeInteger" },
-        "previousTokenId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] },
+        "followingTokenIds": { "description": "The next 20 spoken words, nearest first.", "type": "array", "items": { "$ref": "#/$defs/EntityId" } },
         "nextBlockId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
       }
     },

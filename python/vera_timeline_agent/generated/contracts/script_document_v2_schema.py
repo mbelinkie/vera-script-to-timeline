@@ -691,7 +691,7 @@ class OutroMusicStartV2(TypedDict):
     tokenId: EntityId
     quotedWord: str
     wordsBefore: NonNegativeSafeInteger
-    previousTokenId: EntityId | None
+    followingTokenIds: list[EntityId]
     nextBlockId: EntityId | None
 
 
