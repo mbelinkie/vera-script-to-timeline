@@ -19,11 +19,13 @@ export function keepStatusOffTyping(document, status, offersCopy) {
   const window = document.defaultView;
   const place = () => {
     const page = status.textContent && document.getElementById("next-page-scroller")?.getBoundingClientRect();
-    const line = page ? typingLine(document) : null;
+    const copying = offersCopy();
+    status.toggleAttribute("data-copy", copying);
+    const line = page && !copying ? typingLine(document) : null;
     const strip = page ? status.offsetHeight : 0;
     const under = !!line && line.left < page.right && line.top < page.top + strip && line.bottom > page.top;
     status.toggleAttribute("data-low", under);
-    status.toggleAttribute("data-through", !!page && !offersCopy() && status.scrollHeight <= status.clientHeight);
+    status.toggleAttribute("data-through", !!page && !copying && status.scrollHeight <= status.clientHeight);
     if (under) status.style.setProperty("--status-drop", page.height - strip + "px");
     else status.style.removeProperty("--status-drop");
   };

@@ -22,7 +22,7 @@ import {
   videoFormatTimeline,
 } from "./model.js";
 import type { ProjectCommentService } from "./comments.js";
-import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
+import type { ProjectDocumentService, SavedHeadBasis, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
 import { parseResearchFollowUp, type ResearchFollowUpQuoteResolver } from "./research-follow-up.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
@@ -156,6 +156,8 @@ export interface ProjectApiDependencies {
   /** Presenter recordings, takes and readings; absent hosts have no catalogue. */
   presenterRecordings?: PresenterRecordingsService;
   savedHeadGuard?: SavedHeadGuard;
+  /** Only checkpoint Restore may replace an unstorable script. */
+  liveRestoreGuard?: (db: Parameters<SavedHeadGuard>[0], basis: SavedHeadBasis, principal: PrincipalRef) => Promise<void>;
   /** #2046: owned by the live host, which also tells everyone who has the script open. */
   scriptLock?: { setScriptLock(projectId: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> };
   /** Hosts with collaboration must protect unscoped restores in the same transaction. */
@@ -524,6 +526,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             return response(approved.duplicateDelivery ? 200 : 201, approved);
           }
           if (operation === "restore") {
+            const guard = deps.liveRestoreGuard;
             const data = fields(await jsonBody(request),
               ["expectedRevision", "clientMutationId", "writeSessionId", "liveHead"],
               ["expectedRevision", "clientMutationId"]);
@@ -531,12 +534,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
               expectedRevision: data.expectedRevision as number,
               clientMutationId: data.clientMutationId as string,
               ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-            }, data.liveHead === undefined && (deps.noLiveRestoreGuard || deps.savedHeadGuard)
+            }, data.liveHead === undefined && (deps.noLiveRestoreGuard || deps.savedHeadGuard || guard)
               ? async (db) => {
                 if (!deps.noLiveRestoreGuard) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
                 await deps.noLiveRestoreGuard(db, id);
               }
-              : savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
+              : savedHeadCheck(guard ? (db, basis) => guard(db, basis, principal) : deps.savedHeadGuard,
+                id, data.expectedRevision as number, data.liveHead)));
           }
         }
         return response(404, { error: "not_found" });
