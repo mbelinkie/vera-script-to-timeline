@@ -741,7 +741,8 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     // The countdown covers only the unbroken last stretch of the clip the viewer is watching.
     const last = shots.findLast((shot) => shot.endFrame === wall.startFrame);
     const clip = last && pictures.find((picture) => picture.id === last.pictureId);
-    if (!last || clip?.kind !== "clip" || clip.endFrame !== wall.startFrame) continue;
+    if (!last || clip?.kind !== "clip" || clip.endFrame !== wall.startFrame ||
+        (clip.status !== "available" && clip.status !== "unchecked")) continue;
     const placement = countdownPlacementV2({ startFrame: last.startFrame, endFrame: last.endFrame }, wall.startFrame, input.countdownAssetFrames);
     if (placement) graphics.push({ id: `countdown:${wall.id}`, rowId: clip.rowId, ...placement.recordRange, timing: clip.timing, kind: "countdown",
       name: "Countdown", status: "available", card: null, assetRange: placement.sourceRange, pictureId: clip.id });

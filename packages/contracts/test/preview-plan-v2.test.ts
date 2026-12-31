@@ -265,6 +265,36 @@ describe("preview plan against the build compiler", () => {
       expect(plan.pictures.at(-1)).toMatchObject({ kind: "wall_of_text", status: "available", source: { text: "Read this" } });
     }
   });
+
+  it("does not schedule a countdown over a known offline preceding clip", () => {
+    const { document, dependencies } = JSON.parse(readFileSync(new URL("issue_173/compiler/flat.input.golden.json", data), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    const id = freshIds(77100);
+    const wall = wordless(id, "z0", { kind: "visual", payloadId: id(), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Read this" }, audioPolicy: "mute" }, { durationOverrideMs: 4000 });
+    document.activeDraft.blocks.push(wall);
+    const base = { ...inputFor(document, dependencies), countdownAssetFrames: 72 };
+    const unchecked = buildPreviewPlanV2(base);
+    const countdown = unchecked.graphics.find(item => item.id === `countdown:${wall.payload.payloadId}`);
+    if (countdown?.kind !== "countdown") throw new Error("Expected preceding clip countdown in fixture");
+    const clip = unchecked.pictures.find(item => item.id === countdown.pictureId);
+    if (!clip?.mediaReferenceId) throw new Error("Expected a media reference on preceding clip");
+    const mediaReferenceId = clip.mediaReferenceId;
+    expect(clip.status).toBe("unchecked");
+
+    const available = buildPreviewPlanV2({ ...base, media: [{ mediaReferenceId, status: "available" }] });
+    expect(available.pictures.find(item => item.id === clip.id)?.status).toBe("available");
+    expect(available.graphics.find(item => item.id === countdown.id)).toEqual(countdown);
+
+    const offline = buildPreviewPlanV2({ ...base, media: [{ mediaReferenceId, status: "offline" }] });
+    expect(offline.graphics).toEqual(unchecked.graphics.filter(item => item.id !== countdown.id));
+    expect(offline.pictures.find(item => item.id === clip.id)).toMatchObject({
+      status: "offline", card: `Media offline: ${clip.name}`, startFrame: clip.startFrame, endFrame: clip.endFrame,
+    });
+    expect(offline.pictures.find(item => item.id === wall.payload.payloadId)).toEqual(unchecked.pictures.find(item => item.id === wall.payload.payloadId));
+    expect(offline.shots).toEqual(unchecked.shots);
+    expect(offline.rows).toEqual(unchecked.rows);
+    expect(offline.durationFrames).toBe(unchecked.durationFrames);
+    expectSound(offline, document);
+  });
 });
 
 /** A short script as it looks half way through writing: every gap the player must survive. */
