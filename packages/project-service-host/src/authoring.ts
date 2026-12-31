@@ -1,5 +1,7 @@
 import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
+import { introOutroRoute } from "./intro-outro-authoring.js";
+import { validIntroOutroCommandV2 } from "@vera/contracts/authoring-v2-intro-outro";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
@@ -607,7 +609,7 @@ const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_vi
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights", "edit_presenter_choices", "set_quote_passage_highlight", "rename_visual_placement",
+  "edit_table_highlights", "edit_presenter_choices", "set_quote_passage_highlight", "rename_visual_placement", "edit_intro_outro",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -755,6 +757,9 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
           !uuid(value.cueId) || !record(value.point) ||
           (value.endpoint !== "timelineIn" && value.endpoint !== "timelineOut") ||
           !Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return null;
+      break;
+    case "edit_intro_outro":
+      if (!validIntroOutroCommandV2(value)) return null;
       break;
     case "set_transition_menu":
       if (!validTransitionMenuCommand(value)) return null;
@@ -1429,7 +1434,7 @@ export function createAuthoringHandler(
     const restoreRoute = request.method === "POST" &&
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
-    const imageRoute = presenterImageRoute(path, request.method);
+    const imageRoute = presenterImageRoute(path, request.method) ?? introOutroRoute(path, request.method);
     const presenterMedia = isPresenterMediaRoute(path, request.method);
     const presenterVideo = isNativePresenterVideo(request, path, origin);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
@@ -2977,9 +2982,9 @@ export function createAuthoringHandler(
         const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
-        // Editing names an existing active Cross Dissolve at exactly this divider.
+        // Editing names an existing active Cross Dissolve or Swish at exactly this divider.
         const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
-        const editing = saved?.state === "active" && saved.effect === "Cross Dissolve" &&
+        const editing = saved?.state === "active" && (saved.effect === "Cross Dissolve" || saved.effect === "Swish") &&
           saved.fromRowId === divider?.fromRowId && saved.toRowId === divider?.toRowId ? saved : undefined;
         // Legacy settings may omit alignment or use rational seconds. Resolve
         // frames only from current verified timing; never guess a rate.
@@ -3004,7 +3009,11 @@ export function createAuthoringHandler(
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
         const editQualified = transitionEvidence?.resolveTarget !== undefined;
-        const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
+        const swishLengths: { durationFrames: number; alignment: "center" }[] = [];
+        if (editing?.effect === "Swish") for (let durationFrames: number = SWISH_FRAMES.longest; durationFrames >= SWISH_FRAMES.shortest; durationFrames -= 2) {
+          if (durationFrames !== editSettings?.durationFrames) swishLengths.push({ durationFrames, alignment: "center" });
+        }
+        const editRecoveries = editing?.effect === "Cross Dissolve" && editing.fromRowId && divider && inputs !== undefined
           ? (["center", "left", "right"] as const).flatMap(alignment => {
             const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
             for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
@@ -3054,7 +3063,7 @@ export function createAuthoringHandler(
           }),
           // Recovery buttons are offered only for exact settings that pass
           // the same final-candidate validator on the current saved basis.
-          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
+          recoveries: entry.id === SWISH_MENU_ID ? swishLengths : entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
             entry.id === CROSS_DISSOLVE_MENU_ID && !editing && target?.build === "21.1.1.10" &&
             selectedDivider?.fromRowId && inputs !== undefined ? (["center", "left", "right"] as const).flatMap(alignment => {
               const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
@@ -3290,7 +3299,7 @@ export function createAuthoringHandler(
               return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
             }
           }
-          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "set_quote_passage_highlight" ||
+          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "edit_intro_outro" || rowCommand.kind === "set_quote_passage_highlight" ||
               rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
             // Refuse preparation as well as persistence for a Viewer.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
