@@ -5,7 +5,7 @@ import { activeResearchProjects, quoteReferences, validId } from "./saved-resear
 export { activeResearchProjects, validId } from "./saved-research-uses.js";
 const norm = value => typeof value === "string" ? value.toLowerCase() : "";
 const text = value => typeof value === "string" ? value : "";
-export function selectQuoteProject(projects, document) {
+export function selectQuoteProject(projects, document, ownId = null) {
   if (!Array.isArray(projects) || !projects.every(p => validId(p?.id))) return null;
   const authorized = new Set(projects.map(p => norm(p.id)));
   if (authorized.size !== projects.length) return null;
@@ -13,6 +13,7 @@ export function selectQuoteProject(projects, document) {
   if (!active.every(validId)) return null;
   const selected = new Set(active.map(norm));
   if (selected.size === 1 && authorized.has([...selected][0])) return [...selected][0];
+  if (!selected.size && validId(ownId) && authorized.has(norm(ownId))) return norm(ownId);
   if (!selected.size && authorized.size === 1) return [...authorized][0];
   return null;
 }

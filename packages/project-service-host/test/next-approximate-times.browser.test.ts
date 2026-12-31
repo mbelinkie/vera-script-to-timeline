@@ -30,8 +30,9 @@ const cue = clip(0, "Cue", "cue"), estimated = clip(1, "Estimated", "estimated")
 const clips = [cue, estimated, word, hand, handEnd];
 /** The widest a Stash clip gets: a title that is cut short, and times past the first hour of a long source. */
 const long = clip(5, "A long recording of the harbor at dusk with every ferry of the evening", "cue", [6754000, 6766000], [6754000, 6766000]);
-const player = { ...playerResearchCandidate(), notes: "Player marked" };
-const approximate = ["Cue", "Estimated"], exact = ["Word", "Hand set", "Hand set end", "Player marked"];
+const playerBase = playerResearchCandidate();
+const player = { ...playerBase, notes: "Player marked", video: { ...playerBase.video, title: "Player marked" } };
+const approximate = ["Cue", "Estimated"], exact = ["Word", "Hand set", "Hand set end"];
 
 const occurrence = (n: number, candidate: Clip) =>
   createResearchClipOccurrenceV2({ rowId: researchId(n), payloadId: researchId(n + 1), orderKey: "clip-" + n, candidate });
@@ -79,7 +80,6 @@ async function start(mode: Mode) {
   const root = await mkdtemp(join(tmpdir(), "vera-approximate-"));
   try {
     const seed = await createPresentationSeed(root), media = seed.infrastructure.researchMedia!;
-    // The player-marked clip is in Research's catalog reply too; the real client leaves it out.
     const catalog = presentationSeedCatalog([...clips, player]);
     const h = await accountFixture(false, undefined, { readCurrentClip: () => Promise.resolve(tightened) },
       ...(mode === "enrolled" ? [{ catalog, media: () => media }] as const : [undefined] as const),
@@ -102,19 +102,18 @@ let browser: Browser, account: Awaited<ReturnType<typeof start>>;
 beforeAll(async () => { [browser, account] = await Promise.all([chromium.launch(), start("account")]); }, 90_000);
 afterAll(async () => { await browser?.close(); await account?.stop(); });
 
-/** Authoring can't pin or list a player-marked clip yet, so the page's own reads are handed one as Research describes it. */
+/** Exercise the older player-selection shape on saved script and Stash rows. The Library uses the real catalog. */
 const withPlayerMarked = (page: Page) => page.addInitScript(({ player, rows }) => {
   type Row = { id: string; researchClip: { video: object } };
   const read = window.fetch.bind(window);
   window.fetch = async (input, init) => {
     const reply = await read(input, init);
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
-    if (!reply.ok || !/\/projects\/[^/]+\/(?:document|clips)$/u.test(url.pathname) || (init?.method ?? "GET") !== "GET") return reply;
-    const body = await reply.json() as { clips?: object[]; document?: { activeDraft: { blocks: Row[] }; stash?: { rows: Row[] }[] } };
-    body.clips?.push(player);
+    if (!reply.ok || !/\/projects\/[^/]+\/document$/u.test(url.pathname) || (init?.method ?? "GET") !== "GET") return reply;
+    const body = await reply.json() as { document?: { activeDraft: { blocks: Row[] }; stash?: { rows: Row[] }[] } };
     for (const row of [...body.document?.activeDraft.blocks ?? [], ...(body.document?.stash ?? []).flatMap(bundle => bundle.rows)]) {
       if (rows.includes(row.id)) Object.assign(row.researchClip, { englishText: player.notes, loggedSelection: player.selection,
-        video: { ...row.researchClip.video, title: player.notes } });
+        video: { ...row.researchClip.video, title: player.video.title } });
     }
     return Response.json(body, { status: reply.status });
   };
@@ -255,6 +254,10 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
     const { page, close } = await open(role, width, height);
     const list = page.locator("[data-z41-card]"), dialog = page.getByRole("dialog", { name: "Clip player" });
     await expect.poll(() => list.count()).toBe(clips.length + 1);
+    const byHand = page.locator(`[data-z41-card="${player.id}"]`);
+    expect(await byHand.innerText()).toContain("Player marked");
+    expect(await byHand.getAttribute("aria-label")).not.toContain(SENTENCE);
+    expect(await byHand.getAttribute("data-z55-preview")).toBeNull();
     for (const name of [...approximate, ...exact]) {
       await page.locator(`[data-z41-title="${name}"] [data-ftitle]`).click();
       await dialog.waitFor();

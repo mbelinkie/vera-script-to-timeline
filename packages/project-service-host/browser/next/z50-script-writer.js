@@ -1429,6 +1429,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!await takeSettledHead()) return refuse("Finish saving before changing this footage.");
     if (undoing && digest !== history.digest) return { ok: false, incompatible: true };
     const identity = undoing ? null : resolveLibraryCard(document, libraryCatalog(), intent.source);
+    if (identity?.form) return { ...refuse("Only a clip with a saved transcript can replace placed footage."), incompatible: true };
     const { rowId, placementId, payloadId } = intent.target;
     if (!undoing && (!identity || !same(captureReplacement(document, rowId, placementId, payloadId), intent.target))) {
       return { ...refuse("The footage or drop target changed. Choose it again."), incompatible: true };
