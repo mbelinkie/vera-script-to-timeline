@@ -144,7 +144,11 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
         return false;
       } finally {
         rest = Math.max(lookAgainMs, Math.min(longestRestMs, restFor * (performance.now() - began)));
-        if (looking === mine) { looking = undefined; schedule(); }
+        if (looking === mine) {
+          looking = undefined;
+          if (mine.reconnect && !doc.hidden) void look();
+          else schedule();
+        }
       }
     })();
     return mine.done;
@@ -174,7 +178,7 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
 
   /**
    * Mark everything up to `boundaryToken` reviewed, and nothing after it. Rejects when the
-   * save was not confirmed; the changes then stay pending. Resolves to a fresh projection, or
+   * save was not confirmed. Resolves to a fresh projection, or
    * to nothing when it was saved but what is left could not be read (the count is then unknown).
    */
   async function acknowledge(boundaryToken) {
@@ -198,8 +202,12 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
   }
 
   const back = () => { if (!doc.hidden) void look(); };
+  const online = () => {
+    if (looking) looking.reconnect = true;
+    else back();
+  };
   const lost = () => { if (state.status !== "ended") publish({ status: "offline" }); };
-  view.addEventListener("online", back);
+  view.addEventListener("online", online);
   view.addEventListener("offline", lost);
   doc.addEventListener("visibilitychange", back);
   void look();
@@ -212,7 +220,7 @@ export function createCatchUp({ projectId, actorId, headers, request = fetch, do
       clearTimeout(timer);
       listeners.clear();
       views.clear();
-      view.removeEventListener("online", back);
+      view.removeEventListener("online", online);
       view.removeEventListener("offline", lost);
       doc.removeEventListener("visibilitychange", back);
     },

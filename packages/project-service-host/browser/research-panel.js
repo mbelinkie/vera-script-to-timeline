@@ -1664,7 +1664,9 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     const edge = 12;
     const width = root.offsetWidth;
     const stageBottom = root.ownerDocument.querySelector(".script-stage")?.getBoundingClientRect().bottom ?? win.innerHeight;
-    const viewportBottom = Math.min(stageBottom, win.innerHeight) - edge;
+    // #793: its controls and the Show contributions bar's stay clear of each other.
+    const bar = root.ownerDocument.querySelector("[data-cxbar]")?.getBoundingClientRect();
+    const viewportBottom = Math.min(stageBottom, win.innerHeight, bar?.height ? bar.top : win.innerHeight) - edge;
     const left = card.left - width - edge;
     const preferredLeft = panelPosition?.left ?? (left >= edge ? left : card.right + edge);
     const editorTop = root.ownerDocument.querySelector(".app-bar")?.getBoundingClientRect().bottom ?? 0;
@@ -2278,7 +2280,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       setAtPlayhead(event.key.toLowerCase() === "i" ? "in" : "out");
     }
   });
-  return { show, close, update,
+  return { show, close, update, position,
     showStashed(rowId, opener) { show(rowId, rowId, false, opener); },
     closeStashed() { if (selected?.opener) close(false); },
     observeCards(editor) { observeCards(editor, true); }, dispose() {
