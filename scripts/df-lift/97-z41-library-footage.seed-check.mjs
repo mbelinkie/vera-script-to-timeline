@@ -28,8 +28,10 @@ async function assertCards(next, viewport, expected) {
     owner: node.parentElement.getAttribute("aria-label"),
     // DF-71: a clip with a saved range can be placed as sound only.
     soundOnly: [...node.querySelectorAll("[data-z71-place-audio]")].map(b => [b.textContent, b.disabled]),
+    // #2518: the same sound can go to Stash without selecting words.
+    stashSound: [...node.querySelectorAll("[data-z44-capture-audio]")].map(b => [b.textContent, b.disabled]),
     // Uses, placement and labels are wired (#2227); a preview is too, for a clip with a saved range.
-    inert: [...node.querySelectorAll("button:not([data-z71-place-audio])")].every(b => !b.disabled &&
+    inert: [...node.querySelectorAll("button:not([data-z71-place-audio], [data-z44-capture-audio])")].every(b => !b.disabled &&
       b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
         (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
         ["data-fpill", "data-fplace", "data-flabfilter", "data-flabadd", "data-flabrm"].some(name => b.hasAttribute(name)))),
@@ -37,7 +39,8 @@ async function assertCards(next, viewport, expected) {
       node.querySelector("[data-ftrmark]").textContent !== "",
   })));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, media: "unavailable",
-    owner: "Project footage", soundOnly: [["Place audio only", false]], inert: true, unsafe: false })));
+    owner: "Project footage", soundOnly: [["Place audio only", false]],
+    stashSound: [["Add audio only to Stash", false]], inert: true, unsafe: false })));
 }
 async function assertLayout(next, viewport) {
   const errors = await next.locator(selector).evaluateAll(async nodes => {

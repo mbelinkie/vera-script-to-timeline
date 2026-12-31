@@ -424,7 +424,9 @@ it("marks imported Library items, filters by where they came from, and lets a Re
         await sound.waitFor();
         expect(await sound.locator("[data-amark]").innerText()).toBe(mark);
         expect(await own.locator("[data-amark]").count()).toBe(0);
-        expect(await sound.getByRole("button").count()).toBe(who === "owner" ? 1 : 0);
+        // #2518: an editor can also send the sound to Stash; nobody else gets either button.
+        expect(await sound.getByRole("button").allTextContents())
+          .toEqual(who === "owner" ? ["Place on selected words", "Add audio to Stash"] : []);
         await clip.locator("[data-ftitle]").click();
         const preview = page.locator(".z55-player");
         expect(await preview.locator("[data-amark]").innerText()).toBe(mark);
