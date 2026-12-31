@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { editIntroOutroV2 } from "@vera/contracts/authoring-v2-intro-outro";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -65,6 +66,77 @@ describe("shared document mapping", () => {
     edit(doc, (next) => { (next.activeDraft.blocks[1] as NarrationBlockV2).text = "hello brave world"; });
     expect(draft(doc).stashResearchItems).toEqual(document.stashResearchItems);
     expect(validateScriptDocumentV2(draft(doc)).diagnostics).toEqual([]);
+  });
+
+  it("merges two people's changes to one Intro, and their Intros added at once (#2558)", () => {
+    const document = scriptFor(randomUUID(), ["", "Welcome back."]);
+    const row = document.activeDraft.blocks[1]!, id = randomUUID(), version = { id: "made-up-show-1", name: "Made-up Show" };
+    const placement = { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 };
+    const add = (next: ScriptDocumentV2) => { next.introOutro = [{ id, kind: "intro", rowId: row.id, version, placement }]; };
+    const mine = shared(document), theirs = copy(mine);
+    edit(mine, add);
+    edit(theirs, add);
+    merge(mine, theirs);
+    expect(draft(mine).introOutro).toEqual([{ id, kind: "intro", rowId: row.id, version, placement }]);
+    edit(mine, (next) => { (next.introOutro![0] as { placement: unknown }).placement = { ...placement, size: 120 }; });
+    edit(theirs, (next) => { (next.introOutro![0] as { version: unknown }).version = { ...version, name: "Renamed" }; });
+    merge(mine, theirs);
+    expect(draft(mine).introOutro).toMatchObject([{ version: { name: "Renamed" }, placement: { size: 120 } }]);
+    expect(sameJson(draft(theirs), draft(mine))).toBe(true);
+    expect(validateScriptDocumentV2(draft(mine)).diagnostics).toEqual([]);
+  });
+
+  it("keeps the first Intro and the first Outro added at once, and two settings of one picture (#2558)", () => {
+    const document = scriptFor(randomUUID(), ["Hello there.", "Goodbye."]);
+    const [first, last] = document.activeDraft.blocks.filter(block => block.type === "narration");
+    const version = { id: "made-up-show-1", name: "Made-up Show" };
+    const placement = { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 };
+    const intro = { id: randomUUID(), kind: "intro" as const, rowId: first!.id, version, placement };
+    const outro = { id: randomUUID(), kind: "outro" as const, rowId: last!.id, version, musicStart: { blockId: first!.id,
+      tokenId: first!.tokens[0]!.id, quotedWord: "Hello", wordsBefore: 0, followingTokenIds: [], nextBlockId: null } };
+    const mine = shared(document), theirs = copy(mine);
+    edit(mine, (next) => { next.introOutro = [intro]; });
+    edit(theirs, (next) => { next.introOutro = [outro]; });
+    merge(mine, theirs);
+    expect(draft(mine).introOutro?.map(({ kind }) => kind).sort()).toEqual(["intro", "outro"]);
+    expect(sameJson(draft(theirs), draft(mine))).toBe(true);
+    expect(validateScriptDocumentV2(draft(mine)).diagnostics).toEqual([]);
+    const place = (change: object) => (next: ScriptDocumentV2) => {
+      const item = next.introOutro!.find(({ kind }) => kind === "intro") as typeof intro;
+      item.placement = { ...item.placement, ...change };
+    };
+    edit(mine, place({ size: 130 }));
+    edit(theirs, place({ x: 12, y: -3 }));
+    merge(mine, theirs);
+    expect(draft(mine).introOutro).toContainEqual({ ...intro, placement: { ...placement, size: 130, x: 12, y: -3 } });
+    edit(mine, (next) => { delete next.introOutro; });
+    merge(mine, theirs);
+    expect(draft(theirs).introOutro).toBeUndefined();
+  });
+
+  it.each([false, true])("keeps one Intro and one Swish when two people add it at once (another transition saved: %s) (#2558)", (another) => {
+    const document = scriptFor(randomUUID(), ["", "Welcome back.", "And on.", "The end."]);
+    // The fixture's first block is a section heading.
+    const rows = document.activeDraft.blocks.filter(block => block.type === "narration");
+    const slot = rows[0]!.primaryVisualSequence!.slots[0]!;
+    if (slot.kind === "content") slot.payload = { kind: "on_camera", presenterChoiceId: null };
+    if (another) document.rowTransitions = [{ id: randomUUID(), fromRowId: rows[2]!.id, toRowId: rows[3]!.id, effect: "Cross Dissolve",
+      settings: { durationFrames: 24, alignment: "center" }, state: "active" }];
+    const add = (next: ScriptDocumentV2) => {
+      const added = editIntroOutroV2(next, { kind: "edit_intro_outro", edit: { action: "add_intro", rowId: rows[0]!.id,
+        version: { id: "made-up-show-1", name: "Made-up Show" } } });
+      if (!added.ok) throw new Error(added.message);
+      Object.assign(next, added.document);
+    };
+    const mine = shared(document), theirs = copy(mine);
+    edit(mine, add);
+    edit(theirs, add);
+    merge(mine, theirs);
+    expect(draft(mine).introOutro).toHaveLength(1);
+    expect(draft(mine).rowTransitions?.filter(({ effect }) => effect === "Swish")).toHaveLength(1);
+    expect(draft(mine).rowTransitions).toHaveLength(another ? 2 : 1);
+    expect(sameJson(draft(theirs), draft(mine))).toBe(true);
+    expect(validateScriptDocumentV2(draft(mine)).diagnostics).toEqual([]);
   });
 
   it("keeps tokens it would not have produced itself until the text changes", () => {

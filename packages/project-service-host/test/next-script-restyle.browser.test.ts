@@ -40,7 +40,7 @@ for (const stash of [false, true]) {
     try {
       const page = await browser.newPage();
       const styles = ["frame", "z20-row-frame", "z20-section-controls", "z32-cards", "z51-visual-menus",
-        "z57-stash-actions", "z63-contributions", "z33-graphics", ...(stash ? ["z44-stash"] : [])];
+        "z57-stash-actions", "z63-contributions", "z33-graphics", "z83-intro-outro", ...(stash ? ["z44-stash"] : [])];
       const css = await Promise.all(styles.map(file => readFile(new URL(`../browser/next/${file}.css`, import.meta.url), "utf8")));
       const row = `<div data-rowband><p data-prose contenteditable>words</p>
         <div class="z20-gap"><button data-z20-gap-action="add-row">Add row</button>

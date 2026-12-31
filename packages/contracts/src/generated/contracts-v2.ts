@@ -947,6 +947,10 @@ export interface ScriptDocumentV2 {
    */
   rowTransitions?: RowTransitionIntentV2[];
   /**
+   * At most one Intro and one Outro. An entry whose row is gone is ignored, so two people editing at once never make the script unreadable.
+   */
+  introOutro?: (IntroV2 | OutroV2)[];
+  /**
    * Saved row-span audio intent. The music build uses compiled active-row geometry and an explicit verified local file binding; a missing file is reported and omitted.
    */
   rowAudioSpans?: RowAudioSpanIntentV2[];
@@ -2322,6 +2326,68 @@ export interface RowTransitionIntentV2 {
   };
   state: "active" | "needs_review";
 }
+export interface IntroV2 {
+  id: string;
+  kind: "intro";
+  rowId: string;
+  version: IntroOutroVersionPinV2;
+  picture?: PresenterStillReference1;
+  placement: IntroPicturePlacementV2;
+}
+/**
+ * The named version of the show's intro and outro this script uses.
+ */
+export interface IntroOutroVersionPinV2 {
+  id: string;
+  name: string;
+}
+/**
+ * The picture in the bubble. Absent until one is chosen.
+ */
+export interface PresenterStillReference1 {
+  mediaReferenceId: string;
+  artifactId: string;
+  artifactVersion: number;
+  contentHash: string;
+  /**
+   * Canonical slash-separated project-relative locator; absolute paths and dot segments are not accepted.
+   */
+  projectRelativeLocator: string;
+  width: number;
+  height: number;
+  provenance: LocalImportProvenance | CapturedFrameProvenance;
+}
+/**
+ * The installed title's Image Size, Image Position, Image Rotation and Photo Boost. x and y are percent of the frame from the title's own centre; 0 leaves it there.
+ */
+export interface IntroPicturePlacementV2 {
+  size: number;
+  x: number;
+  y: number;
+  rotation: number;
+  photoBoost: number;
+}
+export interface OutroV2 {
+  id: string;
+  kind: "outro";
+  rowId: string;
+  version: IntroOutroVersionPinV2;
+  musicStart: OutroMusicStartV2;
+}
+/**
+ * The word the music fades in on, as the writer chose it. If that word is deleted, the other fields find the word that followed it.
+ */
+export interface OutroMusicStartV2 {
+  blockId: string;
+  tokenId: string;
+  quotedWord: string;
+  wordsBefore: number;
+  /**
+   * The next 20 spoken words, nearest first.
+   */
+  followingTokenIds: string[];
+  nextBlockId: string | null;
+}
 export interface RowAudioSpanIntentV2 {
   id: string;
   startRowId: string;
@@ -2409,7 +2475,7 @@ export interface AuthoringProjectSettingsV1 {
   projectId: string;
   version: number;
   settingsHash: string;
-  presenterStill?: PresenterStillReference1;
+  presenterStill?: PresenterStillReference2;
   visualOnlyStillDurationMs?: number;
   /**
    * Configured automatic image motion for new builds; older settings without this field retain legacy still behavior.
@@ -2433,7 +2499,7 @@ export interface AuthoringProjectSettingsV1 {
    */
   hideEncodedBars?: boolean;
 }
-export interface PresenterStillReference1 {
+export interface PresenterStillReference2 {
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;
@@ -3719,6 +3785,7 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_TOO_SHORT"
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
     | "TABLE_BUILD_UNAVAILABLE"
+    | "INTRO_OUTRO_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
     | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
     | "PAGE_SPOTLIGHT_UNAVAILABLE"
@@ -3843,7 +3910,7 @@ export interface AuthoringProjectSettingsV2 {
   projectId: string;
   version: number;
   settingsHash: string;
-  presenterStill?: PresenterStillReference2;
+  presenterStill?: PresenterStillReference3;
   visualOnlyStillDurationMs?: number;
   /**
    * Configured automatic image motion for new builds; older settings without this field retain legacy still behavior.
@@ -3907,7 +3974,7 @@ export interface AuthoringProjectSettingsV2 {
   renderPresets?: ProjectRenderPresetsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
-export interface PresenterStillReference2 {
+export interface PresenterStillReference3 {
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;
