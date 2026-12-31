@@ -345,7 +345,8 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       }
       sourceChoice.disabled = !sources?.length;
       const provider = readPaidProvider(entries.get(chosen.service)?.provider);
-      const wanted = chosen.source && provider ? key() + " " + provider.id + " " + provider.disclosure.version : "";
+      // The estimate's fits result applies to the limit in force when it was read.
+      const wanted = chosen.source && provider ? JSON.stringify([key(), provider.id, provider.disclosure.version, capped]) : "";
       if (wanted !== asked) { asked = wanted; void readEstimate(); }
       const run = latest()?.state === "started" ? latest().batchId : memory.runs.get(key())?.batchId;
       if (run && !runs.has(run)) void readRun(run);

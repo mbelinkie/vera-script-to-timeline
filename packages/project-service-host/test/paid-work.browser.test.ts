@@ -220,6 +220,31 @@ describe("starting one paid job directly", () => {
     });
   }, 30_000);
 
+  it.each(["raise", "remove"] as const)("reads a fresh estimate after Producers %s the monthly limit", async change => {
+    const fake = paidCatalog();
+    fake.state.policies.transcription = "producers";
+    fake.state.limit = 13_500_000;
+    await using(await fake.open(browser, "mira"), async page => {
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "over");
+      const freshEstimate = page.waitForResponse(response =>
+        response.url().endsWith("/paid-service-requests/estimate") && response.request().method() === "POST" && response.ok());
+      if (change === "raise") {
+        await page.getByRole("textbox", { name: "Monthly limit in dollars" }).fill("50");
+        await page.getByRole("button", { name: "Save limit" }).click();
+      } else {
+        await page.getByRole("radio", { name: "No limit" }).check();
+      }
+      expect(await (await freshEstimate).json()).toMatchObject({ fits: true });
+      await mode(page, "can");
+      await act(page, "online").click();
+      await mode(page, "confirm");
+      expect(await act(page, "start").isEnabled()).toBe(true);
+      expect(fake.state.started).toEqual([]);
+    });
+  }, 30_000);
+
   it("offers no paid job to a Viewer, in an archived project, or where no provider is set up", async () => {
     const fake = paidCatalog();
     fake.request("wren", "transcription", 0);

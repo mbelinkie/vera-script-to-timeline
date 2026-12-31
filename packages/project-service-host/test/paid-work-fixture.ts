@@ -32,7 +32,8 @@ export function paidCatalog() {
   ].map((video, index) => ({ ...video, youtubeVideoId: "Fixture000" + index, canonicalUrl: "https://www.youtube.com/watch?v=Fixture000" + index }));
   const state = {
     policies: { transcription: "approval_required", translation: "approval_required" } as Record<PaidService, string>,
-    providers: true, terms: 1, limit: 50_000_000 as number | null, spent: { transcription: 11_620_000, translation: 0, narration: 380_000 },
+    providers: true, terms: 1, limit: 50_000_000 as number | null, limitVersion: 1,
+    spent: { transcription: 11_620_000, translation: 0, narration: 380_000 },
     running: 1_100_000, rights: true, price: 1, requests: [] as PaidRequest[], started: [] as string[],
     /** "refuse": 503 before anything happens. "drop": it happens and the reply is lost. */
     fault: undefined as { path: RegExp; how: "refuse" | "drop" } | undefined,
@@ -94,9 +95,10 @@ export function paidCatalog() {
     if (path === "/settings/source-captions") return done({ preferred: true, version: 1 });
     if (path === "/videos") return done(videos);
     const pending = state.requests.filter(({ state }) => state === "pending").length;
+    const monthlyLimit = () => ({ limitMicros: state.limit, currency: "USD", version: state.limitVersion, canEdit: producer(who) });
     if (path === "/paid-services") {
       const amounts = (service: keyof typeof state.spent) => ({ spentMicros: state.spent[service], heldMicros: service === "transcription" ? held() : 0 });
-      return done({ canEdit: producer(who), monthlyLimit: { limitMicros: state.limit, currency: "USD", version: 1, canEdit: producer(who) },
+      return done({ canEdit: producer(who), monthlyLimit: monthlyLimit(),
         services: [...(["transcription", "translation"] as const).map(service => ({ service, policy: state.policies[service], version: 1,
           provider: state.providers ? provider(service, state.terms) : null, forYou: forYou(who, service) })),
         { service: "narration", policy: "producers_and_editors", version: 0, provider: null, forYou: "allowed" }],
@@ -109,6 +111,15 @@ export function paidCatalog() {
     }
     const batch = /^\/transcription-batches\/([\w-]+)$/u.exec(path)?.[1];
     if (batch) return batches.has(batch) ? done({ batch: { id: batch }, items: [{ status: "ready", ...batches.get(batch) }] }) : refuse(route, 404, "not_found");
+    if (method === "PUT" && path === "/paid-service-limit") {
+      if (!producer(who) || call.headers()["x-vera-csrf"] !== "synthetic-catalog-csrf") return refuse(route, 403, "forbidden");
+      const body = call.postDataJSON() as { limitMicros: number | null; expectedVersion: number };
+      if (body.expectedVersion !== state.limitVersion) return refuse(route, 409, "version_conflict");
+      state.limit = body.limitMicros;
+      state.limitVersion++;
+      writes.push({ who, path, body });
+      return done(monthlyLimit());
+    }
     if (method !== "POST") return refuse(route, 404, "not_found");
     const body = call.postDataJSON() as Record<string, unknown>;
     if (call.headers()["x-vera-csrf"] !== "synthetic-catalog-csrf") return refuse(route, 403, "forbidden");
@@ -181,7 +192,7 @@ export function paidCatalog() {
             sharedCatalog: true, signedIn: true, archived: options.archived === true })});
           attachSettingsGear(document.querySelector("#header"), window.settings, { title: "Harbor lights", actorId: ${JSON.stringify(ids[who])} });
         </script>` }));
-      await page.route(url => url.origin === origin && (/^\/(?:member-controls|spellcheck-[\w-]+)\.js$/u.test(url.pathname) || /^\/next\/[\w.-]+\.(?:js|css|woff2)$/u.test(url.pathname)),
+      await page.route(url => url.origin === origin && (/^\/(?:member-controls|spellcheck-[\w-]+|plain-research-card)\.js$/u.test(url.pathname) || /^\/next\/[\w.-]+\.(?:js|css|woff2)$/u.test(url.pathname)),
         route => route.fulfill({ path: fileURLToPath(new URL("../browser" + new URL(route.request().url()).pathname, import.meta.url)) }));
       await page.route("**/api/session", route => route.fulfill({ json: { authenticated: true, user: { id: ids[who] }, csrfToken: "synthetic-catalog-csrf" } }));
       await page.route("**/api/projects", route => route.fulfill({ json: [{ id: projectId, name: "Harbor lights", version: 1, currentUserRole: people[who].role }] }));
