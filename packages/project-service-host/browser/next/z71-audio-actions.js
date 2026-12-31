@@ -1,3 +1,4 @@
+import { bindResearchCapture } from "./z44-research-capture.js";
 import { audioChoice, audioPlacementTarget } from "./z71-audio-placement.js";
 import { readSelection } from "./z51-selection-toolbar.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
@@ -17,7 +18,7 @@ export function mountAudioActions(ctx) {
   const root = reader ? null : ctx.requireSlot("z20Root");
   const list = ctx.slots.get("libraryFootage");
   const abort = new AbortController(), options = { signal: abort.signal };
-  const buttons = new Map();
+  const buttons = new Map(), stashButtons = new Set();
   const status = document.createElement("div");
   status.setAttribute("role", "status");
   status.setAttribute("data-z71-placement-status", "");
@@ -82,6 +83,48 @@ export function mountAudioActions(ctx) {
     buttons.set(parent, b);
     return b;
   }
+  function stashButton(parent, label, source) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.setAttribute("data-z44-capture-audio", "");
+    bindResearchCapture(b, edits, source, current);
+    parent.append(b);
+    stashButtons.add(b);
+  }
+  function stashVisualButton(node, itemId) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = "Place on selected words";
+    b.setAttribute("data-z44-place-research", "");
+    let captured = null;
+    b.addEventListener("pointerdown", event => {
+      if (event.button !== 0) return;
+      captured = readSelection(root, document.getSelection())?.target;
+      event.preventDefault(); event.stopPropagation();
+    }, options);
+    b.addEventListener("pointercancel", () => { captured = null; }, options);
+    b.addEventListener("blur", () => { captured = null; }, options);
+    b.addEventListener("click", async event => {
+      event.preventDefault(); event.stopPropagation();
+      // A keyboard activation must never reuse a selection left by an
+      // abandoned pointer gesture. A new pointer press captures afresh.
+      const raw = (event.detail === 0 ? null : captured) ?? readSelection(root, document.getSelection())?.target;
+      captured = null;
+      if (b.disabled || !b.isConnected || !current()) return;
+      const item = edits.state()?.document.stashResearchItems?.find(entry => entry.id === itemId);
+      if (!item || !["quote", "still"].includes(item.kind) || !raw) {
+        status.textContent = "Select words in the script first."; node.after(status); return;
+      }
+      b.disabled = true;
+      try {
+        const target = await edits.captureSelection(raw);
+        if (!target || !b.isConnected || !current()) return;
+        await edits.placeStashedResearch(item, target, { current: () => b.isConnected && current() });
+      } finally { if (b.isConnected && current()) b.disabled = false; }
+    }, options);
+    node.append(b); buttons.set(node, b);
+  }
   function refresh() {
     if (!current()) return;
     for (const node of frame.querySelectorAll("[data-z41-card]")) {
@@ -89,6 +132,8 @@ export function mountAudioActions(ctx) {
       if (buttons.has(node) || !card || card.form || card.startMs === null) continue;
       button(node, "Place audio only", () => ({ kind: "clip", researchProjectId: card.projectId,
         clipId: card.clipId, clipVersion: card.clipVersion }));
+      stashButton(node, "Add audio only to Stash", () => ownedLibraryCard(node) === card
+        ? { kind: "clip", researchProjectId: card.projectId, clipId: card.clipId, clipVersion: card.clipVersion } : null);
     }
     for (const node of frame.querySelectorAll('[data-z44-research-kind="audio"]')) {
       if (buttons.has(node)) continue;
@@ -97,7 +142,11 @@ export function mountAudioActions(ctx) {
         return item && { kind: "stash", item };
       });
     }
+    for (const node of frame.querySelectorAll('[data-z44-research-kind="quote"], [data-z44-research-kind="still"]')) {
+      if (!buttons.has(node)) stashVisualButton(node, node.getAttribute("data-z44-research-id"));
+    }
     for (const [node] of buttons) if (!node.isConnected) buttons.delete(node);
+    for (const b of stashButtons) if (!b.isConnected) stashButtons.delete(b);
   }
   const observer = reader ? null : new MutationObserver(refresh);
   observer?.observe(frame, { childList: true, subtree: true });
@@ -143,8 +192,11 @@ export function mountAudioActions(ctx) {
             about.textContent = ["Audio file", mark ? null : "Research", lengthText(entry.selection.endMs - entry.selection.startMs)].filter(Boolean).join(" · ");
             item.append(title, about);
             if (mark) appendImportMark(document, item, mark);
-            if (!reader) button(item, "Place on selected words", () => choice)
-              .setAttribute("aria-label", "Place " + (choice.title || "audio") + " on selected words");
+            if (!reader) {
+              button(item, "Place on selected words", () => choice)
+                .setAttribute("aria-label", "Place " + (choice.title || "audio") + " on selected words");
+              stashButton(item, "Add audio to Stash", () => choice);
+            }
             section.append(item, note);
           }
           // The Library filters these with everything else.
@@ -157,6 +209,7 @@ export function mountAudioActions(ctx) {
   ctx.defer(() => {
     abort.abort(); observer?.disconnect();
     for (const b of buttons.values()) b.remove();
+    for (const b of stashButtons) b.remove();
     section?.remove(); status.remove();
   });
 }

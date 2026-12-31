@@ -1634,6 +1634,8 @@ export interface ReturnSlot {
   version: number;
 }
 export interface QuoteBoxV2 {
+  passage?: ResearchQuotePassageV2;
+  highlightPassage?: true;
   researchQuoteId: string;
   researchProjectId?: string;
   researchSourceId?: string;
@@ -1661,6 +1663,34 @@ export interface QuoteBoxV2 {
   templateProjectRevisionId?: string;
   templateRevision: string;
   backgroundPayloadId: string;
+}
+export interface ResearchQuotePassageV2 {
+  picture: ResearchQuotePictureV21;
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  rectangles: [
+    {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    },
+    ...{
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }[],
+  ];
+}
+export interface ResearchQuotePictureV21 {
+  researchProjectId: string;
+  ownerKind: "web_capture" | "source" | "quote";
+  ownerId: string;
+  revisionId: string;
+  original: ResearchStillAssetV2;
 }
 /**
  * An editable occurrence of the pinned EV24 Lower Third.
@@ -2132,6 +2162,7 @@ export interface StashResearchQuoteV2 {
   };
 }
 export interface StashResearchQuoteSnapshotV2 {
+  passage?: ResearchQuotePassageV2;
   researchQuoteId: string;
   researchProjectId: string;
   researchSourceId: string;
@@ -2186,13 +2217,6 @@ export interface OriginalVisualCueV21 {
       endTokenId: string;
     }[],
   ];
-}
-export interface ResearchQuotePictureV21 {
-  researchProjectId: string;
-  ownerKind: "web_capture" | "source" | "quote";
-  ownerId: string;
-  revisionId: string;
-  original: ResearchStillAssetV2;
 }
 export interface StashResearchStillV2 {
   id: string;
@@ -2431,7 +2455,7 @@ export interface CompilerDependenciesV2 {
   /**
    * Build computer's frozen inventory evidence for previously seen transition effects now missing.
    */
-  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe")[];
+  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe" | "Swish")[];
   /**
    * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
    */

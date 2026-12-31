@@ -10,12 +10,12 @@ import { createCatalogSettingsClient } from "./catalog-settings-client.js";
 import { createProjectClosure } from "./project-closure.js";
 import { createResolveCheck } from "./resolve-check.js";
 import { validMember } from "./read-project.js";
-import { crossDissolve, edgeWipe } from "./z74-transition-model.js";
+import { crossDissolve, startingFrames } from "./z74-transition-model.js";
 
 export const transitionDefaults = [["presenterToBroll", "Presenter → B-roll"], ["brollToPresenter", "B-roll → Presenter"], ["brollToBroll", "B-roll → B-roll"]];
 export const validTransitionDuration = frames => Number.isSafeInteger(frames) && frames >= 2 && frames % 2 === 0;
 const transitionValue = script => ({
-  entries: (script?.scriptSettings?.transitionMenu ?? [crossDissolve]).map(id => ({ id, startingDurationFrames: id === edgeWipe ? 24 : 12 })),
+  entries: (script?.scriptSettings?.transitionMenu ?? [crossDissolve]).map(id => ({ id, startingDurationFrames: startingFrames(id) })),
   defaults: Object.fromEntries(transitionDefaults.map(([key]) => [key, null])),
 });
 const sameTransitions = (a, b) => !!a && !!b && a.entries.length === b.entries.length &&

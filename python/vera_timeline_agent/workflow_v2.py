@@ -60,6 +60,7 @@ from .resolve_studio_versions import (
     ROW_AUDIO_IDENTITIES,
     SOURCE_AUDIO_IDENTITIES,
     STILL_WITH_MUSIC_IDENTITIES,
+    SWISH_IDENTITIES,
     unsupported_resolve_message,
 )
 from .row_timeline_map import make_row_timeline_map, observe_item_details
@@ -70,11 +71,15 @@ from .studio_spike import (
     _still_source_frame_duration,
 )
 from .transition_delivery_v2 import (
+    MISSING_TRANSITION_CODE,
+    SwishRefusal,
     TransitionRefusal,
     add_edge_wipes_to_otio,
     apply_guarded_transition,
     is_edge_wipe,
+    is_swish,
     observe_native_transition,
+    swish_blur_matches,
     validate_signed_transitions,
     verify_edge_wipe_otio,
 )
@@ -205,6 +210,8 @@ class VerifiedPackageV2:
     quote_bindings: list[dict[str, Any]] = field(default_factory=list)
     lower_third_badge_hashes: dict[str, str] = field(default_factory=dict)
     lower_third_badges: dict[str, BadgeBuildCopy] = field(default_factory=dict)
+    # The script asked for a Swish that was built as a named Cut, so no plan names it.
+    swish_cut: bool = False
 
 
 def _digest(payload: bytes) -> str:
@@ -719,6 +726,12 @@ def load_verified_package_v2(
         dependencies.get("quoteBoxTemplateBindings", []),
         badge_hashes,
         badges,
+        # The warnings were checked against the script just above.
+        swish_cut=any(
+            diagnostic.get("code") == MISSING_TRANSITION_CODE
+            and diagnostic["message"].startswith("Swish ")
+            for diagnostic in report.get("diagnostics", [])
+        ),
     )
 
 
@@ -2523,6 +2536,10 @@ def observe_current_timeline_v2(
         ]
         if len(matched) != 1 or not observe_native_transition(matched[0], plan):
             raise WorkflowV2Error("native transition identity or geometry differs")
+        if is_swish(plan) and not swish_blur_matches(matched[0]):
+            raise WorkflowV2Error(
+                "the Swish motion blur differs from the tested values"
+            )
         uid = matched[0].GetUniqueId()
         if uid in seen_uids or uid in used_transition_uids:
             raise WorkflowV2Error("native transition UID is duplicated")
@@ -2706,6 +2723,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             "outgoingId": plan.get("outgoingEventId"),
             "incomingId": plan["incomingEventId"],
             "transition": transitions[0] if transitions else None,
+            "stills": tuple(
+                side
+                for side, event_id in event_ids.items()
+                if is_swish(plan)
+                and self._v2_sources[self.expected_events[event_id]["sourceId"]]["kind"]
+                == "still"
+            ),
         }
 
     def apply_v2_transition(self, plan: Mapping[str, Any]) -> None:
@@ -2742,6 +2766,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     discrepancies.append("transition-geometry")
                 elif item.GetUniqueId() != self._v2_transition_uids.get(ident):
                     discrepancies.append("transition-uid")
+                elif is_swish(plan) and not swish_blur_matches(item):
+                    discrepancies.append("swish-motion-blur")
                 elif item.GetUniqueId() in observed:
                     discrepancies.append("transition-duplicate")
                 else:
@@ -4594,6 +4620,23 @@ def _require_native_transition_build(
     messages are fixed text, never SDK data.
     """
     applied = [plan for plan in plans if plan.get("disposition") == "apply"]
+    swishes = [plan for plan in applied if is_swish(plan)]
+    if swishes:
+        if (
+            len(swishes) != len(applied)
+            or identity not in SWISH_IDENTITIES
+            or _frame_rate(timeline) != (24, 1)
+            or existing_project is not None
+            or external_scripting != "Local"
+            or qualified_route is not QUALIFIED_CLI_ROUTE
+        ):
+            raise WorkflowV2Error(
+                "Swish is unavailable for this Build. It requires Studio 21.2.1 "
+                "build 7, Local scripting, and a fresh 24 fps timeline with no "
+                "other kind of transition, through the supported CLI route. "
+                "Change it to Cut to build."
+            )
+        return
     if applied and _frame_rate(timeline) == _UNVERIFIED_2997_RATE:
         raise WorkflowV2Error("native Cross Dissolve is unqualified at 29.97 fps")
     if (
@@ -4965,14 +5008,19 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
+        # Swish was measured in a version no other Build is cleared for yet. A Swish
+        # that became a named Cut must still build there (#2557).
+        accepted_identities: tuple[tuple[str, str], ...] = BUILD_IDENTITIES
+        if package.swish_cut or any(is_swish(plan) for plan in transition_plans):
+            accepted_identities = (*BUILD_IDENTITIES, *SWISH_IDENTITIES)
         if (
             edition != "studio"
             or not getattr(connected, "scripting_available", False)
             or getattr(connected, "suffix", "")
-            or connected_identity not in BUILD_IDENTITIES
+            or connected_identity not in accepted_identities
         ):
             result["refusal"] = unsupported_resolve_message(
-                edition, version, build, BUILD_IDENTITIES
+                edition, version, build, accepted_identities
             )
             if edition == "free" or (
                 edition == "studio"
@@ -4980,7 +5028,7 @@ def run_workflow_delivery_v2(
                 and build is not None
                 and (
                     getattr(connected, "suffix", "")
-                    or connected_identity not in BUILD_IDENTITIES
+                    or connected_identity not in accepted_identities
                 )
             ):
                 result["reasonCode"] = BuildProblemCode.UNSUPPORTED_RESOLVE
@@ -5462,7 +5510,13 @@ def run_workflow_delivery_v2(
             else "Delivery stopped before changing Resolve."
         )
         result["discrepancies"] = (
-            ["native-delivery-failure"] if mutation_started else []
+            [
+                error.code
+                if isinstance(error, SwishRefusal)
+                else "native-delivery-failure"
+            ]
+            if mutation_started
+            else []
         )
     finally:
         result["finishedAt"] = datetime.now(UTC).isoformat()

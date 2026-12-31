@@ -37,7 +37,7 @@ from vera_timeline_agent import resolve_studio_versions as studio
             },
             id="21.2.0.6",
         ),
-        pytest.param(("21.2.1", "7"), set(), id="21.2.1.7"),
+        pytest.param(("21.2.1", "7"), {"swish"}, id="21.2.1.7"),
     ],
 )
 def test_studio_qualification_by_ability(
@@ -50,6 +50,7 @@ def test_studio_qualification_by_ability(
         "opening_fade": studio.OPENING_FADE_IDENTITIES,
         "restricted_transition": studio.RESTRICTED_TRANSITION_IDENTITIES,
         "edge_wipe": studio.EDGE_WIPE_IDENTITIES,
+        "swish": studio.SWISH_IDENTITIES,
         "still_with_music": studio.STILL_WITH_MUSIC_IDENTITIES,
         "row_audio": studio.ROW_AUDIO_IDENTITIES,
         "image_motion": studio.IMAGE_MOTION_IDENTITIES,

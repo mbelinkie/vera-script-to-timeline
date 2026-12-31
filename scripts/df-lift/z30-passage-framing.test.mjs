@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { savedCardSlots } from "../../packages/project-service-host/browser/next/z20-card-order.js";
-import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
+import { cameraAppearances, fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 import { projectReturnCards } from "../../packages/project-service-host/browser/next/z35-data.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
@@ -76,6 +76,21 @@ test("Wide, Tight, Wide draws three full cards; a framing change is never a retu
   const cards = projectReturnCards(rowOf(documentOf("WW1TTWW"))).cards;
   assert.deepEqual(shape(cards).map(([, ...rest]) => rest),
     [["wide", false, 0, 2], [null, false, 2, 3], ["tight", false, 3, 5], ["wide", false, 5, 7]]);
+});
+
+test("each cutaway return compares with its closest earlier camera appearance", () => {
+  for (const [pattern, resumes] of [["W1W", [2]], ["WT1W", []], ["WT1W2W3T4T", [5, 9]]]) {
+    const document = documentOf(pattern);
+    for (const source of [document, JSON.parse(JSON.stringify(document))]) {
+      const row = rowOf(source);
+      const expected = [...pattern].flatMap((letter, index) => /[WT]/u.test(letter)
+        ? [[letter === "W" ? "wide" : "tight", resumes.includes(index), index, index + 1]] : []);
+      const drawn = cards => shape(cards).map(([, ...rest]) => rest);
+      assert.deepEqual(drawn(cameraAppearances(row)), expected, pattern);
+      assert.deepEqual(drawn(projectReturnCards(row).cards.filter(card => card.kind === "on_camera")), expected, pattern);
+      assert.deepEqual(drawn(fullCameraCards(row)), expected.filter(card => !card[1]), pattern);
+    }
+  }
 });
 
 test("the page's writer sends one framing command and undoes and redoes it as one step", async () => {

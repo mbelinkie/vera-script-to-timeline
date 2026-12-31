@@ -3,7 +3,13 @@ import { link, mkdir, open, unlink } from "node:fs/promises";
 import { constants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import type { ResearchQuotePictureV2 } from "@vera/contracts/v2";
+import type { ResearchQuotePassageV2, ResearchQuotePictureV2 } from "@vera/contracts/v2";
+
+export async function retainResearchQuotePassage(result: { passage: ResearchQuotePassageV2; bytes: Uint8Array } | null) {
+  if (!result) return null;
+  await retainResearchQuotePicture(result.passage.picture, result.bytes);
+  return result.passage;
+}
 
 function retainedPath(picture: ResearchQuotePictureV2, home: string) {
   const { original, researchProjectId, revisionId } = picture;

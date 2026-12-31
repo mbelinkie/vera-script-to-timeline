@@ -1,3 +1,4 @@
+import { normalizeResearchStillPage } from "../research-still-panel.js";
 // DF-50 (#1157): typing and Undo on /next/. The same local-mode write path the
 // classic editor uses (browser/app.js applyBrowserCommand, saveDocument, undo):
 // each edit is an `edit_narration_text` command applied by POST /authoring/command,
@@ -8,6 +9,7 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "./z44-research-capture.js";
 import { footageCatalogCards } from "./z41-library-data.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
@@ -64,6 +66,7 @@ import { cameraFramingFor, cameraTypeFor } from "./z30-on-camera-data.js";
 import { stashInsertFor } from "./z57-placement-model.js";
 import { resolveExtraCueRestore, matchesExtraCueRestore, resolveQuoteCueRestore, matchesQuoteRestore, sameExtraSource } from "./z68-extras-model.js";
 import { renameFor, stashFor, removeGraphicOverlayFor, quoteStashFor } from "./z51-card-action-model.js";
+import { selectedDropPlacement } from "../visual-selection.js";
 import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, resolveStashSelection } from "./z51-selection-model.js";
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
@@ -2449,6 +2452,14 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!cards) throw Error("Research clips are unavailable.");
       return cards;
     },
+    async stashStillCatalog(researchProjectId, offset = 0) {
+      if (!read().writable || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(researchProjectId) ||
+          !Number.isSafeInteger(offset) || offset < 0) throw Error("Choose a current Research project.");
+      const response = await request("/authoring/research/" + projectId + "/projects/" + researchProjectId + "/stills?offset=" + offset,
+        { method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error", headers, signal: answerDeadline(12_000) });
+      if (!response.ok) throw Error("Research stills are unavailable.");
+      return normalizeResearchStillPage(await response.json());
+    },
     async stashClip(pin) {
       if (!Number.isSafeInteger(pin?.clipVersion) || pin.clipVersion < 1) return null;
       const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
@@ -2806,6 +2817,77 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, undoToken: undoEpoch };
       });
     },
+    /** #2518: capture a pinned Research item as one ordinary saved Undo step.
+     * Slow audio acquisition happens outside the edit queue. */
+    async captureResearch(source, { confirmed = false, current = () => true } = {}) {
+      if (!read().writable || !current()) return refuse("Choose a current Research item.");
+      const chosen = structuredClone(source), start = latest();
+      const intent = researchCaptureIntent(start, chosen, confirmed);
+      if (!intent) return refuse("Choose a current Research item.");
+      const snapshot = documentStashSnapshot(start);
+      const audio = chosen.kind === "file" || chosen.kind === "clip";
+      const active = () => current() && read().writable && !blocked();
+      const valid = doc => active() && doc?.id === start.id && doc.projectId === start.projectId &&
+        documentStashSnapshot(doc) === snapshot && same(intent, researchCaptureIntent(doc, chosen, confirmed));
+      const post = async (path, doc, extra = {}, timeout) => {
+        const response = await send("/authoring/" + path, "POST", {
+          timelineProjectId: projectId, document: doc, expectedDocumentRevision: doc.rowEditRevision ?? 0,
+          ...intent, ...extra,
+        }, undefined, timeout);
+        const result = await response.json();
+        if (!response.ok || !result?.ok) throw Error(result?.diagnostics?.[0]?.message || result?.error || "Research capture refused.");
+        return result;
+      };
+      if (audio && audioPending) return refuse("Another audio preparation is in progress.");
+      if (audio) audioPending = true;
+      try {
+        let preparedReceipt;
+        if (audio) {
+          await settled();
+          const basis = latest();
+          if (!valid(basis)) return refuse("The saved Stash changed. Choose the item again.");
+          ({ preparedReceipt } = await post("research-stash-audio-prepare", basis, {}, chosen.kind === "clip" ? 2_300_000 : 250_000));
+          if (typeof preparedReceipt !== "string" || !preparedReceipt) return refuse("Research audio preparation could not be confirmed.");
+        }
+        return await run(async () => {
+          group = null;
+          if (!active() || !await acknowledged() || !valid(document)) return refuse("The saved Stash changed. Choose the item again.");
+          const prior = document;
+          const { document: next } = await post("research-stash", prior, audio ? { preparedReceipt } : {}, 12_000);
+          if (!active() || latest() !== prior || document !== prior || !matchesResearchCapture(prior, next, intent, chosen))
+            return refuse("The returned Research item did not match the requested capture.");
+          const focus = { selector: "#next-z11-row2 [data-undo]" };
+          commit({ document: prior, label: "Add Research item to Stash", focus: null, reverseFocus: focus }, next);
+          changed();
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        });
+      } catch (error) { return refuse(error.message || "Research capture refused."); }
+      finally { if (audio) { audioPending = false; changed(); } }
+    },
+    /** Consume the exact frozen quote or still only after placement succeeds. */
+    placeStashedResearch(item, target, { current = () => true } = {}) {
+      const chosen = structuredClone(item), snapshot = structuredClone(target);
+      return run(async () => {
+        group = null;
+        const active = () => current() && read().writable && !blocked();
+        if (!active() || !await acknowledged()) return refuse("Finish saving before placing the Stash item.");
+        const prior = document, placement = selectedDropPlacement(prior, snapshot);
+        if (!placement || !["quote", "still"].includes(chosen?.kind) ||
+            !same(prior.stashResearchItems?.find(entry => entry.id === chosen.id), chosen))
+          return refuse("The saved item or selected words changed. Choose again.");
+        try {
+          const next = await applyDocument("/authoring/research-stash", { action: "place", timelineProjectId: projectId,
+            document: prior, expectedDocumentRevision: prior.rowEditRevision ?? 0, itemId: chosen.id, placement });
+          if (!active() || latest() !== prior || document !== prior || !matchesResearchStashPlacement(prior, next, chosen, placement))
+            return refuse("The returned placement did not match the saved Research item.");
+          const focus = { rowId: snapshot.rowId, offset: snapshot.startOffset };
+          commit({ document: prior, label: "Place Research item from Stash", focus: { selector: "#next-z11-row2 [data-undo]" }, reverseFocus: focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        } catch (error) { return refuse(error.message || "Research placement refused."); }
+      });
+    },
     /** #961, #2444: slow audio preparation never occupies the authoring queue. */
     async placeAudio(source, target, { confirmed = false, current = () => true } = {}) {
       if (audioPending || !read().writable || !target) return { ok: false, message: "Choose audio and current spoken words." };
@@ -2950,6 +3032,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
       const quoteBoxAction = command?.kind === "quote_box_action";
+      const passageHighlight = command?.kind === "set_quote_passage_highlight";
       const quoteBox = quoteBoxAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
@@ -3221,7 +3304,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           unacknowledgedWallCopies.set(editedWall, { base: expectedCopy });
           return { ok: false, committed: true, message: read().message };
         }
-        if ((lowerThirdAction || selected || rowAdd || typeChange) && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        // The picture route reads the saved head. Confirm this edit before redrawing its card.
+        if ((lowerThirdAction || selected || rowAdd || typeChange || passageHighlight) && !await acknowledged())
+          return { ok: false, committed: true, focus, message: read().message };
         return { ok: true, focus, undoToken: undoEpoch };
       }, false, wallCopy ? command : null);
     },
