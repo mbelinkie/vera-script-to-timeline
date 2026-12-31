@@ -8,7 +8,8 @@ export type CatalogSettingsClient = {
   confirmRightsBasis(command: unknown, signal?: AbortSignal): Promise<unknown>;
   settings(suffix: string, signal?: AbortSignal, method?: string, body?: unknown): Promise<unknown>;
   project(signal?: AbortSignal, archived?: boolean): Promise<CatalogProject>;
-  keywords(signal?: AbortSignal): Promise<unknown[]>;
+  keywordCatalog(signal?: AbortSignal): Promise<{ keywords: unknown[]; version: number; updating: boolean; pending: number; failed: number }>;
+  changeKeyword(keyword: { id: string; version: number }, suffix: "" | "/details", body: Record<string, unknown>): Promise<unknown>;
   createKeyword(body: unknown): Promise<unknown>;
   members(signal?: AbortSignal): Promise<CatalogMember[]>;
   invitations(signal?: AbortSignal): Promise<CatalogInvitation[]>;

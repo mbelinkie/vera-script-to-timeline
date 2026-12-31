@@ -16,6 +16,7 @@ import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy,
   mountCatalogSourceCaptions } from "./catalog-paid-settings.js";
+import { mountPaidWork } from "./paid-work.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountCatalogKeywords } from "./catalog-keywords.js";
 import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
@@ -118,10 +119,14 @@ const policies = ["Off", "Approval required", "Producers", "Producers and Editor
 function paid(context) {
   const { h, add, readOnly, settings } = context;
   const release = [];
+  // Requests, approvals, figures and one source's job, where the shared catalog holds them (Research #334).
+  const top = h("div", "ps-paid-part"), source = h("div", "ps-paid-part"), places = {};
+  let work;
+  context = { ...context, onSaved: () => work?.changed() };
   const readServices = catalogPaidServicesReader(settings.catalogSettings);
   add(heading(h, "Paid services", "What this project may spend money on, and who can."));
   add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
-  // No provider, price or spending figure: VERA has none to show yet.
+  if (settings.catalogSettings) add(top);
   const service = (sub, name, about, policy, meaning, key) => {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
@@ -131,6 +136,12 @@ function paid(context) {
     const row = add(card(h, sub, cardHead(h, name), note(h, about),
       h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly, { "svc-asr": condition("settings.catalog.paid-transcription.no-client"), "svc-mt": condition("settings.catalog.paid-translation.no-client"), "svc-tts": debt("settings.paid.narration") }[sub])), explanation));
     row.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
+    if (live) {
+      const place = places[key] = { head: row.querySelector(".ps-head"), spent: h("span", "ps-figure"), provider: h("div", "ps-paid-part"), you: note(h, "") };
+      place.you.hidden = true;
+      explanation.after(place.you);
+      row.querySelector("label").before(place.provider);
+    }
     if (live) release.push(mountCatalogServicePolicy(context, row, { service: key, field: who, meaning: explanation, readServices }));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
@@ -151,6 +162,8 @@ function paid(context) {
     h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", uncapped), limit("Limit to", capped),
       h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
     summary));
+  const spend = h("div", "ps-paid-part"), warn = h("div", "ps-paid-part");
+  if (settings.catalogSettings) { summary.before(spend); summary.after(warn); }
   limitCard.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
   if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
   const captions = h("input", "ps-flush", {
@@ -163,6 +176,12 @@ function paid(context) {
     note(h, "When a source comes with captions, VERA reads them first.")));
   transcripts.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
   if (settings.catalogSettings) release.push(mountCatalogSourceCaptions(context, transcripts, captions));
+  if (settings.catalogSettings) {
+    // Not one of r7's cards: r7 puts this on the source's own screen, which is in Research. Last, so every approved card keeps its place.
+    add(source);
+    work = mountPaidWork(context, { readServices, top, services: places, limit: { spend, words: summary, warn }, source });
+    release.push(work.release);
+  }
   return keep => { for (const dispose of release) dispose(keep); };
 }
 

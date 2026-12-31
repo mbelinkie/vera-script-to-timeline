@@ -28,7 +28,7 @@ const hash = (bytes: Buffer) => "sha256:" + createHash("sha256").update(bytes).d
 const imageType = { png: "image/png", jpg: "image/jpeg" } as const;
 const pngSignature = Buffer.from("89504e470d0a1a0a", "hex");
 const jpegSignature = Buffer.from("ffd8ff", "hex");
-const locator = (id: string, ext: keyof typeof imageType) => "presenter-images/" + id + "." + ext;
+const FOLDER = "presenter-images";
 
 function jpegSwapsAxes(exif: unknown): boolean {
   // jpeg-js 0.4.4 removes the first five bytes of the Exif identifier,
@@ -56,6 +56,12 @@ function jpegSwapsAxes(exif: unknown): boolean {
 
 async function preview(root: string, projectId: string, artifactId: string, still: Still | undefined) {
   if (still?.artifactId !== artifactId) return errorReply(404, "image_unavailable");
+  return await serveProjectImage(root, projectId, still);
+}
+
+/** One saved picture under the private asset root, only while its bytes still match. */
+export async function serveProjectImage(root: string, projectId: string,
+  still: Pick<Still, "projectRelativeLocator" | "contentHash">): Promise<Response> {
   const savedPath = still.projectRelativeLocator;
   if (isAbsolute(savedPath) || savedPath.includes("\\") ||
       savedPath.split("/").some(part => part === "" || part === "." || part === "..")) {
@@ -79,6 +85,51 @@ async function preview(root: string, projectId: string, artifactId: string, stil
   }
 }
 
+/** The picture's name, size and exact bytes from one upload, or the reply that refuses it. */
+export async function readProjectImage(request: Request, folder: string): Promise<{ still: Still; bytes: Buffer } | Response> {
+  const mime = request.headers.get("content-type");
+  const ext = mime === imageType.png ? "png" : mime === imageType.jpg ? "jpg" : undefined;
+  if (!ext) return errorReply(415, "invalid_image_type");
+  let originalFilename: string;
+  try { originalFilename = decodeURIComponent(request.headers.get(PRESENTER_IMAGE_HEADERS[0]) ?? ""); }
+  catch { return errorReply(400, "invalid_request"); }
+  if (!originalFilename || originalFilename.length > 255 || originalFilename.includes("/") ||
+      originalFilename.includes("\\") || Array.from(originalFilename).some(char => char.charCodeAt(0) < 32)) {
+    return errorReply(400, "invalid_request");
+  }
+  const bytes = Buffer.from(await request.arrayBuffer());
+  if (bytes.length > MAX_PRESENTER_IMAGE_BYTES) return errorReply(413, "request_too_large");
+  let width: number, height: number;
+  try {
+    if (ext === "png") {
+      ({ width, height } = decodeCountdownPng(bytes));
+    } else {
+      // Match saved-page-picture's decoder budget so full-resolution 4:4:4
+      // photos can decode within the same 16-megapixel image limit.
+      const decoded = jpeg.decode(bytes, {
+        useTArray: true, tolerantDecoding: false, maxResolutionInMP: 16, maxMemoryUsageInMB: 512,
+      });
+      ({ width, height } = decoded);
+      // The browser applies Exif when displaying the retained original bytes.
+      if ("exifBuffer" in decoded && jpegSwapsAxes(decoded.exifBuffer)) [width, height] = [height, width];
+    }
+    if (!width || !height) return errorReply(422, "invalid_image");
+  } catch { return errorReply(422, "invalid_image"); }
+  const id = randomUUID();
+  return { bytes, still: { artifactId: id, mediaReferenceId: id, artifactVersion: 1, contentHash: hash(bytes), width, height,
+    projectRelativeLocator: folder + "/" + id + "." + ext, provenance: { origin: "local_import", originalFilename } } };
+}
+
+/** Publish the bytes under their own immutable name before anything can refer to them. */
+export async function storeProjectImage(root: string, projectId: string, folder: string, still: Still, bytes: Buffer): Promise<string | null> {
+  const directory = join(root, projectId, folder);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  if (await realpath(directory) !== directory) return null;
+  const file = join(root, projectId, still.projectRelativeLocator);
+  await writeFile(file, bytes, { mode: 0o600, flag: "wx", flush: true });
+  return file;
+}
+
 /** Uses the same verified, private project asset root as countdown artwork. */
 export function createPresenterImageHandler(auth: ProjectAuthorizationService, identity: SuiteIdentityPort,
   documents: Pick<ProjectDocumentService, "getSettings" | "patchSetting">, root: string) {
@@ -96,53 +147,18 @@ export function createPresenterImageHandler(auth: ProjectAuthorizationService, i
         return await preview(root, projectId, artifactId, view.settings?.presenterStill);
       }
       await auth.authorizeRequest(projectId, principal, "manage_settings");
-      const mime = request.headers.get("content-type");
-      const ext = mime === imageType.png ? "png" : mime === imageType.jpg ? "jpg" : undefined;
-      if (!ext) return errorReply(415, "invalid_image_type");
-
-      const [nameHeader, revisionHeader] = PRESENTER_IMAGE_HEADERS;
-      const rawRevision = request.headers.get(revisionHeader);
+      const read = await readProjectImage(request, FOLDER);
+      if (read instanceof Response) return read;
+      const rawRevision = request.headers.get(PRESENTER_IMAGE_HEADERS[1]);
       const baseSettingsRevision = Number(rawRevision);
-      let originalFilename: string;
-      try { originalFilename = decodeURIComponent(request.headers.get(nameHeader) ?? ""); }
-      catch { return errorReply(400, "invalid_request"); }
-      if (!rawRevision || !/^(0|[1-9][0-9]*)$/u.test(rawRevision) || !Number.isSafeInteger(baseSettingsRevision) ||
-          !originalFilename || originalFilename.length > 255 || originalFilename.includes("/") ||
-          originalFilename.includes("\\") || Array.from(originalFilename).some(char => char.charCodeAt(0) < 32)) {
+      if (!rawRevision || !/^(0|[1-9][0-9]*)$/u.test(rawRevision) || !Number.isSafeInteger(baseSettingsRevision)) {
         return errorReply(400, "invalid_request");
       }
-
-      const bytes = Buffer.from(await request.arrayBuffer());
-      if (bytes.length > MAX_PRESENTER_IMAGE_BYTES) return errorReply(413, "request_too_large");
-      let width: number, height: number;
-      try {
-        if (ext === "png") {
-          ({ width, height } = decodeCountdownPng(bytes));
-        } else {
-          // Match saved-page-picture's decoder budget so full-resolution 4:4:4
-          // photos can decode within the same 16-megapixel image limit.
-          const decoded = jpeg.decode(bytes, {
-            useTArray: true, tolerantDecoding: false, maxResolutionInMP: 16, maxMemoryUsageInMB: 512,
-          });
-          ({ width, height } = decoded);
-          // The browser applies Exif when displaying the retained original bytes.
-          if ("exifBuffer" in decoded && jpegSwapsAxes(decoded.exifBuffer)) [width, height] = [height, width];
-        }
-        if (!width || !height) return errorReply(422, "invalid_image");
-      } catch { return errorReply(422, "invalid_image"); }
-
-      const id = randomUUID();
-      const projectRelativeLocator = locator(id, ext);
-      const directory = join(root, projectId, "presenter-images");
-      await mkdir(directory, { recursive: true, mode: 0o700 });
-      if (await realpath(directory) !== directory) return errorReply(503, "image_unavailable");
-      const file = join(root, projectId, projectRelativeLocator);
-      const presenterStill: Still = { artifactId: id, mediaReferenceId: id, artifactVersion: 1,
-        contentHash: hash(bytes), width, height, projectRelativeLocator,
-        provenance: { origin: "local_import", originalFilename } };
-      // Publish the bytes before the settings can refer to them. Each replacement has its
-      // own immutable name, so a refusal or a concurrent save cannot replace earlier bytes.
-      await writeFile(file, bytes, { mode: 0o600, flag: "wx", flush: true });
+      const { still: presenterStill, bytes } = read;
+      const id = presenterStill.artifactId;
+      // Each replacement has its own immutable name, so a refusal or a concurrent save cannot replace earlier bytes.
+      const file = await storeProjectImage(root, projectId, FOLDER, presenterStill, bytes);
+      if (!file) return errorReply(503, "image_unavailable");
       try {
         const receipt = await documents.patchSetting(projectId, principal, {
           clientMutationId: id, baseSettingsRevision, setting: "presenterImage", value: { presenterStill },

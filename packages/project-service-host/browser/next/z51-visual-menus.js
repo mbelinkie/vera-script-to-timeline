@@ -120,7 +120,16 @@ function canChange(visual, type) {
   return Object.hasOwn(CHANGE_TO, type) && !(visual.placement === "waiting" && ["undefined", "oc"].includes(type));
 }
 
-const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { meta } : {}) });
+const entry = (label, action = null, meta, trail) => ({ label, action, ...(meta ? { meta } : {}), ...(trail ? { trail } : {}) });
+
+/** #2558: the show's own Intro and Outro. One already in the script says so. */
+export function introOutroMenu({ name, intro, outro }) {
+  const choice = (label, kind, meta, used) => used ? entry(label, null, "Already in this script") : entry(label, "io:" + kind, meta, "Add");
+  return { label: "Intro / Outro · " + name, introOutro: true, items: [
+    ...(intro === null ? [] : [choice("Intro", "intro", "Two animations, swishes and music", intro)]),
+    ...(outro === null ? [] : [choice("Outro", "outro", "Animation, held last frame and music", outro)]),
+    entry("‹ All visual types", "io:back")] };
+}
 
 /** r36 "vmore": the card's ⋯. Pinned clips use a new occurrence when their type changes. */
 export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete, quoteStashBasis, quote, passage }) {
@@ -153,14 +162,15 @@ export function typeMenu(visual) {
 }
 
 /** r36 "add": + Visual. Only a row with no words can save a new visual with no words chosen. */
-export function addMenu({ wordless, graphics = false, picker = false, range = false, wallAllowed = false }) {
+export function addMenu({ wordless, graphics = false, picker = false, range = false, wallAllowed = false, introOutro = null }) {
   const items = ADD_ORDER.flatMap(type => {
     const action = wordless ? WORDLESS_ADD[type] && "add:" + type
       : WORDLESS_ADD[type] || type === "capture" ? "add:" + type
       : picker && ["clip", "still"].includes(type) ? "pick:" + type
       : range && (["oc", "undefined"].includes(type) || type === "graphic" && graphics) ? "range:" + type : null;
-    return action ? [entry(KIND_NAME[type], action,
-      type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)] : [];
+    return [...(action ? [entry(KIND_NAME[type], action,
+      type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)] : []),
+      ...(type === "graphic" && introOutro ? [entry("Intro / Outro", "io:menu", undefined, "›")] : [])];
   });
   if (wallAllowed) items.push(entry("Wall of Text", "add:wall"));
   return { label: "Add a visual", items };
@@ -232,6 +242,7 @@ export function placeMenu({ trigger, height, scroller, viewport, align }) {
 
 export function renderMenu(document, viewport, menu) {
   const root = shell.instantiate(document, viewport, { "0:data-menu-pop": "1", "0:aria-label": menu.label });
+  if (menu.introOutro) root.setAttribute("data-z51-intro-outro", "");
   root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.label }));
   // A menu offers what works here, or says why an item cannot. Nothing is drawn dead without a reason.
   for (const choice of menu.items.filter(item => item.action || item.meta)) {
@@ -245,6 +256,7 @@ export function renderMenu(document, viewport, menu) {
     }
     if (choice.action) node.setAttribute("data-z51-action", choice.action);
     else node.setAttribute("aria-disabled", "true");
+    if (choice.trail) node.setAttribute("data-z51-trail", choice.trail);
     root.append(node);
   }
   if (menu.note) root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.note }));
@@ -257,7 +269,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onQuoteBox, onStashed, onComment, onPicker, onRange, commentable = () => false }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen, onReselect, onLowerThird, onTable, onQuoteBox, onStashed, onComment, onPicker, onRange, introOutro = () => null, commentable = () => false }) {
   let footageIndex;
   edits.resetCardTypeTyping?.();
   const document = root.ownerDocument;
@@ -427,7 +439,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (visual && onReselect && canReselect(state.document, trigger.rowId, visual.slotId)) visual = { ...visual, reselect: true };
     // Trim support belongs to the mounted occurrence, not the saved visual.
     return { ...trigger, basis, graphics: !!(onLowerThird || onTable || onQuoteBox), picker: !!onPicker, range: !!onRange, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false),
-      wallAllowed: canAddWallOfText(row, state.document.rowTransitions) };
+      wallAllowed: canAddWallOfText(row, state.document.rowTransitions),
+      introOutro: trigger.visual ? null : introOutro()?.offer(row) ?? null };
   };
   const close = (restore, keepHold = false, leave = true) => {
     releaseOverlay(document, close);
@@ -574,7 +587,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     }
     // A committed action owns a separate blur hold, even after its popover
     // closes. Navigation alone remains tied to the open menu.
-    const intent = { selected, navigation: action === "type" || action === "reselect" || action === "rename" || action === "comment" || action.startsWith("pick:") || action.startsWith("range:"), release: edits.holdBlurRefresh() };
+    const intent = { selected, navigation: action === "io:menu" || action === "io:back" || action === "type" || action === "reselect" || action === "rename" || action === "comment" || action.startsWith("pick:") || action.startsWith("range:"), release: edits.holdBlurRefresh() };
     pendingPick = intent;
     try {
       await edits.settled();
@@ -595,6 +608,16 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
           live.visual?.passage?.overlayId !== trigger.visual?.passage?.overlayId) { if (stillOpen) close(false); return; }
       const choices = action === "type" ? cardMenu(live.visual) : live.visual
         ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
+      if (action.startsWith("io:")) {
+        if (action === "io:back") { show(trigger, addMenu(live), keyboard); return; }
+        // Someone else has just added it here. Closing lets the page draw their card.
+        if (!live.introOutro) { if (stillOpen) close(false); return; }
+        const menu = introOutroMenu(live.introOutro);
+        if (action === "io:menu") { show(trigger, menu, keyboard); return; }
+        if (menu.items.some(item => item.action === action)) void introOutro()?.add(action.slice(3), live.rowId);
+        if (stillOpen) close(false);
+        return;
+      }
       if (!choices.items.some(item => item.action === action)) { if (stillOpen) close(false); return; }
       if (action === "reselect") {
         // Acquire the new owner synchronously before either menu hold is released.

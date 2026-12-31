@@ -53,8 +53,14 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
   if (sequence) strip.classList.add("takes-all-progress");
   const gapNote = add("div", "takes-player-gap-note", "", root);
   const edges = add("div", "takes-player-edges", "", root);
-  const warning = add("div", "takes-player-warning", "", root);
+  const warningLine = add("div", "takes-player-transport", "", root);
+  const warning = add("div", "takes-player-warning", "", warningLine);
   warning.setAttribute("role", "status");
+  const previewTight = button(warningLine, "▶ Preview Tight", "Preview Tight", () => {
+    root.focus({ preventScroll: true });
+    void start({ ...config, tight: true });
+  });
+  previewTight.hidden = true;
   const status = add("div", "takes-player-status", "", root);
   status.setAttribute("role", "status");
   const transport = add("div", "takes-player-transport", "", root);
@@ -65,10 +71,13 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
   if (resumePicture) resumePicture.tabIndex = -1;
   const next = button(transport, "⏭", sequence ? "Next row" : "Next sentence", () => step(1));
   const upcoming = add("span", "takes-player-next", "", transport);
-  const cancel = button(transport, "Cancel", "Cancel", () => dismiss(), "takes-player-cancel");
+  const cancel = button(transport, "Cancel", "Cancel", () => {
+    if (config.tight) void start({ ...config, tight: false });
+    else dismiss();
+  }, "takes-player-cancel");
   const use = button(transport, "Use", "Use", () => {
-    if (!command || !config.range) return;
-    const action = command, label = "Use " + scopeName(config.range), source = config.source;
+    if (!command) return;
+    const action = command, label = config.label ?? "Use " + scopeName(config.range) + (config.tight ? " with Tight" : ""), source = config.source;
     dismiss(false);
     void save(action, label, source);
   }, "primary");
@@ -157,9 +166,9 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
   function step(direction) {
     if (sequence) { sequence.move(direction); return; }
     if (!active) return;
-    const sentences = [...new Set(built.moments.map(moment => moment.sentence))];
-    const wanted = sentences[Math.max(0, sentences.indexOf(active.sentence) + direction)];
-    const to = built.moments.find(moment => moment.sentence === wanted);
+    const sentences = [...Map.groupBy(built.moments, moment => moment.rowId + "/" + moment.sentence).values()];
+    const wanted = sentences[Math.max(0, sentences.findIndex(group => group.includes(active)) + direction)];
+    const to = wanted?.[0];
     if (to) void player.seek(to.startFrame);
   }
   function updateEdges() {
@@ -190,7 +199,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
     label.dataset.edge = field;
     const controls = [["−", "Shrink", -outward], ["+", "Extend", outward]].map(([symbol, action, delta]) => {
       const node = button(group, symbol, action + " " + edge, () => {
-        void start({ ...config, range: { ...config.range, [field]: config.range[field] + delta } }, field);
+        void start({ ...config, tight: false, range: { ...config.range, [field]: config.range[field] + delta } }, field);
       });
       return [symbol, action, delta, node];
     });
@@ -230,10 +239,13 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       stage.style.setProperty("--takes-zoom", String(moment.zoom));
       const take = readingName(moment);
       const framing = frameName(moment.framing);
-      setText(caption, moment.waveform ? "Audio only"
+      const saved = moment.rowId === row.rowId ? frameName(row.sentences[moment.sentence - 1]?.pictures[0]?.framing) : "";
+      const proposed = config.cut ? Boolean(command) : config.range && moment.sentence >= config.range.from && moment.sentence <= config.range.to;
+      setText(caption, moment.waveform ? "Audio only" : proposed && framing && saved && framing !== saved
+        ? "Plays " + framing + " · script has " + saved + " for " + moment.sentence
         : moment.kind === "take" ? [take, framing].filter(Boolean).join(" · ") : framing);
       caption.hidden = !caption.textContent;
-      setText(now, (sequence ? "Row " + number + " · " : "") + "Sentence " + moment.sentence + " of " + row.sentences.length + " · " +
+      setText(now, (sequence ? "Row " + number + " · " : "") + "Sentence " + moment.sentence + " of " + (moment.rowId === row.rowId ? row.sentences.length : config.cut.after.sentence) + " · " +
         (moment.kind === "take" ? sequence && !moment.available ? moment.card : "from " + take : moment.message) +
         (framing ? " · " + framing : ""));
       missing.hidden = !sequence || moment.kind !== "slate" || moment.message !== "Sentence missing";
@@ -245,7 +257,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       if (!sequence) {
         const cell = stripCells.find(item => item.start <= frame && frame < item.end) ?? stripCells.at(-1);
         if (playing !== cell) { playing?.node.removeAttribute("data-playing"); playing = cell; playing?.node.setAttribute("data-playing", ""); }
-        const following = moments.find(item => item.sentence > moment.sentence);
+        const following = moments.slice(moments.indexOf(moment) + 1).find(item => item.sentence !== moment.sentence || item.rowId !== moment.rowId);
         setText(upcoming, following ? "Next: sentence " + following.sentence + " · " + readingName(following) : "");
       } else if (wanted) showUpcoming();
       upcoming.title = upcoming.textContent;
@@ -256,7 +268,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       if (!missing.hidden) setText(missingTime, (moment.voice ? "Temp narration" : "Silent slate") + " · " +
         formatTime((frame - moment.startFrame) / rate) + " / " + formatTime(moment.length / rate));
       currentRow?.style.setProperty("--takes-row-playhead", frame / plan.durationFrames * 100 + "%");
-      onPosition(moment, Math.min(1, (frame - moment.sentenceStart) / moment.sentenceLength), config.range);
+      if (moment.rowId === row.rowId) onPosition(moment, Math.min(1, (frame - moment.sentenceStart) / moment.sentenceLength), config.range);
     }
     paintClock(frame, plan);
   }
@@ -266,13 +278,16 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
       formatTime((sequence ? totalFrames : plan.durationFrames) / rate));
   }
   function drawStrip(moments, range) {
+    const { row } = config;
     strip.replaceChildren();
-    stripCells = [...Map.groupBy(moments, moment => moment.sentence)].map(([sentence, parts]) => {
+    stripCells = [...Map.groupBy(moments, moment => moment.rowId + "/" + moment.sentence).values()].map(parts => {
       const moment = parts[0];
       const proposed = range && moment.sentence >= range.from && moment.sentence <= range.to;
       const label = [...new Set(parts.map(part => part.kind === "take" ? String(part.takeNumber ?? "Earlier") : "–"))].join(" / ");
-      const node = add("span", proposed ? "proposed" : "", label, strip);
-      node.title = "Sentence " + sentence + " · " + [...new Set(parts.map(readingName))].join(" / ");
+      const changed = config.cut && (config.repair === "reading" || parts.some(part =>
+        part.rowId === row.rowId && part.framing !== row.sentences[part.sentence - 1]?.pictures[0]?.framing));
+      const node = add("span", proposed || changed ? "proposed" : "", label, strip);
+      node.title = "Sentence " + moment.sentence + " · " + [...new Set(parts.map(readingName))].join(" / ");
       const start = moment.startFrame, end = parts.at(-1).endFrame;
       node.style.flexGrow = String(end - start);
       return { node, start, end };
@@ -346,17 +361,21 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
     stop();
     config = change;
     command = null;
-    const { row, number, result, answers, range, take, kind } = change;
+    const { row, number, result, answers, range, take, kind, cut, repair, tight } = change;
     wanted = change.play !== false;
     failed = false;
     resumeFrame = change.frame ?? 0;
     startSentence = change.sentence;
+    const cutPreview = cut && repair !== "current";
     const run = loading = new AbortController(), { signal } = run;
-    const scope = { rowId: row.rowId, play: kind === "current" ? "current" : "proposed",
+    const scope = cut ? { rowId: row.rowId, cut: cut.at.tokenId, repair } : { rowId: row.rowId, play: kind === "current" ? "current" : "proposed",
       ...(range && { takeId: take.takeId, ...range }) };
     updateEdges();
-    cancel.hidden = use.hidden = !range;
-    replay.hidden = !range;
+    cancel.hidden = use.hidden = !range && !cutPreview;
+    replay.hidden = !range && !cut;
+    warningLine.hidden = previewTight.hidden = true;
+    use.textContent = cutPreview ? "Apply" : tight ? "Use with Tight" : "Use";
+    use.setAttribute("aria-label", use.textContent);
     use.disabled = replay.disabled = true;
     toggle.disabled = !sequence;
     if (sequence) {
@@ -365,7 +384,7 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
     } else {
       back.disabled = next.disabled = true;
       root.setAttribute("aria-label", "Row " + number + " player");
-      setText(title, range ? "Trying: " + nameOfTake(take.number) + " · " + scopeName(range) :
+      setText(title, cut ? change.title : range ? "Trying: " + nameOfTake(take.number) + " · " + scopeName(range) :
         kind === "suggested" ? "Row " + number + " · Suggested readings" : "Play row " + number);
       setText(upcoming, "");
       upcoming.title = "";
@@ -389,7 +408,8 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
         sequence && sequenceResult === result ? sequenceSpeech :
           read(sequence ? cachedPath : cachedPath + "/from/" + row.rowId, signal).catch(() => null)]);
       if (signal.aborted || (sequence && answer === null)) return;
-      if (!answer?.playback) throw new Error("This reading can’t be played at these cuts.");
+      const playback = tight ? answer?.tight?.playback : answer?.playback;
+      if (!playback) throw new Error("This reading can’t be played at these cuts.");
       const basis = result.script;
       const speech = cached?.revision === basis.revision && cached?.digest === basis.digest ? cached : null;
       if (sequence) {
@@ -403,21 +423,29 @@ export function createPresenterRowPlayer({ host, path, headers, onPosition, onCl
         const [width, height] = (settings?.effective?.videoFormat?.resolution ?? "1920x1080").split("x").map(Number);
         timeline = { width, height };
       }
-      const ready = await planPresenterRow({ playback: answer.playback, cached: speech, cachedOnly: Boolean(sequence), timeline,
+      const ready = await planPresenterRow({ playback, cached: speech, cachedOnly: Boolean(sequence), timeline,
         documentId: basis.documentId, recordings: answer.recordings, read, path, row, range, signal });
       if (signal.aborted) return;
       if (!ready.plan.durationFrames) throw new Error("There is nothing to play in this row.");
       built = ready;
-      command = answer.options?.use?.command;
+      command = tight ? answer.tight.command : cut ? answer.command : answer.options?.use?.command;
       use.disabled = !command;
       toggle.disabled = replay.disabled = false;
       if (!sequence) {
         back.disabled = next.disabled = false;
         drawStrip(built.moments, range);
       }
+      warningLine.hidden = !cut && !range;
+      if (cut) {
+        const stillJumps = playback.jumpAtCut;
+        const savedLabel = cut.cover?.overTheCut && cut.cover.toFill ? "Footage to add"
+          : cut.jumpCut === "kept" ? "Jump cut kept" : "";
+        setText(warning, repair === "current" && savedLabel ? savedLabel : stillJumps ? "⚠ Jump cut" : "✓ Ordinary join");
+      }
       if (range) {
-        const joins = answer.playback.jumpCuts.filter(cut => cut.into >= range.from && cut.after <= range.to);
-        const uncertain = [...new Set(answer.playback.uncertain.filter(sentence => sentence >= range.from && sentence <= range.to))];
+        const joins = playback.jumpCuts.filter(cut => cut.into >= range.from && cut.after <= range.to);
+        const uncertain = [...new Set(playback.uncertain.filter(sentence => sentence >= range.from && sentence <= range.to))];
+        previewTight.hidden = tight || !joins.length || !answer.tight?.playback;
         setText(warning, [joins.length ? "⚠ Jump cut " + joins.map(cut =>
           (cut.insideSentence ? "in " : "after ") + "sentence " + cut.after).join(", ") : "✓ No jump cuts",
           uncertain.length && "⚠ Timing uncertain · " + uncertain.map(sentence => "Sentence " + sentence).join(", ")].filter(Boolean).join(" · "));

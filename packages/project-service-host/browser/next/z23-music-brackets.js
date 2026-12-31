@@ -36,11 +36,12 @@ function cap(document, template, size, bed, edge, label) {
   return node;
 }
 
-export function mountMusicBrackets(root, saved, size, editable = false) {
+/** `own`: brackets a caller draws itself (#2558), in the first lane clear of the saved sounds and with no face. */
+export function mountMusicBrackets(root, saved, size, editable = false, own = null) {
   const document = root.ownerDocument;
   const view = document.defaultView;
   const savedDocument = saved.head.document;
-  const beds = savedMusicBrackets(savedDocument);
+  const beds = own ?? savedMusicBrackets(savedDocument);
   const texts = new Map((savedDocument.activeDraft?.blocks ?? []).map(row => [row?.id, row?.text]));
   const names = new Map(z20Blocks(savedDocument).map(block => [block.id, { name: block.name, text: texts.get(block.id) }]));
   const tokens = new Map((savedDocument.activeDraft?.blocks ?? []).flatMap(row =>
@@ -75,6 +76,11 @@ export function mountMusicBrackets(root, saved, size, editable = false) {
   };
   try {
     const rails = soundRails(savedDocument);
+    if (own) {
+      const others = savedMusicBrackets(savedDocument);
+      for (const bed of own) rails.set(bed.id, 1 + Math.max(-1, ...others.filter(other =>
+        other.rows.some(row => bed.rows.includes(row))).map(other => rails.get(other.id) ?? 0)));
+    }
     for (const bed of beds) {
       const lane = rails.get(bed.id) ?? 0;
       const parts = bed.rows.map((rowId, i) => {
@@ -114,7 +120,7 @@ export function mountMusicBrackets(root, saved, size, editable = false) {
       placed.push({ bed, parts, startCap, endCap, from, to });
     }
     // Faces come after every bed's spines, as in r36.
-    for (const { bed, from, to } of placed) {
+    if (!own) for (const { bed, from, to } of placed) {
       const face = place(leftOf(bed.rows[0]), faceTemplate.instantiate(document, size, {
         "0:data-bed-face-wrap": bed.id, "0.0:data-bed-face": bed.id,
         "0.0:aria-label": "Audio bed " + bed.title + ", from " + from + " to " + to + ".",
@@ -124,7 +130,7 @@ export function mountMusicBrackets(root, saved, size, editable = false) {
       face.firstElementChild.setAttribute("data-audit-audio-editable", String(editable));
       markUnavailable(face.firstElementChild, "data-z23-unwired", condition("script.audio.bed-face.read-only"));
     }
-    for (const crowd of soundCrowds(savedDocument)) {
+    if (!own) for (const crowd of soundCrowds(savedDocument)) {
       const note = document.createElement("p");
       note.className = "z23-sound-crowd";
       note.setAttribute("role", "status");

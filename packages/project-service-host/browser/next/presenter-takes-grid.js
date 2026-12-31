@@ -36,7 +36,7 @@ export function renderTakesGrid(panel, view, row, number, actions) {
   playRow.setAttribute("aria-label", "Play row " + number);
   playRow.addEventListener("click", () => actions.play({ kind: "current", source: playRow }));
   const status = [
-    row.allChosen && "✓ All readings chosen",
+    row.allChosen && !row.jumpCuts && "✓ All readings chosen",
     row.missing > 0 && row.missing + (row.missing === 1 ? " sentence needs a take" : " sentences need takes"),
     row.noTakeChosen > 0 && row.noTakeChosen + (row.noTakeChosen === 1 ? " sentence has no take" : " sentences have no take"),
     row.jumpCuts > 0 && row.jumpCuts + (row.jumpCuts === 1 ? " jump cut" : " jump cuts"),
@@ -125,6 +125,18 @@ export function renderTakesGrid(panel, view, row, number, actions) {
       segment.append(open);
     }
     cell.append(segment);
+    for (const item of row.cuts.filter(item => item.from && item.to &&
+      item.into.sentence >= part.from && item.into.sentence <= part.to)) {
+      const notch = add("button", "takes-cut-notch", item.jumpCut === "warns" ? "⚠" : "│");
+      notch.toggleAttribute("data-warning", item.jumpCut === "warns");
+      notch.type = "button";
+      notch.dataset.cutToken = item.at.tokenId;
+      notch.setAttribute("aria-label", actions.cutLabel(item));
+      notch.setAttribute("aria-expanded", String(item.at.tokenId === actions.cutToken));
+      notch.style.setProperty("--takes-notch-offset", (item.into.sentence - part.from) / cell.colSpan * 100 + "%");
+      notch.addEventListener("click", () => actions.openCut(item));
+      cell.append(notch);
+    }
   }
 
   function heading(group, label, note) {
