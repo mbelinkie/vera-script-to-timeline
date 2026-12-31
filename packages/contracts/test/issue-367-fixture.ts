@@ -67,6 +67,17 @@ export function plainLibraryClip(): ResearchPlainClipSnapshotV2 {
   };
 }
 
+export function libraryResearchCandidate() {
+  const clip = plainLibraryClip();
+  return {
+    form: "library_item", id: clip.clipId, projectId: clip.researchProjectId, version: clip.clipVersion,
+    source: { id: clip.sourceId, version: 1, kind: "local_video", ...clip.source },
+    startMs: clip.startMs, endMs: clip.endMs, title: clip.title, text: clip.text,
+    notes: "", tags: [], hidden: false, createdBy: researchId(710004),
+    createdAt: "2026-12-01T12:00:00Z", updatedAt: "2026-12-01T12:00:00Z",
+  };
+}
+
 /** A YouTube range marked by hand, whose source nobody has named. */
 export function plainPlayerClip(): ResearchPlainClipSnapshotV2 {
   return {

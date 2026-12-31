@@ -392,3 +392,24 @@ test("graphic delete admits the real V2 active Draft shape without an invented D
   assert.ok(removeGraphicOverlayFor(doc, basis));
   assert.equal(removeGraphicOverlayFor({ ...doc, id: "another-document" }, basis), null);
 });
+
+test("#2240 Stash captures the exact timed quote overlay rather than its picture", async () => {
+  const { captureQuoteStash, quoteStashFor } = await import("../../packages/project-service-host/browser/next/z51-card-action-model.js");
+  const doc = fixture(), row = doc.activeDraft.blocks[0];
+  const anchor = affinity => ({ blockId: row.id, tokenId: "word", quotedWord: "one", affinity });
+  row.overlayEvents = [{ id: "overlay", version: 1,
+    payload: { kind: "visual", pictureKind: "graphic", payloadId: "graphic" },
+    quoteBox: { researchProjectId: "research", researchSourceId: "source", researchQuoteId: "quote",
+      researchQuoteVersion: 1, backgroundPayloadId: "placed-p" },
+    timing: { kind: "timed", start: { kind: "word", anchor: anchor("before") },
+      end: { kind: "audible_word_end", anchor: anchor("after") } } }];
+  const basis = captureQuoteStash(doc, row.id, "overlay", "graphic");
+  assert.deepEqual(basis.tokenIds, ["word"]);
+  assert.equal(quoteStashFor(doc, basis).overlayId, "overlay");
+  assert.equal(captureQuoteStash(doc, row.id, "overlay", "placed-p"), null);
+  assert.ok(cardMenu(visualOf(doc, row.id, "overlay")).items.some(item => item.action === "stash"));
+  row.overlayEvents[0].quoteBox.researchQuoteVersion++;
+  assert.equal(quoteStashFor(doc, basis), null);
+  row.overlayEvents[0].timing.start.anchor.quotedWord = "wrong";
+  assert.equal(captureQuoteStash(doc, row.id, "overlay", "graphic"), null);
+});

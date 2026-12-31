@@ -63,6 +63,7 @@ export function createPresentationEditorController(args: {
   setEdge(id: string, edge: CameraHoldEdge, position: number): void;
   setTransition(outgoing: CameraTransition): void;
   setPreset(key: string): void;
+  repairNarrationCue(id: string, firstOrdinal: number, lastOrdinal: number | null): void;
   deleteCamera(): void;
   timingEdit(groupId: string, action: HighlightTimingAction): void;
   addBox(): void;

@@ -20,8 +20,9 @@ import {
 } from "../src/database.js";
 import { RestrictedRequestCipher } from "../src/envelope.js";
 import { MemoryImmutableObjectStore } from "../src/object-store.js";
-import { CAPTURE_PROFILE_V1 } from "../src/profile.js";
+import { CAPTURE_PROFILE_V1, YOUTUBE_WATCH_CAPTURE_PROFILE } from "../src/profile.js";
 import { CaptureService } from "../src/service.js";
+import { requestWatchCapture, watchService } from "./support/watch-service.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const WORKER_ID = "18181818-1818-4818-8818-181818181818";
@@ -153,6 +154,30 @@ afterEach(async () => {
 });
 
 describe("capture worker lease lifecycle", () => {
+  it("requires explicit watch admission and leaves queued watch work alone when disabled", async () => {
+    const { db, objects, service } = await watchService();
+    databases.push(db);
+    const captureId = await requestWatchCapture(service, PROJECT_ID, PRINCIPAL);
+    const articleJob = await queuedJob(service);
+    const disabled = (await watchService({ db, objects, reopened: true, youtubeWatchCaptureEnabled: false })).service;
+    await expect(requestWatchCapture(disabled, PROJECT_ID, PRINCIPAL)).rejects.toMatchObject({ code: "request_invalid" });
+    const capture = (await disabled.getCapture(PROJECT_ID, captureId, PRINCIPAL)).capture;
+    await expect(disabled.requestCaptureJob({
+      schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job",
+      projectId: PROJECT_ID, captureId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
+      expectedCaptureRowVersion: capture.rowVersion,
+      trigger: { kind: "now", commandId: randomUUID(), selectionIntent: { kind: "none" } },
+    }, PRINCIPAL)).rejects.toMatchObject({ code: "request_invalid" });
+    const claim = (supportedProfileDigests: [string, ...string[]]) => disabled.claimLease({
+      schemaVersion: "public-page-capture-worker/v1", messageType: "claim_lease",
+      clientRequestId: randomUUID(), workerInstallationId: WORKER_ID, supportedProfileDigests,
+    });
+    const watchDigest = YOUTUBE_WATCH_CAPTURE_PROFILE.profileDigest;
+    expect((await claim([watchDigest, CAPTURE_PROFILE_V1.profileDigest])).assignment.jobId).toBe(articleJob);
+    await expect(claim([watchDigest])).rejects.toMatchObject({ code: "capture_worker_unavailable" });
+    expect((await db.query("SELECT state FROM capture_jobs WHERE capture_id=$1", [captureId])).rows).toEqual([{ state: "queued" }]);
+  }, 30_000);
+
   it("persists claim and attempt start before authorizing browser launch", async () => {
     const { db, service } = await harness();
     const jobId = await queuedJob(service);

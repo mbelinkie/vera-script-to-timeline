@@ -1,9 +1,11 @@
 import { execFileSync } from "node:child_process";
+import { writeFile } from "node:fs/promises";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { CatalogueRecording } from "@vera/contracts/v2";
 import { choose, narrationRow, takesFixture } from "./presenter-takes-fixture.js";
+import { caret } from "./next-live-studio.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const rate = 24000 / 1001;
@@ -380,5 +382,488 @@ it("plays and displays a suggestion published after the grid opened", async () =
     await p.keyboard.press("Escape");
     expect(await exact(p, "Play suggestion").evaluate(node => node === document.activeElement)).toBe(true);
     expect((await h.saved()).revision).toBe(saved.revision);
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+const allPlayer = (page: Page) => page.getByRole("dialog", { name: "Play all player" });
+const startAll = (page: Page) => page.getByRole("button", { name: /^Play all from /u });
+const currentRow = (page: Page) => allPlayer(page).locator('.takes-all-progress [aria-current="true"]');
+const playhead = (page: Page) => currentRow(page).evaluate(node => Number.parseFloat((node as HTMLElement).style.getPropertyValue("--takes-row-playhead")));
+
+async function choosePublished(h: Awaited<ReturnType<typeof takesFixture>>) {
+  const analysis = await h.publish(0);
+  const { document } = await h.saved();
+  for (const row of document.activeDraft.blocks) {
+    if (row.type !== "narration") continue;
+    const take = analysis.takes.find(item => item.rowId === row.id);
+    if (!take) continue;
+    for (const reading of take.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
+  }
+  await h.save(document);
+  return { analysis, rows: document.activeDraft.blocks.map(row => row.id) };
+}
+
+it("starts at an opening missing sentence until the editor picks a row", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "This opening still needs a take." },
+    { text: "The first camera rolled.", frames: 96 },
+  ] });
+  let page: Page | undefined;
+  try {
+    const { analysis } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page, dialog = allPlayer(p);
+    expect(await p.locator("[data-takes-selected] .takes-row-button").getAttribute("aria-label")).toBe("Show takes for row 2");
+    await p.getByRole("button", { name: "Play all from the start to the end of the script" }).press("Enter");
+    await expect.poll(() => dialog.locator(".takes-player-missing").innerText()).toContain("This opening still needs a take.");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
+    await p.keyboard.press("Escape");
+    await exact(p, "Show takes for row 2").press("Enter");
+    await p.getByRole("button", { name: "Play all from row 2 to the end of the script" }).press("Enter");
+    await expect.poll(() => dialog.locator(".takes-player-now").textContent()).toContain("Row 2");
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("shows the whole script clock and sizes the highlight by playback duration", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 72 },
+    { text: "The second camera rolled.", frames: 144 },
+  ] });
+  let page: Page | undefined;
+  try {
+    const { analysis } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page, dialog = allPlayer(p), time = dialog.locator(".takes-player-time");
+    await startAll(p).press("Enter");
+    await expect.poll(() => time.textContent()).toBe("0:00 / 0:09");
+    await dialog.getByRole("button", { name: "Pause", exact: true }).click();
+    await dialog.getByRole("button", { name: "Next row", exact: true }).press("Enter");
+    await expect.poll(() => time.textContent()).toBe("0:03 / 0:09");
+    const widths = await dialog.locator(".takes-all-progress span").evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().width));
+    expect(widths[1]! / widths[0]!).toBeCloseTo(2, 1);
+    expect(await currentRow(p).count()).toBe(1);
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 2");
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it.each([1, 2])("preserves a playing row after %i lost takes refresh responses", async (failures) => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 320 },
+    { text: "The second camera rolled.", frames: 96 },
+  ] });
+  let page: Page | undefined, editor: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const { revision } = await h.saved();
+    page = await open(h, analysis.recordings);
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator('#next-frame[data-state="ready"]').waitFor();
+    const p = page, dialog = allPlayer(p);
+    let dropped = 0;
+    await p.route(url => url.pathname.endsWith("/presenter-recordings/takes") && !url.searchParams.has("play") &&
+      Number(url.searchParams.get("expectedRevision")) > revision, route => {
+      if (dropped >= failures) return route.continue();
+      dropped++;
+      return route.abort();
+    });
+    await startAll(p).press("Enter");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(5);
+    const beforeEdit = await playhead(p);
+    await caret(editor, rows[1]!, 4, 10);
+    await editor.keyboard.insertText("other");
+    const status = p.locator(".takes-bar-status");
+    if (failures === 2) {
+      await expect.poll(() => status.textContent()).toContain("Press Resume to try again.");
+      expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
+      expect(await playhead(p)).toBeGreaterThanOrEqual(beforeEdit);
+      await dialog.getByRole("button", { name: "Resume", exact: true }).press("Enter");
+    }
+    await expect.poll(() => status.textContent()).toContain("Presenter takes are up to date");
+    expect(dropped).toBe(failures);
+    await expect.poll(() => playhead(p)).toBeGreaterThan(beforeEdit);
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
+  } finally {
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
+});
+
+it("plays cached narration for only the unchanged neighboring sentence", async () => {
+  const spoken: string[] = [];
+  const h = await takesFixture(false, {
+    playbackRows: [
+      { text: "The gate opened. The last light faded." },
+      { text: "The camera rolled.", frames: 96 },
+    ],
+    voice: { id: "synthetic-neighbors", async speak(words, path) {
+      spoken.push(words);
+      await writeFile(path, audio);
+    } },
+  });
+  let page: Page | undefined, editor: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const plan = "/authoring/projects/" + h.projectId + "/preview-plan";
+    await expect.poll(async () => (await (await h.request(plan, "owner")).json() as { preparing: number }).preparing).toBe(0);
+    expect(spoken).toHaveLength(2);
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator('#next-frame[data-state="ready"]').waitFor();
+    const { revision } = await h.saved();
+    await caret(editor, rows[0]!, 4, 8);
+    await editor.keyboard.insertText("door");
+    await expect.poll(async () => (await h.saved()).revision).toBeGreaterThan(revision);
+    page = await open(h, analysis.recordings);
+    const p = page, slate = allPlayer(p).locator(".takes-player-missing");
+    const routes: string[] = [];
+    p.on("request", request => routes.push(new URL(request.url()).pathname));
+    await startAll(p).press("Enter");
+    await expect.poll(() => slate.innerText()).toMatch(/The door opened\.[\s\S]*Silent slate/u);
+    await expect.poll(() => slate.innerText()).toMatch(/The last light faded\.[\s\S]*Temp narration/u);
+    await expect.poll(() => routes.some(path => path.includes("/preview-plan/cached/audio/"))).toBe(true);
+    expect(routes.filter(path => /provider|narration|\/preview-plan(?:\/from\/[^/]+)?$/iu.test(path))).toEqual([]);
+    expect(spoken).toHaveLength(2);
+  } finally {
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
+});
+
+it("starts in hand, holds the current row on click, and plays cached speech, an offline gap and a live rewrite in order", async () => {
+  const spoken: string[] = [];
+  const h = await takesFixture(false, {
+    playbackRows: [
+      { text: "The entrance closed.", frames: 28 },
+      { text: "The gate opened. The last light faded.", frames: 96 },
+      { text: "The second camera rolled.", frames: 42, otherDay: true },
+      { text: "The motor stopped beside a large old gate.", frames: 48 },
+      { text: "The boat arrived.", frames: 42 },
+    ],
+    voice: { id: "synthetic-presenter", async speak(words, path) {
+      spoken.push(words);
+      const bytes = Buffer.from(audio.subarray(0, 44 + words.split(" ").length * 48000 * 2));
+      bytes.writeUInt32LE(bytes.length - 8, 4);
+      bytes.writeUInt32LE(bytes.length - 44, 40);
+      await writeFile(path, bytes);
+    } },
+  });
+  let page: Page | undefined, editor: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const plan = "/authoring/projects/" + h.projectId + "/preview-plan";
+    await expect.poll(async () => (await (await h.request(plan, "owner")).json() as { preparing: number }).preparing).toBe(0);
+    expect(spoken).toHaveLength(5);
+    const offline = analysis.recordings.find(recording => recording.shotOn === "2026-12-08")!.recordingId;
+    page = await open(h, analysis.recordings, new Set([offline]));
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator('#next-frame[data-state="ready"]').waitFor();
+    await caret(editor, rows[3]!, 4, 9);
+
+    const p = page, dialog = allPlayer(p), now = dialog.locator(".takes-player-now");
+    const requests: string[] = [];
+    p.on("request", request => requests.push(new URL(request.url()).pathname));
+    await exact(p, "Show takes for row 2").click();
+    await startAll(p).click();
+    await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 2");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(10);
+    const beforeEdit = await playhead(p);
+    await editor.keyboard.insertText("engine");
+    await expect.poll(() => p.locator(".takes-bar-status").textContent()).toContain("Presenter takes are up to date");
+    await expect.poll(() => now.textContent()).toContain("from Take 1");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 2");
+    expect(await playhead(p)).toBeGreaterThanOrEqual(beforeEdit);
+    await take(p, 1, 1).click();
+    await dialog.getByRole("button", { name: "Resume", exact: true }).waitFor();
+    expect(await dialog.locator("header strong").textContent()).toBe("Play all · paused");
+    await p.getByText("❚❚ Paused here").waitFor();
+    expect(await p.locator("[data-takes-held]").getAttribute("data-rowband")).toBe(rows[1]);
+    const paused = await playhead(p);
+    expect(paused).toBeGreaterThan(4);
+    await expect.poll(() => p.locator(".takes-choice-menu").isVisible()).toBe(true);
+    expect(await playhead(p)).toBe(paused);
+    await p.keyboard.press("Space");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(paused);
+
+    const slate = dialog.locator(".takes-player-missing");
+    await expect.poll(() => slate.isVisible()).toBe(true);
+    expect(await slate.innerText()).toContain("The last light faded.");
+    expect(await slate.innerText()).toContain("Temp narration");
+    await expect.poll(() => requests.some(path => path.includes("/preview-plan/cached/audio/"))).toBe(true);
+    await expect.poll(() => now.textContent()).toContain("Recording not on this computer");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 3");
+    await expect.poll(() => slate.isVisible()).toBe(true);
+    expect(await slate.innerText()).toContain("The engine stopped");
+    expect(await slate.innerText()).toContain("Silent slate");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 4");
+    await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 5");
+    await expect.poll(async () => (await probeFrame(p))?.color).toBe("red");
+    expect(await dialog.locator('.takes-all-progress [aria-current]').count()).toBe(1);
+    expect(await p.locator("[data-takes-selected]").getAttribute("data-rowband")).toBe(rows[4]);
+    await dialog.waitFor({ state: "detached" });
+    expect(requests.filter(path => /provider|narration|\/preview-plan(?:\/from\/[^/]+)?$/iu.test(path))).toEqual([]);
+    expect(spoken).toHaveLength(5);
+  } finally {
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
+});
+
+it("uses the active sentence and supports keyboard retry, pause, resume and stop", async () => {
+  const h = await takesFixture(false, { choices: true });
+  let page: Page | undefined;
+  try {
+    const { analysis } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page, dialog = allPlayer(p);
+    let refused = false;
+    await p.route("**/presenter-recordings/takes?*", route => {
+      if (!refused && new URL(route.request().url()).searchParams.get("play") === "current") {
+        refused = true;
+        return route.fulfill({ status: 503 });
+      }
+      return route.continue();
+    });
+    await take(p, 1, 3).press("Enter");
+    const start = p.getByRole("button", { name: "Play all from row 1, sentence 3 to the end of the script" });
+    await start.press("Enter");
+    await dialog.getByText("This reading can’t be played at these cuts.").waitFor();
+    await p.keyboard.press("Space");
+    await expect.poll(() => dialog.locator(".takes-player-now").textContent()).toContain("Sentence 3 of 5");
+    await p.keyboard.press("Space");
+    await dialog.getByRole("button", { name: "Resume", exact: true }).waitFor();
+    const paused = await playhead(p);
+    await p.keyboard.press("Space");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(paused);
+    await p.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    expect(await startAll(p).evaluate(node => node === document.activeElement)).toBe(true);
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("retries after a failed saved-head refresh and stops when recordings open", async () => {
+  const h = await takesFixture(false, { choices: true });
+  let page: Page | undefined;
+  try {
+    const { analysis } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page, dialog = allPlayer(p);
+    let stale = false, refused = false;
+    await p.route("**/presenter-recordings/takes?*", route => {
+      if (!stale && new URL(route.request().url()).searchParams.get("play") === "current") {
+        stale = true;
+        return route.fulfill({ status: 409 });
+      }
+      return route.continue();
+    });
+    await p.route("**/authoring/projects/*/document", route => {
+      if (stale && !refused && route.request().method() === "GET") {
+        refused = true;
+        return route.fulfill({ status: 503 });
+      }
+      return route.continue();
+    });
+    await startAll(p).press("Enter");
+    await dialog.getByText("The script changed. Press Resume to try again.").waitFor();
+    expect(refused).toBe(true);
+    await dialog.getByRole("button", { name: "Resume", exact: true }).press("Enter");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(0);
+
+    await exact(p, "Recordings").click();
+    await p.getByRole("menuitem", { name: "Add recordings…" }).click();
+    await dialog.waitFor({ state: "detached" });
+    expect(await p.locator(".takes-play-all").isVisible()).toBe(false);
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("keeps the playing row through two saves that supersede a takes refresh", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 320 },
+    { text: "The second camera rolled.", frames: 44 },
+  ] });
+  let page: Page | undefined, editor: Page | undefined;
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const { revision } = await h.saved();
+    page = await open(h, analysis.recordings);
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator('#next-frame[data-state="ready"]').waitFor();
+    const p = page, dialog = allPlayer(p);
+    const firstRefresh = (url: URL) => url.pathname.endsWith("/presenter-recordings/takes") &&
+      !url.searchParams.has("play") && url.searchParams.get("expectedRevision") === String(revision + 1);
+    let held = false;
+    await p.route(firstRefresh, async route => {
+      held = true;
+      await gate;
+      await route.continue();
+    });
+    await startAll(p).press("Enter");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(0);
+    await caret(editor, rows[1]!, 4, 10);
+    await editor.keyboard.insertText("other");
+    await expect.poll(() => held).toBe(true);
+    await editor.keyboard.insertText(" studio");
+    await expect.poll(async () => (await h.saved()).revision).toBe(revision + 2);
+    const conflict = p.waitForResponse(response => firstRefresh(new URL(response.url())) && response.status() === 409);
+    release();
+    await conflict;
+    await expect.poll(() => p.locator(".takes-bar-status").textContent()).toContain("Presenter takes are up to date");
+    expect(await currentRow(p).getAttribute("title")).toBe("Row 1");
+    const at = await playhead(p);
+    await expect.poll(() => playhead(p)).toBeGreaterThan(at);
+    await dialog.getByRole("button", { name: "Pause", exact: true }).waitFor();
+  } finally {
+    release();
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
+});
+
+it("plays the next surviving row when a deleted playing row ends during refresh", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 120 },
+    { text: "The second camera rolled.", frames: 44 },
+    { text: "The last camera rolled.", frames: 44 },
+  ] });
+  let page: Page | undefined, editor: Page | undefined;
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    const { revision } = await h.saved();
+    page = await open(h, analysis.recordings);
+    editor = await browser.newPage();
+    await editor.context().addCookies([{ name: "qa_account", value: h.cookies.editor!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+    await editor.goto(h.origin + "/next/?project=" + h.projectId + "&panel=closed");
+    await editor.locator(`[data-prose="${rows[0]}"]`).hover();
+    await editor.locator(`[data-rowmenu="${rows[0]}"]`).click();
+    editor.on("dialog", dialog => { void dialog.accept(); });
+    const p = page;
+    let held = false;
+    await p.route(url => url.pathname.endsWith("/presenter-recordings/takes") &&
+      !url.searchParams.has("play") && Number(url.searchParams.get("expectedRevision")) > revision, async route => {
+      held = true;
+      await gate;
+      await route.continue();
+    });
+    await startAll(p).press("Enter");
+    await expect.poll(() => playhead(p)).toBeGreaterThan(0);
+    await editor.locator('[data-cmt-rm-item="delete"]').click();
+    await expect.poll(() => held).toBe(true);
+    await expect.poll(() => playhead(p)).toBeCloseTo(100, 2);
+    release();
+    const selected = p.locator("[data-takes-selected]");
+    await expect.poll(() => selected.getAttribute("data-rowband")).toBe(rows[1]);
+    await expect.poll(() => playhead(p)).toBeGreaterThan(0);
+    expect(await selected.getAttribute("data-rowband")).toBe(rows[1]);
+    await expect.poll(() => selected.getAttribute("data-rowband")).toBe(rows[2]);
+    await allPlayer(p).waitFor({ state: "detached" });
+  } finally {
+    release();
+    await editor?.context().close();
+    await page?.context().close();
+    await h.stop();
+  }
+});
+
+it("follows only the rows in the shoot-day filter", async () => {
+  const h = await takesFixture(false, { playbackRows: [
+    { text: "The first camera rolled.", frames: 44 },
+    { text: "The second camera rolled.", frames: 44, otherDay: true },
+    { text: "The last camera rolled.", frames: 44 },
+  ] });
+  let page: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page;
+    const requested: string[] = [];
+    p.on("request", request => {
+      const url = new URL(request.url());
+      const row = url.searchParams.get("rowId");
+      if (row && url.searchParams.get("play") === "current") requested.push(row);
+    });
+    await exact(p, "Recordings").click();
+    await p.getByRole("menuitemradio", { name: /14 Dec/u }).click();
+    await startAll(p).press("Enter");
+    await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 1");
+    await expect.poll(() => currentRow(p).getAttribute("title")).toBe("Row 3");
+    expect(await allPlayer(p).locator(".takes-all-progress > span").count()).toBe(2);
+    await expect.poll(() => allPlayer(p).locator(".takes-player-time").textContent()).toMatch(/\/ 0:03$/u);
+    await allPlayer(p).waitFor({ state: "detached" });
+    expect(requested).toEqual([rows[0], rows[2]]);
+  } finally { await page?.context().close(); await h.stop(); }
+});
+
+it("releases each row's video and sound across 40 rows with one audio context", async () => {
+  const h = await takesFixture(false, { playbackRows: Array.from({ length: 40 }, () => ({ text: "Ready.", frames: 6 })) });
+  let page: Page | undefined;
+  try {
+    const { analysis, rows } = await choosePublished(h);
+    page = await open(h, analysis.recordings);
+    const p = page;
+    const requested: string[] = [];
+    p.on("request", request => {
+      const url = new URL(request.url());
+      const row = url.searchParams.get("rowId");
+      if (row && url.searchParams.get("play") === "current") requested.push(row);
+    });
+    const inspect = await p.evaluateHandle(() => {
+      const videos = new Set<HTMLVideoElement>();
+      const activeSound = new Set<AudioBufferSourceNode>();
+      const start = Object.getOwnPropertyDescriptor(AudioBufferSourceNode.prototype, "start")?.value as typeof AudioBufferSourceNode.prototype.start;
+      const disconnect = Object.getOwnPropertyDescriptor(AudioNode.prototype, "disconnect")?.value as typeof AudioNode.prototype.disconnect;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        activeSound.add(this);
+        start.apply(this, args);
+      };
+      Object.defineProperty(AudioNode.prototype, "disconnect", { value(this: AudioNode, ...args: unknown[]) {
+        if (this instanceof AudioBufferSourceNode) activeSound.delete(this);
+        return Reflect.apply(disconnect, this, args) as unknown;
+      } });
+      let peakVideos = 0, peakSound = 0, videoLoads = 0, soundStarts = 0;
+      const track = () => {
+        for (const video of document.querySelectorAll<HTMLVideoElement>(".takes-player video[src]")) {
+          if (!videos.has(video)) videoLoads++;
+          videos.add(video);
+        }
+        for (const video of videos) if (!video.hasAttribute("src")) videos.delete(video);
+        peakVideos = Math.max(peakVideos, videos.size);
+        peakSound = Math.max(peakSound, activeSound.size);
+        if (activeSound.size) soundStarts++;
+      };
+      const observer = new MutationObserver(track);
+      observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["src"] });
+      const interval = window.setInterval(track, 40);
+      return { results() {
+        track();
+        observer.disconnect();
+        window.clearInterval(interval);
+        const { contexts } = (window as Window & { presenterProbe?: AudioProbe }).presenterProbe!;
+        return { peakVideos, peakSound, videoLoads, soundStarts, videos: videos.size, sound: activeSound.size, contexts: contexts.map(context => context.state) };
+      } };
+    });
+    await startAll(p).press("Enter");
+    await expect.poll(() => requested.length, { timeout: 45_000 }).toBe(40);
+    await allPlayer(p).waitFor({ state: "detached" });
+    expect(requested).toEqual(rows);
+    const measured = await inspect.evaluate(probe => probe.results());
+    expect(measured.videoLoads).toBeGreaterThanOrEqual(40);
+    expect(measured.soundStarts).toBeGreaterThanOrEqual(40);
+    expect(measured.peakVideos).toBe(1);
+    expect(measured.peakSound).toBe(1);
+    expect(measured).toMatchObject({ videos: 0, sound: 0, contexts: ["closed"] });
   } finally { await page?.context().close(); await h.stop(); }
 });

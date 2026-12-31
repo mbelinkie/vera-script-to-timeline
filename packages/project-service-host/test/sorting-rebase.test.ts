@@ -111,3 +111,12 @@ describe("#2241 outgoing Sorting sources", () => {
     }
   });
 });
+
+it("#2240 refuses peer edits to the exact saved quote or target, not other rows", () => {
+  const baseline = { ...script(["a", "b"]), stashResearchItems: [{ id: "q", kind: "quote", quote: { displayText: "Saved" } }] };
+  const operations = [{ kind: "restore_quote", itemId: "q", placement: { kind: "selected_words", rowId: "a" } }];
+  expect(sortingTouchedIds(baseline, operations).edited).toEqual(new Set(["q", "a"]));
+  expect(sortingConflict(baseline, { ...baseline, stashResearchItems: [] }, operations)).toEqual({ rowIds: ["q"] });
+  expect(sortingConflict(baseline, { ...baseline, activeDraft: { blocks: [row("a", "changed"), row("b")] } }, operations)).toEqual({ rowIds: ["a"] });
+  expect(sortingConflict(baseline, { ...baseline, activeDraft: { blocks: [row("a"), row("b", "changed")] } }, operations)).toBeNull();
+});

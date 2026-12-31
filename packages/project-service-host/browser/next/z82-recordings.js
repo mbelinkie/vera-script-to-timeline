@@ -7,7 +7,7 @@ const POLL_MS = 1000;
 const READ_ERROR = "Couldn’t read the import status.";
 const date = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
 
-export function mountRecordings(ctx, { bar, body, done, before = done, back, reloadTakes, refreshRows }) {
+export function mountRecordings(ctx, { bar, body, done, before = done, back, reloadTakes, refreshRows, showImports }) {
   if (!canEditAuthoring(ctx.savedProject.headerContext?.role)) return;
   const { document, frame, savedProject: saved } = ctx;
   const view = document.defaultView;
@@ -243,6 +243,7 @@ export function mountRecordings(ctx, { bar, body, done, before = done, back, rel
   function openList() {
     closeMenu(false);
     showing = true;
+    showImports(true);
     body().append(screen);
     frame.dataset.takesImportOpen = "";
     render();
@@ -256,6 +257,7 @@ export function mountRecordings(ctx, { bar, body, done, before = done, back, rel
     drafts.clear();
     presses.clear();
     render();
+    showImports(false);
   }
   function review() {
     newTakes = false;
