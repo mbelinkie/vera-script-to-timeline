@@ -132,12 +132,15 @@ def inspect(root: Path, app: Path) -> None:
             project_uid=None,
             timeline_uid=None,
         )
-        for item in timeline.GetItemListInTrack("video", 1):
-            if item.GetType() == "transition":
-                print("transition", item.GetName(), item.GetStart(), item.GetEnd())
-            else:
-                start, length = item.GetStart(False), item.GetDuration(False)
-                print(f"clip {start} for {length}: {native_source_readings(item)}")
+        for kind in ("video", "audio"):
+            for index in range(1, timeline.GetTrackCount(kind) + 1):
+                for item in timeline.GetItemListInTrack(kind, index):
+                    start, length = item.GetStart(False), item.GetDuration(False)
+                    print(f"{kind} {index} at {start} for {length}: ", end="")
+                    if kind == "video" and item.GetType() == "transition":
+                        print("transition", item.GetName())
+                    else:
+                        print(native_source_readings(item))
 
 
 def main() -> None:

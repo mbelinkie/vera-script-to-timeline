@@ -2699,6 +2699,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self._v2_transition_uids: dict[str, str] = {}
         self.source_range_details: list[str] = []
         self._bar_removal_runtime_enabled = False
+        self._exclusive_narration_end = False
 
     def _locate_v2_boundary(self, plan: Mapping[str, Any]) -> dict[str, Any]:
         """Locate by exact timeline stamp and record geometry, never clip name."""
@@ -3707,6 +3708,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                         record_duration=cast(
                                             int, record["durationFrames"]
                                         ),
+                                        exclusive_narration_end=(
+                                            self._exclusive_narration_end
+                                        ),
                                     )
                                 )
                                 if not source_range_matches:
@@ -4302,6 +4306,7 @@ def _fractional_source_range_matches(
     allow_24fps: bool = False,
     allow_25fps_video: bool = False,
     transition_handles: tuple[int, int] = (0, 0),
+    exclusive_narration_end: bool = False,
 ) -> bool:
     """Check qualified fractional, 24 fps and observed 25 fps video clocks."""
     try:
@@ -4474,7 +4479,10 @@ def _fractional_source_range_matches(
                         and (
                             actual_end == source_end - 2
                             or (
-                                rate == _QUALIFIED_FRACTIONAL_RATE
+                                (
+                                    rate == _QUALIFIED_FRACTIONAL_RATE
+                                    or exclusive_narration_end
+                                )
                                 and actual_end == source_end
                             )
                         )
@@ -4482,7 +4490,11 @@ def _fractional_source_range_matches(
                         and abs(eof_error) <= 1
                     )
                     or (
-                        actual_end == source_end - 1
+                        (
+                            actual_end == source_end - 1
+                            # Studio 21.2.1 names the frame after the last one (#2557).
+                            or (exclusive_narration_end and actual_end == source_end)
+                        )
                         and source_end_error is not None
                         and abs(source_end_error) <= 1
                     )
@@ -5300,6 +5312,9 @@ def run_workflow_delivery_v2(
             ).lower_third_badge_hashes = package.lower_third_badge_hashes
             cast(Any, adapter).lower_third_badges = package.lower_third_badges
         cast(Any, adapter)._v2_transition_plans = transition_plans
+        cast(Any, adapter)._exclusive_narration_end = (
+            connected_identity in SWISH_IDENTITIES
+        )
 
         def mutate(method: Callable[..., Any], *arguments: Any, label: str) -> Any:
             nonlocal mutation_started, stage
