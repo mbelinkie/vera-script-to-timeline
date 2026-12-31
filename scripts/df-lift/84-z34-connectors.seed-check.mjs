@@ -263,6 +263,51 @@ async function typedResizeCases(context) {
   }
 }
 
+// r36 enter and focusCard (#1529): the card reached last, by pointer or keyboard, is the lit one.
+async function keyboardFocusCase({ next }) {
+  const lit = () => next.evaluate(() =>
+    [...document.querySelectorAll("[data-z34-lit]")].map(el => el.getAttribute("data-z34-lane")));
+  // Two neighbouring cards with their own lanes, both in view once the first is scrolled up.
+  const pairs = await next.evaluate(() => {
+    const cards = [...document.querySelectorAll("#z20-script [data-next-card-slot]")]
+      .filter(el => el.tabIndex === 0 && document.querySelector('[data-z34-lane="' + el.getAttribute("data-next-card-slot") + '"]'));
+    return cards.slice(1).map((el, i) => [cards[i], el])
+      .filter(([a, b]) => a.parentElement === b.parentElement &&
+        b.getBoundingClientRect().bottom - a.getBoundingClientRect().top < 420)
+      .map(pair => pair.map(el => el.getAttribute("data-next-card-slot")));
+  });
+  assert.ok(pairs.length > 0, "seed has two neighbouring cards with connectors");
+  const [first, second] = pairs[0];
+  const card = id => next.locator('#z20-script [data-next-card-slot="' + id + '"]');
+  const at = id => card(id).evaluate(el => ({ hovered: el.matches(":hover"),
+    focused: el === document.activeElement, within: el.contains(document.activeElement) }));
+  await card(first).evaluate(el => el.scrollIntoView({ block: "start" }));
+  await next.evaluate(() => document.getElementById("next-page-scroller").scrollBy(0, -60));
+  await card(first).hover({ position: { x: 4, y: 4 } });
+  assert.deepEqual(await lit(), [first], "the hovered card's connector");
+  await card(first).focus();
+  assert.deepEqual(await lit(), [first], "the hovered and focused card's connector");
+  let reached = false;
+  for (let i = 0; i < 20 && !reached; i++) {
+    await next.keyboard.press("Tab");
+    reached = (await at(second)).focused;
+  }
+  assert.ok(reached, "Tab reaches the next card");
+  assert.equal((await at(first)).hovered, true, "the pointer still rests on the first card");
+  assert.deepEqual(await lit(), [second], "keyboard focus moves the highlight off the hovered card");
+  await next.keyboard.press("Tab");
+  assert.equal((await at(second)).within, true, "the next Tab stop is inside the second card");
+  assert.equal((await at(first)).hovered, true);
+  assert.deepEqual(await lit(), [second], "a focused button keeps its own card lit");
+  await next.mouse.move(0, 0);
+  assert.deepEqual(await lit(), [second], "leaving the first card keeps the focused one");
+  await card(first).hover({ position: { x: 4, y: 4 } });
+  assert.deepEqual(await lit(), [first], "a card the pointer enters afterwards takes the highlight");
+  await next.mouse.move(0, 0);
+  await next.evaluate(() => document.activeElement?.blur());
+  assert.deepEqual(await lit(), [], "nothing hovered or focused");
+}
+
 async function assertState(context, ranges, state) {
   const { next, saved } = context;
   await assertLive(context, ranges, state);
@@ -350,6 +395,8 @@ export default {
     }
     assert.equal(next.url(), url);
     await assertState(context, ranges, "default");
+    await keyboardFocusCase(context);
+    await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
     assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
   },
   async afterStates(context) { await typedResizeCases(context); },

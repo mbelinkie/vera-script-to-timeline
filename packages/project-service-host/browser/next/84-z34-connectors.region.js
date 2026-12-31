@@ -23,7 +23,27 @@ export default {
     const mounted = mountConnectors(root, ctx.savedProject.head.document,
       ctx.viewport(), scriptPageRole(ctx.savedProject));
     ctx.defer(mounted.dispose);
-    const refresh = () => { geometry(); mounted.resize(ctx.viewport()); };
+    // r36 enter and focusCard: the card the pointer or the keyboard reached last lights its own
+    // connector, so focus moves the light while the pointer still rests on another card (#1529).
+    const slotOf = card => card?.getAttribute("data-next-card-slot") ?? null;
+    let hovered = null, focused = null, chosen = null;
+    const light = () => {
+      const slot = "[data-next-card-slot]";
+      const over = slotOf(root.querySelector(slot + ":hover"));
+      const held = ctx.document.activeElement?.closest?.(slot);
+      const focus = held && root.contains(held) ? slotOf(held) : null;
+      if (over !== hovered) chosen = over ?? focus;
+      if (focus !== focused) chosen = focus ?? over;
+      hovered = over;
+      focused = focus;
+      mounted.light(chosen);
+    };
+    const lightEvents = ["pointerover", "pointerleave", "focusin", "focusout"];
+    for (const name of lightEvents) ctx.frame?.addEventListener(name, light);
+    ctx.defer(() => {
+      for (const name of lightEvents) ctx.frame?.removeEventListener(name, light);
+    });
+    const refresh = () => { geometry(); mounted.resize(ctx.viewport()); light(); };
     ctx.onResize(refresh);
     // All sibling mounts and loaded fonts must settle before measuring.
     const view = ctx.document.defaultView;

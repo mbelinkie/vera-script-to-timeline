@@ -660,6 +660,28 @@ class StashParentOriginContextV2(TypedDict):
     followingSiblingRowIds: list[EntityId]
 
 
+class IntroPicturePlacementV2(TypedDict):
+    size: int
+    x: float
+    y: float
+    rotation: int
+    photoBoost: int
+
+
+class OutroMusicStartV2(TypedDict):
+    blockId: EntityId
+    tokenId: EntityId
+    quotedWord: str
+    wordsBefore: NonNegativeSafeInteger
+    followingTokenIds: list[EntityId]
+    nextBlockId: EntityId | None
+
+
+class IntroOutroVersionPinV2(TypedDict):
+    id: str
+    name: str
+
+
 class RowTransitionIntentV2(TypedDict):
     id: EntityId
     fromRowId: NotRequired[EntityId]
@@ -1031,6 +1053,23 @@ class StashOriginV2(TypedDict):
     originalAttachedNoteBeforeSiblingRowId: NotRequired[EntityId | None]
 
 
+class IntroV2(TypedDict):
+    id: EntityId
+    kind: Literal["intro"]
+    rowId: EntityId
+    version: IntroOutroVersionPinV2
+    picture: NotRequired[PresenterStillReference]
+    placement: IntroPicturePlacementV2
+
+
+class OutroV2(TypedDict):
+    id: EntityId
+    kind: Literal["outro"]
+    rowId: EntityId
+    version: IntroOutroVersionPinV2
+    musicStart: OutroMusicStartV2
+
+
 class ResearchClipAudioV2(TypedDict):
     snapshot: ResearchClipSnapshotV2
     cutHash: ContentHash
@@ -1175,6 +1214,9 @@ class NoteDraftBlock(TypedDict):
     state: Literal["excluded"]
     stashOrigin: NotRequired[StashOriginV2]
     version: EntityVersion
+
+
+type IntroOutroV2 = IntroV2 | OutroV2
 
 
 class RowAudioSpanIntentV2(TypedDict):
@@ -1450,5 +1492,6 @@ class ScriptDocumentV2(TypedDict):
     stashGroups: NotRequired[list[StashRowGroupV2]]
     stashResearchItems: NotRequired[list[StashResearchItemV2]]
     rowTransitions: NotRequired[list[RowTransitionIntentV2]]
+    introOutro: NotRequired[list[IntroOutroV2]]
     rowAudioSpans: NotRequired[list[RowAudioSpanIntentV2]]
     rowReferences: NotRequired[list[OpaqueRowReferenceV2]]

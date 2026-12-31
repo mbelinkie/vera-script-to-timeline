@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
 import type { ResearchQuoteRecord } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { researchCandidate, researchId } from "../../contracts/test/issue-367-fixture.js";
+import { plainLibraryClip, plainPlayerClip, researchCandidate, researchId } from "../../contracts/test/issue-367-fixture.js";
 import { documentFor } from "../../project-documents/test/helpers.js";
 import type { AuthoringResearchAccess, AuthoringResearchCatalog } from "../src/authoring.js";
 import { handleLibraryBadgeCounts } from "../src/library-badge-counts.js";
@@ -82,6 +82,19 @@ it("counts full selected catalogs independently across Timeline projects, includ
     expect(h.catalog.clip).not.toHaveBeenCalled();
     expect(h.head).toEqual(before);
   }
+});
+
+it("counts Library-only and hand-marked clips, which the Library panel lists as cards (#1015)", async () => {
+  const h = fixture();
+  h.access.catalog.placementCatalog = id => Promise.resolve({ clips: [candidate],
+    plainClips: [plainLibraryClip(), plainPlayerClip()].map(clip => ({ ...clip, researchProjectId: id })) });
+  await exact(await h.run(), 200, { quotes: 3, clips: 3 });
+});
+
+it("counts the script's own project for a person in several before it uses any clip", async () => {
+  const h = fixture(first);
+  h.head.document.activeDraft.blocks = [];
+  await exact(await h.run(), 200, { quotes: 3, clips: 2 });
 });
 
 it("distinguishes known zero, missing visibility, ambiguous selection and missing quote port", async () => {

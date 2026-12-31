@@ -71,7 +71,7 @@ import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, r
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
-import { crossDissolve, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
+import { effectForMenuId, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
@@ -1429,6 +1429,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!await takeSettledHead()) return refuse("Finish saving before changing this footage.");
     if (undoing && digest !== history.digest) return { ok: false, incompatible: true };
     const identity = undoing ? null : resolveLibraryCard(document, libraryCatalog(), intent.source);
+    if (identity?.form) return { ...refuse("Only a clip with a saved transcript can replace placed footage."), incompatible: true };
     const { rowId, placementId, payloadId } = intent.target;
     if (!undoing && (!identity || !same(captureReplacement(document, rowId, placementId, payloadId), intent.target))) {
       return { ...refuse("The footage or drop target changed. Choose it again."), incompatible: true };
@@ -2676,7 +2677,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           basis.projection.transitionMenu.inMenu.find(entry => entry.id === menuId)) : null;
         if (adding && basis && !choice) return refuse("The chosen transition is not available at this divider.");
         if (editing && ![...basis.projection.transitionMenu.inMenu, ...basis.projection.transitionMenu.outsideMenu]
-          .find(entry => entry.id === crossDissolve)?.recoveries?.some(candidate => same(candidate, requestedSettings)))
+          .find(entry => effectForMenuId(entry.id) === bound.saved?.effect)?.recoveries?.some(candidate => same(candidate, requestedSettings)))
           return refuse("The requested settings are not available at this divider.");
         const command = insert ? { kind, row: blankRow(newId(), newId), destination: bound.gap }
           : gapTransitionCommand(prior, snapshot, kind, newId, adding && basis ? {
