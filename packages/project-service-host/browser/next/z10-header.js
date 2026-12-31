@@ -147,7 +147,7 @@ export function renderHeader(document, viewport, model, state = headerState(mode
   }
   const account = root.querySelector("[data-acct-btn]");
   // Live mounts attach the menu controller; pure/synthetic rows remain inert until then.
-  if (!model.canSignOut) account.removeAttribute("aria-haspopup");
+  if (!model.canSignOut && !model.canOpenYourSettings) account.removeAttribute("aria-haspopup");
   root.querySelector("[data-gear]").setAttribute("title", "Project settings");
   return root;
 }

@@ -1,9 +1,12 @@
 name: Set up VERA
-description: Node, npm packages, uv/Python packages and FFmpeg; optionally Chromium for capture tests.
+description: Node and npm packages, with optional Python, FFmpeg and Chromium setup.
 inputs:
   chromium:
     description: Install Playwright's Chromium for the TypeScript capture tests
     default: "false"
+  python-and-ffmpeg:
+    description: Install the Python environment and FFmpeg for app and media tests
+    default: "true"
 runs:
   using: composite
   steps:
@@ -35,20 +38,24 @@ runs:
           | sudo tee /etc/apparmor.d/vera-playwright >/dev/null
         sudo apparmor_parser -r /etc/apparmor.d/vera-playwright
     - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      if: ${{ inputs.python-and-ffmpeg == 'true' }}
       with:
         version: 0.12.5
         python-version: 3.12.14
         enable-cache: true
     - name: Install Python dependencies
+      if: ${{ inputs.python-and-ffmpeg == 'true' }}
       shell: bash
       run: uv sync --frozen
     # Media tests need FFmpeg; fail early rather than letting them skip. The
     # downloaded packages are cached because Ubuntu's mirror is sometimes slow.
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: ${{ inputs.python-and-ffmpeg == 'true' }}
       with:
         path: ~/apt-cache
         key: apt-ffmpeg-ubuntu-24.04-v1
     - name: Install FFmpeg
+      if: ${{ inputs.python-and-ffmpeg == 'true' }}
       shell: bash
       run: |
         mkdir -p ~/apt-cache/partial

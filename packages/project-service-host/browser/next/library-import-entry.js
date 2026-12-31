@@ -39,7 +39,7 @@ export function openLibraryImport(ctx, port, { opener, query, current }) {
           if ((kind === "clip" || kind === "still") && raw) {
             // The Place window's choice: { gap } for a row of its own, or { rowId, selection? }.
             const model = ctx.edits.state()?.document;
-            if (raw.gap) destination = kind === "clip" ? captureGapTarget(model, raw.gap) : null;
+            if (raw.gap) destination = captureGapTarget(model, raw.gap);
             else {
               const range = raw.selection ? await ctx.edits.captureSelection(raw.selection) : null;
               if (!raw.selection || range) destination = capturePickerTarget(ctx.edits.state()?.document, raw.rowId, range);

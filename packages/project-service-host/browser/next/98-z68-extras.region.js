@@ -91,7 +91,7 @@ export default {
           // reject that same choice just because the visible anchor was edited.
           const comparable = value => value && JSON.stringify(ctx.edits.live
             ? { ...value, draftSnapshot: null } : value);
-          if (intent.kind === "restore_visual_cue" && (!fresh || comparable(fresh) !== comparable(intent))) {
+          if (["restore_visual_cue", "restore_quote_cue"].includes(intent.kind) && (!fresh || comparable(fresh) !== comparable(intent))) {
             // A changed destination may be chosen explicitly, never silently recaptured.
             intent = null;
           } else if (!fresh || comparable(fresh) !== comparable(intent)) {
@@ -103,7 +103,7 @@ export default {
         if (disposed) return;
         source = research.source;
         if (!trial && key === "restore-extra" && intent) {
-          const result = await restoreExtra(ctx.edits, intent, item, research.updates);
+          const result = await restoreExtra(ctx.edits, intent, item, research.updates, research.source);
           if (!result?.chooseDestination) {
             if (!result?.ok) report(result?.message || "The item could not be restored.");
             return;

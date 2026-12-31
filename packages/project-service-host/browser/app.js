@@ -1,3 +1,4 @@
+import { quoteBackgroundPicture } from "./next/quote-passage.js";
 import { mountSpellcheckMenu } from "./spellcheck-menu.js";
 import { createSpellcheckController } from "./spellcheck-controller.js";
 import pinnedLowerThird from "./ev24-lower-third-schema.js";
@@ -49,7 +50,7 @@ const visualCommandKinds = new Set([
   "move_visual_to_row", "attach_visual_to_words",
 ]);
 const revisionedRowCommandKinds = new Set(["move_wordless_visual", "add_visual_to_wordless_row", "set_wall_of_text_copy",
-  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match", "edit_presenter_choices", "rename_visual_placement",
+  "reorder_visual_only", "set_visual_only_hold", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "create_row_audio_span", "edit_saved_row_audio", "set_visual_only_audio_match", "edit_presenter_choices", "set_quote_passage_highlight", "rename_visual_placement",
   "get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"]);
 let project;
 let projectVisualHoldMs;
@@ -2094,7 +2095,8 @@ async function researchMediaRequest(basis, owner, action, { signal, frame } = {}
   if (!trimBasisCurrent(basis)) throw new Error("The saved script changed. Reopen this footage.");
   const response = await fetch("/authoring/research-media", {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...researchStillRequestHeaders() },
+    headers: { "Content-Type": "application/json", ...researchStillRequestHeaders(),
+      ...accountPanel.headers(), "X-VERA-Write-Session": accountWriteSession },
     body: JSON.stringify({ ...trimEnvelope(basis), ...owner, action,
       ...(frame === undefined ? {} : { frame }) }),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(125_000)]) : AbortSignal.timeout(125_000),
@@ -2162,10 +2164,11 @@ export async function researchPlacedQuotePictureGet(payloadId) {
     ...(trial ? (saved?.stash ?? []).flatMap((bundle) => bundle.rows) : [])];
   const pin = rows.flatMap((row) => row.type === "narration" && row.state === "active"
     ? (row.primaryVisualSequence?.slots ?? []).flatMap((slot) =>
-      slot.kind === "content" && slot.payload.kind === "visual" ? [slot.payload] : [])
-    : []).find((payload) => payload.payloadId === payloadId)?.researchQuotePicture;
+      slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === payloadId
+        ? [quoteBackgroundPicture(row, slot.payload)] : [])
+    : [])[0];
   if (!pin) throw new Error("The retained quote picture is no longer in the saved script.");
-  const response = await researchStillRequest(`/authoring/research/${timelineId}/quote-pictures/${payloadId}`);
+  const response = await researchStillRequest(`/authoring/research/${timelineId}/quote-pictures/${payloadId}?revision=${pin.revisionId}`);
   if (!current()) throw new Error("The open script changed. Reload the picture.");
   const bytes = await response.arrayBuffer();
   if (!current()) throw new Error("The open script changed. Reload the picture.");
@@ -2173,10 +2176,10 @@ export async function researchPlacedQuotePictureGet(payloadId) {
 }
 
 /** Resolves placement only after earlier typing has produced actual current token IDs. */
-export function queueResearchClipInsert({ researchProjectId, clipId, clipVersion, placement }) {
+export function queueResearchClipInsert({ researchProjectId, clipId, clipVersion, form, placement }) {
   const projectId = activeProjectId;
   const toStash = placement?.kind === "stash";
-  return queueCommand((latest) => ({ researchProjectId, clipId, clipVersion,
+  return queueCommand((latest) => ({ researchProjectId, clipId, clipVersion, form,
     placement: typeof placement === "function" ? placement(latest) : placement,
   }), toStash ? "Add footage to Stash" : "Add footage", {
     structural: true, research: true, stashFootage: toStash, expectedProjectId: projectId,
@@ -3275,6 +3278,9 @@ export function projectedPrimaryRow(rowId) {
 // A UI intent can be a function: resolve it *inside* the serialized queue,
 // after any typing or paragraph action has returned real current token IDs.
 export function queueVisualCommand(intent, label) {
+  if (intent?.kind === "set_quote_passage_highlight") {
+    return queueCommand(intent, label, { structural: true });
+  }
   return queueCommand(intent, label, { visual: true, structural: true });
 }
 
@@ -5044,6 +5050,8 @@ stashPanel = mountStashPanel({
   getDocument: editorDocument, sorting: () => Boolean(sortingTrial), readOnly: () => Boolean(sortingTrial?.preview || sortingTrial?.acceptance || pendingExtras || editRefused || !canEditAccount()),
   applyCommand: applyBrowserCommand, fetchProjection, pickClip: openStashClipPicker,
   getProjectVisualHoldMs: () => projectVisualHoldMs,
+  previewLocalClip: (rowId, opener) => occurrenceFootage.showStashed(rowId, opener),
+  closeLocalPreview: () => occurrenceFootage?.closeStashed(),
   loadClip: async ({ researchProjectId, clipId, clipVersion }) => {
     const { clip } = await researchCatalogGet(researchProjectId, clipId);
     return clip?.version === clipVersion ? clip : null;
@@ -5085,8 +5093,9 @@ occurrenceFootage = mountOccurrenceFootage({
 });
 element("script-rows").addEventListener("click", event => {
   const card = event.target.closest("[data-footage-placement]");
-  if (!card || (event.target.closest("button,input,a") && !event.target.closest("[data-inspect-footage]"))) return;
-  if (sortingTrial || pendingExtras || !card.querySelector("[data-inspect-footage]")) return;
+  const entry = "[data-inspect-footage], [data-preview-research-source]";
+  if (!card || (event.target.closest("button,input,a") && !event.target.closest(entry))) return;
+  if (sortingTrial || pendingExtras || !card.querySelector(entry)) return;
   researchPanel?.close();
   researchStillPanel?.close();
   stashPanel?.close(false);

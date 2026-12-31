@@ -13,7 +13,7 @@ const STAYS = "Resolve stays unchanged — blocked. Difference stays outstanding
 const OPENING = "VERA can't tell whether this opening fade can be rebuilt.";
 const ALIGNED = { left: "ends at cut", center: "centered", right: "starts at cut" };
 // The effects VERA has verified in Resolve, with the settings each one has.
-const EFFECTS = { "Cross Dissolve": [], "Edge Wipe": ["angle"] };
+const EFFECTS = { "Cross Dissolve": [], "Edge Wipe": ["angle"], Swish: [] };
 const ODD = "A script transition needs an even number of frames.";
 const PARTIAL = "VERA can’t read every setting of this transition.";
 const NO_ACCEPT = ["Keep current script", "Defer"];

@@ -162,6 +162,19 @@ function renderItem(document, viewport, item, parentWhere, writable, restore, me
     label.append(document.createTextNode("No thumbnail"));
   }
   box.append(open);
+  if (item.quoteCue) {
+    node.setAttribute("data-z68-quote", "");
+    const detail = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    detail.setAttribute("data-z68-quote-detail", "");
+    detail.append(document.createTextNode(item.detail));
+    box.append(detail);
+    if (item.sourceRemoved) {
+      const removed = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+      removed.setAttribute("data-z68-quote-removed", "");
+      removed.append(document.createTextNode("Removed from Research"));
+      box.append(removed);
+    }
+  }
   if (item.approximateTimes) box.append(approximateTimesMark(document));
   // Where it goes back (none when its section was deleted), then Restore and, when
   // Restore can only open Sorting, why.
@@ -250,8 +263,8 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     for (const original of block.items) {
       const held = trial?.held?.some(source => source.id === original.id);
       const placed = trial?.placed?.includes(original.id);
-      const item = trial ? { ...original, restore: placed ? "Cancel placement" : held ? "Choose a place…" : "Add to Sorting",
-        restoreAria: placed ? "Cancel placement" : held ? "Choose a place" : "Add to Sorting",
+      const item = trial ? { ...original, restore: placed ? "Cancel placement" : held ? (original.quoteCue ? "Attach to row…" : "Choose a place…") : "Add to Sorting",
+        restoreAria: placed ? "Cancel placement" : held ? (original.quoteCue ? "Attach to row" : "Choose a place") : "Add to Sorting",
         why: placed ? "Placement pending until you accept." : held ? "Waiting for a place. Choose a destination." : original.why } : original;
       group.append(renderItem(document, viewport, item, item.where.includes("Under note"), writable, dispatch, actions));
     }

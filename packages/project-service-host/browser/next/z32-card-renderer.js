@@ -126,6 +126,7 @@ function appendStillCredit(document, root, card, role, edits) {
   const label = document.createElement("label"), input = document.createElement("input");
   label.className = "z32-still-credit";
   input.type = "checkbox";
+  input.setAttribute("data-still-credit", "");
   input.checked = show;
   const writable = () => canEdit(role) && !!edits?.writable && !!basis?.credit;
   input.disabled = !writable();
@@ -288,6 +289,6 @@ export function createZ32Card(document, card, viewport, role, edits) {
     markThumbnail(root, root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]'), node,
       "design");
   }
-  if (card.stillCredit) appendStillCredit(document, root, card, role, edits);
+  if (card.stillCredit && canEdit(role)) appendStillCredit(document, root, card, role, edits);
   return root;
 }

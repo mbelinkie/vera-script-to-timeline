@@ -84,7 +84,7 @@ export function cameraAppearances(row) {
     else while (end < visible.length && visible[end] === slot) end++;
     const before = appearances.at(-1);
     const compact = framing !== null && before?.framing === null && before.endTokenIndexExclusive === start &&
-      appearances.some(item => item.framing === framing);
+      appearances.findLast(item => item.framing !== null)?.framing === framing;
     appearances.push({ ...card(slot, framing, start, end), compact });
     start = end;
   }

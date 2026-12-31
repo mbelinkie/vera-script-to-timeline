@@ -3,14 +3,19 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 import { decodeMessage } from "@vera/project-collaboration";
-import { chromium, type Page } from "playwright";
+import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { applyVisualSequenceEditV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { originalVisualCueV2 } from "../../contracts/src/authoring-v2-coverage.js";
 import { creditStill } from "./research-still-credit-fixture.js";
 import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
-import { actAndHold, caret, interceptable, narration, place, prose, savedTexts, shows, studio, undoFocused, type Fixture } from "./next-live-studio.js";
+import { actAndHold, caret, interceptable, narration, place, prose, savedTexts, shows, studio, undoFocused, type Fixture, type Studio } from "./next-live-studio.js";
+import { shareChromium } from "./shared-chromium.js";
+
+const launchShared = shareChromium();
+const sharedStudio = (texts: string[], work: (s: Studio) => Promise<void>) =>
+  studio(texts, work, undefined, launchShared);
 
 // #2229: a Stash item's own actions in a signed-in session, with someone else writing.
 async function stashRow(page: Page, rowId: string) {
@@ -155,7 +160,7 @@ it("#2229 edits, moves and deletes a Stash row while the other person writes, on
 
 it.each(["signed in", "local"] as const)("#2239 restores the same spoken cue and Research trim, or asks for new words without saving, %s", async mode => {
   const f = await researchRangeFixture({ signedIn: mode === "signed in", singleUse: true });
-  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const viewport = process.env.VERA_2239_CAPTURE_VIEWPORT === "1024x768" ? { width: 1024, height: 768 } : { width: 1280, height: 800 };
     const context = await browser.newContext({ viewport });
@@ -316,7 +321,7 @@ it.each(["signed in", "local"] as const)("#2239 restores the same spoken cue and
 
 it.each([["another picture", "signed in"], ["On Camera", "local"]] as const)("#2239 restores a visual under its %s cutaway, and asks when the pictures there changed, %s", async (kind, mode) => {
   const f = await researchRangeFixture({ signedIn: mode === "signed in", singleUse: true });
-  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(), errors: string[] = [];
     page.setDefaultTimeout(15_000);
@@ -397,7 +402,7 @@ it.each([["another picture", "signed in"], ["On Camera", "local"]] as const)("#2
 
 it("#2239 restores either of two cutaways that sit side by side in one clip", async () => {
   const f = await researchRangeFixture({ signedIn: true, singleUse: true });
-  const browser = await chromium.launch().catch(async error => { await f.stop(); throw error; });
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage(), errors: string[] = [];
     page.setDefaultTimeout(15_000);
@@ -444,7 +449,7 @@ it("#2239 restores either of two cutaways that sit side by side in one clip", as
 
 it.each(["signed in", "local"] as const)("#2229 plays a Stash clip's own trim, and creates its visual-only row in one Undo step, %s", async mode => {
   const f = await researchRangeFixture({ signedIn: mode === "signed in" });
-  const browser = await chromium.launch();
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     // The trimmed clip left the script as its own row and is a clip in Stash.
     const owner = f.host.actors.owner!, id = f.otherId, start = await f.head();
@@ -703,7 +708,7 @@ const sortingPage = (page: Page) => {
 };
 
 it("#2241 keeps pending Stash rows while the other person stashes, deletes and puts back Stash rows", async () => {
-  await studio(["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], async ({ h, rows, open }) => {
+  await sharedStudio(["alpha", "beta", "gamma", "delta", "epsilon", "zeta"], async ({ h, rows, open }) => {
     const [alpha, beta, gamma, delta, epsilon, zeta] = rows as [string, string, string, string, string, string];
     const outline = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.stashOutline?.map(entry => entry.rowId) ?? [];
     const a = await open("owner", "&panel=stash&z56-state=sorting"), b = await open("editor", "&panel=stash");
@@ -765,7 +770,7 @@ it("#2241 a row selected with the mouse can be stashed with S", async () => {
 }, 60_000);
 
 it("#2241 a plain move follows a section break the other person adds or deletes above it", async () => {
-  await studio(["alpha", "beta", "gamma", "delta"], async ({ h, rows, open }) => {
+  await sharedStudio(["alpha", "beta", "gamma", "delta"], async ({ h, rows, open }) => {
     const [, beta, gamma, delta] = rows as [string, string, string, string];
     const shape = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks
       .map(block => block.type === "section" ? "# " + block.title : block.type === "narration" ? block.text : block.type);
@@ -798,7 +803,7 @@ it("#2241 a plain move follows a section break the other person adds or deletes 
 
 it("#2267 creates Stash notes and logged clips at the approved top and section controls", async () => {
   const f = await researchRangeFixture({ signedIn: true });
-  const browser = await chromium.launch();
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const owner = f.host.actors.owner!, start = await f.head(), sectionId = randomUUID();
     const document = structuredClone(start.document);
@@ -1030,7 +1035,7 @@ const withSection = async (h: Fixture) => {
 const longNote = "A longer thought that runs on for several lines in the narrow Stash panel, ".repeat(3).trim();
 
 it.each(["+ Note", "+ Clip"])("#2267 one click on %s below a long unsaved note saves it and opens", async label => {
-  await studio(["alpha beta"], async ({ h, open }) => {
+  await sharedStudio(["alpha beta"], async ({ h, open }) => {
     const id = await withSection(h), page = await open("owner", "&panel=stash");
     await page.locator(`[data-secnote="${id}"]`).click();
     await page.keyboard.type(longNote);
@@ -1054,7 +1059,7 @@ it.each(["+ Note", "+ Clip"])("#2267 one click on %s below a long unsaved note s
 }, 60_000);
 
 it("#2267 clicking another panel's tab saves the note being written", async () => {
-  await studio(["alpha beta"], async ({ h, open }) => {
+  await sharedStudio(["alpha beta"], async ({ h, open }) => {
     const page = await open("owner", "&panel=stash");
     await page.locator("[data-addnote]").click();
     await page.keyboard.type("Before I go");
@@ -1327,7 +1332,7 @@ async function reloadStashSection(page: Page, sectionId: string, errors: string[
 // #2268: a saved named section must also reload on the unwired baseline.
 // This control uses the same persisted section shape without depending on the new UI.
 it("#2268 reloads a previously saved named Stash section", async () => {
-  await studio(["Script stays"], async ({ h, open, errors }) => {
+  await sharedStudio(["Script stays"], async ({ h, open, errors }) => {
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
     const before = await saved(), sectionId = randomUUID();
     const result = applyRowEditV2(before.document, before.document.rowEditRevision ?? 0,
@@ -1536,7 +1541,7 @@ it("#2268 confirms populated deletion even when folded, preserves nesting and ID
 }, 90_000);
 
 it("#2269 completes and reopens saved notes, filters without deleting, reloads, undoes and refuses viewer edits", async () => {
-  await studio(["Script stays"], async ({ h, open, errors }) => {
+  await sharedStudio(["Script stays"], async ({ h, open, errors }) => {
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
     const start = await saved(), sectionId = randomUUID();
     const parent = narration("Parent idea"), child = narration("Child idea"), loose = narration("Loose idea");
@@ -1624,7 +1629,7 @@ it("#2269 completes and reopens saved notes, filters without deleting, reloads, 
 
 it("#2269 standalone logged clip completion preserves the clip identity and source", async () => {
   const f = await researchRangeFixture({ signedIn: true });
-  const browser = await chromium.launch();
+  const browser = await launchShared().catch(async error => { await f.stop(); throw error; });
   try {
     const context = await browser.newContext({ viewport: { width: 1024, height: 768 } });
     await context.addCookies([{ name: "qa_account", value: f.host.cookies.owner!.slice(11),

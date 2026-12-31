@@ -216,3 +216,4 @@
 .z32-still-credit input { flex: none; margin: 0; accent-color: #39767d; cursor: pointer; }
 .z32-still-credit input:disabled { cursor: not-allowed; }
 .z32-still-credit input:focus-visible { outline: 2px solid #4b4378; outline-offset: 2px; }
+.z32-quote-picture { display: block; width: 100%; height: 100%; object-fit: contain; }

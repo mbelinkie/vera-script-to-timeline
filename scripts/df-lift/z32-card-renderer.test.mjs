@@ -100,8 +100,9 @@ test("every captured template binds every slot at both viewports; literal text a
       assert.ok(root.attrs["aria-label"].includes(literal));
       assert.ok(!elements(root).some(n => n.tag === "img"));
       const credits = elements(root).filter(creditInput);
-      assert.equal(credits.length, model.stillCredit ? 1 : 0);
+      assert.equal(credits.length, model.stillCredit && suffix !== "still-viewer" ? 1 : 0);
       for (const input of credits) {
+        assert.equal(input.attrs["data-still-credit"], "");
         assert.equal(input.checked, model.stillCredit.show);
         assert.equal(input.disabled, true);
         assert.equal(textOf(input.parent), "Show credit on screen");
@@ -303,10 +304,7 @@ test("a Viewer gets no editing control on any card shape; a saved hold and type 
         const root = createZ32Card(mockDocument, model, size, role);
         const all = elements(root);
         const where = model.kind + " " + model.placement;
-        assert.deepEqual(all.filter(n => ["button", "input", "select"].includes(n.tag) && !creditInput(n)).map(n => n.tag), [], where);
-        const credits = all.filter(creditInput);
-        assert.equal(credits.length, model.stillCredit ? 1 : 0, where);
-        for (const input of credits) assert.equal(input.disabled, true, where);
+        assert.deepEqual(all.filter(n => ["button", "input", "select"].includes(n.tag)).map(n => n.tag), [], where);
         assert.ok(!all.some(n => (n.attrs["aria-label"] ?? "").startsWith("Visual actions")), where);
         if (model.kind === "undefined") assert.ok(textOf(root).includes("Visual Undefined"), where);
         if (model.placement === "standalone") {
