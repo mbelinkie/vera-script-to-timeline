@@ -2225,3 +2225,20 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
       .rejects.toMatchObject({ code: "invalid_transition", status: 409 });
   });
 });
+
+describe("Swish on the Resolve version a computer last reported (#2557)", () => {
+  it("asks for a named Cut in an untested version and leaves an unchecked computer to the Build", async () => {
+    const h = await buildHarness();
+    const job = await h.submissions.submit(h.projectId, h.producer, h.intent([], { mode: "studio" }));
+    const agent = await h.pair(["studio_readback_v1"]);
+    const status = h.status();
+    const lease = await status.claim(agent, job.jobId);
+    const missing = async () => (await status.frozenForAgent(agent, job.jobId, lease.leaseEpoch)).missingResolveTransitions;
+    expect(await missing()).toBeUndefined();
+    await h.db.query("INSERT INTO stt_resolve_computers(project_id,agent_id,last_attempt_at,last_attempt_outcome,last_check_at,edition,resolve_version) " +
+      "SELECT project_id,id,now(),'checked',now(),'studio','21.2.0.6' FROM stt_project_build_agents WHERE project_id=$1", [h.projectId]);
+    expect(await missing()).toEqual(["Swish"]);
+    await h.db.query("UPDATE stt_resolve_computers SET resolve_version='21.2.1.7' WHERE project_id=$1", [h.projectId]);
+    expect(await missing()).toBeUndefined();
+  });
+});
