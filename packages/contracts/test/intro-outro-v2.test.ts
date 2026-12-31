@@ -54,7 +54,11 @@ describe("the show's Intro and Outro in a script (#2558)", () => {
   it("keeps the picture's place inside the title's own limits", () => {
     const placement = { size: 115, x: 0, y: 2.5, rotation: -4, photoBoost: 80 };
     expect(introOutroItemV2(edit(addIntro(docOf(...rows())), { action: "place_picture", placement }), "intro")?.placement).toEqual(placement);
-    for (const bad of [{ size: 301 }, { x: 46 }, { rotation: 1.5 }, { photoBoost: -1 }]) {
+    // One setting alone leaves the others as they are.
+    const moved = edit(edit(addIntro(docOf(...rows())), { action: "place_picture", placement }), { action: "place_picture", placement: { size: 120 } });
+    expect(introOutroItemV2(moved, "intro")?.placement).toEqual({ ...placement, size: 120 });
+    expect(validIntroOutroCommandV2({ kind: "edit_intro_outro", edit: { action: "place_picture", placement: {} } })).toBe(false);
+    for (const bad of [{ size: 301 }, { x: 46 }, { rotation: 1.5 }, { photoBoost: -1 }, { zoom: 1 }]) {
       expect(validIntroOutroCommandV2({ kind: "edit_intro_outro", edit: { action: "place_picture", placement: { ...placement, ...bad } } })).toBe(false);
     }
   });

@@ -2975,9 +2975,9 @@ export function createAuthoringHandler(
         const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
-        // Editing names an existing active Cross Dissolve at exactly this divider.
+        // Editing names an existing active Cross Dissolve or Swish at exactly this divider.
         const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
-        const editing = saved?.state === "active" && saved.effect === "Cross Dissolve" &&
+        const editing = saved?.state === "active" && (saved.effect === "Cross Dissolve" || saved.effect === "Swish") &&
           saved.fromRowId === divider?.fromRowId && saved.toRowId === divider?.toRowId ? saved : undefined;
         // Legacy settings may omit alignment or use rational seconds. Resolve
         // frames only from current verified timing; never guess a rate.
@@ -3002,7 +3002,11 @@ export function createAuthoringHandler(
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
         const editQualified = transitionEvidence?.resolveTarget !== undefined;
-        const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
+        const swishLengths: { durationFrames: number; alignment: "center" }[] = [];
+        if (editing?.effect === "Swish") for (let durationFrames: number = SWISH_FRAMES.longest; durationFrames >= SWISH_FRAMES.shortest; durationFrames -= 2) {
+          if (durationFrames !== editSettings?.durationFrames) swishLengths.push({ durationFrames, alignment: "center" });
+        }
+        const editRecoveries = editing?.effect === "Cross Dissolve" && editing.fromRowId && divider && inputs !== undefined
           ? (["center", "left", "right"] as const).flatMap(alignment => {
             const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
             for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
@@ -3052,7 +3056,7 @@ export function createAuthoringHandler(
           }),
           // Recovery buttons are offered only for exact settings that pass
           // the same final-candidate validator on the current saved basis.
-          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
+          recoveries: entry.id === SWISH_MENU_ID ? swishLengths : entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
             entry.id === CROSS_DISSOLVE_MENU_ID && !editing && target?.build === "21.1.1.10" &&
             selectedDivider?.fromRowId && inputs !== undefined ? (["center", "left", "right"] as const).flatMap(alignment => {
               const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];

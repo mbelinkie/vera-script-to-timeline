@@ -138,9 +138,10 @@ export function mountIntroOutro(ctx, data, editable, kept) {
     function save() {
       view.clearTimeout(timer);
       timer = null;
-      if (Object.keys(placement).every(key => placement[key] === item.placement[key])) return;
-      const sent = { ...placement };
-      item = { ...item, placement: sent };
+      // Only what this gesture changed: someone else may have moved another slider meanwhile.
+      const sent = Object.fromEntries(Object.entries(placement).filter(([key, value]) => value !== item.placement[key]));
+      if (!Object.keys(sent).length) return;
+      item = { ...item, placement: { ...placement } };
       void state.send(item.rowId, { action: "place_picture", placement: sent }, "Intro picture").then(result => {
         if (!result.ok && !result.committed) refuse(result);
       });

@@ -70,7 +70,7 @@ export function gapTransitionCommand(document, capture, kind, newId, selection) 
     transitionId = selection?.transitionId ?? newId();
   } else if (kind === "edit_row_transition") {
     if (!selection?.settings || !capture.transitionId || bound.saved?.id !== capture.transitionId ||
-        bound.saved.effect !== "Cross Dissolve") return null;
+        !["Cross Dissolve", "Swish"].includes(bound.saved.effect)) return null;
     transitionId = capture.transitionId;
   } else if (kind === "remove_row_transition") {
     if (!capture.transitionId || bound.saved?.id !== capture.transitionId) return null;

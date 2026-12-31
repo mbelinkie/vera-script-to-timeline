@@ -2682,7 +2682,8 @@ export function applyRowEditV2(
     }
     const selectedIndex = exactTransitionIndex(transitions, command.transitionId, command.fromRowId, command.toRowId);
     if (command.kind !== "remove_row_transition") {
-      const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ? "Swish" : undefined;
+      const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ||
+        command.kind === "edit_row_transition" && transitions[selectedIndex]?.effect === "Swish" ? "Swish" : undefined;
       if (!transitionRowShapeForEffectV2(divider.to, swish) || divider.from && !transitionRowShapeForEffectV2(divider.from, swish)) {
         return refused(document, "ROW_TRANSITION_INELIGIBLE", swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition.");
       }
@@ -2696,8 +2697,8 @@ export function applyRowEditV2(
         if (rowTransitionConflictsV2(transitions, fromId, toId)) {
           return refused(document, "ROW_TRANSITION_PAIR_OCCUPIED", "Review the existing transition before adding another one at this divider.");
         }
-      } else if (!selected || selected.state !== "active" || selected.effect !== "Cross Dissolve") {
-        return refused(document, "ROW_TRANSITION_NOT_FOUND", "Choose the exact active Cross Dissolve at this divider.");
+      } else if (!selected || selected.state !== "active" || selected.effect !== "Cross Dissolve" && selected.effect !== "Swish") {
+        return refused(document, "ROW_TRANSITION_NOT_FOUND", "Choose the exact active Cross Dissolve or Swish at this divider.");
       }
       if (command.kind === "add_row_transition" && command.choice) {
         const descriptor = transitionMenuDescriptorV2(command.choice.menuId);
@@ -2727,6 +2728,15 @@ export function applyRowEditV2(
           trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
         if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? (byTiming ?
           "Prepare current project timing and source evidence before choosing a transition." : "Qualified transition evidence is unavailable."));
+      } else if (command.kind === "edit_row_transition" && swish && selected) {
+        // Its measured lengths are fixed. A Build that finds too few spare frames makes a named Cut.
+        const { durationFrames, alignment } = command.settings;
+        const problem = swishSettingsProblemV2({ placement: fromId === undefined ? "opening" : "adjacent", durationFrames, alignment });
+        if (problem) return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", problem);
+        if (sameAuthoringJsonV2(selected.settings, { durationFrames, alignment })) {
+          return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave the saved transition unchanged.");
+        }
+        selected.settings = { durationFrames, alignment };
       } else {
         if (command.kind === "add_row_transition" && (trustedTransitionMenu?.menuIds !== undefined || document.scriptSettings?.transitionMenu !== undefined)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose an explicit verified effect from the saved menu.");

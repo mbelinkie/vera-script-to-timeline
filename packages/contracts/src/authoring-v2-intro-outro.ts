@@ -18,7 +18,7 @@ export type IntroOutroCommandV2 = {
     | { action: "add_intro"; rowId: string; version: IntroV2["version"] }
     | { action: "add_outro"; rowId: string; version: OutroV2["version"]; startTokenId: string }
     | { action: "set_picture"; picture: NonNullable<IntroV2["picture"]> }
-    | { action: "place_picture"; placement: Placement }
+    | { action: "place_picture"; placement: Partial<Placement> }
     | { action: "move_start"; startTokenId: string }
     | { action: "remove"; item: Item["kind"] };
 };
@@ -133,7 +133,7 @@ export function editIntroOutroV2(document: ScriptDocumentV2, command: IntroOutro
     put({ ...outro, musicStart: start });
   } else {
     if (!intro) return refuse("INTRO_OUTRO_NOT_FOUND", "It is no longer in this script.");
-    put(edit.action === "set_picture" ? { ...intro, picture: structuredClone(edit.picture) } : { ...intro, placement: { ...edit.placement } });
+    put(edit.action === "set_picture" ? { ...intro, picture: structuredClone(edit.picture) } : { ...intro, placement: { ...intro.placement, ...edit.placement } });
   }
   return { ok: true, document: working };
 }
@@ -154,10 +154,11 @@ export function validIntroOutroCommandV2(value: unknown): value is IntroOutroCom
     case "add_outro": return exact(edit, ["action", "rowId", "version", "startTokenId"]) && uuid(edit.rowId) && uuid(edit.startTokenId) && version(edit.version);
     case "set_picture": return exact(edit, ["action", "picture"]) && record(edit.picture);
     case "place_picture": {
+      // Only the settings that changed, so someone else's change to another one stays.
       const at = edit.placement;
-      return exact(edit, ["action", "placement"]) && record(at) && exact(at, ["size", "x", "y", "rotation", "photoBoost"]) &&
-        inRange(at.size, 50, 300) && inRange(at.x, -45, 45, false) && inRange(at.y, -45, 45, false) &&
-        inRange(at.rotation, -45, 45) && inRange(at.photoBoost, 0, 100);
+      return exact(edit, ["action", "placement"]) && record(at) && Object.keys(at).length > 0 && Object.entries(at).every(([key, value]) =>
+        key === "size" ? inRange(value, 50, 300) : key === "photoBoost" ? inRange(value, 0, 100) :
+        key === "rotation" ? inRange(value, -45, 45) : (key === "x" || key === "y") && inRange(value, -45, 45, false));
     }
     case "move_start": return exact(edit, ["action", "startTokenId"]) && uuid(edit.startTokenId);
     case "remove": return exact(edit, ["action", "item"]) && (edit.item === "intro" || edit.item === "outro");

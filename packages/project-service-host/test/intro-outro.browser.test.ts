@@ -103,6 +103,16 @@ describe("the show's Intro and Outro (#2558)", () => {
       expect(await panel(page).count()).toBe(0);
       expect(await border()).not.toBe("rgb(110, 75, 143)");
 
+      // Its Swish is an ordinary transition, so its length can change, with or without prepared timing.
+      const frames = async () => (await script(h)).rowTransitions?.[0]?.settings?.durationFrames;
+      await page.getByRole("button", { name: "Edit Swish" }).click();
+      const length = page.getByRole("textbox", { name: /^Duration in frames/u });
+      await length.fill("10");
+      await length.press("Enter");
+      await expect.poll(frames).toBe(10);
+      await undo(page);
+      await expect.poll(frames).toBe(16);
+
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       expect(await card(page, "intro").innerText()).toContain("guest.png");
@@ -173,6 +183,19 @@ describe("the show's Intro and Outro (#2558)", () => {
       await add(ana, rows[3]!, "Outro");
       await card(ben, "outro").waitFor();
       await expect.poll(async () => (await script(h)).introOutro?.length).toBe(2);
+      // Two people on different picture settings: a size held in one while the other saves a turn.
+      await card(ana, "intro").click();
+      await panel(ana).locator("input[type=file]").setInputFiles({ name: "guest.png", mimeType: "image/png", buffer: flat([200, 90, 60, 255]) });
+      await panel(ana).getByRole("slider", { name: "Size" }).waitFor();
+      await card(ben, "intro").click();
+      await panel(ben).getByRole("slider", { name: "Rotation" }).waitFor();
+      await panel(ana).getByRole("slider", { name: "Size" }).fill("130");
+      await panel(ben).getByRole("slider", { name: "Rotation" }).fill("-4");
+      await panel(ben).getByRole("slider", { name: "Rotation" }).dispatchEvent("change");
+      const placed = async () => (await item(h, "intro") as { placement: unknown }).placement;
+      await expect.poll(placed).toMatchObject({ rotation: -4 });
+      await panel(ana).getByRole("slider", { name: "Size" }).dispatchEvent("change");
+      await expect.poll(placed).toMatchObject({ size: 130, rotation: -4 });
       const viewer = await open("viewer");
       await card(viewer, "intro").waitFor();
       expect(await viewer.locator(".z83-remove, [data-z83-start]").count()).toBe(0);

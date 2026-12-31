@@ -27,7 +27,7 @@ export type JsonObject = { [key: string]: Json };
 export type Shape =
   | { readonly kind: "map"; readonly fields: ShapeFields }
   | { readonly kind: "list"; readonly element: ShapeFields; readonly retainRemoved?: boolean }
-  | { readonly kind: "entries" }
+  | { readonly kind: "entries"; readonly element?: ShapeFields; readonly anyType?: boolean }
   | { readonly kind: "text" }
   | { readonly kind: "tokens" };
 export type ShapeFields = Readonly<Record<string, Shape>>;
@@ -46,6 +46,9 @@ const ROW: ShapeFields = {
   presenterRemoved: ENTRIES,
 };
 const list = (element: ShapeFields): Shape => ({ kind: "list", element });
+// Kept beside the script's own fields, so two people adding the first Intro and the first Outro
+// at once keep both. Each picture setting merges by itself (#2558).
+const INTRO_OUTRO: Shape = { kind: "entries", anyType: true, element: { placement: { kind: "map", fields: {} } } };
 
 const DOCUMENT: ShapeFields = {
   activeDraft: { kind: "map", fields: { blocks: list(ROW), supportingItems: list(ENTITY) } },
@@ -56,7 +59,7 @@ const DOCUMENT: ShapeFields = {
   // stashResearchItems is ordinary JSON: keep its frozen payload and section/note
   // coordinates together rather than merging independently editable snapshot fields.
   rowTransitions: list(ENTITY),
-  introOutro: list(ENTITY),
+  introOutro: INTRO_OUTRO,
   rowAudioSpans: list(ENTITY),
   rowReferences: list(ENTITY),
 };
@@ -431,7 +434,7 @@ function writeValue(parent: YMap, key: string, value: Json, shape: Shape | undef
     value.forEach((element, index) => { writeElement(listMap, element, positions[index]!, shape.element); });
   } else if (shape?.kind === "entries" && keyable(value)) {
     const positions = initialPositions(value.length);
-    value.forEach((element, index) => { writeElement(parent, element, positions[index]!, ENTITY, entryPrefix(key)); });
+    value.forEach((element, index) => { writeElement(parent, element, positions[index]!, shape.element ?? ENTITY, entryPrefix(key)); });
   } else if (shape?.kind === "map" && isObject(value)) {
     const map: YMap = new Y.Map();
     parent.set(key, map);
@@ -481,12 +484,10 @@ function readFields(map: YMap, fields: ShapeFields): JsonObject {
   }
   // Only a narration row can hold these. If a concurrent edit left the row
   // without words, they wait unseen and return with the narration.
-  if (map.get("type") === "narration") {
-    for (const [field, shape] of Object.entries(fields)) {
-      if (shape.kind !== "entries" || Object.hasOwn(out, field)) continue;
-      const items = orderedEntries(map, entryPrefix(field)).map(([id, element]) => ({ ...readFields(element, ENTITY), id }));
-      if (items.length) out[field] = items;
-    }
+  for (const [field, shape] of Object.entries(fields)) {
+    if (shape.kind !== "entries" || Object.hasOwn(out, field) || !shape.anyType && map.get("type") !== "narration") continue;
+    const items = orderedEntries(map, entryPrefix(field)).map(([id, element]) => ({ ...readFields(element, shape.element ?? ENTITY), id }));
+    if (items.length) out[field] = items;
   }
   const text = map.get("text");
   if (fields.tokens && text instanceof Y.Text && map.get(TOKEN_SEEDS) instanceof Y.Map) {
@@ -856,7 +857,7 @@ function applyFields(map: YMap, before: JsonObject, after: JsonObject, fields: S
     const current = map.get(key);
     if (shape?.kind === "entries" && !map.has(key) && (next === undefined || keyable(next)) &&
         (previous === undefined || keyable(previous))) {
-      applyList(map, previous ?? [], next ?? [], { kind: "list", element: ENTITY }, undefined, entryPrefix(key));
+      applyList(map, previous ?? [], next ?? [], { kind: "list", element: shape.element ?? ENTITY }, undefined, entryPrefix(key));
     } else if (next === undefined) {
       map.delete(key);
     } else if (shape?.kind === "text" && typeof next === "string" && typeof previous === "string" &&

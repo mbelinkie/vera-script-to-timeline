@@ -86,6 +86,34 @@ describe("shared document mapping", () => {
     expect(validateScriptDocumentV2(draft(mine)).diagnostics).toEqual([]);
   });
 
+  it("keeps the first Intro and the first Outro added at once, and two settings of one picture (#2558)", () => {
+    const document = scriptFor(randomUUID(), ["Hello there.", "Goodbye."]);
+    const [first, last] = document.activeDraft.blocks.filter(block => block.type === "narration");
+    const version = { id: "made-up-show-1", name: "Made-up Show" };
+    const placement = { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 };
+    const intro = { id: randomUUID(), kind: "intro" as const, rowId: first!.id, version, placement };
+    const outro = { id: randomUUID(), kind: "outro" as const, rowId: last!.id, version, musicStart: { blockId: first!.id,
+      tokenId: first!.tokens[0]!.id, quotedWord: "Hello", wordsBefore: 0, followingTokenIds: [], nextBlockId: null } };
+    const mine = shared(document), theirs = copy(mine);
+    edit(mine, (next) => { next.introOutro = [intro]; });
+    edit(theirs, (next) => { next.introOutro = [outro]; });
+    merge(mine, theirs);
+    expect(draft(mine).introOutro?.map(({ kind }) => kind).sort()).toEqual(["intro", "outro"]);
+    expect(sameJson(draft(theirs), draft(mine))).toBe(true);
+    expect(validateScriptDocumentV2(draft(mine)).diagnostics).toEqual([]);
+    const place = (change: object) => (next: ScriptDocumentV2) => {
+      const item = next.introOutro!.find(({ kind }) => kind === "intro") as typeof intro;
+      item.placement = { ...item.placement, ...change };
+    };
+    edit(mine, place({ size: 130 }));
+    edit(theirs, place({ x: 12, y: -3 }));
+    merge(mine, theirs);
+    expect(draft(mine).introOutro).toContainEqual({ ...intro, placement: { ...placement, size: 130, x: 12, y: -3 } });
+    edit(mine, (next) => { delete next.introOutro; });
+    merge(mine, theirs);
+    expect(draft(theirs).introOutro).toBeUndefined();
+  });
+
   it.each([false, true])("keeps one Intro and one Swish when two people add it at once (another transition saved: %s) (#2558)", (another) => {
     const document = scriptFor(randomUUID(), ["", "Welcome back.", "And on.", "The end."]);
     // The fixture's first block is a section heading.

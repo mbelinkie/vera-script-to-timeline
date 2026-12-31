@@ -119,4 +119,17 @@ describe("the browser's estimates", () => {
     expect([early.short, early.silent.map(word => word.text).join(" "), early.fix.text]).toEqual([true, "Four five six.", "Seven eight."]);
     for (const row of document.activeDraft.blocks) expect(introOutroRow(row)).toBe(introOutroRowV2(row));
   });
+
+  it("never starts the Outro's music in the middle of a sentence split across rows", () => {
+    const words = (count: number) => Array.from({ length: count }, () => "word").join(" ");
+    // The ideal start falls inside the second row, whose first word begins a sentence only if the first row ended.
+    const rows = [`I began. ${words(20)}`, `${words(56)}.`, "The end."].map(narration);
+    const document = { activeDraft: { blocks: rows, supportingItems: [] } } as unknown as ScriptDocumentV2;
+    const starts = (ending: string) => {
+      rows[0]!.text = `I began. ${words(20)}${ending}`;
+      return defaultOutroStart(document, show, rows[2]!.id, 150);
+    };
+    expect(starts("")).toBe(rows[0]!.tokens[2]!.id);
+    expect(starts(".")).toBe(rows[1]!.tokens[0]!.id);
+  });
 });

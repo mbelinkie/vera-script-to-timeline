@@ -19,11 +19,13 @@ export function introOutroRow(row) {
     slots[0].payload.kind === "on_camera" && slots[0].payload.presenterChoiceId === null;
 }
 
+const ENDING = /[.?!…]["'”’)\]]*\s*$/u;
+
 /** Every spoken word with its estimated second, and where each row starts. */
 export function wordTimes(document, version, wordsPerMinute = 150) {
   const intro = introOutroItem(document, "intro");
   const words = [], starts = new Map();
-  let clock = 0;
+  let clock = 0, ended = true;
   for (const row of document.activeDraft.blocks) {
     if (row.type === "section") continue;
     starts.set(row.id, clock);
@@ -32,15 +34,16 @@ export function wordTimes(document, version, wordsPerMinute = 150) {
       continue;
     }
     if (!spokenRow(row)) continue;
-    let before = 0;
+    let before = null;
     for (const token of spoken(row)) {
-      // A sentence starts a row, or follows the end of another one.
-      const sentence = /(?:^|[.?!…]["'”’)\]]*)\s*$/u.test(row.text.slice(before, token.startOffset)) || before === 0;
+      // A sentence starts the script, or follows the end of another one, in this row or the one before.
+      const sentence = before === null ? ended : ENDING.test(row.text.slice(before, token.startOffset));
       words.push({ rowId: row.id, tokenId: token.id, start: clock, sentence,
         text: row.text.slice(token.startOffset, token.endOffset) });
-      before = Math.max(0, token.endOffset - 1);
+      before = token.startOffset;
       clock += 60 / wordsPerMinute;
     }
+    if (before !== null) ended = ENDING.test(row.text);
     if (intro?.rowId === row.id) clock = Math.max(clock, starts.get(row.id) + (version?.intro.seconds ?? 0));
   }
   return { words, starts, wordSeconds: 60 / wordsPerMinute };
