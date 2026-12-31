@@ -259,7 +259,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     owner.setBusy(true);
     const result = confirmation
       ? await mounted.edits.takeUpTimed({ id, savedVersion: view.saved.clipVersion, latestVersion: view.changed.clipVersion,
-        authorizationConfirmed: true })
+        confirmation: { researchProjectId: view.researchProjectId, clipId: view.clipId } })
       : await mounted.edits.rangeChoice(choice, view, { selector: cardSelector(card) });
     if (disposed || !mounted || dialog !== owner) {
       if (mounted && result.ok && choice === "update" && !confirmation) void prepare(id);

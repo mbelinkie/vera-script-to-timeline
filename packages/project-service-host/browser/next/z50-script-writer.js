@@ -1243,14 +1243,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
    * It is nobody's edit, so it is no Undo step, and it waits for a local script with nothing to undo:
    * an earlier step would put back the version it replaced.
    */
-  async function takeUpTimed({ id, savedVersion, latestVersion, authorizationConfirmed }) {
+  async function takeUpTimed({ id, savedVersion, latestVersion, confirmation }) {
     if (live ? !await takeSettledHead() : undo.length || redo.length || blocked() || !await acknowledged()) return { ok: false };
     if (savedRangeUse(document, id)?.pin.clipVersion !== savedVersion) return { ok: false };
     if (!live) { trustedPending = true; changed(); }
     try {
       const result = await rangeWrite(id + "/timed", { savedVersion, latestVersion, expectedRevision: revision,
-        expectedDigest: digest, clientMutationId: newId(), ...(authorizationConfirmed && { authorizationConfirmed: true }) },
-      authorizationConfirmed ? 150_000 : undefined);
+        expectedDigest: digest, clientMutationId: newId(), ...(confirmation && {
+          authorizationConfirmed: true, researchProjectId: confirmation.researchProjectId, clipId: confirmation.clipId,
+        }) }, confirmation ? 150_000 : undefined);
       if (live) {
         if (result.ok) { await live.arrived(result.value.revision); document = latest(); }
       } else if (result.failure === "uncertain" || result.ok && !await adoptRange(result.value)) {

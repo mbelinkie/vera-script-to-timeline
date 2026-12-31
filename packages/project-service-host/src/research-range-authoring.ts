@@ -160,14 +160,17 @@ export async function handleResearchRange(request: Request, path: string, ports:
   if (!ports.saveUndo) return reply(404, { error: "not_found" });
   const { saveUndo } = ports;
   if (action === "timed") {
-    const { savedVersion, latestVersion, expectedRevision, expectedDigest, clientMutationId, authorizationConfirmed } = body;
+    const { savedVersion, latestVersion, expectedRevision, expectedDigest, clientMutationId, authorizationConfirmed,
+      researchProjectId, clipId } = body;
+    const confirmation = authorizationConfirmed === true && typeof researchProjectId === "string" && UUID.test(researchProjectId) &&
+      typeof clipId === "string" && UUID.test(clipId) ? { researchProjectId, clipId } : undefined;
     if (!exact(body, ["savedVersion", "latestVersion", "expectedRevision", "expectedDigest", "clientMutationId",
-      ...(authorizationConfirmed === true ? ["authorizationConfirmed"] : [])]) ||
+      ...(confirmation ? ["authorizationConfirmed", "researchProjectId", "clipId"] : [])]) ||
         !whole(savedVersion, 1) || !whole(latestVersion, 1) || !whole(expectedRevision) ||
         typeof expectedDigest !== "string" || !DIGEST.test(expectedDigest) ||
         typeof clientMutationId !== "string" || !UUID.test(clientMutationId)) return reply(400, { error: "invalid_request" });
     return await takeUpTimed({ savedVersion, latestVersion, expectedRevision, expectedDigest, clientMutationId,
-      authorizationConfirmed: authorizationConfirmed === true });
+      ...(confirmation && { confirmation }) });
   }
   if (target === "undo") {
     const { expectedRevision, originalRevision, expectedDigest, clientMutationId, undoProof, savedDigest } = body;
@@ -308,6 +311,9 @@ export async function handleResearchRange(request: Request, path: string, ports:
     const view = await compare();
     if (view instanceof Response) return view;
     const { assessment } = view;
+    const { confirmation } = input;
+    if (confirmation && (confirmation.researchProjectId !== assessment.pinned.researchProjectId ||
+        confirmation.clipId !== assessment.pinned.clipId)) return reply(409, { error: "version_conflict" });
     // The answer to this very save was lost: the next revision already has it.
     if (assessment.kind === "current" && assessment.pinned.clipVersion === input.latestVersion &&
         view.revision === input.expectedRevision + 1) return reply(200, { projectId, revision: view.revision, digest: view.digest });
@@ -323,7 +329,7 @@ export async function handleResearchRange(request: Request, path: string, ports:
     const occurrenceId = view.occurrenceId.toLowerCase(), use = savedResearchUse(head.document, occurrenceId);
     const { pinned, latest } = assessment;
     let cut: TimedCutV2 | undefined;
-    if (input.authorizationConfirmed) {
+    if (confirmation) {
       const refused = await editRefusal();
       if (refused) return refused;
       if (!use?.binding || !ports.acquireTimedCut) return reply(409, { error: "version_conflict" });
@@ -334,8 +340,8 @@ export async function handleResearchRange(request: Request, path: string, ports:
         randomUUID(), randomUUID(), materialize, false, request.signal,
         materialize ? { requireRevision: true } : undefined);
       // The old cut proves what the saved frames mean.
-      const [resolvedNext, old] = await Promise.all([resolve(latest, input.authorizationConfirmed).catch(error => {
-        if (input.authorizationConfirmed && view.footageConfirmation && mediaCode(error) === 3) return undefined;
+      const [resolvedNext, old] = await Promise.all([resolve(latest, !!confirmation).catch(error => {
+        if (confirmation && view.footageConfirmation && mediaCode(error) === 3) return undefined;
         throw error;
       }), resolve(pinned)]);
       if (!isDeepStrictEqual(old.binding, use.binding)) return reply(409, { error: "version_conflict" });
@@ -366,7 +372,7 @@ export async function handleResearchRange(request: Request, path: string, ports:
 
 interface TimedRequest {
   savedVersion: number; latestVersion: number; expectedRevision: number; expectedDigest: string; clientMutationId: string;
-  authorizationConfirmed: boolean;
+  confirmation?: { researchProjectId: string; clipId: string };
 }
 interface PreviewRequest {
   side: "saved" | "changed"; revision: number; digest: string; savedVersion: number; changedVersion: number;

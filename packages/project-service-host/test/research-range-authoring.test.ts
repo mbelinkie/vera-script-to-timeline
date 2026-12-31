@@ -144,9 +144,9 @@ describe("changed Research range routes", () => {
     const own = await researchRangeFixture({ confirmFootage: true, singleUse: true });
     try {
       const before = await own.head(), path = `${own.path}/${own.occurrenceId}`;
-      const timed = (confirm: boolean) => own.browser(path + "/timed", {
+      const timed = (confirm: boolean, clipId = loggedRange.id) => own.browser(path + "/timed", {
         savedVersion: 3, latestVersion: 4, expectedRevision: before.revision, expectedDigest: before.digest,
-        clientMutationId: randomUUID(), ...(confirm && { authorizationConfirmed: true }),
+        clientMutationId: randomUUID(), ...(confirm && { authorizationConfirmed: true, researchProjectId: loggedRange.projectId, clipId }),
       });
       const prepare = () => own.browser(path + "/prepare", { clipVersion: 4 });
       own.change(timedRange());
@@ -157,6 +157,7 @@ describe("changed Research range routes", () => {
       own.change(timedRange(), "rights_basis_changed");
       expect(await json(await prepare(), 409)).toEqual({ error: "fresh_confirmation_required", reason: "rights_basis_changed" });
       await json(await timed(false), 404);
+      await json(await timed(true, randomUUID()), 409);
       expect(own.cutRequests).toEqual([]);
       await own.setRole("viewer");
       await json(await prepare(), 403);
