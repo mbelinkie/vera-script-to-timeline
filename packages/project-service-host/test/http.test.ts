@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { request as nodeRequest } from "node:http";
+import { request as nodeRequest, Server } from "node:http";
 import { createConnection } from "node:net";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,10 +56,17 @@ afterEach(async () => { for (const close of closers.splice(0)) await close(); })
 
 it("reports a request timeout when a valid request arrives on an expired idle connection", async () => {
   const handler = vi.fn(() => Promise.resolve(new Response("ok")));
-  const { port, server, base } = await listener(handler);
+  const listen = Server.prototype.listen;
+  // Node schedules its timeout scan when the server starts listening.
+  const configure = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
+    Object.assign(this, { connectionsCheckingInterval: 20 });
+    return Reflect.apply(listen, this, args) as Server;
+  });
+  const { port, server, base } = await listener(handler).finally(() => configure.mockRestore());
+  const headersTimeout = server.headersTimeout;
+  server.headersTimeout = 50;
   const socket = createConnection({ host: "127.0.0.1", port, allowHalfOpen: true });
-  // Node checks for expired connections periodically (every 30 seconds by default).
-  const signal = AbortSignal.timeout(45_000);
+  const signal = AbortSignal.timeout(3_000);
   signal.addEventListener("abort", () => socket.destroy(), { once: true });
   try {
     await once(socket, "connect", { signal });
@@ -70,11 +77,12 @@ it("reports a request timeout when a valid request arrives on an expired idle co
     for await (const chunk of socket.setEncoding("ascii")) response += chunk;
     expect(response).toMatch(/^HTTP\/1\.1 408 Request Timeout\r\n/u);
     expect(handler).not.toHaveBeenCalled();
+    server.headersTimeout = headersTimeout;
     expect(await (await fetch(base)).text()).toBe("ok");
   } finally {
     socket.destroy();
   }
-}, 50_000);
+});
 
 it("still refuses malformed HTTP with a 400", async () => {
   const handler = vi.fn(() => Promise.resolve(new Response("ok")));
