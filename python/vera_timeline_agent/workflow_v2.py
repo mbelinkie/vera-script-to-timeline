@@ -25,7 +25,12 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any, TypedDict, TypeGuard, cast
 
-from . import lower_third_native, native_image_motion, quote_box_native
+from . import (
+    graphic_background_native,
+    lower_third_native,
+    native_image_motion,
+    quote_box_native,
+)
 from .build_problems import BuildProblemCode
 from .music_input import SOUND_LANES, highest_sound_lane
 from .ordinary_pdf_package import (
@@ -60,6 +65,7 @@ from .resolve_studio_versions import (
     ROW_AUDIO_IDENTITIES,
     SOURCE_AUDIO_IDENTITIES,
     STILL_WITH_MUSIC_IDENTITIES,
+    STUDIO_21_2_1,
     SWISH_IDENTITIES,
     unsupported_resolve_message,
 )
@@ -2406,7 +2412,12 @@ def observe_current_timeline_v2(
         or timeline.GetEndFrame() != start + expected_timeline["durationFrames"]
     ):
         raise WorkflowV2Error("current timeline bounds differ from delivery view")
-    tracks = cast(list[Mapping[str, Any]], view["tracks"])
+    background = graphic_background_native.plan(view)
+    tracks = (
+        _native_otio_transport_tracks(view)
+        if background is not None
+        else cast(list[dict[str, Any]], view["tracks"])
+    )
     by_slot = {(track["kind"], track["index"]): track for track in tracks}
     actual_counts: dict[str, int] = {}
     for kind in ("video", "audio", "subtitle"):
@@ -2422,6 +2433,11 @@ def observe_current_timeline_v2(
         if timeline.GetTrackName(track["kind"], track["index"]) != track["name"]:
             raise WorkflowV2Error(f"track name differs: {track['id']}")
 
+    copies = (
+        graphic_background_native.verify(background, view, timeline)
+        if background is not None
+        else set()
+    )
     events = cast(list[Mapping[str, Any]], view["events"])
     expected_events = {event["id"]: event for event in events}
     if len(expected_events) != len(events):
@@ -2436,6 +2452,8 @@ def observe_current_timeline_v2(
     for kind, count in actual_counts.items():
         for index in range(1, count + 1):
             for item in _read_track_items(timeline, kind, index):
+                if copies and item.GetUniqueId() in copies:
+                    continue
                 if (
                     applicable_transitions
                     and kind == "video"
@@ -3580,10 +3598,20 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     if value["id"] == event["trackId"]
                 )
                 by_track.setdefault((track["kind"], track["index"]), []).append(event)
+            background = graphic_background_native.plan(view)
+            copies = (
+                graphic_background_native.verify(background, view, self.timeline)
+                if background is not None
+                else set()
+            )
             for kind, track_count in actual_track_counts.items():
                 for index in range(1, track_count + 1):
                     expected = by_track.get((kind, index), [])
                     actual_items = list(self.timeline.GetItemListInTrack(kind, index))
+                    if copies:
+                        actual_items = [
+                            item for item in actual_items if item.GetUniqueId() not in copies
+                        ]
                     if self._v2_transition_plans and kind == "video":
                         actual_items = [
                             item
@@ -4943,6 +4971,7 @@ def run_workflow_delivery_v2(
             event.get("kind") == "source_audio" for event in view["events"]
         )
         native_otio = _requires_native_otio(view)
+        graphic_background = graphic_background_native.plan(view)
         source_audio_profile_qualified = _native_source_audio_profile_qualified(
             timeline,
             view,
@@ -5082,6 +5111,8 @@ def run_workflow_delivery_v2(
         accepted_identities: tuple[tuple[str, str], ...] = BUILD_IDENTITIES
         if package.swish_cut or any(is_swish(plan) for plan in transition_plans):
             accepted_identities = (*BUILD_IDENTITIES, *SWISH_IDENTITIES)
+        if graphic_background is not None:
+            accepted_identities = (STUDIO_21_2_1,)
         if (
             edition != "studio"
             or not getattr(connected, "scripting_available", False)
@@ -5103,6 +5134,14 @@ def run_workflow_delivery_v2(
                 result["reasonCode"] = BuildProblemCode.UNSUPPORTED_RESOLVE
             # An unavailable connection does not establish the edition or build.
             raise RuntimeError(result["refusal"])
+        if graphic_background is not None and (
+            (timeline["width"], timeline["height"]) != (1920, 1080)
+            or _frame_rate(timeline) != (24, 1)
+            or external_scripting != "Local"
+        ):
+            raise WorkflowV2Error(
+                "Graphic backgrounds require a 1920×1080, 24 fps build and Local scripting."
+            )
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
@@ -5192,8 +5231,13 @@ def run_workflow_delivery_v2(
                 and "imageMotion" in picture
             ]
             if (
-                connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
-                or (stills and connected_identity not in IMAGE_MOTION_IDENTITIES)
+                (
+                    graphic_background is None
+                    and (
+                        connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
+                        or (stills and connected_identity not in IMAGE_MOTION_IDENTITIES)
+                    )
+                )
                 or (
                     has_music
                     and (
@@ -5456,7 +5500,11 @@ def run_workflow_delivery_v2(
                 attestation["timelineName"],
                 label="create timeline",
             )
-            mutate(adapter.configure_tracks, view["tracks"], label="configure tracks")
+            mutate(
+                adapter.configure_tracks,
+                _native_otio_transport_tracks(view) if graphic_background else view["tracks"],
+                label="configure tracks",
+            )
             for event in runtime_view["events"]:
                 mutate(adapter.place_event, event, label="place timeline event")
         for marker in view["markers"]:
@@ -5466,6 +5514,17 @@ def run_workflow_delivery_v2(
                 adapter.apply_v2_transition,
                 plan,
                 label="apply signed picture transition",
+            )
+        if graphic_background is not None:
+            mutate(
+                graphic_background_native.place,
+                graphic_background,
+                runtime_view,
+                adapter.timeline,
+                adapter.pool,
+                package.root.parent,
+                adapter.assert_current_target,
+                label="place linked graphic backgrounds",
             )
         observe_next("save/reopen")
         mutate(

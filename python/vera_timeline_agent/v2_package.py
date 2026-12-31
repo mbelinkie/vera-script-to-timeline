@@ -364,6 +364,7 @@ _DECIMALS = {
     "articlePresentation": _PDF_DECIMALS | {"fadeInSeconds", "fadeOutSeconds"},
     "youtubePages": _YOUTUBE_DECIMALS,
     "youtubePageComposite": _YOUTUBE_DECIMALS,
+    "backgroundEffect": frozenset({"blur", "darken"}),
 }
 _NO_DECIMALS: frozenset[str] = frozenset()
 
