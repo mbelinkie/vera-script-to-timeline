@@ -23,7 +23,7 @@ type QuoteRowCommand = Extract<RowEditCommandV2, { kind: "edit_row" | "create_ro
 
 /** The host has already authorized and resolved the quote. The box's fields remain editable per use. */
 export type AuthorizedResearchQuoteV2 = Omit<QuoteBoxV2,
-  "backgroundPayloadId" | "researchProjectId" | "researchSourceId" | "researchQuoteUseId" | "researchQuoteVersion"> & {
+  "backgroundPayloadId" | "highlightPassage" | "researchProjectId" | "researchSourceId" | "researchQuoteUseId" | "researchQuoteVersion"> & {
   /** Full words for an insertion; not substituted for the independently editable box display text. */
   spokenText: string;
   researchProjectId: string;
@@ -175,6 +175,8 @@ function previousQuoteContinuation(
   });
   if (adjacent.length !== 1 || !adjacent[0]!.quoteBox) return null;
   const event = adjacent[0]!;
+  if (row.overlayEvents.some(({ quoteBox }) => quoteBox?.highlightPassage &&
+      quoteBox.backgroundPayloadId === event.quoteBox!.backgroundPayloadId)) return null;
   const slot = row.primaryVisualSequence?.slots.find((candidate): candidate is ContentSlot =>
     candidate.kind === "content" && candidate.payload.kind === "visual" &&
     candidate.payload.payloadId === event.quoteBox!.backgroundPayloadId);
@@ -267,6 +269,7 @@ function addQuoteOverlay(
     templateRevision: quote.templateRevision,
     ...(quote.templateProjectRevisionId ? { templateProjectRevisionId: quote.templateProjectRevisionId } : {}),
     backgroundPayloadId,
+    ...(quote.passage ? { passage: structuredClone(quote.passage) } : {}),
     ...(quote.citationOverridden ? { citationOverridden: true as const } : {}),
     ...(quote.sourceRemoved ? { sourceRemoved: true as const } : {}),
   };
@@ -481,6 +484,11 @@ export function prepareResearchQuotePlacementV2(
     const reusable = covered && (background !== null ? backgroundMatches(covered, background) :
       covered.pictureKind === "unresolved_visual" && covered.source.kind === "unresolved_visual" &&
       covered.source.description === "Find a picture for this Research quote." && !covered.source.wantedPictureKind);
+    if (reusable && edited.overlayEvents.some(({ quoteBox }) =>
+      quoteBox?.highlightPassage && quoteBox.backgroundPayloadId === covered.payloadId)) {
+      return refusal("QUOTE_PASSAGE_UNAVAILABLE",
+        "Turn off Highlight the passage before sharing this quote background.");
+    }
     const backgroundPayloadId = reusable ? covered.payloadId : attachQuoteBackground(
       edited, background, continuation, startTokenId, endTokenId, nextId,
     );

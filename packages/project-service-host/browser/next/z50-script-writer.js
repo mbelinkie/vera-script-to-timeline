@@ -3031,6 +3031,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
       const quoteBoxAction = command?.kind === "quote_box_action";
+      const passageHighlight = command?.kind === "set_quote_passage_highlight";
       const quoteBox = quoteBoxAction ? structuredClone(command.intent) : null;
       const reselect = command?.kind === "reselect_words_visual";
       const reviewed = reselect ? reselectReviews.get(command) : null;
@@ -3302,7 +3303,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           unacknowledgedWallCopies.set(editedWall, { base: expectedCopy });
           return { ok: false, committed: true, message: read().message };
         }
-        if ((lowerThirdAction || selected || rowAdd || typeChange) && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        // The picture route reads the saved head. Confirm this edit before redrawing its card.
+        if ((lowerThirdAction || selected || rowAdd || typeChange || passageHighlight) && !await acknowledged())
+          return { ok: false, committed: true, focus, message: read().message };
         return { ok: true, focus, undoToken: undoEpoch };
       }, false, wallCopy ? command : null);
     },
