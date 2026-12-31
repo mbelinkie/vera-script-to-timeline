@@ -22,14 +22,14 @@ export function catalogPaidServicesReader(client) {
   })().finally(() => { pending = undefined; });
 }
 
-function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valueKey, draw,
+function mountCatalogControl({ h, settings, readOnly, onSaved }, row, { read, write, valueKey, draw,
   pendingSaves = pendingPaidServiceSaves }) {
   const client = settings.catalogSettings;
   const lifetime = new AbortController(), { signal } = lifetime;
   const request = path => client.settings(path, signal);
   // A submitted save and its confirmation belong to the project.
   const saveRequest = (path, method, body) => client.settings(path, undefined, method, body);
-  const status = h("span", "ps-note", { role: "status" });
+  const status = h("span", "ps-note ps-quiet", { role: "status" });
   row.append(status);
   const focus = keepFocus(row);
   let current, busy = true, refused = false;
@@ -67,6 +67,7 @@ function mountCatalogControl({ h, settings, readOnly }, row, { read, write, valu
       current = saved;
       confirmed();
       status.textContent = "Saved";
+      onSaved?.();
     } catch (error) {
       if (signal.aborted) return;
       refused = error.status === 403;
@@ -184,11 +185,12 @@ export function mountCatalogMonthlyLimit(context, row, { capped, uncapped, amoun
   };
 }
 
+const othersAsk = " Anyone else except Viewers can ask a Producer to approve one job.";
 const servicePolicies = {
-  off: ["Off", "This project does not allow this paid service."],
-  approval_required: ["Approval required", "Job approvals are unavailable, so nobody can start this paid service under this policy."],
-  producers: ["Producers", "Producers can start jobs after seeing the estimate."],
-  producers_and_editors: ["Producers and Editors", "Producers and Editors can start jobs after seeing the estimate."],
+  off: ["Off", "Off: nobody can start a job or ask for one."],
+  approval_required: ["Approval required", "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first."],
+  producers: ["Producers", "Producers start jobs after seeing the estimate." + othersAsk],
+  producers_and_editors: ["Producers and Editors", "Producers and Editors start jobs after seeing the estimate." + othersAsk],
   everyone_except_viewers: ["Everyone except Viewers", "Everyone except Viewers can start jobs after seeing the estimate."],
 };
 

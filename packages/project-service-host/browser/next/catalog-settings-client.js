@@ -79,11 +79,21 @@ export function createCatalogSettingsClient({ projectId, actorId, request = fetc
       const projects = await ask("/api/projects" + (archived ? "?state=archived" : ""), signal);
       return checkProject(projects.find(project => project?.id === projectId));
     },
-    async keywords(signal) {
+    /** The keywords, with how far their match counts have got. */
+    async keywordCatalog(signal) {
       const result = await ask(path + "/keywords", signal);
       if (result?.projectId !== projectId || result.currentUserId !== actorId ||
           !Array.isArray(result.keywords) || !result.keywords.every(validKeyword)) throw new Error("Invalid keyword catalog");
-      return result.keywords;
+      const number = value => nonnegativeInteger(value) ? value : 0;
+      return { keywords: result.keywords, version: result.keywordSetVersion, updating: result.counts?.updating === true,
+        pending: number(result.counts?.pendingSourceCount), failed: number(result.counts?.failedSourceCount) };
+    },
+    /** suffix "" turns a keyword on or off; "/details" saves its words. */
+    async changeKeyword(keyword, suffix, body) {
+      const result = await ask(path + "/keywords/" + encodeURIComponent(keyword.id) + suffix, undefined, "PATCH",
+        { ...body, expectedKeywordVersion: keyword.version });
+      if (result?.projectId !== projectId || !validKeyword(result.keyword) || result.keyword.id !== keyword.id) throw new Error("Invalid keyword receipt");
+      return result.keyword;
     },
     async createKeyword(body) {
       // Research creates the keyword and its optional phrases in one transaction.
