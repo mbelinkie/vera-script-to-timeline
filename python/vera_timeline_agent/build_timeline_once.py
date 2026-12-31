@@ -627,6 +627,7 @@ def _external_resolve(resolve_app: Path | None = None) -> Any:
     requires_local = (
         identity in resolve_studio_versions.RESTRICTED_TRANSITION_IDENTITIES
         or identity in resolve_studio_versions.EDGE_WIPE_IDENTITIES
+        or identity in resolve_studio_versions.SWISH_IDENTITIES
     )
     if (
         not connected.suffix

@@ -204,7 +204,13 @@ def _still_probe(codec: str, width: int, height: int) -> Json:
     }
 
 
-def _image_orientation(raw: bytes, facts: DecodedMediaFacts, source_probe: Json) -> int:
+def _image_orientation(
+    raw: bytes,
+    facts: DecodedMediaFacts,
+    source_probe: Json,
+    *,
+    allow_opaque_alpha: bool = False,
+) -> int:
     if (
         max(facts.width, facts.height) > MAX_STILL_EDGE
         or facts.width * facts.height > MAX_STILL_PIXELS
@@ -236,7 +242,14 @@ def _image_orientation(raw: bytes, facts: DecodedMediaFacts, source_probe: Json)
                 raise MediaPreparationError(
                     "unsupported_profile", "animated stills are unsupported"
                 )
-            if image.mode != "RGB" or "transparency" in image.info:
+            opaque_capture = (
+                allow_opaque_alpha
+                and image.mode == "RGBA"
+                and image.getchannel("A").getextrema() == (255, 255)
+            )
+            if (
+                image.mode != "RGB" and not opaque_capture
+            ) or "transparency" in image.info:
                 raise MediaPreparationError(
                     "unsupported_profile",
                     "still must be opaque RGB (alpha, grayscale, indexed and CMYK)",
@@ -274,7 +287,7 @@ def _normalize_still(
     try:
         with Image.open(BytesIO(raw), formats=["PNG", "JPEG"]) as image:
             ImageOps.exif_transpose(image, in_place=True)
-            output: Image.Image = image
+            output = image.convert("RGB") if image.mode == "RGBA" else image
             if "icc_profile" in image.info:
                 icc = image.info["icc_profile"]
                 if not isinstance(icc, bytes) or not icc:
@@ -288,7 +301,10 @@ def _normalize_still(
                             "unsupported_profile", "still ICC profile must be RGB"
                         )
                     converted = ImageCms.profileToProfile(
-                        image, profile, ImageCms.createProfile("sRGB"), outputMode="RGB"
+                        output,
+                        profile,
+                        ImageCms.createProfile("sRGB"),
+                        outputMode="RGB",
                     )
                     if converted is None:
                         raise MediaPreparationError(
@@ -397,6 +413,7 @@ def prepare_still_media(
     tools: MediaTools | None = None,
     verify_only: bool = False,
     still_background: PreparedStillBackgroundV1 | None = None,
+    preserve_coordinates: bool = False,
 ) -> PreparedMedia:
     """Prepare one imported still while keeping the delivered asset strict RGB PNG."""
     tools = tools or MediaTools()
@@ -518,7 +535,11 @@ def prepare_still_media(
             "source_hash_mismatch", "image import facts do not match PNG/JPEG source"
         )
     probe_hash = identity_hash(source_probe)
-    orientation = _image_orientation(raw, facts, source_probe)
+    orientation = _image_orientation(
+        raw, facts, source_probe, allow_opaque_alpha=preserve_coordinates
+    )
+    if preserve_coordinates and orientation != 1:
+        raise NeedsAction("The saved spotlight picture has rotated pixel coordinates.")
     dimensions_from_probe = (facts.width, facts.height)
     displayed_size = (
         dimensions_from_probe[::-1] if orientation >= 5 else dimensions_from_probe
@@ -993,6 +1014,9 @@ def prepare_still_inputs(
         sources[payload_id] = source
 
     backgrounds = planned_still_backgrounds(needs, dependencies, rows)
+    spotlight_ids = {
+        item["payloadId"] for item in dependencies.get("pageSpotlights", [])
+    }
     for need, descriptor in rows:
         payload_id = need["payloadId"]
         source = sources[payload_id]
@@ -1012,6 +1036,7 @@ def prepare_still_inputs(
             authorization=authorization,
             tools=tools,
             still_background=backgrounds.get(payload_id),
+            preserve_coordinates=payload_id in spotlight_ids,
         )
         binding = result.binding
         if binding != read_json_object(result.receipt_path)["binding"]:

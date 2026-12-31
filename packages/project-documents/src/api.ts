@@ -23,7 +23,7 @@ import {
 import type { ProjectCommentService } from "./comments.js";
 import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
-import { parseResearchFollowUp } from "./research-follow-up.js";
+import { parseResearchFollowUp, type ResearchFollowUpQuoteResolver } from "./research-follow-up.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
@@ -142,6 +142,9 @@ export interface ProjectApiDependencies {
   };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  /** In-process, independently authorized quote review. Never a client-supplied resolution. */
+  resolveResearchFollowUpQuote?: (principal: PrincipalRef, authorization: string, projectId: string,
+    ...args: Parameters<ResearchFollowUpQuoteResolver>) => ReturnType<ResearchFollowUpQuoteResolver>;
   resolveStashTrimBinding?: (projectId: string, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
     signal: AbortSignal) => Promise<ResearchFrameBindingV2 | undefined>;
   pageAuthoring?: PageAuthoringService;
@@ -439,7 +442,8 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             ...(Object.hasOwn(data, "writeSessionId") ?
               { writeSessionId: data.writeSessionId as string } : {}),
             ...(Object.hasOwn(data, "followUp") ? { followUp: parseResearchFollowUp(data.followUp) } : {}),
-          }));
+          }, deps.resolveResearchFollowUpQuote && ((document, operation) =>
+            deps.resolveResearchFollowUpQuote!(principal, request.headers.get("authorization") ?? "", projectId, document, operation))));
         }
         if (researchChoices[2] === "compare") {
           const query = queryFields(url, ["occurrenceId"], ["occurrenceId"]);

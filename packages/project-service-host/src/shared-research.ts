@@ -5,7 +5,7 @@ import { createResearchClient, ResearchReadError } from "@vera/contracts/researc
 import type { SqlPool } from "@vera/project-authorization";
 import { ResearchReadDeniedError, type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import type { AuthoringResearchCatalog } from "./authoring.js";
-import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
+import { readRetainedResearchQuotePicture, retainResearchQuotePassage, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
 export const RESEARCH_CREDENTIAL_PATH = "/internal/authoring/v1/credential";
 type SharedResearchCatalog = AuthoringResearchCatalog & Omit<ReturnType<typeof createResearchClient>, "setQuoteDisplayText">;
@@ -85,6 +85,9 @@ export function createSharedResearchAccess(pool: SqlPool, url: string, secret: s
       },
       quoteThumbnail: (projectId: string, quote: Parameters<typeof client.readQuotePicture>[1], signal?: AbortSignal) =>
         client.readQuotePicture(projectId, quote, true, signal),
+      async quotePassage(projectId: string, quote: Parameters<typeof client.readQuotePassage>[1]) {
+        return retainResearchQuotePassage(await client.readQuotePassage(projectId, quote));
+      },
       retainedQuotePicture: readRetainedResearchQuotePicture,
       clipAudioCredentials: { origin, currentBearer },
     };

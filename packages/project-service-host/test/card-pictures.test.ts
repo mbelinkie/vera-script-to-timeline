@@ -40,3 +40,19 @@ it("asks for nothing more once the page has let go of the script", async () => {
   expect(await Promise.all(all)).toEqual(Array.from({ length: 10 }, () => null));
   expect(asked).toBe(6);
 });
+
+it("retries a refused or dropped quote picture and caches the successful read", async () => {
+  const path = "/authoring/research/00000000-0000-4000-8000-000000000001/quote-pictures/00000000-0000-4000-8000-000000000002?revision=00000000-0000-4000-8000-000000000003";
+  let reads = 0;
+  const pictures = createCardPictures({ headers: {}, decode: () => Promise.resolve(true), request: () => {
+    reads++;
+    if (reads === 1) return Promise.resolve(new Response(null, { status: 404 }));
+    if (reads === 2) return Promise.reject(new TypeError("connection dropped"));
+    return Promise.resolve(new Response(new Uint8Array([1]), { headers: { "Content-Type": "image/jpeg" } }));
+  } });
+  expect(await pictures.loadQuotePicture(path)).toBeNull();
+  expect(await pictures.loadQuotePicture(path)).toBeNull();
+  expect(await pictures.loadQuotePicture(path)).toBe("data:image/jpeg;base64,AQ==");
+  expect(await pictures.loadQuotePicture(path)).toBe("data:image/jpeg;base64,AQ==");
+  expect(reads).toBe(3);
+});

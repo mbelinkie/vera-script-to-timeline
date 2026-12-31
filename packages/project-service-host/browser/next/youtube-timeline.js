@@ -456,7 +456,9 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     const t = state ? clampSource(state.use, state.sourceTimeSeconds) : null;
     const display = state && timeDisplay(state.use, state.sourceTimeSeconds);
     elapsed.textContent = display ? `${display.elapsed} / ${display.duration} s` : "— / —";
-    source.textContent = display ? `Source ${display.source} s` : "Source unavailable";
+    const clockLabel = state?.clock === "narration" ? "Program" : "Source";
+    scrub.setAttribute("aria-label", clockLabel + " time");
+    source.textContent = display ? `${clockLabel} ${display.source} s` : clockLabel + " unavailable";
     status.textContent = !state ? callbacks.unavailableText ?? "Timeline data unavailable" : !state.words.length ? "Word timing unavailable"
       : !state.clockAvailable ? "Playback unavailable" : "";
     status.hidden = !status.textContent;
@@ -469,7 +471,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       scrub.setAttribute("aria-valuemin", String(state.use.startSeconds));
       scrub.setAttribute("aria-valuemax", String(state.use.endSeconds));
       scrub.setAttribute("aria-valuenow", String(t));
-      scrub.setAttribute("aria-valuetext", `Source ${display.source} seconds`);
+      scrub.setAttribute("aria-valuetext", `${clockLabel} ${display.source} seconds`);
     } else {
       for (const attr of ["aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-valuetext"]) scrub.removeAttribute(attr);
     }

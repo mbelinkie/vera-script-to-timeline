@@ -3,7 +3,9 @@ import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
+import { shareChromium } from "./shared-chromium.js";
 
+const launchShared = shareChromium();
 const asset = (name: string) => readFile(new URL(`../browser/${name}`, import.meta.url), "utf8");
 
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
@@ -238,7 +240,7 @@ it("Chromium: real authoring app observes the exact saved build, opens only on c
 // Test-only asset host mounts the real production HTML, CSS and controller.
 // It supplies saved-document fixtures, not production fixture parameters.
 it("Chromium: approved wall layouts fit both sizes; reduced motion and typed wall accessibility", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchShared();
   try {
     const context = await browser.newContext({ reducedMotion: "reduce" });
     const page = await context.newPage();
@@ -314,6 +316,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
   try {
     const { seedClipBreakerFixtures } = await import("./clip-breaker-fidelity-fixture.js");
     const { openClipBreakerState } = await import("../../../scripts/clip-breaker-fidelity-state.mjs");
+    const { captureSide } = await import("../../../scripts/visual-fidelity-capture.mjs");
     const clipBreakerFixtures = await seedClipBreakerFixtures(h.documents, h.actors.owner!);
     for (const [width, height] of [[1024, 768], [1280, 800]] as const) {
       for (const state of ["offer", "long", "short", "empty", "ready"]) {
@@ -324,11 +327,32 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
           const page = await context.newPage();
           const errors: string[] = [];
           page.on("pageerror", error => errors.push(error.message));
+          if (state === "long" || state === "ready") await page.clock.install({ time: new Date("2026-12-04T15:00:00.000Z") });
           const capture = await openClipBreakerState(page, { origin: h.origin, clipBreakerFixtures }, "clip-breaker-" + state);
           await capture.verify();
           if (state !== "offer") {
             const dialog = page.locator("#clip-breaker");
             expect((await dialog.boundingBox())?.width).toBe(982);
+            if (state === "long" || state === "ready") {
+              expect(await dialog.locator(".cb-brick.cb-gfx").count()).toBeGreaterThan(0);
+              expect(await dialog.locator(".cb-brick.cb-quote").count()).toBeGreaterThan(0);
+              expect(await dialog.locator(".cb-brick.cb-vo").count()).toBeGreaterThan(0);
+              // Exercise the gate's actual paused-clock screenshot path, not
+              // just the state before a screenshot can reset the game wall.
+              const cleared = await dialog.locator(".cb-gone").count();
+              const score = await dialog.locator("[data-cb-score]").innerText();
+              const ball = await dialog.locator(".cb-ball").getAttribute("style");
+              const selector = state === "ready" ? "#clip-breaker[open] .cb-ready-card" : "#clip-breaker[open]";
+              const bounds = (await page.locator(selector).boundingBox())!;
+              const shot = await captureSide(page, { app: { selector, state: "clip-breaker-" + state } },
+                "app", `${width}x${height}`, ms => capture.advance(ms));
+              expect(shot.base.stable).toBe(true);
+              expect([shot.base.png.width, shot.base.png.height]).toEqual([Math.round(bounds.width), Math.round(bounds.height)]);
+              await capture.verify();
+              expect(await dialog.locator(".cb-gone").count()).toBe(cleared);
+              expect(await dialog.locator("[data-cb-score]").innerText()).toBe(score);
+              expect(await dialog.locator(".cb-ball").getAttribute("style")).toBe(ball);
+            }
             if (state === "ready") {
               const card = dialog.getByRole("region", { name: "Timeline ready" });
               const open = card.getByRole("button", { name: "Open timeline" });
@@ -357,9 +381,11 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
               });
               expect(geometry).toEqual({ width: 456, padding: "28px", gap: "14px",
                 fits: true, sectionsFit: true, sectionsSeparate: true, statsFit: true, actionsFit: true });
-              expect(await card.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s. 1 row, est. 4 min 48 s runtime.");
-              expect(await card.locator("[data-cb-final-score]").innerText()).toBe("0");
-              expect(await card.locator("[data-cb-final-best]").innerText()).toBe("0");
+              expect(await card.locator("[data-cb-ready-copy]").innerText()).toBe("Ready in 2 min 14 s. 6 rows, est. 53 s runtime.");
+              const score = await dialog.locator("[data-cb-score]").innerText();
+              expect(Number(score.replaceAll(",", ""))).toBeGreaterThan(0);
+              expect(await card.locator("[data-cb-final-score]").innerText()).toBe(score);
+              expect(await card.locator("[data-cb-final-best]").innerText()).toBe(score + " new");
               expect(await card.locator("[data-cb-final-level]").innerText()).toBe("Level 1");
             }
             await page.keyboard.press("Escape");
@@ -404,7 +430,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
 // A busy runner answers the poll slowly. The capture's clock must not expire that healthy read.
 it("Chromium: a slow build read does not withdraw the offer or close the game while the capture settles", async () => {
   const h = await accountFixture();
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchShared().catch(async error => { await h.stop(); throw error; });
   try {
     const { seedClipBreakerFixtures } = await import("./clip-breaker-fidelity-fixture.js");
     const { openClipBreakerState } = await import("../../../scripts/clip-breaker-fidelity-state.mjs");

@@ -3081,6 +3081,9 @@ def _validate_preparations(
             f"preparation_paths key mismatch; missing={missing}, extra={extra}"
         )
     occurrences: dict[str, list[JsonObject]] = {}
+    spotlight_payloads = {
+        item["payloadId"] for item in dependencies.get("pageSpotlights", [])
+    }
     for occurrence in cast(
         list[JsonObject], dependencies.get("occurrenceResolutions", [])
     ):
@@ -3186,6 +3189,15 @@ def _validate_preparations(
             _validate_still_preparation(
                 requirement_key, record, binding, source_probe, delivered_probe
             )
+            if any(
+                item["payloadId"] in spotlight_payloads for item in descriptors
+            ) and (
+                record["stillEvidence"].get("orientation", 1) != 1
+                or "stillBackground" in binding
+            ):
+                raise _error(
+                    f"prep {requirement_key} moved saved spotlight coordinates"
+                )
         elif "stillBackground" in binding or "stillBackground" in inputs:
             raise _error(
                 f"prep {requirement_key} still background requires image probes"
@@ -5099,6 +5111,9 @@ def _native_motion_for_event(
     manifest_source = _unique_by_id(manifest["sources"], "source").get(source_id)
     if not isinstance(manifest_source, dict):
         raise _error(f"image motion {event_id} has no frozen source identity")
+    if is_spotlight_event(original) and "selectedPage" not in manifest_source:
+        # Quote Spotlight applies the camera after blending the original and matte.
+        return [], None
     provenance = cast(JsonObject, original["provenance"])
     if (
         original.get("pictureTreatment") != treatment
@@ -6370,11 +6385,14 @@ def _spotlight_artifacts(
         item["payloadId"]: item for item in dependencies.get("pageSpotlights", [])
     }
     artifacts: dict[str, _InputArtifact] = {}
+    timeline = manifest["timeline"]
     for event in filter(is_spotlight_event, manifest["events"]):
         given = inputs[event["provenance"]["payloadId"]]
         page = pages[event["provenance"]["sourceId"]].read_bytes()
         try:
-            files = spotlight_files(event, given, page)
+            files = spotlight_files(
+                event, given, page, (timeline["width"], timeline["height"])
+            )
         except (SpotlightPackageError, OSError) as error:
             raise _error(f"page highlights refused: {error}") from error
         for path, raw in files.items():

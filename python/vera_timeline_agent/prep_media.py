@@ -55,6 +55,7 @@ from .quote_box_inputs import (
     freeze_quote_box_inputs,
     freeze_table_inputs,
 )
+from .quote_spotlight import bind_quote_passages, highlighted_quotes
 from .research_cut_binding import (
     bind_narrated_research_cut,
     bind_research_cut,
@@ -350,10 +351,17 @@ def _research_still_occurrences(document: Json) -> list[tuple[Json, Json]]:
     draft = document.get("activeDraft")
     blocks = draft.get("blocks") if isinstance(draft, dict) else None
     for block in blocks if isinstance(blocks, list) else []:
-        if not isinstance(block, dict) or (block.get("type"), block.get("state")) != (
-            "narration",
-            "active",
-        ):
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "visual_only":
+            owner = {"kind": "visual_only_block", "blockId": block.get("id")}
+            add(block.get("payload"), owner)
+            additional = block.get("additionalVisuals")
+            for visual in additional if isinstance(additional, list) else []:
+                if isinstance(visual, dict):
+                    add(visual.get("payload"), owner)
+            continue
+        if block.get("type") != "narration" or block.get("state") != "active":
             continue
         sequence = block.get("primaryVisualSequence")
         if isinstance(sequence, dict) and isinstance(
@@ -452,7 +460,19 @@ def _prepare_research_stills(
                 "Research still source identity differs from its occurrence descriptor"
             )
         if isinstance(quote_picture, Mapping):
-            materialized = materialize_research_quote_picture(quote_picture, media_root)
+            try:
+                materialized = materialize_research_quote_picture(
+                    quote_picture, media_root
+                )
+            except ResearchStillError as error:
+                if any(
+                    item["payloadId"] == payload_id
+                    for item in dependencies.get("pageSpotlights", [])
+                ):
+                    raise NeedsAction(
+                        f"The saved quote passage picture is unavailable: {error}"
+                    ) from error
+                raise
         elif isinstance(snapshot, Mapping):
             materialized = materialize_research_still(
                 snapshot,
@@ -460,6 +480,8 @@ def _prepare_research_stills(
                 reader=reader,
                 research_origin=research_origin,
             )
+            if owner["kind"] == "visual_only_block":
+                descriptor["researchStill"] = snapshot
         else:
             raise ResearchStillError("Research picture pin is invalid")
         dependencies["occurrenceResolutions"][index] = bind_research_still_descriptor(
@@ -552,11 +574,15 @@ def prepare_project(
     _bind_countdown(raw_document, settings, dependencies, media_paths)
     verify_ordinary_pdf_artifacts(dependencies, media_paths, (media_root,))
     kept_stills = _research_still_occurrences(raw_document)
+    has_quote_passages = next(highlighted_quotes(raw_document), None) is not None
     page_handoff = _companion(input_root, HANDOFF_FILE)
     has_pages = page_handoff is not None or bool(page_occurrences(raw_document))
     document = (
         validated_document()
-        if kept_stills or has_pages or raw_document.get("rowAudioSpans")
+        if kept_stills
+        or has_pages
+        or has_quote_passages
+        or raw_document.get("rowAudioSpans")
         else None
     )
     if document is not None and (
@@ -570,6 +596,12 @@ def prepare_project(
         dependencies, media_paths = music.dependencies, music.media_paths
         frozen = dependencies["document"]
     tools = tools or MediaTools()
+    if has_quote_passages:
+        bind_quote_passages(raw_document, dependencies)
+        kept_stills = _research_still_occurrences(raw_document)
+        raw_document.pop("liveContentHash")
+        raw_document["liveContentHash"] = _compiler_hash(raw_document)
+        frozen["contentHash"] = raw_document["liveContentHash"]
     if kept_stills:
         _prepare_research_stills(
             kept_stills,

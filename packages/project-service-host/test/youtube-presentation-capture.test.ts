@@ -1,108 +1,129 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { chromium } from "playwright";
-import type { DraftOccurrenceReference } from "@vera/contracts";
-import type { DocumentView, YouTubePresentationSave } from "@vera/project-documents";
+import type { DocumentView } from "@vera/project-documents";
 import { sha256 } from "@vera/public-page-capture";
-import { researchCandidate } from "../../contracts/test/issue-367-fixture.js";
-import { requestWatchCapture, watchPage, watchService, watchTransport, watchUrl,
-  watchWorker } from "../../public-page-capture/test/support/watch-service.js";
-import { createPageAuthoringReferencePort } from "../src/page-authoring.js";
-import type { YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
-import { accountFixture } from "./account-fixture.js";
-import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+import { requestWatchCapture, watchPage } from "../../public-page-capture/test/support/watch-service.js";
+import { closeWatchAuthoring, watchAuthoringFixture } from "./youtube-watch-authoring-fixture.js";
 
-const cleanup: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  for (const close of cleanup.splice(0).reverse()) await close();
-});
+afterEach(closeWatchAuthoring);
 
 async function savedWatchCapture(mode: "account" | "qa" = "account") {
-  const root = await mkdtemp(join(tmpdir(), "vera-authoring-watch-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
-  const candidate = researchCandidate();
-  candidate.video.youtubeVideoId = new URL(watchUrl).searchParams.get("v")!;
-  candidate.video.canonicalUrl = watchUrl;
-  const { document, infrastructure: { researchCatalog, researchMedia } } = await createPresentationSeed(root, candidate);
-  if (!researchCatalog || !researchMedia) throw new Error("The synthetic clip needs a catalog and verified media.");
-  const stored = await watchService({
-    authorization: { authorize: (...args) => h.auth.authorize(...args) },
-    references: { validate: (...args) => createPageAuthoringReferencePort(h.documents).validate(...args) },
-  });
-  cleanup.push(() => stored.db.close());
-  const { service } = stored;
-  // Supply the capture infrastructure only. Authoring selects and reads the page itself.
-  const h = await accountFixture(false, undefined, undefined,
-    mode === "qa" ? { catalog: researchCatalog, media: () => researchMedia } : undefined,
-    undefined, { capture: service }, undefined, undefined, false, undefined, undefined,
-    mode === "account" ? { researchMedia, accountResearchCatalog: () => researchCatalog } : undefined, document);
-  cleanup.push(h.stop);
-  const principal = h.actors.editor!;
-  const writeSession = await h.auth.openWriteSession(h.projectId, principal);
-  const head = () => h.documents.getDocument(h.projectId, principal);
-  const initial = await head();
-  const row = initial.document.activeDraft.blocks.find(block => block.type === "visual_only")!;
-  const { payloadId } = row.payload;
-  const reference: DraftOccurrenceReference = { kind: "draft_occurrence", projectId: h.projectId,
-    resourceId: initial.document.id, resourceVersionDigest: initial.document.liveContentHash, occurrenceId: payloadId };
-  const captureId = await requestWatchCapture(service, h.projectId, principal);
-  // The synthetic transport opens no socket. Root CI containers cannot run Chromium with its own sandbox.
-  const browserType = process.getuid?.() !== 0 ? chromium : new Proxy(chromium, { get: (target, name) => name === "launch"
-    ? (options: Parameters<typeof chromium.launch>[0]) => target.launch({ ...options, chromiumSandbox: false })
-    : Reflect.get(target, name) as unknown });
-  const transport = watchTransport(watchPage({ css: "#player { left: 72px; width: 480px; height: 360px; }" }));
-  const result = await watchWorker(service, transport, undefined, undefined, browserType).runOnce();
+  const f = await watchAuthoringFixture(mode);
+  const { service, principal, reference } = f;
+  const captureId = await requestWatchCapture(service, f.h.projectId, principal);
+  const result = await f.runWorker();
   if (result.kind !== "committed") throw new Error(`Synthetic watch capture failed: ${result.denial.code}`);
   const { revision } = result.response;
   const capture = { captureId, revisionId: revision.revisionId, rasterDigest: revision.artifact.digest };
   const use = await service.recordRevisionUseDecision({ schemaVersion: "public-page-capture-api/v1",
-    messageType: "record_revision_use_decision", projectId: h.projectId, revisionId: capture.revisionId,
+    messageType: "record_revision_use_decision", projectId: f.h.projectId, revisionId: capture.revisionId,
     clientRequestId: randomUUID(), idempotencyKey: randomUUID(), context: reference, decision: "preview_acknowledged" }, principal);
   await service.selectRevision({ schemaVersion: "public-page-capture-api/v1", messageType: "select_revision",
-    projectId: h.projectId, revisionId: capture.revisionId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
+    projectId: f.h.projectId, revisionId: capture.revisionId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
     target: reference, expectedPreviousSelectionId: null, reason: "manual", requiredUseDecisionId: use.effectId }, principal);
-
-  const basis = (view: DocumentView) => ({ timelineProjectId: h.projectId, expectedRevision: view.revision,
-    expectedDigest: view.digest, expectedRowEditRevision: view.document.rowEditRevision ?? 0 });
-  const gesture = (view: DocumentView, enabled: boolean) => ({ ...basis(view), clientMutationId: randomUUID(),
-    command: { kind: "edit_youtube_presentation", rowId: row.id, payloadId,
-      expectedRowVersion: view.document.activeDraft.blocks.find(block => block.id === row.id)!.version,
-      expectedSequenceVersion: null, expectedSlotVersion: null, edit: { kind: "set_enabled", enabled } },
-  } satisfies Omit<YouTubePresentationSave, "evidence"> & { timelineProjectId: string });
-  const authoringSession = async (): Promise<Record<string, string>> => {
-    if (mode === "account") return {};
-    const response = await h.request("/authoring/session", "editor", {
-      method: "POST", headers: { "x-vera-launch": h.host.authoringLaunchCode! },
-    });
-    expect(response.status).toBe(200);
-    const { sessionProof } = await response.json() as { sessionProof: string };
-    return { "x-vera-session": sessionProof };
-  };
-  let sessionHeaders = await authoringSession();
-  const restart = async () => {
-    await h.restart();
-    sessionHeaders = await authoringSession();
-  };
-  const post = (route: string, input: object, actor = "editor") => h.request(`/authoring/${route}`, actor,
-    { method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": writeSession, ...sessionHeaders },
-      body: JSON.stringify(input) });
-  const project = async (actor = "editor") => post("research-media",
-    { ...basis(await head()), rowId: row.id, payloadId, action: "presentation" }, actor);
-  const projection = async () => {
-    const response = await project();
-    const body = await response.json() as YouTubePresentationProjection;
-    expect(response.status, JSON.stringify(body)).toBe(200);
-    return body;
-  };
-  const enable = async (enabled: boolean) => {
-    const response = await post("youtube-presentation", gesture(await head(), enabled));
-    expect(response.status, await response.text()).toBe(200);
-  };
-  return { h, initial, head, row, capture, reference, service, principal, gesture, project, projection, enable, restart };
+  return { ...f, capture };
 }
+
+it.each(["account", "qa"] as const)("explicitly acquires and saves a watch page without an injected pin in %s Authoring", async mode => {
+  const f = await watchAuthoringFixture(mode);
+  expect(await f.projection()).toMatchObject({ canAcquireCapture: true, canEnable: false, saved: null });
+  expect(await f.service.getAuthoringSelectionHead(f.h.projectId, f.reference, f.principal)).toBeNull();
+  const gesture = f.gesture(f.initial, true);
+  const action = (acquisition: object, actor = "editor", input = gesture) =>
+    f.post("youtube-presentation", { ...input, acquisition }, actor);
+  const begin = await action({ kind: "begin" });
+  const body = await begin.json() as { status: string; jobId: string };
+  expect(begin.status, JSON.stringify(body)).toBe(200);
+  expect(body).toMatchObject({ status: "pending" });
+  expect(await (await action({ kind: "begin" })).json()).toEqual(body);
+  const poll = { kind: "status", jobId: body.jobId };
+  expect((await action(poll, "editor", { ...gesture, clientMutationId: randomUUID() })).status).toBe(404);
+  if (mode === "account") expect((await action(poll, "viewer")).status).toBe(403);
+  expect((await action({ kind: "finalize", jobId: body.jobId, acknowledgeWarnings: true })).status).toBe(404);
+  expect((await f.head()).digest).toBe(f.initial.digest);
+  const result = await f.runWorker();
+  expect(result.kind).toBe("committed");
+  const status = await action(poll);
+  const state = await status.json() as { status: string; warningCodes: string[] };
+  expect(status.status, JSON.stringify(state)).toBe(200);
+  expect(["ready", "review_required"]).toContain(state.status);
+  expect(await f.service.getAuthoringSelectionHead(f.h.projectId, f.reference, f.principal)).toBeNull();
+  if (state.status === "review_required") {
+    expect((await action({ kind: "finalize", jobId: body.jobId, acknowledgeWarnings: false })).status).toBe(409);
+  }
+  const save = await action({ kind: "finalize", jobId: body.jobId, acknowledgeWarnings: state.status === "review_required" });
+  expect(save.status, await save.text()).toBe(200);
+  const saved = await f.projection();
+  expect(saved).toMatchObject({ captureStatus: "ready", saved: { enabled: true }, canAcquireCapture: false });
+  expect(saved.saved?.capture).toEqual(saved.capture?.pin);
+  expect((await action(poll)).status).toBe(409);
+  await f.enable(false);
+  expect(await f.projection()).toMatchObject({ canEnable: true, canAcquireCapture: false });
+  await f.enable(true);
+  expect((await f.projection()).saved?.capture).toEqual(saved.saved?.capture);
+}, 120_000);
+
+it("denies disabled acquisition without enqueueing or changing the saved document", async () => {
+  const f = await watchAuthoringFixture("account", false);
+  expect(await f.projection()).toMatchObject({ canAcquireCapture: false, canEnable: false, saved: null });
+  const response = await f.post("youtube-presentation", { ...f.gesture(f.initial, true), acquisition: { kind: "begin" } });
+  expect(response.status).toBe(422);
+  expect(await response.json()).toEqual({ error: "youtube_capture_disabled" });
+  expect((await f.head()).digest).toBe(f.initial.digest);
+}, 120_000);
+
+it("reports consent refusal, permits a new gesture and rejects a stale finalize", async () => {
+  const f = await watchAuthoringFixture();
+  const first = f.gesture(f.initial, true);
+  const send = (gesture: ReturnType<typeof f.gesture>, acquisition: object) => f.post("youtube-presentation", { ...gesture, acquisition });
+  const initial = await (await send(first, { kind: "begin" })).json() as { jobId: string };
+  await f.runWorker(watchPage({ below: '<ytd-consent-bump-v2-lightbox>Consent required</ytd-consent-bump-v2-lightbox>' }));
+  expect(await (await send(first, { kind: "status", jobId: initial.jobId })).json())
+    .toEqual({ status: "failed", jobId: initial.jobId, reason: "youtube_consent_required" });
+  expect((await f.head()).digest).toBe(f.initial.digest);
+  const retry = f.gesture(f.initial, true);
+  const next = await (await send(retry, { kind: "begin" })).json() as { jobId: string };
+  expect(next.jobId).not.toBe(initial.jobId);
+  expect((await f.runWorker()).kind).toBe("committed");
+  const edited = await f.head();
+  edited.document.title = "Changed while capture was pending";
+  edited.document.liveContentHash = sha256("changed while capture was pending");
+  await f.h.documents.putDocument(f.h.projectId, f.principal,
+    { expectedRevision: edited.revision, document: edited.document, clientMutationId: randomUUID() });
+  expect((await send(retry, { kind: "finalize", jobId: next.jobId, acknowledgeWarnings: true })).status).toBe(409);
+  expect((await send(f.gesture(await f.head(), true), { kind: "status", jobId: next.jobId })).status).toBe(404);
+  expect((await f.projection()).saved).toBeNull();
+}, 120_000);
+
+it.each([
+  { failure: "a page with comments turned off", reason: "youtube_top_comment_unavailable",
+    html: watchPage().replace('<ytd-comments id="comments"></ytd-comments>', ""), status: 200 },
+  { failure: "a request YouTube refuses", reason: "origin_capture_refused", html: watchPage(), status: 403 },
+])("leaves the footage unchanged after $failure, and a retry saves the page", async ({ reason, html, status }) => {
+  const f = await watchAuthoringFixture();
+  const send = (gesture: ReturnType<typeof f.gesture>, acquisition: object) => f.post("youtube-presentation", { ...gesture, acquisition });
+  const first = f.gesture(f.initial, true);
+  const { jobId } = await (await send(first, { kind: "begin" })).json() as { jobId: string };
+  expect((await f.runWorker(html, status)).kind).toBe("failed");
+  expect(await (await send(first, { kind: "status", jobId })).json()).toEqual({ status: "failed", jobId, reason });
+  expect((await send(first, { kind: "finalize", jobId, acknowledgeWarnings: true })).ok).toBe(false);
+  expect((await f.head()).document).toEqual(f.initial.document);
+
+  const retry = f.gesture(await f.head(), true);
+  const next = await (await send(retry, { kind: "begin" })).json() as { jobId: string };
+  expect(next.jobId).not.toBe(jobId);
+  expect((await f.runWorker()).kind).toBe("committed");
+  expect((await send(retry, { kind: "finalize", jobId: next.jobId, acknowledgeWarnings: true })).status).toBe(200);
+  expect((await f.projection()).saved).toMatchObject({ enabled: true });
+  // Only the page and the row's version may differ: its range, sound and every other row are as they were.
+  const footage = (document: DocumentView["document"]) => document.activeDraft.blocks.map(block => {
+    if (block.id !== f.row.id || block.type !== "visual_only") return block;
+    const row = structuredClone(block);
+    delete row.payload.youtubePresentation;
+    return { ...row, version: 0 };
+  });
+  expect(footage((await f.head()).document)).toEqual(footage(f.initial.document));
+}, 120_000);
 
 it.each(["account", "qa"] as const)("enables and reopens the editor from a selected synthetic worker capture in %s Authoring", async mode => {
   const f = await savedWatchCapture(mode);

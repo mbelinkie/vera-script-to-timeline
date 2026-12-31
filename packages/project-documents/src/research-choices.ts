@@ -15,6 +15,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 
 import { fingerprint, ProjectDocumentError, ProjectDocumentInputError, requireRevision, requireUuid } from "./model.js";
 import type { DocumentView, ProjectDocumentService, ResearchChoiceInput } from "./service.js";
+import type { ResearchFollowUpQuoteResolver, ResolvedFollowUpQuote } from "./research-follow-up.js";
 
 /** Implementations MUST reauthorize this exact principal with Research for EVERY read.
  * A process-wide development bearer, cached grant, or Timeline membership is not proof.
@@ -100,6 +101,8 @@ export function updateResearchOccurrence(
     delete clip.frameBinding;
     clip.payload.pictureKind = "unresolved_visual";
     clip.payload.source = structuredClone(unresolved);
+    // An unbound new version has no verified audio source either.
+    clip.payload.audioPolicy = "mute";
     delete clip.visualOnlyTiming.selectedSourceRange;
     changed++;
   };
@@ -125,6 +128,7 @@ export function updateResearchOccurrence(
         slot.payload.pictureKind = "unresolved_visual";
         slot.payload.source = structuredClone(unresolved);
         slot.payload.sourceUsage = null;
+        slot.payload.audioPolicy = "mute";
         slot.version++;
         row.primaryVisualSequence.version++;
       }
@@ -142,6 +146,7 @@ export function updateResearchOccurrence(
       slot.payload.pictureKind = "unresolved_visual";
       slot.payload.source = structuredClone(unresolved);
       slot.payload.sourceUsage = null;
+      slot.payload.audioPolicy = "mute";
       slot.version++;
       if (row.primaryVisualSequence) row.primaryVisualSequence.version++;
       row.version++;
@@ -157,6 +162,7 @@ export function updateResearchOccurrence(
       waiting.payload.pictureKind = "unresolved_visual";
       waiting.payload.source = structuredClone(unresolved);
       waiting.payload.sourceUsage = null;
+      waiting.payload.audioPolicy = "mute";
       waiting.version++;
       if (row.primaryVisualSequence) row.primaryVisualSequence.version++;
       row.version++;
@@ -172,6 +178,7 @@ export function updateResearchOccurrence(
       event.payload.pictureKind = "unresolved_visual";
       event.payload.source = structuredClone(unresolved);
       event.payload.sourceUsage = null;
+      event.payload.audioPolicy = "mute";
       event.version++;
       row.version++;
       changed++;
@@ -407,7 +414,8 @@ export class ResearchChoiceReadService {
       occurrenceId, location: occurrence.location, assessment };
   }
 
-  async choose(projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput) {
+  async choose(projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput,
+    resolveQuote?: ResearchFollowUpQuoteResolver) {
     const projectId = requireUuid(projectIdInput);
     if (input.choice !== "keep" && input.choice !== "update") {
       throw new ProjectDocumentInputError("Unknown Research choice.");
@@ -443,7 +451,17 @@ export class ResearchChoiceReadService {
         item.pinned.researchProjectId.toLowerCase() === choice.researchProjectId && item.pinned.clipId.toLowerCase() === choice.clipId);
       followUpLatest.push(await this.reviewedLatest(principal, other, choice));
     }
-    return await this.documents.applyResearchChoice(projectId, principal, input, latest, followUpLatest);
+    const reviewedQuotes = new Map<string, ResolvedFollowUpQuote>();
+    // A successful duplicate delivery is still returned by the locked receipt
+    // lookup. A different head cannot initiate a new mutation on old evidence.
+    if (document.revision === input.expectedRevision) {
+      for (const operation of input.followUp?.operations ?? []) {
+        if (operation.kind !== "restore_quote") continue;
+        if (!resolveQuote) throw unavailable();
+        reviewedQuotes.set(operation.itemId, await resolveQuote(document.document, operation));
+      }
+    }
+    return await this.documents.applyResearchChoice(projectId, principal, input, latest, followUpLatest, reviewedQuotes);
   }
 
   private async reviewedLatest(principal: PrincipalRef, occurrence: ResearchOccurrence | undefined,

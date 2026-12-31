@@ -48,7 +48,7 @@ export interface YouTubePagePreparation {
   readonly rowId: string;
   readonly payloadId: string;
   /** review_required: saved moves, highlights or words that the Build will refuse. */
-  readonly status: "ready" | "reused" | "review_required" | "failed";
+  readonly status: "ready" | "reused" | "timing_pending" | "review_required" | "failed";
   readonly reason: string | null;
   readonly rasterPath: string | null;
 }
@@ -142,8 +142,11 @@ export async function prepareYouTubePageComposites(authored: ScriptDocumentV2,
       pages.push({ rowId, payloadId, status: "failed", reason, rasterPath: null });
       continue;
     }
-    let framing: YouTubePresentationCropV2 | null = TOP;
-    if (!isDefaultYouTubeMoveV2(state)) {
+    const narrated = !!(state.narration?.frames.length || state.narration?.groups.length);
+    // Frozen preparation has no program clock yet. Carry the verified raster
+    // and clip, not a guessed framing; the compiler resolves measured cues.
+    let framing: YouTubePresentationCropV2 | null = narrated ? null : TOP;
+    if (!narrated && !isDefaultYouTubeMoveV2(state)) {
       const resolved = resolveYouTubePresentationV2(state, await options.readTiming(authored, rowId, payloadId, signal));
       framing = resolved.status === "ready" ? youTubeStillFraming(resolved.input) : null;
     }
@@ -151,8 +154,8 @@ export async function prepareYouTubePageComposites(authored: ScriptDocumentV2,
     youtubePages.push({ payloadId, capture: { ...state.capture }, raster: picture.raster, clip: { ...clip.size },
       ...(framing ? { framing } : {}) });
     pages.push({ rowId, payloadId, rasterPath: still.path,
-      status: !framing ? "review_required" : still.reused ? "reused" : "ready",
-      reason: framing ? null : "The camera moves, a highlight shows, or the saved words need review." });
+      status: narrated ? "timing_pending" : !framing ? "review_required" : still.reused ? "reused" : "ready",
+      reason: narrated ? "Narration timing is resolved by the frozen Build compiler." : framing ? null : "The camera moves, a highlight shows, or the saved words need review." });
   }
   return { document, youtubePages, pages };
 }

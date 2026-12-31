@@ -359,13 +359,15 @@ export function createAccountAuthoringHandler(
         } | null;
         projectId ??= body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
-        const cardFrameWithoutLease = !writeSessionId && request.method === "POST" &&
-          url.pathname === "/authoring/research-media" && body?.action === "frame";
-        if (!projectId || (!writeSessionId && !cardFrameWithoutLease)) return reply(403, { error: "write_session_required" });
+        const readWithoutLease = !writeSessionId && request.method === "POST" &&
+          (url.pathname === "/authoring/research-media" && body?.action === "frame" ||
+            // #793: the Library's clip player only ever reads, so watching a clip needs no turn at editing.
+            url.pathname === "/authoring/research-library-media");
+        if (!projectId || (!writeSessionId && !readWithoutLease)) return reply(403, { error: "write_session_required" });
         // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
         const reads = /\/research-(?:library-media|footage-overlap|clip-prior-use|trim-timing)$/u.test(url.pathname) ||
           url.pathname.endsWith("/research-media") && body?.action !== "bind";
-        const action = cardFrameWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
+        const action = readWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
         await auth.authorizeRequest(projectId, principal, action, writeSessionId || undefined);
         if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
           if (!body?.liveHead) return reply(409, { error: "live_head_required" });
