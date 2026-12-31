@@ -1713,6 +1713,21 @@ against the live timeline and shows which can be chosen alone.
   trimmed by hand in Resolve, and the transition and music-bed run through
   the production build on 21.2. Hand changes here were made by script.
 
+**December 31 #593 reorder check.** Studio **21.2.0 build 6**, Local
+scripting, generated 24 fps media, one new disposable project at `40c822045`.
+The reorder A,B,C,D,E → A,D,E,B,C saved, closed and reopened with a complete
+baseline. The Middle section marker matched the independently compiled frame
+192 and the personal marker followed row D to frame 55. The archive held the
+original Middle and personal markers at 96 and 151. All original picture and
+narration IDs, the scripted trim, zoom, narration level, exact CDL and enabled
+Box Blur survived.
+
+The earlier `e7b8b0cf` run put Middle at frame 48 because the mixed script
+left the heading behind when it moved C. An existing heading now travels with
+a chosen moved row when that row opens it in both scripts. The test enabled
+row-structure changes only in its own process. The production restriction and
+the remaining #593 checks stay in place. [Native reorder result](https://github.com/mbelinkie/vera-script-to-timeline/issues/593#issuecomment-8267801851)
+
 ### RK-52 — Presenter takes cut into a normal build from a graded compound
 
 **Measured on Studio 21.1.1 build 10, Local scripting, November 16, 2026**
