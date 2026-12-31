@@ -38,7 +38,6 @@ export function createProjectSettings(options: SettingOptions & {
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>; lowAudio: SettingController<number>;
   transitions: SettingController<ProjectTransitions>;
   graphicBackground: SettingController<{ blur: number; darken: number }>;
-  readGraphicBackgroundAppearance(): Promise<{ blur: number; darken: number }>;
   transitionCatalog(): Promise<unknown[]>;
   quoteTemplate: SettingController<string>;
   quoteTemplateLabel(id: string | null): string;

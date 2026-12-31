@@ -374,7 +374,6 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
       if (!roster.every(validMember)) return "unconfirmed";
       if ((roster.find(member => member.actorId === id.toLowerCase())?.role ?? null) !== role) return "different";
     },
-    async readGraphicBackgroundAppearance() { return graphicBackgroundKind.read(await get("/settings"), access.projectId).value; },
     /** What builds use now, for cards that can only show it. */
     async inUse() {
       const { projectId, effective } = await get("/settings");

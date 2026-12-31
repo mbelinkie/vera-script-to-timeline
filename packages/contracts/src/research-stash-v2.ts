@@ -204,7 +204,7 @@ export function consumeResearchStashItemV2(
     return refuseResearchStash(document, "Review the saved quote before attaching it to spoken words.");
   }
   const result = item.kind === "quote" && target.kind === "quote"
-    ? placeResearchQuoteV2(document, item.quote, item.background, target.request, undefined, { backgroundEffect })
+    ? placeResearchQuoteV2(document, item.quote, item.background, target.request, undefined, backgroundEffect ? { backgroundEffect } : {})
     : item.kind === "still" && target.kind === "still"
       ? insertResearchStillBrowserV2(document, item.still, {
         expectedDocumentRevision: target.expectedDocumentRevision, researchProjectId: item.still.researchProjectId,
