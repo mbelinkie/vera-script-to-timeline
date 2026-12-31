@@ -245,6 +245,16 @@ function matchesGapReceipt(prior, next, command) {
   return same(expected, next);
 }
 
+function hasTransitionDivider(blocks, { fromRowId, toRowId }) {
+  if (fromRowId === undefined) {
+    return blocks.find(row => row.type === "visual_only" ||
+      row.type === "narration" && row.state === "active")?.id === toRowId;
+  }
+  const rows = blocks.filter(row => row.type !== "section");
+  const from = rows.findIndex(row => row.id === fromRowId);
+  return from >= 0 && rows[from + 1]?.id === toRowId;
+}
+
 // How long the host may take to answer. A redraw can hold the page past that
 // time with the answer already delivered but unread, and AbortSignal.timeout
 // would then discard a completed save (#1876). So at the deadline, first run
@@ -767,7 +777,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     stale: stillGapChanged, refused: "The script refused the still image save.",
     unconfirmed: "The still image save could not be confirmed. Reload the saved script.",
   });
-  async function replayStillGap(direction, row, target) {
+  async function replayStillGap(direction, row, target, transitions) {
     const at = await live.settledHead();
     if (!at || !read().writable) return refuse("The script must be saved and editable to change the still image.");
     const { activeDraft } = at.document;
@@ -786,7 +796,18 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         : blocks.findIndex(block => block.id === (gap.afterRowId ?? gap.sectionId)) + 1;
       blocks.splice(insertAt, 0, row);
     }
-    return saveStillGap(at, { ...at.document, activeDraft: { ...activeDraft, blocks } });
+    const next = { ...at.document, activeDraft: { ...activeDraft, blocks } };
+    if (transitions.length && next.rowTransitions) {
+      const undoing = direction === "undo";
+      next.rowTransitions = next.rowTransitions.map(intent => {
+        const original = transitions.find(item => item.id === intent.id);
+        if (!original) return intent;
+        const reviewed = { ...original, state: "needs_review" };
+        if (undoing) return same(intent, reviewed) && hasTransitionDivider(blocks, original) ? original : intent;
+        return same(intent, original) ? reviewed : intent;
+      });
+    }
+    return saveStillGap(at, next);
   }
   async function readPresenterHead() {
     const response = await send(`/authoring/projects/${projectId}/document`, "GET");
@@ -3347,7 +3368,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!placedRow) return refuse("The prepared still image did not create a row.");
           const result = await saveStillGap(at, next);
           if (!result.ok) return result.stale && !live ? refuse(stillGapChanged, true) : result;
-          if (live) live.recordSaved(label, { focus, replay: direction => replayStillGap(direction, placedRow, picker.destination) });
+          if (live) {
+            const transitions = (before.rowTransitions ?? []).filter(intent => intent.state === "active" &&
+              next.rowTransitions?.some(item => same(item, { ...intent, state: "needs_review" })));
+            live.recordSaved(label, { focus, replay: direction => replayStillGap(direction, placedRow, picker.destination, transitions) });
+          }
           else {
             undo.push({ document: before, label, focus });
             redo.length = 0;

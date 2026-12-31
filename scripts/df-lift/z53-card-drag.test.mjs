@@ -255,17 +255,24 @@ test("a picked clip can go in a gap of its own (#1259)", async () => {
   assert.deepEqual(sent, [["/authoring/research-insert", { kind: "gap", destination: { ...gap } }]]);
 });
 
-function stillGapFixture() {
+function stillGapFixture(transitionKind) {
   const model = doc(), still = { researchProjectId: fresh(1), itemId: fresh(2), itemVersion: 3 };
   const catalog = { status: "available", projectId: still.researchProjectId, stills: [still] };
   model.activeDraft.blocks.forEach((block, index) => { block.id = fresh(200 + index); });
   const [first, second] = model.activeDraft.blocks;
-  const gap = { sectionId: null, afterRowId: first.id, beforeRowId: second.id };
+  const opening = transitionKind === "opening";
+  const gap = { sectionId: null, afterRowId: opening ? null : first.id, beforeRowId: opening ? first.id : second.id };
+  if (transitionKind) {
+    model.rowTransitions = [{ id: fresh(2021), ...(opening ? {} : { fromRowId: first.id }),
+      toRowId: gap.beforeRowId, effect: "Cross Dissolve", state: "active",
+      settings: { durationFrames: 12, alignment: "center" } }];
+  }
   const intent = { kind: "library-picker", media: "still", catalog,
     source: captureStillCard(model, catalog, still), destination: captureGapTarget(model, gap) };
   const placed = structuredClone(model);
   placed.rowEditRevision = 1;
-  placed.activeDraft.blocks.splice(1, 0, {
+  if (transitionKind) placed.rowTransitions[0].state = "needs_review";
+  placed.activeDraft.blocks.splice(opening ? 0 : 1, 0, {
     type: "visual_only", id: fresh(2010), payload: { ...picture(fresh(2011)), researchStill: still },
     visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
   });
@@ -326,9 +333,9 @@ test("a picked still uses one gap save, one Undo and one Redo", async () => {
   assert.equal(writes, 3);
 });
 
-async function liveStillGapFixture() {
+async function liveStillGapFixture(transitionKind) {
   const { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
-  const fixture = stillGapFixture();
+  const fixture = stillGapFixture(transitionKind);
   const { initial, model, prepare, put, saved } = fixture;
   const history = { undo: [], redo: [] };
   let locked = false;
@@ -366,14 +373,15 @@ async function liveStillGapFixture() {
       assert.deepEqual(body.liveHead, { digest: saved().digest, liveSequence: saved().liveSequence });
       return put(body);
     } });
-  function teammateEdit(edit) {
+  function teammateSave(edit) {
     const at = saved(), document = structuredClone(at.document);
-    edit(document.activeDraft.blocks);
+    edit(document);
     document.rowEditRevision++;
     const response = put({ document, expectedRevision: at.revision, clientMutationId: fresh(300 + at.revision) });
     assert.equal(response.ok, true);
   }
-  return { ...fixture, writer, teammateEdit, setLocked: value => { locked = value; } };
+  return { ...fixture, writer, teammateSave, teammateEdit: edit => teammateSave(doc => edit(doc.activeDraft.blocks)),
+    setLocked: value => { locked = value; } };
 }
 
 test("a confirmed live gap save records one guarded Undo and Redo", async () => {
@@ -425,6 +433,39 @@ test("a teammate's edits survive both Undo and Redo of a gap still", async () =>
   assert.equal(redo.ok, true, redo.message);
   assert.deepEqual(saved().document, { ...beforeRedo, activeDraft: { ...beforeRedo.activeDraft,
     blocks: [newRow, first, placed.activeDraft.blocks[1], ...remaining] } });
+});
+
+for (const kind of ["between rows", "opening"]) {
+  test(`signed-in still placement replays a Cross Dissolve at the ${kind} boundary`, async () => {
+    const { model, placed, intent, saved, writer } = await liveStillGapFixture(kind);
+    assert.equal((await writer.drag(intent)).ok, true);
+    assert.deepEqual(saved().document.rowTransitions, placed.rowTransitions);
+    assert.equal((await writer.undo()).ok, true);
+    assert.deepEqual(saved().document.rowTransitions, model.rowTransitions);
+    assert.equal((await writer.redo()).ok, true);
+    assert.deepEqual(saved().document.rowTransitions, placed.rowTransitions);
+  });
+}
+
+test("signed-in still history preserves a teammate's transition edit through Undo and Redo", async () => {
+  const { intent, saved, writer, teammateSave } = await liveStillGapFixture("between rows");
+  assert.equal((await writer.drag(intent)).ok, true);
+  teammateSave(doc => { doc.rowTransitions[0].settings.durationFrames = 8; });
+  const changed = saved().document.rowTransitions;
+  assert.equal((await writer.undo()).ok, true);
+  assert.deepEqual(saved().document.rowTransitions, changed);
+
+  assert.equal((await writer.redo()).ok, true);
+  assert.deepEqual(saved().document.rowTransitions, changed);
+});
+
+test("signed-in still Undo leaves the dissolve up for review if a teammate filled the gap", async () => {
+  const { intent, saved, writer, teammateEdit } = await liveStillGapFixture("between rows");
+  assert.equal((await writer.drag(intent)).ok, true);
+  teammateEdit(blocks => blocks.splice(1, 0, narration(fresh(2022))));
+  const changed = saved().document.rowTransitions;
+  assert.equal((await writer.undo()).ok, true);
+  assert.deepEqual(saved().document.rowTransitions, changed);
 });
 
 test("Undo refuses a changed gap still with a plain message and leaves the edit saved", async () => {
