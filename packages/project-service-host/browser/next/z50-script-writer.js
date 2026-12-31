@@ -248,6 +248,16 @@ function matchesGapReceipt(prior, next, command) {
   return same(expected, next);
 }
 
+function hasTransitionDivider(blocks, { fromRowId, toRowId }) {
+  if (fromRowId === undefined) {
+    return blocks.find(row => row.type === "visual_only" ||
+      row.type === "narration" && row.state === "active")?.id === toRowId;
+  }
+  const rows = blocks.filter(row => row.type !== "section");
+  const from = rows.findIndex(row => row.id === fromRowId);
+  return from >= 0 && rows[from + 1]?.id === toRowId;
+}
+
 // How long the host may take to answer. A redraw can hold the page past that
 // time with the answer already delivered but unread, and AbortSignal.timeout
 // would then discard a completed save (#1876). So at the deadline, first run
@@ -765,6 +775,43 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     recover: true, stale: presenterChanged, refused: "The reading change could not be saved.",
     unconfirmed: "The reading save could not be confirmed. Reopen the saved script before choosing again.",
   });
+  const stillGapChanged = "The script changed before the still image could be saved. Reload and choose the gap again.";
+  const saveStillGap = (at, next) => saveGuardedDocument(at, next, {
+    stale: stillGapChanged, refused: "The script refused the still image save.",
+    unconfirmed: "The still image save could not be confirmed. Reload the saved script.",
+  });
+  async function replayStillGap(direction, row, target, transitions) {
+    const at = await live.settledHead();
+    if (!at || !read().writable) return refuse("The script must be saved and editable to change the still image.");
+    const { activeDraft } = at.document;
+    const blocks = activeDraft.blocks.slice();
+    const index = blocks.findIndex(block => block.id === row.id);
+    if (direction === "undo") {
+      if (!same(blocks[index], row))
+        return { ...refuse("The still image row changed or was removed."), incompatible: true };
+      blocks.splice(index, 1);
+    } else {
+      const gap = resolvePickerTarget(at.document, target)?.destination;
+      if (!gap || index >= 0)
+        return { ...refuse("The original gap is no longer available for the still image."), incompatible: true };
+      const insertAt = gap.beforeRowId !== null
+        ? blocks.findIndex(block => block.id === gap.beforeRowId)
+        : blocks.findIndex(block => block.id === (gap.afterRowId ?? gap.sectionId)) + 1;
+      blocks.splice(insertAt, 0, row);
+    }
+    const next = { ...at.document, activeDraft: { ...activeDraft, blocks } };
+    if (transitions.length && next.rowTransitions) {
+      const undoing = direction === "undo";
+      next.rowTransitions = next.rowTransitions.map(intent => {
+        const original = transitions.find(item => item.id === intent.id);
+        if (!original) return intent;
+        const reviewed = { ...original, state: "needs_review" };
+        if (undoing) return same(intent, reviewed) && hasTransitionDivider(blocks, original) ? original : intent;
+        return same(intent, original) ? reviewed : intent;
+      });
+    }
+    return saveStillGap(at, next);
+  }
   async function readPresenterHead() {
     const response = await send(`/authoring/projects/${projectId}/document`, "GET");
     const saved = response.ok && await response.json();
@@ -3318,6 +3365,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The pending picker owns a single immutable choice. A host response
       // never changes the original range or the selected source identity.
       const picker = intent?.kind === "library-picker" ? structuredClone(intent) : null;
+      const stillGap = picker?.media === "still" && picker.destination?.mode === "gap";
       // A picked clip is a Library placement like any other: same checks, same prepared use.
       const pickedClip = picker?.media === "clip" &&
         { selected: "library-selected", unattached: "library-unattached", gap: "library-gap" }[picker.destination?.mode];
@@ -3328,11 +3376,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         // A previous PUT can discover a storage conflict while this drop waits.
         // Do not send another command until that outcome is known.
         while (saving) await saving;
-        const refuse = (message) => {
-          refusal = message;
-          changed();
-          return { ok: false, message };
-        };
         if (!read().writable || !current()) return refuse("The card placement is no longer current.");
         if (failure === "conflict") return refuse(conflictSave);
         const library = ["library-selected", "library-unattached", "library-gap"].includes(intent?.kind);
@@ -3340,9 +3383,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return refuse(picker ? "Finish saving the script before choosing a visual." : "Finish saving before placing footage.");
         if (!read().writable || !current()) return refuse("The card placement is no longer current.");
         if (picker && blocked()) return refuse("Finish saving the script before choosing a visual.");
-        if (picker && live && latest() !== document) throw scriptMoved;
+        if (picker && !stillGap && live && latest() !== document) throw scriptMoved;
         if (live && intent?.kind === "library-replace") return replaceFootage(intent, focus);
-        const before = document;
+        const at = stillGap ? (live ? await live.settledHead() : headNow()) : null;
+        if (stillGap && (!at || !Number.isSafeInteger(at.revision) || at.revision < 0 || !savedDigest.test(at.digest)))
+          return refuse("Finish saving the script before choosing a gap.");
+        if (stillGap && (!read().writable || !current())) return refuse("The card placement is no longer current.");
+        const before = at?.document ?? document;
         let next, label, use;
         try {
           if (picker && !library) {
@@ -3398,6 +3445,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           }
         } catch (error) {
           return refuse(error.message || "Card drop could not be applied.");
+        }
+        if (stillGap) {
+          if (!same(latest(), before)) return refuse(stillGapChanged);
+          const placedRow = next.activeDraft.blocks.find(row => row.type === "visual_only" &&
+            !before.activeDraft.blocks.some(block => block.id === row.id));
+          if (!placedRow) return refuse("The prepared still image did not create a row.");
+          const result = await saveStillGap(at, next);
+          if (!result.ok) return result.stale && !live ? refuse(stillGapChanged, true) : result;
+          if (live) {
+            const transitions = (before.rowTransitions ?? []).filter(intent => intent.state === "active" &&
+              next.rowTransitions?.some(item => same(item, { ...intent, state: "needs_review" })));
+            live.recordSaved(label, { focus, replay: direction => replayStillGap(direction, placedRow, picker.destination, transitions) });
+          }
+          else {
+            undo.push({ document: before, label, focus });
+            redo.length = 0;
+          }
+          historyChanged();
+          return { ok: true, focus, undoToken: undoEpoch };
         }
         commit({ document: before, label, focus }, next);
         changed();

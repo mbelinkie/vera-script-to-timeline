@@ -1339,6 +1339,7 @@ class StandaloneVisualPayloadV2(TypedDict):
         "wall_of_text",
     ]
     source: SourceReference | WallOfTextSource
+    researchStill: NotRequired[ResearchStillSnapshotV2]
     audioPolicy: Literal["mute", "quiet", "full"]
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]

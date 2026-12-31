@@ -900,6 +900,7 @@ class OccurrenceMediaResolutionV2(TypedDict):
     owner: OccurrenceOwnerV2
     mediaReferenceId: EntityId
     selectedPage: NotRequired[SelectedPageIdentityV2]
+    researchStill: NotRequired[script_document_v2_schema.ResearchStillSnapshotV2]
     sourceSnapshot: SourceSnapshot
     logicalSourceBounds: LogicalSourceBoundsV2
     sourceFrameMap: SourceFrameMapV1

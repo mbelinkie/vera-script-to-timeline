@@ -1750,7 +1750,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         rowEvents.push({ eventId, kind: "placeholder", trackId: dependencies.roles.primaryRootTrackId, trackRole: "primary_root", recordRange: range, provenance: { documentId: document.id, blockId: block.id, sequenceId: null, slotId: null, payloadId: payload.payloadId, overlayEventId: null, sourceId: null, originalSourceHash: null, deliveredSourceHash: null, timingMapHash: null, compilerVersion: dependencies.compiler.version }, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null, pictureTreatment: { kind: "slate", purpose: "intentional", text } });
       } else {
         const descriptor = descriptorByPayload.get(payload.payloadId);
-        if (!descriptor || descriptor.owner.kind !== "visual_only_block" || descriptor.owner.blockId !== block.id || payload.source.kind === "media_reference" && descriptor.mediaReferenceId !== payload.source.mediaReferenceId || !exactPageDescriptor(payload, descriptor) || authoredSelectionMismatch(timing.selectedSourceRange, descriptor)) {
+        if (!descriptor || descriptor.owner.kind !== "visual_only_block" || descriptor.owner.blockId !== block.id || payload.source.kind === "media_reference" && descriptor.mediaReferenceId !== payload.source.mediaReferenceId || !exactPageDescriptor(payload, descriptor) || !exactWordlessStillDescriptor(payload, descriptor) || authoredSelectionMismatch(timing.selectedSourceRange, descriptor)) {
           diagnostics.push(diagnostic("MISSING_OCCURRENCE_BINDING", "The visual-only source does not have an exact descriptor for this block and payload.", entity("block", block.id, "occurrenceResolutions"), undefined, ["rebind_media"]));
         } else {
           if (payload.audioPolicy !== "mute" && !verifiedSourceAudioStream(descriptor)) diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "Enabled visual-only source audio has no single verified audio stream.", entity("occurrence", descriptor.payloadId, "sourceAudioStreamMappings"), undefined, ["rebind_media"]));
@@ -2502,6 +2502,18 @@ function exactPageDescriptor(payload: NarratedVisualPayloadV2 | StandaloneVisual
     sameJson(selected, descriptor.selectedPage) &&
     descriptor.sourceSnapshot.contentHash === selected.rasterDigest &&
     (descriptor.sourceSnapshot.system === "captured_frame" || descriptor.sourceSnapshot.system === "local_import") &&
+    descriptor.sourceFrameMap.decodedPackageFrameCount === 1 &&
+    descriptor.logicalSourceBounds.startFrame === 0 && descriptor.logicalSourceBounds.endFrame === 1 &&
+    descriptor.occurrenceSourceInFrame === 0 && descriptor.sourceFrameMap.sourceAudioStreamMappings.length === 0;
+}
+
+function exactWordlessStillDescriptor(payload: StandaloneVisualPayloadV2, descriptor: OccurrenceMediaResolutionV2): boolean {
+  const still = payload.researchStill;
+  if (!still) return descriptor.researchStill === undefined;
+  const source = descriptor.sourceSnapshot;
+  return descriptor.researchStill !== undefined && sameJson(still, descriptor.researchStill) &&
+    source.system === "local_import" && source.packageId === descriptor.mediaReferenceId &&
+    source.snapshotId.toLowerCase() === still.itemId.toLowerCase() && source.version === still.itemVersion &&
     descriptor.sourceFrameMap.decodedPackageFrameCount === 1 &&
     descriptor.logicalSourceBounds.startFrame === 0 && descriptor.logicalSourceBounds.endFrame === 1 &&
     descriptor.occurrenceSourceInFrame === 0 && descriptor.sourceFrameMap.sourceAudioStreamMappings.length === 0;

@@ -241,6 +241,18 @@ describe("kept still Library groundwork", () => {
         { rowId: "row", placementId: "waiting" }] }]);
     expect(researchStillUsage({ ...model, activeDraft: { blocks: [] } })).toEqual([]);
   });
+
+  it("counts the main and additional stills in a wordless row", () => {
+    const still = { kind: "visual", payloadId: "main", researchStill: { researchProjectId: projectId, itemId: "a" } };
+    const row = { id: "wordless", type: "visual_only", payload: still, additionalVisuals: [
+      { payload: { ...still, payloadId: "additional" } },
+      { payload: still },
+    ] };
+    const usage = researchStillUsage({ activeDraft: { blocks: [row] } });
+    expect(usage).toEqual([{ kind: "still", researchProjectId: projectId, itemId: "a", scriptCount: 2,
+      scriptUses: [{ rowId: row.id, placementId: row.id }, { rowId: row.id, placementId: "additional" }] }]);
+    expect(filterResearchLibraryItems([], [], usage, { projectId, kind: "stills" }, stills)).toEqual([]);
+  });
 });
 
 describe("verified Audio Library", () => {

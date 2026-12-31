@@ -1784,6 +1784,7 @@ function fakeResearchCatalog() {
       still, { ...still, id: LEGACY_STILL },
     ]));
     if (pathname === `${project}/items/${RESEARCH_STILL}`) return Promise.resolve(Response.json(still));
+    if (pathname.startsWith(`${project}/items/`)) return Promise.resolve(new Response(null, { status: 404 }));
     if (pathname === `${project}/stills/${LEGACY_STILL}/assets` ||
         (state.missingStill && pathname === `${project}/stills/${RESEARCH_STILL}/assets`)) {
       return Promise.resolve(new Response(null, { status: 404 }));
@@ -2975,6 +2976,40 @@ describe("protected kept Research stills", () => {
     expect(h.authorizeTimelineProject).toHaveBeenLastCalledWith(TIMELINE_PROJECT, "edit_document");
     expect(h.fake.calls.every(({ method, bearer, redirect }) => method === "GET" &&
       bearer === `Bearer ${RESEARCH_SECRET}` && redirect === "manual")).toBe(true);
+  });
+
+  it("places an exact kept still in a gap and rejects stale, forged or forbidden placements", async () => {
+    const h = await researchBrowserRequests();
+    const request = requestFixture();
+    const before = request.document.activeDraft.blocks[0]!;
+    const after = researchNote(880200);
+    request.document.activeDraft.blocks.push(after);
+    const destination = { sectionId: null, afterRowId: before.id, beforeRowId: after.id };
+    const body = { ...request, placement: { kind: "gap", destination } };
+    const send = (value: unknown = body) => h.read("research-still-insert", { method: "POST", body: value });
+
+    for (const code of ["action_not_allowed", "script_locked"] as const) {
+      h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError(code, 403));
+      expect((await send()).status).toBe(403);
+    }
+    expect(h.fake.calls).toHaveLength(0);
+    expect((await send({ ...body, itemId: researchId(880300) })).status).toBe(404);
+    for (const invalid of [
+      { ...body, expectedDocumentRevision: body.expectedDocumentRevision + 1 },
+      { ...body, placement: { kind: "gap", destination: { ...destination, beforeRowId: researchId(880301) } } },
+    ]) {
+      expect(await (await send(invalid)).json()).toMatchObject({ ok: false, document: body.document });
+    }
+    const result = await (await send()).json() as CommandResult;
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.document.rowEditRevision).toBe(body.expectedDocumentRevision + 1);
+    const [first, placed, last] = result.document.activeDraft.blocks;
+    expect([first?.id, last?.id]).toEqual([before.id, after.id]);
+    expect(placed).toMatchObject({
+      type: "visual_only", visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      payload: { pictureKind: "image", source: { kind: "media_reference" }, audioPolicy: "mute",
+        researchStill: { itemId: RESEARCH_STILL, itemVersion: 3, sourceId: RESEARCH_STILL_SOURCE, original: keptStillAsset } },
+    });
   });
 
   it("rechecks both memberships and the exact item, and refuses unavailable or corrupt kept data", async () => {
