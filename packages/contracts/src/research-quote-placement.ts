@@ -1,6 +1,6 @@
 /** One saved row edit for an already-authorized Research quote. No fetching or UI authority lives here. */
 import { randomUUID } from "node:crypto";
-// By package name: the command-line tools read every "./*.js" here as TypeScript, and this one really is JavaScript.
+// By package name: the command-line tools read every "./*.js" import here as TypeScript, and this one really is JavaScript.
 import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
 
 import type {

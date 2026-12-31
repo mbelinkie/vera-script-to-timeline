@@ -30,7 +30,7 @@
     "./selective-outbound-file-store": "./src/selective-outbound-file-store.ts",
     "./compiler-core": "./src/compiler-core.ts",
     "./compiler-core-v2": "./src/compiler-core-v2.ts",
-    "./graphic-background-effect": "./src/graphic-background-effect.js",
+    "./graphic-background-effect": "./browser/graphic-background-effect.js",
     "./preview-plan-v2": "./src/preview-plan-v2.ts",
     "./row-audio-music": "./src/row-audio-music.ts",
     "./row-audio-cue": "./src/row-audio-cue.ts",

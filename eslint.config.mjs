@@ -20,7 +20,7 @@ export default tseslint.config(
   },
   {
     // This browser-served shared module is JavaScript, but it still receives typed lint.
-    files: ["packages/contracts/src/graphic-background-effect.js"],
+    files: ["packages/contracts/browser/graphic-background-effect.js"],
     languageOptions: {
       parserOptions: {
         project: "./packages/contracts/tsconfig.graphic-background.json",

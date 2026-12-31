@@ -3,7 +3,7 @@ import { createIntroOutro } from "./z83-intro-outro-data.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
 import { createSpellcheckSettings } from "./spellcheck-settings-model.js";
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
-import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/src/graphic-background-effect.js";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/browser/graphic-background-effect.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";

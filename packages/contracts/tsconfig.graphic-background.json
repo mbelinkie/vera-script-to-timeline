@@ -5,5 +5,5 @@
     "checkJs": true,
     "types": []
   },
-  "files": ["src/graphic-background-effect.js"]
+  "files": ["browser/graphic-background-effect.js"]
 }

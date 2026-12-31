@@ -1,4 +1,4 @@
-import { graphicBackgroundAt } from "../../../contracts/src/graphic-background-effect.js";
+import { graphicBackgroundAt } from "../../../contracts/browser/graphic-background-effect.js";
 // Plays a script preview plan (`preview-plan/v2`). Web Audio is the only clock: every picture follows the sound that is
 // being heard. No interface lives here; the panel calls play, pause and seek and is told what happened.
 // See script-preview-player.d.ts for the contract.

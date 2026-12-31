@@ -35,7 +35,7 @@ test("Z10 failed dot is red in the enrolled synthetic capture at both sizes, wit
         "/plain-research-card.js", "/range-proposal.js", "/row-model.js", "/stash-actions.js", "/table-paste.js",
         "/visual-only-actions.js", "/visual-selection.js"].includes(pathname)) return route.fulfill({ contentType: "text/javascript",
         body: await readFile(new URL(".." + pathname, next)) });
-      if (["/contracts/browser/authoring-v2-json.js", "/contracts/src/graphic-background-effect.js"].includes(pathname)) return route.fulfill({ contentType: "text/javascript",
+      if (["/contracts/browser/authoring-v2-json.js", "/contracts/browser/graphic-background-effect.js"].includes(pathname)) return route.fulfill({ contentType: "text/javascript",
         body: await readFile(new URL("../../.." + pathname, next)) });
       if (!/^\/next\/[a-zA-Z0-9_.-]+\.(js|css)$/u.test(pathname)) return route.abort();
       return route.fulfill({ contentType: pathname.endsWith(".js") ? "text/javascript" : "text/css",

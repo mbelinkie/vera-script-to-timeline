@@ -7,7 +7,7 @@ import { createRowEditSessionV2, validateScriptDocumentV2 } from "../src/authori
 import { compileTimelineV2, planWallCountdownsV2 } from "../src/compiler-core-v2.js";
 import { EV24_SETTING_HASH } from "../src/ev24-identity.js";
 import { readEv24AutomaticText } from "../src/ev24-lower-third.js";
-import { graphicBackgroundAt } from "../src/graphic-background-effect.js";
+import { graphicBackgroundAt } from "../browser/graphic-background-effect.js";
 import type {
   CompilerDependenciesV2, ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, NarrationTokenTimingMapV2, OverlayEventV2, RowAudioSpanIntentV2,
   ScriptDocumentV2, TimelineManifestV2, VisualOnlyBlockV2,

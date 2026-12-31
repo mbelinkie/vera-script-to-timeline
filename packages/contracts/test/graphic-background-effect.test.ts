@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE, graphicBackgroundAt } from "../src/graphic-background-effect.js";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE, graphicBackgroundAt } from "../browser/graphic-background-effect.js";
 const rate = { numerator: 24, denominator: 1 };
 const amounts = DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE;
 const box = (startFrame: number, endFrame: number, effect = amounts) => ({

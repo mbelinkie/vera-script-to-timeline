@@ -1,4 +1,4 @@
-import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/src/graphic-background-effect.js";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/browser/graphic-background-effect.js";
 
 // A slider gesture is one edit, not a stream of document writes.
 export function graphicBackgroundControls(document, effect, change, writable = true) {

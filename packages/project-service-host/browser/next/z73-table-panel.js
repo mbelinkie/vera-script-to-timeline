@@ -1,4 +1,4 @@
-import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/src/graphic-background-effect.js";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/browser/graphic-background-effect.js";
 import { graphicBackgroundControls } from "./z33-graphic-background-controls.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { control, el, setTableCardOpen, tableCardOpenTarget } from "./z73-table-card.js";
