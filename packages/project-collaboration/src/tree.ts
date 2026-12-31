@@ -549,14 +549,15 @@ const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
 type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
 // Outside the Undo scope. Each action keeps its own receipt even if another
 // action restores and removes the same row before the next reconnect.
-export function guardRemoval(doc: Y.Doc, rows: string | string[]): void {
+export function guardRemoval(doc: Y.Doc, rows: string[]): void {
+  if (!rows.length) return;
   const key = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
-  const target = typeof rows === "string" ? { rowId: rows } : { rowIds: rows };
+  const target = rows.length === 1 ? { rowId: rows[0]! } : { rowIds: rows };
   doc.getMap("vera-remove-row").set(key, { ...target, seen: Y.encodeStateVector(doc) });
 }
 
-export function guardUndoRemoval(doc: Y.Doc, item: Y.Item): void {
-  if (item.parentSub && !item.deleted && item.parent === savedRows(doc)) guardRemoval(doc, item.parentSub);
+export function undoRemovalRow(doc: Y.Doc, item: Y.Item): string | undefined {
+  if (item.parentSub && !item.deleted && item.parent === savedRows(doc)) return item.parentSub;
 }
 
 function* visibleCharacters(row: YMap) {
@@ -890,9 +891,7 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
   // to a bundle that another update just emptied. Empty bundles are not shown.
   if (!shape.retainRemoved) {
     const removed = [...beforeById.keys()].filter(id => !afterIds.has(id));
-    if (shape.element === ROW && listMap.doc && removed.length) {
-      guardRemoval(listMap.doc, removed.length === 1 ? removed[0]! : removed);
-    }
+    if (shape.element === ROW && listMap.doc) guardRemoval(listMap.doc, removed);
     for (const id of removed) listMap.delete(prefix + id);
   }
 

@@ -451,6 +451,15 @@ describe("live collaboration", () => {
       const saved = await h.documents.getDocument(h.projectId, h.viewer);
       expect(saved.document.activeDraft.blocks.map(row => row.id)).toEqual([h.document.activeDraft.blocks[0]!.id]);
       expect(writer.doc.getMap("vera-remove-row").size).toBe(1);
+
+      writer.undo();
+      await expect(writer.whenSynced()).resolves.toBeUndefined();
+      expect(documentOf(writer).activeDraft.blocks).toHaveLength(501);
+      writer.redo();
+      await expect(writer.whenSynced()).resolves.toBeUndefined();
+      expect((await h.documents.getDocument(h.projectId, h.viewer)).document.activeDraft.blocks)
+        .toEqual(saved.document.activeDraft.blocks);
+      expect(writer.doc.getMap("vera-remove-row").size).toBe(2);
     } finally { history.destroy(); await h.hub.close(); }
   }, 20_000);
 
