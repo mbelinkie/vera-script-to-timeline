@@ -1,3 +1,4 @@
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/src/graphic-background-effect.js";
 import { graphicBackgroundControls } from "./z33-graphic-background-controls.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { control, el, setTableCardOpen, tableCardOpenTarget } from "./z73-table-card.js";
@@ -130,9 +131,16 @@ function createSession(document, schema) {
     if (!basis) return false;
     return start({ rowId, overlayId, fromCard, basis, values: structuredClone(basis.event.table.values) }, "heading");
   }
+  // A new Table starts with its background blurred, at the project's starting amounts. Read as the panel opens, so placing rarely waits.
+  async function startingBackground() {
+    const setting = ctx.savedProject.projectSettings?.graphicBackground;
+    if (["idle", "ready", "unavailable"].includes(setting?.state().phase)) await setting.reload();
+    return { enabled: true, ...(setting?.state().current?.value ?? DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE) };
+  }
   function begin(snapshot) {
     if (!schema || !resolveSelection(model(), snapshot)) return false;
-    return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: draft ?? blankTable(schema) }, "heading") && !(draft = null);
+    return start({ rowId: snapshot.rowId, snapshot: structuredClone(snapshot), draftId: model().activeDraft.id, values: draft ?? blankTable(schema),
+      background: startingBackground() }, "heading") && !(draft = null);
   }
 
   /** Take the saved version (this edit, or an Undo). False once the Table is gone. */
@@ -261,8 +269,9 @@ function createSession(document, schema) {
     busy = true;
     state.message = "";
     render();
+    const backgroundEffect = await state.background;
     const result = await ctx.edits.panel(state.rowId, { kind: "table_intent", schema,
-      intent: { type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values } }, "Place Table",
+      intent: { type: "place", snapshot: state.snapshot, draftId: state.draftId, values: state.values, backgroundEffect } }, "Place Table",
     { selector: `[data-prose="${view.CSS.escape(state.rowId)}"]` },
       "Placed on " + quote(range.length > 3 ? range.slice(0, 2).map(word => word.value).join(" ") + " … " + range.at(-1).value : range.map(word => word.value).join(" ")) + " · EV24 Table revision 1")
       .catch(() => ({ ok: false }));

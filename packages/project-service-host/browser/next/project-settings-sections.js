@@ -658,7 +658,7 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     return { key, input, value, node: h("label", "ps-choice ps-wrap", null, label, input, value) };
   });
   const backdropRow = card(h, "graphic-background", cardHead(h, "Graphic background"),
-    note(h, "Starting amounts for new quote boxes. Existing graphics stay unchanged."),
+    note(h, "Starting amounts for new quote boxes and tables. Existing graphics stay unchanged."),
     ...amounts.map(item => item.node));
   add(backdropRow);
   const backdropSetting = mountSetting(backdropRow, backdrop, {

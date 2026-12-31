@@ -3627,23 +3627,20 @@ export function planYouTubeNarrationShotsV2(documentInput: unknown, dependencies
   }
 }
 
-function graphicBackgroundCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
-  return document.activeDraft.blocks.flatMap(block => block.type === "narration" && block.state === "active"
-    ? block.overlayEvents.filter(event => event.backgroundEffect?.enabled).map(event => ({
-      code: "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
-      message: "Blur and darken behind a Quote Box or Table cannot be delivered to Resolve yet (#2550). Turn the effect off to Build without it.",
-      entityId: event.id,
-      jsonPath: `/overlayEvents/${event.id}/backgroundEffect`,
-    })) : []);
+/** The Build goes ahead without the effect and says so, until #2550 delivers it. New quote boxes and tables start with it on. */
+function graphicBackgroundWarnings(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+  const count = document.activeDraft.blocks.reduce((total, block) => total + (block.type === "narration" && block.state === "active"
+    ? block.overlayEvents.filter(event => event.backgroundEffect?.enabled).length : 0), 0);
+  return count ? [diagnostic("GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
+    `The blurred and darkened background behind ${count === 1 ? "1 graphic" : `${count} graphics`} is not available in Resolve yet. The build leaves the background as it is.`,
+    entity("document", document.id, "backgroundEffect"), undefined, ["none"], "warning")] : [];
 }
 
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
   // A saved Table stays visible beside any input or planning precondition that stops the build first.
-  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? [...tableCompileDiagnostics(documentInput as ScriptDocumentV2), ...graphicBackgroundCompileDiagnostics(documentInput as ScriptDocumentV2)] : []));
+  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? tableCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
   const { document, dependencies, documentDiagnostics } = validated;
-  const backgroundBlockers = graphicBackgroundCompileDiagnostics(document);
-  if (backgroundBlockers.length) return fail(...backgroundBlockers, ...tableCompileDiagnostics(document));
   // Every later refusal keeps the saved Table's blocker beside its own cause.
   const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableCompileDiagnostics(document));
   try {
@@ -3651,7 +3648,7 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     const walls = document.activeDraft.blocks.filter(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
     const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
-    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document));
+    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document), ...graphicBackgroundWarnings(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);

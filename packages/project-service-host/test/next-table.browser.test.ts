@@ -130,7 +130,11 @@ it("a Table is pasted, placed, edited and undone, and quick changes are not lost
       return block?.type === "narration" ? block.overlayEvents.find(event => event.table)?.backgroundEffect : undefined;
     };
     const blur = page.locator(panel).getByRole("checkbox", { name: "Blur and darken the background" });
-    expect(await blur.isChecked()).toBe(false);
+    // A new Table starts with it on, at the project's starting amounts.
+    expect(await effect()).toEqual({ enabled: true, blur: .015, darken: .4 });
+    expect(await blur.isChecked()).toBe(true);
+    await blur.uncheck();
+    await expect.poll(effect).toEqual({ enabled: false, blur: .015, darken: .4 });
     await blur.check();
     await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
     await page.locator(panel).getByRole("slider", { name: "Darken", exact: true }).fill("60");
@@ -138,8 +142,11 @@ it("a Table is pasted, placed, edited and undone, and quick changes are not lost
     await page.locator("[data-undo]").click();
     await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
     await page.locator("[data-undo]").click();
-    await expect.poll(effect).toBeUndefined();
+    await expect.poll(effect).toEqual({ enabled: false, blur: .015, darken: .4 });
     await expect.poll(() => blur.isChecked()).toBe(false);
+    await page.locator("[data-undo]").click();
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
+    await expect.poll(() => blur.isChecked()).toBe(true);
 
     // The highlight word: from the script with the mouse, or from the panel with the keyboard.
     await at(page, "pick").click();

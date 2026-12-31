@@ -53,6 +53,11 @@ test("live account menu: keyboard, resize, outside dismissal and fake signout", 
       contentType: "text/javascript",
       path: join(REPOSITORY_ROOT, "packages/contracts/browser/authoring-v2-json.js"),
     }));
+    // Project settings, opened from the header's gear, start from these shared amounts.
+    await page.route(server.baseUrl + "/contracts/src/graphic-background-effect.js", route => route.fulfill({
+      contentType: "text/javascript",
+      path: join(REPOSITORY_ROOT, "packages/contracts/src/graphic-background-effect.js"),
+    }));
     await page.goto(startUrl);
     // The comparison fixture must include the full approved Administrator menu.
     for (const viewport of ["1280x800", "1024x768"]) {
