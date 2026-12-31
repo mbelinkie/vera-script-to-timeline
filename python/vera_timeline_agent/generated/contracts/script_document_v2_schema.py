@@ -478,24 +478,6 @@ class ItalicSpan(TypedDict):
     end: NonNegativeSafeInteger
 
 
-class QuoteBoxV2(TypedDict):
-    researchQuoteId: EntityId
-    researchProjectId: NotRequired[EntityId]
-    researchSourceId: NotRequired[EntityId]
-    researchQuoteUseId: NotRequired[EntityId]
-    researchQuoteVersion: NotRequired[PositiveSafeInteger]
-    sourceRemoved: NotRequired[Literal[True]]
-    displayText: str
-    speakerName: str
-    speakerTitle: str
-    citationText: str
-    citationOverridden: NotRequired[Literal[True]]
-    italicSpan: ItalicSpan | None
-    templateProjectRevisionId: NotRequired[str]
-    templateRevision: str
-    backgroundPayloadId: EntityId
-
-
 class GraphicBackgroundEffectV2(TypedDict):
     enabled: bool
     blur: float
@@ -751,6 +733,13 @@ class OpaqueRowReferenceV2(TypedDict):
     anchor: dict[str, Any]
 
 
+class Rectangle(TypedDict):
+    x: NonNegativeSafeInteger
+    y: NonNegativeSafeInteger
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
 class ResearchStillAssetV2(TypedDict):
     versionId: str
     sha256: str
@@ -849,23 +838,6 @@ class ResearchFrameBindingV2(TypedDict):
     mediaReferenceId: EntityId
     loggedStartFrame: NonNegativeSafeInteger
     loggedEndFrame: PositiveSafeInteger
-
-
-class StashResearchQuoteSnapshotV2(TypedDict):
-    researchQuoteId: EntityId
-    researchProjectId: EntityId
-    researchSourceId: EntityId
-    researchQuoteVersion: PositiveSafeInteger
-    sourceRemoved: NotRequired[Literal[True]]
-    displayText: str
-    speakerName: str
-    speakerTitle: str
-    citationText: str
-    citationOverridden: NotRequired[Literal[True]]
-    italicSpan: ItalicSpan | None
-    templateProjectRevisionId: NotRequired[str]
-    templateRevision: str
-    spokenText: str
 
 
 class PresenterStillReference(TypedDict):
@@ -1121,17 +1093,6 @@ class StashResearchQuoteBackgroundV21(TypedDict):
 type StashResearchQuoteBackgroundV2 = StashResearchQuoteBackgroundV21 | None
 
 
-class StashResearchQuoteV2(TypedDict):
-    id: EntityId
-    sectionId: EntityId | None
-    noteRowId: EntityId | None
-    kind: Literal["quote"]
-    quote: StashResearchQuoteSnapshotV2
-    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
-    originalQuoteCue: NotRequired[OriginalVisualCueV2]
-    background: StashResearchQuoteBackgroundV2
-
-
 class StashResearchStillV2(TypedDict):
     id: EntityId
     sectionId: EntityId | None
@@ -1147,11 +1108,6 @@ class StashResearchAudioV2(TypedDict):
     kind: Literal["audio"]
     role: Literal["music", "ambience", "effects", "dialogue"]
     source: RowAudioSourceV2
-
-
-type StashResearchItemV2 = (
-    StashResearchQuoteV2 | StashResearchStillV2 | StashResearchAudioV2
-)
 
 
 class ScriptSettings(TypedDict):
@@ -1238,6 +1194,45 @@ class RowAudioSpanIntentV2(TypedDict):
     review: NotRequired[RowAudioReviewV2]
 
 
+class ResearchQuotePassageV2(TypedDict):
+    picture: ResearchQuotePictureV2
+    rectangles: list[Rectangle]
+
+
+class StashResearchQuoteSnapshotV2(TypedDict):
+    passage: NotRequired[ResearchQuotePassageV2]
+    researchQuoteId: EntityId
+    researchProjectId: EntityId
+    researchSourceId: EntityId
+    researchQuoteVersion: PositiveSafeInteger
+    sourceRemoved: NotRequired[Literal[True]]
+    displayText: str
+    speakerName: str
+    speakerTitle: str
+    citationText: str
+    citationOverridden: NotRequired[Literal[True]]
+    italicSpan: ItalicSpan | None
+    templateProjectRevisionId: NotRequired[str]
+    templateRevision: str
+    spokenText: str
+
+
+class StashResearchQuoteV2(TypedDict):
+    id: EntityId
+    sectionId: EntityId | None
+    noteRowId: EntityId | None
+    kind: Literal["quote"]
+    quote: StashResearchQuoteSnapshotV2
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
+    originalQuoteCue: NotRequired[OriginalVisualCueV2]
+    background: StashResearchQuoteBackgroundV2
+
+
+type StashResearchItemV2 = (
+    StashResearchQuoteV2 | StashResearchStillV2 | StashResearchAudioV2
+)
+
+
 class YouTubePresentationV2(TypedDict):
     enabled: bool
     capture: YouTubePresentationCapturePinV2
@@ -1306,6 +1301,26 @@ class PrimaryVisualSequence(TypedDict):
     version: EntityVersion
 
 
+class QuoteBoxV2(TypedDict):
+    passage: NotRequired[ResearchQuotePassageV2]
+    highlightPassage: NotRequired[Literal[True]]
+    researchQuoteId: EntityId
+    researchProjectId: NotRequired[EntityId]
+    researchSourceId: NotRequired[EntityId]
+    researchQuoteUseId: NotRequired[EntityId]
+    researchQuoteVersion: NotRequired[PositiveSafeInteger]
+    sourceRemoved: NotRequired[Literal[True]]
+    displayText: str
+    speakerName: str
+    speakerTitle: str
+    citationText: str
+    citationOverridden: NotRequired[Literal[True]]
+    italicSpan: ItalicSpan | None
+    templateProjectRevisionId: NotRequired[str]
+    templateRevision: str
+    backgroundPayloadId: EntityId
+
+
 class OverlayEventV2(TypedDict):
     id: EntityId
     payload: NarratedVisualPayloadV2
@@ -1332,6 +1347,7 @@ class StandaloneVisualPayloadV2(TypedDict):
         "wall_of_text",
     ]
     source: SourceReference | WallOfTextSource
+    researchStill: NotRequired[ResearchStillSnapshotV2]
     audioPolicy: Literal["mute", "quiet", "full"]
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]

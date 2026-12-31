@@ -22,7 +22,7 @@ import { mountCatalogKeywords } from "./catalog-keywords.js";
 import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
 import { mountClosureButton } from "./project-closure.js";
 import { transitionDefaults, validTransitionDuration } from "./project-settings.js";
-import { crossDissolve, effectForMenuId, edgeWipe, transitionUseLines } from "./z74-transition-model.js";
+import { crossDissolve, effectForMenuId, edgeWipe, startingFrames, swish, transitionUseLines } from "./z74-transition-model.js";
 import { z20Blocks } from "./z20-model.js";
 import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
@@ -514,9 +514,10 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     transitionList.append(note(h, "Removing an effect from the list leaves saved occurrences unchanged. Remove a transition at its divider to change that cut."));
     for (const entry of catalog.filter(entry => !value.entries.some(saved => saved.id === entry.id))) {
       // Every project starts with Cross Dissolve, so whoever removed it can always put it back.
-      const addable = entry.id === crossDissolve || entry.availability?.available;
+      // Swish, like it, is decided at each cut and again by the Build, not by a Resolve target here.
+      const addable = entry.id === crossDissolve || entry.id === swish || entry.availability?.available;
       transitionList.append(action("Add " + nameOf(entry.id), () => change(next => {
-        next.entries.push({ id: entry.id, startingDurationFrames: entry.id === edgeWipe ? 24 : 12 });
+        next.entries.push({ id: entry.id, startingDurationFrames: startingFrames(entry.id) });
       }), !addable));
       if (!addable) transitionList.append(note(h, entry.availability?.reason ?? "Not available."));
     }

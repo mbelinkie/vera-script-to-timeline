@@ -1,10 +1,11 @@
-/** Pure, one-revision bridge from an authorized Research kept still to narration words. */
+/** Pure, one-revision bridge from an authorized Research kept still to a script picture. */
 import { randomUUID } from "node:crypto";
 
 import type {
-  NarratedVisualPayloadV2,
   ResearchStillSnapshotV2,
+  RowGapV2,
   ScriptDocumentV2,
+  StandaloneVisualPayloadV2,
 } from "./generated/contracts-v2.js";
 import { isCoverageRefusalV2 } from "./authoring-v2-coverage.js";
 import { applyRowEditV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
@@ -15,11 +16,11 @@ export interface ResearchStillBrowserInsertV2 {
   researchProjectId: string;
   itemId: string;
   itemVersion: number;
-  placement: {
+  placement: { kind: "gap"; destination: RowGapV2 } | ({
     rowId: string;
     expectedRowVersion: number;
     expectedSequenceVersion: number;
-  } & ({ kind: "selected_words"; startTokenId: string; endTokenId: string } | { kind: "unattached" });
+  } & ({ kind: "selected_words"; startTokenId: string; endTokenId: string } | { kind: "unattached" }));
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
@@ -57,18 +58,8 @@ export function insertResearchStillBrowserV2(
     return refused(document, "ROW_REVISION_STALE", "The script changed before still placement.");
   }
   const placement = request.placement;
-  if (!placement || placement.kind !== "selected_words" && placement.kind !== "unattached") {
-    return refused(document, "STILL_PLACEMENT_INVALID", "Select spoken words for this still.");
-  }
-
-  const row = document.activeDraft.blocks.find((block) =>
-    block.id === placement.rowId && block.type === "narration");
-  if (!row || row.type !== "narration" || !row.primaryVisualSequence ||
-      row.version !== placement.expectedRowVersion ||
-      row.primaryVisualSequence.version !== placement.expectedSequenceVersion ||
-      row.version === Number.MAX_SAFE_INTEGER ||
-      placement.expectedSequenceVersion === Number.MAX_SAFE_INTEGER) {
-    return refused(document, "SEQUENCE_VERSION_STALE", "Selected narration changed.");
+  if (!placement || !["gap", "selected_words", "unattached"].includes(placement.kind)) {
+    return refused(document, "STILL_PLACEMENT_INVALID", "Choose a current script gap or narration row.");
   }
 
   const ids = reservedIds(snapshot, reservedIds(document));
@@ -83,21 +74,40 @@ export function insertResearchStillBrowserV2(
 
   try {
     const payloadId = nextId();
-    const slotId = nextId();
+    const placementId = nextId();
     const mediaReferenceId = nextId();
-    const payload: NarratedVisualPayloadV2 = {
+    const payload = {
       kind: "visual",
       payloadId,
       pictureKind: "image",
       source: { kind: "media_reference", mediaReferenceId },
-      sourceUsage: null,
       audioPolicy: "mute",
       researchStill: structuredClone(snapshot),
-    };
+    } satisfies StandaloneVisualPayloadV2;
+    if (placement.kind === "gap") {
+      return applyRowEditV2(document, request.expectedDocumentRevision, {
+        kind: "create_row", destination: placement.destination,
+        row: {
+          type: "visual_only", id: placementId, orderKey: `research-${placementId}`, version: 1,
+          payload, visualOnlyTiming: { kind: "visual_only" },
+        },
+      });
+    }
+
+    const row = document.activeDraft.blocks.find((block) =>
+      block.id === placement.rowId && block.type === "narration");
+    if (!row || row.type !== "narration" || !row.primaryVisualSequence ||
+        row.version !== placement.expectedRowVersion ||
+        row.primaryVisualSequence.version !== placement.expectedSequenceVersion ||
+        row.version === Number.MAX_SAFE_INTEGER ||
+        placement.expectedSequenceVersion === Number.MAX_SAFE_INTEGER) {
+      return refused(document, "SEQUENCE_VERSION_STALE", "Selected narration changed.");
+    }
     const edited = structuredClone(row);
-    edited.unattachedVisuals = [...(edited.unattachedVisuals ?? []), { slotId, payload, version: 1 }];
+    edited.unattachedVisuals = [...(edited.unattachedVisuals ?? []),
+      { slotId: placementId, payload: { ...payload, sourceUsage: null }, version: 1 }];
     if (placement.kind === "selected_words") {
-      const attached = attachVisualToWordsV2(edited, slotId, placement.startTokenId, placement.endTokenId);
+      const attached = attachVisualToWordsV2(edited, placementId, placement.startTokenId, placement.endTokenId);
       if (isCoverageRefusalV2(attached)) return refused(document, attached.code, attached.message);
     } else {
       edited.primaryVisualSequence!.version += 1;

@@ -780,6 +780,24 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, message);
       return result;
     },
+    async captureResearch(source, confirmed, { current = () => true } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.captureResearch(source, { confirmed, current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, "Research item added to Stash.");
+      return result;
+    },
+    async placeStashedResearch(item, target, { current = () => true } = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.placeStashedResearch(item, target, { current: () => writer === owner && current() });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, "Research item placed from Stash.");
+      return result;
+    },
     async placeAudio(source, target, confirmed, { current = () => true } = {}) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
@@ -837,6 +855,7 @@ export function createEdits({ document, status, remount }) {
     stashSourcePreview: (...args) => writer?.stashSourcePreview(...args),
     stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
+    stashStillCatalog: (...args) => writer?.stashStillCatalog(...args),
     /** `beforeRedraw` runs once the edit is in the script. It names where focus goes instead of `after`,
      * or returns false to leave the page as it is until the writer leaves what they are typing in. */
     async stashCommand(resolve, label, focus, basis, research = false, after = focus, beforeRedraw) {

@@ -516,6 +516,48 @@ it("undoes and redoes across a collaborator's different choice, and refuses an o
   } finally { await fixture.stop(); }
 });
 
+it("undoes and redoes a reading and its automatic framing across a peer's separate reframed reading", async () => {
+  const fixture = await takesFixture(false, { choices: true });
+  try {
+    const analysis = await fixture.publish(0);
+    const { document } = await fixture.saved();
+    const row = narrationRow(document, 0);
+    for (const reading of analysis.takes[0]!.readings)
+      choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
+    await fixture.save(document);
+    const [owner, editor] = await Promise.all([open(1280, 800, "owner", "", fixture), open(1280, 800, "editor", "", fixture)]);
+    const chooseSentence = async (page: Page, sentence: number) => {
+      await box(page, 2, sentence).click();
+      await choice(page, `Use sentence ${sentence}`).click();
+      await untilSaved(page);
+    };
+    const tightSentences = async () => {
+      const { document } = await fixture.saved();
+      return presenterEdit(document, { recordings: [], analyses: [] }).rows[0]!.sentences.flatMap((sentence, index) =>
+        sentence.pictures.some(picture => picture.framing === "tight" && picture.framingBy === "vera") ? [index + 1] : []);
+    };
+    try {
+      await opener(owner).click();
+      await opener(editor).click();
+      await chooseSentence(owner, 2);
+      expect(await tightSentences()).toEqual([2]);
+      await expect.poll(() => box(editor, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      await chooseSentence(editor, 5);
+      await expect.poll(() => box(owner, 2, 5).getAttribute("aria-label")).toContain("chosen");
+      expect(await tightSentences()).toEqual([2, 5]);
+
+      await owner.locator("[data-undo]").click();
+      await expect.poll(() => box(editor, 1, 2).getAttribute("aria-label")).toContain("chosen");
+      expect(await box(editor, 2, 5).getAttribute("aria-label")).toContain("chosen");
+      expect(await tightSentences()).toEqual([5]);
+      await owner.keyboard.press("Control+Shift+z");
+      await expect.poll(() => box(editor, 2, 2).getAttribute("aria-label")).toContain("chosen");
+      expect(await box(editor, 2, 5).getAttribute("aria-label")).toContain("chosen");
+      expect(await tightSentences()).toEqual([2, 5]);
+    } finally { await Promise.all([owner.context().close(), editor.context().close()]); }
+  } finally { await fixture.stop(); }
+});
+
 it.each([[1024, 768], [1280, 800]])("keeps the saved edit on refusal and reloads a competing write at %i × %i", async (width, height) => {
   const fixture = await takesFixture(false, { choices: true });
   try {
@@ -878,5 +920,73 @@ it("undoes a pickup across a peer's separate mark and keeps the peer's pickup", 
       await owner.keyboard.press("Control+Shift+z");
       await expect.poll(words).toEqual([second, first]);
     } finally { await Promise.all([owner.context().close(), editor.context().close()]); }
+  } finally { await fixture.stop(); }
+});
+
+it("shares the cover with an Editor, keeps the Viewer read-only, and undoes the card and link together", async () => {
+  const fixture = await takesFixture(false, { choices: true });
+  try {
+    const analysis = await fixture.publish(0);
+    const { document } = await fixture.saved();
+    for (const [index, sentence] of analysis.sentences.entries()) {
+      const take = analysis.takes[index === 1 || index === 2 ? 1 : 0]!;
+      choose(narrationRow(document, 0), take.readings.find(reading => reading.sentenceIndex === index)!.readingId, sentence.words);
+    }
+    await fixture.save(document);
+    const [owner, editor, viewer] = await Promise.all([
+      open(1024, 768, "owner", "", fixture), open(1280, 800, "editor", "", fixture),
+      open(1024, 768, "viewer", "", fixture),
+    ]);
+    const nextCut = (page: Page) => page.getByRole("button", { name: "Next issue", exact: true });
+    const dock = (page: Page) => page.getByRole("region", { name: "Jump cut after 1", exact: true });
+    try {
+      for (const page of [owner, editor, viewer]) {
+        await opener(page).click();
+        await page.getByRole("button", { name: /^To fix \d+$/u }).click();
+        await page.getByRole("menuitemradio", { name: "Jump cuts 2" }).click();
+        await nextCut(page).click();
+      }
+      await dock(viewer).getByRole("button", { name: "Play cut", exact: true }).waitFor();
+      expect(await dock(viewer).getByRole("button", { name: "Cover with footage later", exact: true }).count()).toBe(0);
+      await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).click();
+      const fixed = (page: Page) => page.getByRole("region", { name: "Join after 1", exact: true });
+      for (const page of [owner, editor]) {
+        expect(await fixed(page).getByRole("status").textContent()).toContain("Cover card added");
+        await fixed(page).getByText("Need to Find", { exact: true }).waitFor();
+        await fixed(page).getByText("Cover the jump cut", { exact: true }).waitFor();
+      }
+      const linked = narrationRow((await fixture.saved()).document, 0).presenterCuts![0].coverPayloadId;
+      expect(linked).toBeTruthy();
+      // A second editor's independent write must survive the first editor's Undo.
+      await editor.getByRole("checkbox", { name: "Shortlist Take 3", exact: true }).click();
+      await untilSaved(editor);
+      await panel(editor).locator(".takes-strip").getByRole("button", { name: "Jump cut after 3", exact: true }).click();
+      const second = editor.getByRole("region", { name: "Jump cut after 3", exact: true });
+      await second.getByRole("button", { name: "Cover with footage later", exact: true }).click();
+      const secondFixed = editor.getByRole("region", { name: "Join after 3", exact: true });
+      await secondFixed.getByText(/Cover card added/u).waitFor();
+      const peerLink = narrationRow((await fixture.saved()).document, 0).presenterCuts!.find(cut => cut.coverPayloadId !== linked);
+      expect(peerLink?.coverPayloadId).toBeTruthy();
+      await fixed(owner).getByRole("button", { name: "Undo", exact: true }).click();
+      await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).waitFor();
+      const undone = narrationRow((await fixture.saved()).document, 0);
+      expect(undone.presenterShortlist).toContainEqual({ id: analysis.takes[2]!.takeId });
+      expect(undone.presenterCuts).toEqual([peerLink]);
+      expect(undone.primaryVisualSequence!.slots.some(slot => slot.kind === "content" && "payloadId" in slot.payload &&
+        slot.payload.payloadId === linked)).toBe(false);
+      expect(undone.primaryVisualSequence!.slots.some(slot => slot.kind === "content" && "payloadId" in slot.payload &&
+        slot.payload.payloadId === peerLink?.coverPayloadId)).toBe(true);
+      await secondFixed.getByRole("button", { name: "Undo", exact: true }).click();
+      await second.getByRole("button", { name: "Cover with footage later", exact: true }).waitFor();
+      await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).waitFor();
+
+      await dock(owner).getByRole("button", { name: "Cover with footage later", exact: true }).click();
+      await fixed(owner).getByText(/Cover card added/u).waitFor();
+      await owner.getByRole("button", { name: "Done", exact: true }).click();
+      await owner.getByText("1 card to fill", { exact: true }).waitFor();
+      await owner.getByRole("button", { name: "Show", exact: true }).click();
+      await owner.getByText("Cover the jump cut", { exact: true }).first().waitFor();
+      expect(await pageHasNoSideScroll(owner)).toBe(true);
+    } finally { await Promise.all([owner.context().close(), editor.context().close(), viewer.context().close()]); }
   } finally { await fixture.stop(); }
 });

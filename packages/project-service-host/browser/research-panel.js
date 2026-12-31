@@ -192,6 +192,11 @@ export function researchStillUsage(model) {
     entry.scriptCount = entry.scriptUses.length;
   }
   for (const row of model?.activeDraft?.blocks ?? []) {
+    if (row.type === "visual_only") {
+      add(row.id, row.id, row.payload);
+      for (const visual of row.additionalVisuals ?? []) add(row.id, visual.payload?.payloadId, visual.payload);
+      continue;
+    }
     if (row.type !== "narration") continue;
     for (const slot of row.primaryVisualSequence?.slots ?? []) {
       if (slot.kind === "content") add(row.id, slot.id, slot.payload);

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { NarratedVisualPayloadV2, NarrationBlockV2, ResearchQuotePictureV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import { captureResearchQuoteBoxV2, consumeRestoredResearchQuoteV2 } from "../src/research-stash-v2.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
-import { createRowEditSessionV2 } from "../src/authoring-v2-rows.js";
+import { applyRowEditV2, createRowEditSessionV2 } from "../src/authoring-v2-rows.js";
 import { attachVisualToWordsV2 } from "../src/authoring-v2-visual-lifecycle.js";
 import {
   placeResearchQuoteV2,
@@ -109,6 +109,65 @@ function placed(document: ScriptDocumentV2, rowId?: string) {
 }
 
 describe("place Research quote as one document edit", () => {
+  it("defaults off, saves a per-use toggle and refuses activation for shared or missing evidence", () => {
+    const { doc, row } = fixture();
+    const first = quote();
+    first.passage = { picture: { ...picturePin(), ownerKind: "quote", ownerId: first.researchQuoteId },
+      rectangles: [{ x: 2, y: 4, width: 50, height: 12 }] };
+    const result = placeResearchQuoteV2(doc, first, picture(), request(row, {
+      kind: "insert", beforeTokenId: row.tokens[1]!.id,
+    }), generator());
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const { row: edited, overlay, background } = placed(result.document);
+    expect(overlay.quoteBox?.highlightPassage).toBeUndefined();
+    const toggle = { kind: "set_quote_passage_highlight" as const, rowId: edited.id,
+      payloadId: background.payload.payloadId, overlayId: overlay.id, enabled: true };
+    const on = applyRowEditV2(result.document, 1, toggle);
+    expect(on.ok, JSON.stringify(on.diagnostics)).toBe(true);
+    expect(placed(on.document).overlay.quoteBox?.highlightPassage).toBe(true);
+    expect(placed(on.document).background.payload).toEqual(background.payload);
+    const highlightedRow = placed(on.document).row;
+    const sharedWord = highlightedRow.tokens[1]!.id;
+    const rejectedReuse = placeResearchQuoteV2(on.document, quote(), picture(), {
+      ...request(highlightedRow, { kind: "selected_words", startTokenId: sharedWord, endTokenId: sharedWord }),
+      expectedDocumentRevision: 2,
+    }, generator(911000), { reuseCoveredBackground: true });
+    expect(rejectedReuse.diagnostics[0]?.code).toBe("QUOTE_PASSAGE_UNAVAILABLE");
+    expect(rejectedReuse.document).toBe(on.document);
+
+    const off = applyRowEditV2(on.document, 2, { ...toggle, enabled: false });
+    expect(off.ok).toBe(true);
+    expect(placed(off.document).overlay.quoteBox?.highlightPassage).toBeUndefined();
+
+    const missing = structuredClone(result.document);
+    delete placed(missing).overlay.quoteBox!.passage;
+    expect(applyRowEditV2(missing, 1, toggle).diagnostics[0]?.code).toBe("QUOTE_PASSAGE_EVIDENCE_REQUIRED");
+
+    const shared = placeResearchQuoteV2(result.document, { ...quote(), researchQuoteId: researchId(890020) },
+      picture(), { ...request(edited, { kind: "insert", beforeTokenId: edited.tokens.at(-1)!.id }),
+        expectedDocumentRevision: 1 }, generator(910000));
+    expect(shared.ok, JSON.stringify(shared.diagnostics)).toBe(true);
+    expect(placed(shared.document).row.overlayEvents.map(item => item.quoteBox?.backgroundPayloadId))
+      .toEqual([toggle.payloadId, toggle.payloadId]);
+    expect(applyRowEditV2(shared.document, 2, toggle).diagnostics[0]?.code).toBe("QUOTE_PASSAGE_UNAVAILABLE");
+
+    const adjacent = placeResearchQuoteV2(on.document, { ...quote(), researchQuoteId: researchId(890020) },
+      picture(), { ...request(placed(on.document).row, { kind: "insert", beforeTokenId: edited.tokens.at(-1)!.id }),
+        expectedDocumentRevision: 2 }, generator(910000));
+    expect(adjacent.ok, JSON.stringify(adjacent.diagnostics)).toBe(true);
+    const [highlighted, newQuote] = placed(adjacent.document).row.overlayEvents;
+    expect(highlighted?.quoteBox).toMatchObject({ highlightPassage: true, backgroundPayloadId: toggle.payloadId });
+    expect(newQuote?.quoteBox?.backgroundPayloadId).not.toBe(toggle.payloadId);
+
+    // A script written before this fix may already share an enabled highlight.
+    const old = structuredClone(shared.document);
+    placed(old).overlay.quoteBox!.highlightPassage = true;
+    delete placed(old).overlay.quoteBox!.passage;
+    const recovered = applyRowEditV2(old, 2, { ...toggle, enabled: false });
+    expect(recovered.ok, JSON.stringify(recovered.diagnostics)).toBe(true);
+    expect(placed(recovered.document).overlay.quoteBox?.highlightPassage).toBeUndefined();
+  });
+
   it("captures the selected overlay words, not the wider shared background or any inserted narration", () => {
     const { doc, row } = fixture();
     const first = placeResearchQuoteV2(doc, quote(), picture(), request(row, {
