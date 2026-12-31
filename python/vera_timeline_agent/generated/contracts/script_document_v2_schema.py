@@ -484,6 +484,7 @@ class QuoteBoxV2(TypedDict):
     researchSourceId: NotRequired[EntityId]
     researchQuoteUseId: NotRequired[EntityId]
     researchQuoteVersion: NotRequired[PositiveSafeInteger]
+    sourceRemoved: NotRequired[Literal[True]]
     displayText: str
     speakerName: str
     speakerTitle: str
@@ -849,6 +850,7 @@ class StashResearchQuoteSnapshotV2(TypedDict):
     researchProjectId: EntityId
     researchSourceId: EntityId
     researchQuoteVersion: PositiveSafeInteger
+    sourceRemoved: NotRequired[Literal[True]]
     displayText: str
     speakerName: str
     speakerTitle: str
@@ -1119,6 +1121,7 @@ class StashResearchQuoteV2(TypedDict):
     noteRowId: EntityId | None
     kind: Literal["quote"]
     quote: StashResearchQuoteSnapshotV2
+    originalQuoteCue: NotRequired[OriginalVisualCueV2]
     background: StashResearchQuoteBackgroundV2
 
 

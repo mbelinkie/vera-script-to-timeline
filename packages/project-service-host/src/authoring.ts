@@ -12,6 +12,8 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { consumeRestoredResearchQuoteV2, resolveReviewedResearchQuoteV2, type ResearchQuoteReviewChoiceV2,
+  type ResearchQuoteReviewSourceV2, type StashResearchItemV2, type AuthorizedResearchQuoteV2 } from "@vera/contracts/authoring-v2";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
@@ -44,7 +46,7 @@ import { CaptureServiceError, type watchAuthoringStatus } from "@vera/public-pag
 import { presentationOwner } from "./youtube-presentation-projection.js";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type FootageReplacementRequest, type YouTubePresentationSave, type ProjectDocumentService,
-  type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
+  type ResearchFollowUpQuoteOperation, type ResolvedFollowUpQuote, type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
 import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
@@ -306,15 +308,34 @@ function sortingMove(value: unknown): value is Extract<RowEditCommandV2, { kind:
     Object.values(value.destination).every((item) => item === null || uuid(item));
 }
 
+type QuoteReview = ResearchQuoteReviewChoiceV2 & { proof: string };
+function quoteReview(value: unknown): QuoteReview | null {
+  if (!record(value) || typeof value.proof !== "string" || !/^[0-9a-f]{64}$/u.test(value.proof)) return null;
+  if (value.kind === "removed" && exact(value, ["kind", "proof"])) return { kind: "removed", proof: value.proof };
+  if (!revision(value.version) || value.version < 1) return null;
+  if (value.kind === "current" && exact(value, ["kind", "version", "proof"])) return { kind: "current", version: value.version, proof: value.proof };
+  if (value.kind === "changed" && exact(value, ["kind", "version", "choice", "proof"]) &&
+      (value.choice === "use_current" || value.choice === "keep_saved")) {
+    return { kind: "changed", version: value.version, choice: value.choice, proof: value.proof };
+  }
+  return null;
+}
 type SortingOperation =
   | { kind: "command"; command: RowEditCommandV2 }
   | { kind: "visual"; command: VisualSequenceEditCommandV2; expectedSequenceVersion: number }
+  | { kind: "restore_quote"; itemId: string; placement: unknown; review: QuoteReview; seed: string }
   | { kind: "undo" }
   | { kind: "batch"; operations: Array<Exclude<SortingOperation, { kind: "batch" | "undo" }>> };
 
 function sortingOperation(value: unknown): SortingOperation | null {
   if (!record(value) || typeof value.kind !== "string") return null;
   if (value.kind === "undo") return exact(value, ["kind"]) ? { kind: "undo" } : null;
+  if (value.kind === "restore_quote") {
+    const review = quoteReview(value.review);
+    return exact(value, ["kind", "itemId", "placement", "review", "seed"]) &&
+      uuid(value.itemId) && uuid(value.seed) && review && record(value.placement)
+      ? { kind: "restore_quote", itemId: value.itemId, placement: value.placement, review, seed: value.seed } : null;
+  }
   if (value.kind === "command") {
     return exact(value, ["kind", "command"]) && record(value.command)
       ? { kind: "command", command: value.command as RowEditCommandV2 } : null;
@@ -330,7 +351,7 @@ function sortingOperation(value: unknown): SortingOperation | null {
         value.operations.length === 0 || value.operations.length > 1000) return null;
     const operations: Array<Exclude<SortingOperation, { kind: "batch" | "undo" }>> = [];
     for (const item of value.operations) {
-      if (!record(item) || (item.kind !== "command" && item.kind !== "visual")) return null;
+      if (!record(item) || (item.kind !== "command" && item.kind !== "visual" && item.kind !== "restore_quote")) return null;
       const operation = sortingOperation(item);
       if (!operation || operation.kind === "batch" || operation.kind === "undo") return null;
       operations.push(operation);
@@ -504,6 +525,12 @@ function researchStashRequest(value: unknown) {
   const keys = ["action", "timelineProjectId", "document", "expectedDocumentRevision",
     ...("preparedReceipt" in value ? ["preparedReceipt"] : [])];
   const preparedReceipt = value.preparedReceipt;
+  if (value.action === "review_quote") {
+    if (!exact(value, [...keys, "itemId"]) || !uuid(value.itemId)) return null;
+    const item = common.document.stashResearchItems?.find(({ id }) => id === value.itemId);
+    return item?.kind === "quote" && item.originalQuoteCue
+      ? { ...common, action: "review_quote" as const, item } : null;
+  }
   if (value.action === "place") {
     if (!uuid(value.itemId)) return null;
     const item = common.document.stashResearchItems?.find(({ id }) => id === value.itemId);
@@ -517,15 +544,19 @@ function researchStashRequest(value: unknown) {
       return { ...common, preparedReceipt, action: "place_audio" as const, item, placement: value.placement, cueId: value.cueId,
         acknowledged: value.acknowledgeNarrationOverlap };
     }
-    if (!exact(value, [...keys, "itemId", "placement"])) return null;
+    const historical = item.kind === "quote" && !!item.originalQuoteCue;
+    if (!exact(value, [...keys, "itemId", "placement", ...(historical ? ["review", "seed"] : [])])) return null;
     if (item.kind === "quote") {
+      const review = historical ? quoteReview(value.review) : null;
+      const seed = historical && uuid(value.seed) ? value.seed : null;
+      if (historical && (!review || !seed)) return null;
       const parsed = quotePlacementRequest({ ...common, researchProjectId: item.quote.researchProjectId,
         quoteId: item.quote.researchQuoteId, quoteVersion: item.quote.researchQuoteVersion, placement: value.placement });
-      return parsed ? { ...common, action: "place" as const, item, target: { kind: "quote" as const, request: parsed.request } } : null;
+      return parsed && (!historical || parsed.request.destination.kind === "selected_words") ? { ...common, action: "place" as const, item, review, seed, target: { kind: "quote" as const, request: parsed.request } } : null;
     }
     const parsed = stillInsertRequest({ ...common, researchProjectId: item.still.researchProjectId,
       itemId: item.still.itemId, itemVersion: item.still.itemVersion, placement: value.placement });
-    return parsed ? { ...common, action: "place" as const, item, target: { kind: "still" as const,
+    return parsed ? { ...common, action: "place" as const, item, review: null, seed: null, target: { kind: "still" as const,
       placement: parsed.placement, expectedDocumentRevision: common.expectedDocumentRevision } } : null;
   }
   if (!record(value.location) || !exact(value.location, ["sectionId", "noteRowId", "afterItemId"]) ||
@@ -807,7 +838,7 @@ interface QuoteDefaultUndo {
 /** Host-only Research authority. No request transport or bearer reaches the browser. */
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
-  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "setClipLabel" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
+  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "quoteForReview" | "setQuoteDisplayText" | "setClipLabel" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection" |
     "placementCatalog" | "plainClip" | "localClipPreview"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
@@ -852,6 +883,85 @@ async function resolveResearchQuote(
     background: picture ? { kind: "still_image" as const, picture,
       ...(quote.sourceTitle ? { displayName: quote.sourceTitle } : {}) } : null,
   };
+}
+
+type SavedQuote = Extract<StashResearchItemV2, { kind: "quote" }>;
+async function reviewedQuoteSource(catalog: AuthoringResearchCatalog, item: SavedQuote): Promise<ResearchQuoteReviewSourceV2> {
+  const saved = item.quote;
+  if (!catalog.quoteForReview) throw new ResearchReadError(503, "Quote review is unavailable.");
+  const visible = async () => (await catalog.projects()).some(({ id }) => id.toLowerCase() === saved.researchProjectId);
+  if (!await visible()) throw new ResearchReadError(403, "Research project forbidden.");
+  const current = await catalog.quoteForReview(saved.researchProjectId, saved.researchQuoteId);
+  if (!current) {
+    if (!await visible()) throw new ResearchReadError(403, "Research project forbidden.");
+    return { kind: "removed" };
+  }
+  if (current.researchProjectId !== saved.researchProjectId || current.sourceId !== saved.researchSourceId ||
+      current.itemId !== saved.researchQuoteId || !revision(current.itemVersion) ||
+      current.itemVersion < saved.researchQuoteVersion) throw new ResearchReadError(409, "Quote identity or version changed.");
+  const quote: AuthorizedResearchQuoteV2 = { ...saved, researchQuoteVersion: current.itemVersion,
+    spokenText: /[[\]]/u.test(current.displayText) ? current.text : current.displayText,
+    displayText: current.displayText, speakerName: current.speakerName ?? "", speakerTitle: current.speakerTitle ?? "",
+    citationText: current.citationText, italicSpan: current.italicSpan };
+  delete quote.sourceRemoved;
+  delete quote.citationOverridden;
+  if (current.citationOverridden) quote.citationOverridden = true;
+  return { kind: "found", quote };
+}
+function quoteReviewProof(authorization: string, timelineProjectId: string, item: SavedQuote, live: ResearchQuoteReviewSourceV2) {
+  return createHmac("sha256", authorization).update(JSON.stringify(["quote-review/v1", timelineProjectId,
+    item.id, item.originalQuoteCue, item.quote, item.background, live])).digest("hex");
+}
+async function resolveQuoteTransfer(catalog: AuthoringResearchCatalog, authorization: string, timelineProjectId: string,
+  item: SavedQuote, review: QuoteReview) {
+  const live = await reviewedQuoteSource(catalog, item);
+  if (!matchesProof(review.proof, Buffer.from(quoteReviewProof(authorization, timelineProjectId, item, live), "hex"))) {
+    throw new ResearchReadError(409, "Review the current quote again.");
+  }
+  const resolved = resolveReviewedResearchQuoteV2(item.quote, live, review);
+  if (!resolved) throw new ResearchReadError(409, "Choose the reviewed quote wording.");
+  if (item.background && (!catalog.retainedQuotePicture || !await catalog.retainedQuotePicture(item.background.picture))) {
+    throw new ResearchReadError(404, "Retained quote picture unavailable.");
+  }
+  return resolved;
+}
+function quoteReplayIds(seed: string): string[] {
+  return Array.from({ length: 32 }, (_, index) => {
+    const bytes = createHash("sha256").update("vera/quote-restore/v1\0" + seed.toLowerCase() + "\0" + index).digest().subarray(0, 16);
+    bytes[6] = (bytes[6]! & 15) | 64;
+    bytes[8] = (bytes[8]! & 63) | 128;
+    const h = bytes.toString("hex");
+    return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
+  });
+}
+/** Same review boundary as direct/ordinary Sorting, used by the atomic range transaction.
+ * The caller has checked Timeline edit permission and supplies the actual saved head.
+ */
+export async function resolveResearchFollowUpQuote(catalog: AuthoringResearchCatalog, authorization: string,
+  projectId: string, document: ScriptDocumentV2, operation: ResearchFollowUpQuoteOperation): Promise<ResolvedFollowUpQuote> {
+  const saved = document.stashResearchItems?.find(item => item.id === operation.itemId);
+  if (!authorization || document.projectId !== projectId || saved?.kind !== "quote" || !saved.originalQuoteCue)
+    throw new ProjectDocumentError("version_conflict", 409);
+  try {
+    return { resolved: await resolveQuoteTransfer(catalog, authorization, projectId, saved, operation.review),
+      ids: quoteReplayIds(operation.seed) };
+  } catch (error) {
+    if (error instanceof ResearchReadError) {
+      if (error.status === 401 || error.status === 403) throw new ProjectAuthError("action_not_allowed", 403);
+      if (error.status === 409 || error.status === 404) throw new ProjectDocumentError("version_conflict", 409);
+    }
+    throw error;
+  }
+}
+function exactOriginalQuoteTarget(document: ScriptDocumentV2, item: SavedQuote, request: ResearchQuotePlacementV2) {
+  const cue = item.originalQuoteCue;
+  if (!cue || request.destination.kind !== "selected_words" || cue.rowId !== request.rowId ||
+      cue.startTokenId !== request.destination.startTokenId || cue.endTokenId !== request.destination.endTokenId) return false;
+  const row = document.activeDraft.blocks.find(block => block.id === cue.rowId);
+  if (row?.type !== "narration") return false;
+  const words = spokenTokensV2(row);
+  const start = words.findIndex(word => word.id === cue.startTokenId);
+  return start >= 0 && isDeepStrictEqual(words.slice(start, start + cue.tokenIds.length).map(word => word.id), cue.tokenIds);
 }
 
 export interface AuthoringResearchAccess {
@@ -1779,24 +1889,42 @@ export function createAuthoringHandler(
           count + (item.kind === "batch" ? item.operations.length : 1), 0);
         if (maxOperations(operations) > 1000) return researchResponse(400, { error: "invalid_sorting_trial" });
         let placementCounts: RowEditResultV2["placementCounts"];
-        const apply = (item: SortingOperation): RowEditResultV2 | null => {
+        const apply = async (item: SortingOperation): Promise<RowEditResultV2 | null> => {
           if (item.kind === "batch") {
             for (const nested of item.operations) {
-              const result = apply(nested);
+              const result = await apply(nested);
               if (result && !result.ok) return result;
             }
             return null;
           }
           if (item.kind === "undo") return trial.undo();
+          if (item.kind === "restore_quote") {
+            if (!research) throw new ResearchReadError(503, "Research unavailable.");
+            await research.authorizeTimelineProject(projectId, "edit_document");
+            const doc = trial.document;
+            const saved = doc.stashResearchItems?.find(candidate => candidate.id === item.itemId);
+            if (saved?.kind !== "quote" || !saved.originalQuoteCue) throw new ResearchReadError(409, "Saved quote changed.");
+            const parsed = quotePlacementRequest({ timelineProjectId: projectId, document: doc,
+              expectedDocumentRevision: doc.rowEditRevision ?? 0, researchProjectId: saved.quote.researchProjectId,
+              quoteId: saved.quote.researchQuoteId, quoteVersion: saved.quote.researchQuoteVersion, placement: item.placement });
+            if (!parsed || parsed.request.destination.kind !== "selected_words") throw new ResearchReadError(409, "Choose spoken words.");
+            const resolved = await resolveQuoteTransfer(research.catalog, authorization, projectId, saved, item.review);
+            return trial.applyReviewedQuote({ kind: "reviewed_quote", itemId: saved.id, request: parsed.request,
+              resolved, ids: quoteReplayIds(item.seed) });
+          }
           const result = item.kind === "visual"
             ? trial.applyVisual(item.command, item.expectedSequenceVersion)
             : trial.apply(item.command);
           if (result.ok) placementCounts = result.placementCounts;
           return result;
         };
+        if (body.action === "discard" && flat.some(item => item.kind === "restore_quote")) {
+          return researchResponse(200, { ...trial.discard(baseline), changed: false, movedRowIds: [],
+            projection: projectPrimarySequenceV2(baseline) });
+        }
         for (const operation of operations) {
-          const result = apply(operation);
-          if (result && !result.ok) return researchResponse(200, result);
+          const result = await apply(operation);
+          if (result && !result.ok) return researchResponse(200, { ...result, document: baseline });
         }
         if (body.action === "preview") {
           const document = trial.preview();
@@ -1816,7 +1944,9 @@ export function createAuthoringHandler(
           await prepareStashWordPlacements?.(projectId, request.headers.get("x-vera-write-session") || undefined, stashWordPlacements);
         }
         return researchResponse(200, accepted);
-      } catch {
+      } catch (error) {
+        if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+        if (error instanceof ResearchReadError) return researchQuoteError(error);
         return researchResponse(503, { error: "sorting_trial_unavailable" });
       }
     }
@@ -2150,7 +2280,7 @@ export function createAuthoringHandler(
       if (!body) return researchResponse(400, { error: "invalid_research_stash" });
       if (!research) return researchResponse(503, { error: "research_unavailable" });
       try {
-        await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
+        await research.authorizeTimelineProject(body.timelineProjectId, body.action === "review_quote" ? "view_document" : "edit_document");
       } catch (error) {
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         return researchResponse(503, { error: "timeline_authorization_unavailable" });
@@ -2161,6 +2291,7 @@ export function createAuthoringHandler(
       const source = body.action === "capture_quote_box" ? researchQuoteBoxForStashV2(document, body.boxRequest) : null;
       if (body.action === "capture_quote_box" && !source) return researchResponse(409, { error: "quote_box_changed" });
       const researchProjectId = body.action === "capture_quote_box" ? source!.box.researchProjectId! :
+        body.action === "review_quote" ? body.item.quote.researchProjectId :
         body.action === "place" ? (body.item.kind === "quote" ? body.item.quote.researchProjectId : body.item.still.researchProjectId) :
           body.action === "place_audio" ? (body.item.source.researchSelection?.researchProjectId ??
             body.item.source.researchClipAudio!.snapshot.researchProjectId) : body.researchProjectId;
@@ -2174,6 +2305,44 @@ export function createAuthoringHandler(
         const catalog = research.catalog;
         if (!(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
           return researchResponse(403, { error: "research_project_forbidden" });
+        }
+        // Historical quote review and direct restore use the exact saved head,
+        // not a browser-authored snapshot or destination.
+        if (body.action === "review_quote" || body.action === "place" && body.item.kind === "quote") {
+          const saved = await readSavedHead(new Request(`${origin}/v1/projects/${body.timelineProjectId}/document`, {
+            method: "GET", headers: { authorization },
+          }));
+          if (!saved.ok) return researchResponse([401, 403, 404].includes(saved.status) ? saved.status : 503, { error: "saved_script_unavailable" });
+          const head: unknown = await saved.json();
+          if (!record(head) || head.projectId !== body.timelineProjectId || !validateScriptDocumentV2(head.document).valid) {
+            return researchResponse(409, { error: "research_stash_changed" });
+          }
+          const itemId = body.item.id;
+          const item = (head.document as ScriptDocumentV2).stashResearchItems?.find(candidate => candidate.id === itemId);
+          // A quote from the Library needs only its own saved copy. A live page's script lacks the saved
+          // head's collaboration stamps, and may be a few words ahead of it.
+          if (item?.kind !== "quote" || !isDeepStrictEqual(item, body.item) ||
+              (body.action === "review_quote" || item.originalQuoteCue) && !isDeepStrictEqual(head.document, document)) {
+            return researchResponse(409, { error: "research_stash_changed" });
+          }
+          if (body.action === "review_quote") {
+            if (!item.originalQuoteCue) return researchResponse(409, { error: "research_stash_changed" });
+            const live = await reviewedQuoteSource(catalog, item);
+            return researchResponse(200, { itemId: item.id, saved: item.quote,
+              kind: live.kind === "removed" ? "removed" : live.quote.researchQuoteVersion === item.quote.researchQuoteVersion ? "current" : "changed",
+              ...(live.kind === "found" ? { version: live.quote.researchQuoteVersion, current: live.quote } : {}),
+              proof: quoteReviewProof(authorization, body.timelineProjectId, item, live) });
+          }
+          if (item.originalQuoteCue) {
+            if (body.target.kind !== "quote" || !body.review || !body.seed ||
+                !exactOriginalQuoteTarget(document, item, body.target.request)) return researchResponse(409, { error: "research_quote_cue_changed" });
+            const resolved = await resolveQuoteTransfer(catalog, authorization, body.timelineProjectId, item, body.review);
+            const ids = quoteReplayIds(body.seed);
+            let index = 0;
+            const result = consumeRestoredResearchQuoteV2(document, item.id, body.target.request, resolved, () => ids[index++] ?? "");
+            if (result.ok) lastSplit = null;
+            return researchResponse(200, result);
+          }
         }
         let result: RowEditResultV2;
         const hashOf = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -2307,14 +2476,20 @@ export function createAuthoringHandler(
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "still", still }, body.afterItemId);
         } else if (body.action === "capture_quote_box") {
-          if (!catalog.quote) return researchResponse(503, { error: "research_unavailable" });
+          // Only the review read can say a quote was removed. Without it, the plain read still
+          // finds the wording, and a quote it cannot read is refused.
+          const read = catalog.quoteForReview ?? catalog.quote;
+          if (!read) return researchResponse(503, { error: "research_unavailable" });
           const box = source!.box;
-          const quote = await catalog.quote(researchProjectId, box.researchQuoteId);
-          if (quote.researchProjectId !== researchProjectId || quote.itemId !== box.researchQuoteId ||
-              quote.sourceId !== box.researchSourceId || quote.itemVersion < box.researchQuoteVersion!) {
+          const quote = await read.call(catalog, researchProjectId, box.researchQuoteId);
+          if (quote && (quote.researchProjectId !== researchProjectId || quote.itemId !== box.researchQuoteId ||
+              quote.sourceId !== box.researchSourceId || quote.itemVersion < box.researchQuoteVersion!)) {
             return researchResponse(409, { error: "research_quote_changed" });
           }
-          const originalWording = quote.itemVersion === box.researchQuoteVersion
+          if (!quote && !(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
+            return researchResponse(403, { error: "research_project_forbidden" });
+          }
+          const originalWording = quote && quote.itemVersion === box.researchQuoteVersion
             ? /[[\]]/u.test(quote.displayText) ? quote.text : quote.displayText : null;
           result = captureResearchQuoteBoxV2(document, body.boxRequest, body.location, randomUUID(), originalWording, body.afterItemId);
         } else if (body.action === "place") {

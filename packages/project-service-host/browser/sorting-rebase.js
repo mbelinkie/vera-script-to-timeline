@@ -26,6 +26,7 @@ function contentById(document) {
   for (const bundle of Array.isArray(document?.stash) ? document.stash : []) {
     for (const row of Array.isArray(bundle?.rows) ? bundle.rows : []) result.set(row.id, JSON.stringify(row));
   }
+  for (const item of document?.stashResearchItems ?? []) result.set(item.id, JSON.stringify(item));
   return result;
 }
 
@@ -55,6 +56,11 @@ export function sortingTouchedIds(baseline, operations) {
   const edited = new Set();
   for (const item of flatten(operations)) {
     if (item.kind === "undo") continue;
+    if (item.kind === "restore_quote") {
+      if (typeof item.itemId === "string") edited.add(item.itemId);
+      if (typeof item.placement?.rowId === "string") edited.add(item.placement.rowId);
+      continue;
+    }
     const command = item.command;
     if (!command || typeof command !== "object") continue;
     if (item.kind === "command" && command.kind === "stash_rows") {
