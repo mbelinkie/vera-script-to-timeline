@@ -13,7 +13,7 @@ import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { defaultWordlessHoldV2, wordlessPlacementsV2 } from "./authoring-v2-wordless.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { researchClipTitleV2, transcriptResearchClipV2 } from "./research-plain-clip.js";
-import { narrationTrimV2, omittedImageFramingMotion, resolveAuthoringRecordGeometryV2, sourceFramesForDurationV2 } from "./compiler-core-v2.js";
+import { narrationTrimV2, resolveAuthoringRecordGeometryV2, sourceFramesForDurationV2 } from "./compiler-core-v2.js";
 import { EV24_COUNTRY_IDS, type readEv24AutomaticText } from "./ev24-lower-third.js";
 import type {
   AuthoringDefaultsV2, CompilerDependenciesV2, ContentSlot, FrameRangeV2, LowerThirdV2, NarratedVisualPayloadV2,
@@ -39,8 +39,6 @@ export interface PreviewPlanInputV2 {
   /** Effective project narration pace (60-260), as the footer's runtime estimate uses. */
   wordsPerMinute: number | null;
   visualOnlyStillDurationMs: AuthoringDefaultsV2["visualOnlyStillDurationMs"];
-  /** The project's saved picture zoom; absent is VERA's automatic zoom. */
-  imageMotionDefault?: AuthoringDefaultsV2["imageMotionDefault"];
   /** Generated narration timing. A row is used only when it still matches the row's words. */
   timing?: readonly NarrationTokenTimingMapV2[];
   boundaryEvidence?: readonly NarrationBoundaryEvidenceV1[];
@@ -96,9 +94,6 @@ export interface PreviewRowV2 extends FrameRangeV2 {
   notices: string[];
 }
 
-/** The point of the picture held at the middle of the frame, and its size against its framing. */
-export interface PreviewZoomV2 { focusX: number; focusY: number; scale: number }
-
 /** Paint order: a higher layer covers a lower one; within a layer the later array entry is on top. */
 export const PREVIEW_LAYERS = { main: 1, cutaway: 2, overlay: 3, supporting: 4 } as const;
 
@@ -113,8 +108,6 @@ export interface PreviewPictureV2 extends Entry {
   source: NarratedVisualPayloadV2["source"] | StandaloneVisualPayloadV2["source"] | null;
   mediaReferenceId: string | null;
   framingPolicy?: "contain" | "cover" | "native";
-  /** Stills only: the slow zoom the build gives this picture, from its first frame to its last. */
-  zoom?: { start: PreviewZoomV2; end: PreviewZoomV2 };
   onCamera?: { framing: "wide" | "tight"; takeId: string | null };
   /** Clips only. Frames count at `frameRate`, which is null when the clip's own rate is unknown. */
   clip?: { sourceInFrame: number; sourceOutFrame: number | null; frameRate: RationalRate | null };
@@ -357,22 +350,6 @@ function rangesOneByOne(input: PreviewPlanInputV2, row: NarrationBlockV2, map: T
   return { ranges: clipped, refused };
 }
 
-/**
- * The build's slow zoom and the framing it needs, or null for a picture that holds still. A picture follows
- * `mediaStillTreatment`; a page follows `resolve_page_motion` in prep_media_pages.py, which fills the frame to zoom.
- */
-function stillZoom(payload: Payload, projectDefault: PreviewPlanInputV2["imageMotionDefault"]): { zoom: NonNullable<PreviewPictureV2["zoom"]>; framingPolicy: PreviewPictureV2["framingPolicy"] } | null {
-  const page = payload.pictureKind === "capture";
-  if (!page && payload.pictureKind !== "image" && payload.pictureKind !== "graphic") return null;
-  // An article presentation moves its own camera.
-  if (payload.articlePresentation) return null;
-  const filled = page || payload.pictureKind === "image" && payload.framingPolicy === undefined;
-  const heldPage = page && !payload.imageMotion && payload.pageFraming?.endPercent === 0;
-  const motion = heldPage ? undefined : payload.imageMotion ?? projectDefault ?? (filled ? omittedImageFramingMotion : undefined);
-  if (motion?.mode !== "native_dynamic_zoom") return null;
-  return { zoom: structuredClone({ start: motion.start, end: motion.end }), framingPolicy: filled ? "cover" : payload.framingPolicy };
-}
-
 export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   const { document, frameRate } = input;
   if (![frameRate.numerator, frameRate.denominator].every((value) => Number.isSafeInteger(value) && value > 0)) throw new RangeError("frame rate must be positive safe integers");
@@ -401,12 +378,10 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     const known = mediaReferenceId ? media.get(mediaReferenceId) : undefined;
     const status: PreviewStatusV2 = wanted ? "missing" : payload.source.kind === "wall_of_text" ? "available"
       : payload.source.kind === "url" && !descriptor ? "unsupported" : known ?? "unchecked";
-    const still = stillZoom(payload, input.imageMotionDefault);
-    const framingPolicy = still?.framingPolicy ?? payload.framingPolicy;
     const picture: PreviewPictureV2 = {
       ...entry, layer, payloadId: payload.payloadId, kind: payload.pictureKind, name, status,
       card: wanted ? `Need to find: ${name}` : status === "offline" ? `Media offline: ${name}` : status === "unsupported" ? `Page not captured yet: ${name}` : null,
-      source: payload.source, mediaReferenceId, ...(framingPolicy ? { framingPolicy } : {}), ...(still ? { zoom: still.zoom } : {}),
+      source: payload.source, mediaReferenceId, ...(payload.framingPolicy ? { framingPolicy: payload.framingPolicy } : {}),
     };
     if (payload.pictureKind === "clip" && clip) {
       picture.clip = { sourceInFrame: clip.inFrame, sourceOutFrame: clip.outFrame, frameRate: clip.rate };

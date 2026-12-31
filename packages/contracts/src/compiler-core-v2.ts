@@ -147,8 +147,7 @@ const validateReport = ajv.getSchema<BuildReportV2>(buildReportSchema.$id)!;
 
 interface Fraction { n: bigint; d: bigint }
 type ImageMotionV1 = NonNullable<AuthoringDefaultsV2["imageMotionDefault"]>;
-/** The slow zoom a picture gets when neither it nor the project chooses one. */
-export const omittedImageFramingMotion = {
+const omittedImageFramingMotion = {
   mode: "native_dynamic_zoom",
   start: { focusX: 0.5, focusY: 0.5, scale: 1.05 },
   end: { focusX: 0.5, focusY: 0.5, scale: 1.2 },

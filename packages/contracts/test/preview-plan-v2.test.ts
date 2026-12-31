@@ -414,30 +414,6 @@ describe("preview plan for an unfinished script", () => {
     expect(look()).toEqual(before);
   });
 
-  it("gives a still the build's slow zoom, and none where the build holds it", () => {
-    const id = freshIds(2549_500), row = narration(id, "One ferry leaves at dawn.", "r0"), slot = row.primaryVisualSequence!.slots[0] as ContentSlot;
-    const automatic = { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .5, focusY: .5, scale: 1.2 } };
-    const picture = (change: object, more: Partial<PreviewPlanInputV2> = {}) => {
-      const payload = { ...visual(id, 1), imageMotion: undefined, ...change } as unknown as NarratedVisualPayloadV2;
-      for (const key of ["framingPolicy", "imageMotion"] as const) if (payload[key] === undefined) delete payload[key];
-      slot.payload = payload;
-      const { framingPolicy, zoom } = buildPreviewPlanV2({ document: documentOf(freshIds(2549_800), [row]), frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000, ...more }).pictures[0]!;
-      return { framingPolicy, zoom };
-    };
-    const own = { mode: "native_dynamic_zoom" as const, start: { focusX: .5, focusY: .5, scale: 1 }, end: { focusX: .5, focusY: .5, scale: 1.1 }, easing: "linear" as const };
-    expect(picture({ framingPolicy: undefined })).toEqual({ framingPolicy: "cover", zoom: automatic });
-    expect(picture({ framingPolicy: "contain" })).toEqual({ framingPolicy: "contain", zoom: undefined });
-    expect(picture({ framingPolicy: "contain", imageMotion: own }).zoom).toEqual({ start: own.start, end: own.end });
-    expect(picture({ framingPolicy: "contain" }, { imageMotionDefault: own }).zoom).toEqual({ start: own.start, end: own.end });
-    expect(picture({ framingPolicy: undefined }, { imageMotionDefault: { mode: "none" } }).zoom).toBeUndefined();
-    // A page fills the frame to zoom, unless its zoom is off or it is held.
-    const page = { pictureKind: "capture", framingPolicy: "contain" };
-    expect(picture(page)).toEqual({ framingPolicy: "cover", zoom: automatic });
-    expect(picture({ ...page, imageMotion: { mode: "none" } })).toEqual({ framingPolicy: "contain", zoom: undefined });
-    expect(picture({ ...page, pageFraming: { target: { kind: "auto" }, startPercent: 0, endPercent: 0 } }).zoom).toBeUndefined();
-    expect(picture({ ...page, articlePresentation: {} }).zoom).toBeUndefined();
-  });
-
   it("plays music across rows, past an empty one, and says when the file is missing", () => {
     const { input, document, rows } = unfinished();
     const span = document.rowAudioSpans![0]!;

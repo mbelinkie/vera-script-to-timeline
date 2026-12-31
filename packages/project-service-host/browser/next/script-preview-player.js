@@ -34,18 +34,6 @@ const frameAt = (seconds, plan) => Math.floor(seconds * fps(plan) + 1e-4);
 const playable = item => item.status === "available" || item.status === "unchecked";
 const stopped = () => new DOMException("Stopped", "AbortError");
 
-/**
- * A still's slow zoom at a project frame, or null. As in Resolve's Dynamic Zoom, the middle point and the reciprocal of
- * the size move evenly from the picture's first frame to its last. The build accepts no other easing.
- */
-export function pictureZoomAt(picture, frame) {
-  if (!picture?.zoom) return null;
-  const { start, end } = picture.zoom, last = picture.endFrame - picture.startFrame - 1;
-  const along = last > 0 ? Math.min(1, Math.max(0, (frame - picture.startFrame) / last)) : 0;
-  const between = (from, to) => from + (to - from) * along;
-  return { focusX: between(start.focusX, end.focusX), focusY: between(start.focusY, end.focusY), scale: 1 / between(1 / start.scale, 1 / end.scale) };
-}
-
 /** The plan's shots as pictures to put on screen, in seconds. Shots that carry straight on become one. */
 export function previewSegments(plan) {
   const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
@@ -414,32 +402,6 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (win.performance.now() - waitingSince >= patience) show(card, `Loading: ${segment.text}`);
   }
 
-  /** The zoom comes from the frame alone, so playing to a frame and scrubbing to it show the same picture. */
-  function zoomPicture(now, frame) {
-    const surface = surfaces.get(segmentAt(now));
-    // A picture kept up while the next one loads stays as it was.
-    if (surface?.kind !== "image" || surface.element !== shown) return;
-    const shot = plan.shots.find(item => item.startFrame <= frame && frame < item.endFrame);
-    if (!shot) return;
-    const { element } = surface, zoom = pictureZoomAt(plan.pictures.find(item => item.id === shot.pictureId), frame);
-    let transform = "";
-    if (zoom) {
-      let x = 0, y = 0;
-      if (zoom.focusX !== 0.5 || zoom.focusY !== 0.5) {
-        // The picture's own size as a share of the frame, which its framing decides.
-        const wide = element.naturalWidth / element.naturalHeight / (stage.clientWidth / stage.clientHeight) || 1;
-        const fit = element.style.objectFit === "cover" ? Math.max : Math.min;
-        x = (0.5 - zoom.focusX) * fit(1, wide) * zoom.scale * 100;
-        y = (0.5 - zoom.focusY) * fit(1, 1 / wide) * zoom.scale * 100;
-      }
-      transform = `translate(${x.toFixed(4)}%, ${y.toFixed(4)}%) scale(${zoom.scale.toFixed(6)})`;
-    }
-    if (surface.transform === transform) return;
-    surface.transform = transform;
-    // A moved picture may show its own cropped edges, and black past them, never the picture underneath.
-    style(element, { transform, overflow: transform ? "visible" : "", boxShadow: transform ? "0 0 0 100vmax #000" : "" });
-  }
-
   // ---- sound
 
   function prepareSounds(now) {
@@ -591,7 +553,6 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     parkCovered(now);
     // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
     const frame = Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1));
-    zoomPicture(now, frame);
     // Keep the legacy/no-effect playback path free of style writes. A message card stays readable.
     // A replacement plan may remove the last enabled graphic; clear its filter once.
     if (backdropGraphics.length || backdropFilter) {

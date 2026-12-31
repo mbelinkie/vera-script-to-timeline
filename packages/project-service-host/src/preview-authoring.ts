@@ -3,7 +3,7 @@ import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { LEGACY_VISUAL_HOLD_MS } from "@vera/contracts/authoring-v2";
 import { videoFormatTimeline, type EffectiveProjectSettings, type DocumentView } from "@vera/project-documents";
 
-import { buildPreviewPlanV2, type PreviewPlanInputV2 } from "@vera/contracts/preview-plan-v2";
+import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { previewSoundResponse, type PreviewNarration, type PreviewPlanBase } from "./preview-narration.js";
 
@@ -19,9 +19,6 @@ const SOUND = new RegExp(`^/projects/(${ID})/(?:preview-narration|preview-plan/c
  * Play all reads the same cached WAV at `preview-plan/cached/audio/:voice/:audioId`.
  */
 export const isPreviewRoute = (path: string, method: string): boolean => method === "GET" && (PLAN.test(path) || CACHED.test(path) || SOUND.test(path));
-
-/** The saved project settings that change what the preview shows. */
-type PreviewSettings = Partial<Pick<PreviewPlanInputV2, "visualOnlyStillDurationMs" | "imageMotionDefault">>;
 
 let lowerThirdText: ReturnType<typeof readEv24AutomaticText> | undefined;
 
@@ -47,7 +44,7 @@ export async function handlePreview(request: Request, path: string, narration: P
     if (!saved.ok) return saved;
     if (!stored.ok) return stored;
     const { document, revision, digest } = await saved.json() as DocumentView;
-    const { settings, effective } = await stored.json() as { settings: PreviewSettings | null; effective: EffectiveProjectSettings };
+    const { settings, effective } = await stored.json() as { settings: { visualOnlyStillDurationMs?: number } | null; effective: EffectiveProjectSettings };
     const countdown = effective.wallOfTextCountdown;
     const timeline = videoFormatTimeline(effective.videoFormat);
     const speech = await narration.plan(previewBase(document, settings, effective), fromRowId, cached !== null);
@@ -58,20 +55,19 @@ export async function handlePreview(request: Request, path: string, narration: P
 
 /** One settings/clock basis for script playback and the read-only cue editor.
  * Opening the editor never starts a computer voice job. */
-function previewBase(document: ScriptDocumentV2, settings: PreviewSettings | null,
+function previewBase(document: ScriptDocumentV2, settings: { visualOnlyStillDurationMs?: number } | null,
   effective: EffectiveProjectSettings): PreviewPlanBase {
   const { narrationPace: pace, wallOfTextCountdown: countdown } = effective;
   try { lowerThirdText ??= readEv24AutomaticText(); } catch { /* optional graphic text */ }
   return { document, frameRate: videoFormatTimeline(effective.videoFormat).frameRate,
     wordsPerMinute: pace.source === "measured" && pace.measured ? pace.measured.wordsPerMinute : pace.manualWordsPerMinute,
     visualOnlyStillDurationMs: settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS,
-    ...(settings?.imageMotionDefault ? { imageMotionDefault: settings.imageMotionDefault } : {}),
     ...(lowerThirdText ? { lowerThirdText } : {}),
     ...(countdown ? { countdownAssetFrames: countdown.frameCount } : {}) };
 }
 
 export async function presentationPreviewPlan(document: ScriptDocumentV2,
-  settings: PreviewSettings | null, effective: EffectiveProjectSettings,
+  settings: { visualOnlyStillDurationMs?: number } | null, effective: EffectiveProjectSettings,
   narration?: PreviewNarration) {
   const base = previewBase(document, settings, effective);
   return narration ? (await narration.plan(base, undefined, true)).plan : buildPreviewPlanV2(base);

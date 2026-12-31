@@ -107,23 +107,21 @@ it("plays through cuts with the frame on screen matching the words being heard",
   expect(errors).toEqual([]);
 }, 60_000);
 
-it("shows the same zoom and blur at a frame whether it is played to or scrubbed to", async () => {
+it("shows the same blur at a frame whether it is played to or scrubbed to", async () => {
   await open();
   const photo = plan.pictures.find(picture => picture.name === "Photo 0")!, from = photo.startFrame + 24, to = from + 60;
   const quote: PreviewPlanV2["graphics"][number] = { id: "played-backdrop", rowId: photo.rowId, timing: "measured",
     startFrame: from, endFrame: to, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
     speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
-  const zoom = { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .5, focusY: .5, scale: 1.2 } };
-  await load({ ...plan, graphics: [quote], pictures: plan.pictures.map(picture => picture === photo ? { ...picture, zoom } : picture) });
+  await load({ ...plan, graphics: [quote] });
   expect(await play({ from: from - 12 })).toBe("playing");
-  type Look = { frame: number; name: string; filter: string; transform: string };
+  type Look = { frame: number; name: string; filter: string };
   const played = await page.evaluate(async until => {
     const { preview } = window as unknown as Page_, looks: Look[] = [];
-    const image = () => [...document.querySelectorAll<HTMLElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1");
     while (preview.player.state().status === "playing" && preview.log.frame! < until) {
       await new Promise(resolve => { requestAnimationFrame(resolve); });
       // The frame and its styles are set in one pass, so they belong together.
-      looks.push({ frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter, transform: image()?.style.transform ?? "" });
+      looks.push({ frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter });
     }
     preview.player.pause();
     return looks;
@@ -137,16 +135,10 @@ it("shows the same zoom and blur at a frame whether it is played to or scrubbed 
     scrubbed.push(await page.evaluate(async at => {
       const { preview } = window as unknown as Page_;
       await preview.player.seek(at);
-      const image = [...document.querySelectorAll<HTMLElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1");
-      return { frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter, transform: image?.style.transform ?? "" };
+      return { frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter };
     }, frame));
   }
   expect(scrubbed).toEqual([...byFrame.values()]);
-  // The zoom goes on through the effect: every later frame is larger, with no jump or restart.
-  const sizes = [...byFrame.values()].map(look => Number(/scale\(([\d.]+)\)/u.exec(look.transform)?.[1]));
-  sizes.forEach((size, index) => { if (index) expect(size).toBeGreaterThan(sizes[index - 1]!); });
-  expect(sizes[0]).toBeGreaterThan(1.05);
-  expect(sizes.at(-1)).toBeLessThan(1.2);
   expect(errors).toEqual([]);
 }, 60_000);
 
