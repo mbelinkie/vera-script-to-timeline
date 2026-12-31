@@ -15,7 +15,11 @@ import pytest
 from vera_timeline_agent import intro_outro_inputs
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.intro_outro_inputs import IntroOutroBuild, ShowFilesError
-from vera_timeline_agent.music_input import inspect_music, resolve_music_bindings
+from vera_timeline_agent.music_input import (
+    inspect_music,
+    music_event_id,
+    resolve_music_bindings,
+)
 from vera_timeline_agent.v2_package import V2PackageError, _validate_intro_outro
 
 Json = dict[str, Any]
@@ -88,7 +92,7 @@ def show(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     (tmp_path / "Media").mkdir()
 
     def inspect(path: Path, **_: Any) -> SimpleNamespace:
-        name, _, held = path.read_bytes().partition(b"|")
+        name, _separator, held = path.read_bytes().partition(b"|")
         frames, rate = SHOTS[name]
         if held:
             lead, tail = map(int, held.split(b","))
@@ -363,7 +367,7 @@ def test_only_show_music_may_be_stereo_and_it_stays_stereo(tmp_path: Path) -> No
         inspect_music(path, digest)
     source = {"artifactId": "artifact", "contentHash": digest}
     document = {"id": "doc", "rowAudioSpans": [{"id": "span", "source": source}]}
-    key = intro_outro_inputs.music_event_id("doc", "span", "artifact")
+    key = music_event_id("doc", "span", "artifact")
     dependencies: Json = {
         "introOutro": {"items": [], "musicSpanIds": ["span"]},
         "roles": {},
