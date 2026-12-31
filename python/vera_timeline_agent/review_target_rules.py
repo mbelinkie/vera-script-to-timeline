@@ -604,6 +604,25 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         start, end = place[0], place[0] + place[1]
         covered = [r for r in now_order if said[r][0] < end and start < said[r][1]]
         if len({sections.get(r) for r in covered}) > 1:
+            # T1: an existing crossing that merely followed its row's ripple
+            # is not a new crossing edit. Check the built word spans as well.
+            if (
+                place[1] == item["durationFrames"]
+                and start - item["startFrame"] == slides[owner]
+            ):
+                built_sections = set()
+                for row in saved:
+                    clips = [i for i in row["items"] if not is_music(i)]
+                    words = [i for i in clips if kinds.get(i["eventId"]) == "narration"]
+                    anchors = words or clips
+                    if (
+                        anchors
+                        and min(i["startFrame"] for i in anchors) < _end(item)
+                        and item["startFrame"] < max(map(_end, anchors))
+                    ):
+                        built_sections.add(sections.get(row["rowId"]))
+                if len(built_sections) > 1:
+                    continue
             # T13: the original row's edit belongs to the same blocked card,
             # even if the picture was dragged completely away from that row.
             crossing.append([owner, *(r for r in covered if r != owner)])

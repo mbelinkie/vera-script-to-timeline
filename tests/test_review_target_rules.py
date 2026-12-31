@@ -92,7 +92,10 @@ def test_existing_picture_heading_crossing(
         assert card["choices"] == ["Accept Resolve", "Keep current script", "Defer"]
 
 
-def test_unchanged_existing_picture_crossing_heading_is_not_newly_blocked() -> None:
+@pytest.mark.parametrize("ripple", [False, True], ids=["unchanged", "rippled"])
+def test_unchanged_existing_picture_crossing_heading_is_not_newly_blocked(
+    ripple: bool,
+) -> None:
     fixture, base, _ = _i01_existing_picture()
     base.update(durationFrames=450, sourceEndFrame=450)
     event = next(
@@ -103,7 +106,26 @@ def test_unchanged_existing_picture_crossing_heading_is_not_newly_blocked() -> N
     event["recordRange"]["endFrame"] = 2850
     event["sourceRange"]["endFrame"] = 450
     fixture["currentManifest"] = fixture["baselineManifest"]
-    assert inbound_cards(fixture, {}) == []
+    if ripple:
+        # Delete the first row and slide every subsequent clip back by 300 frames.
+        items = {
+            i["resolveItemId"]: i
+            for row in fixture["baselineMap"]["rows"]
+            for i in row["items"]
+        }
+        for row in fixture["observation"]["rows"]:
+            for item in row["items"]:
+                if row["rowId"] == "r1":
+                    item["status"] = ["removed"]
+                else:
+                    start = items[item["resolveItemId"]]["startFrame"]
+                    item.update(
+                        status=["moved"],
+                        changes={"startFrame": {"before": start, "after": start - 300}},
+                    )
+    cards = inbound_cards(fixture, {})
+    assert [card["rows"] for card in cards] == ([["r1"]] if ripple else [])
+    assert not any(card["blocked"] for card in cards)
 
 
 def _music_bed(event_id: str, owner: str, end_row: str) -> Json:
