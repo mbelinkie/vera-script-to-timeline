@@ -354,13 +354,15 @@ test("#2226 selected framing's arrow keys use the guarded save and exact next fo
   assert.equal(calls[0][1].framing, alternate === wide ? "wide" : "tight");
   assert.ok(calls[0][3].selector.includes(alternate.getAttribute("data-frame")));
   await selected.listeners.click();
-  assert.equal(calls.length, 1, "the framing it already has is not sent as a change");
+  assert.equal(calls.length, 2, "the displayed default Wide must reach the saved command");
+  assert.deepEqual(cameraFramingFor(f.saved, calls[1][1].basis, calls[1][1].framing),
+    { kind: "set_on_camera_framing", blockId: "b", slotId: "oc-b", framing: "wide" });
   edits.writable = false;
   await selected.listeners.keydown(event);
   mount.dispose();
   edits.writable = true;
   await selected.listeners.keydown(event);
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 });
 
 test("#2226 typing before the card moves its words, not the card; a changed card is not guessed at", () => {
