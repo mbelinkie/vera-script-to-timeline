@@ -2133,6 +2133,7 @@ export interface StashResearchQuoteV2 {
   noteRowId: null | string;
   kind: "quote";
   quote: StashResearchQuoteSnapshotV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   originalQuoteCue?: OriginalVisualCueV21;
   background: null | {
     kind: "still_image";

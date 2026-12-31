@@ -1,3 +1,4 @@
+import { graphicBackgroundControls } from "./z33-graphic-background-controls.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 import { control, el, setTableCardOpen, tableCardOpenTarget } from "./z73-table-card.js";
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
@@ -481,6 +482,21 @@ function createSession(document, schema) {
       settings.append(text("z73-label", "Layout"), row("z73-row z73-layout", layoutButtons(), text("z73-note", layoutNote(check.layout))),
         text("z73-label", "Text size"), row("z73-row z73-sizing", ...sizing(), text("z73-grow", ""), fitText()));
       body.append(drawn.wrap, state.fit && !state.fit.ok ? misfit() : highlightRow(), settings, advanced());
+    }
+    if (state.overlayId) {
+      const effect = state.basis.event.backgroundEffect ?? null;
+      const controls = graphicBackgroundControls(document, effect, async value => {
+        controls.update(value, false);
+        const basis = { ...state.basis, eventId: state.overlayId };
+        const result = await ctx.edits.panel(state.rowId, { kind: "graphic_background_intent",
+          intent: { basis, was: effect, value } }, "Edit graphic background",
+          { selector: `[data-z33-card="${view.CSS.escape(state.overlayId)}"] button` }).catch(() => ({ ok: false }));
+        if (active === state && refresh(state)) {
+          if (!result.ok && !result.committed) state.message = result.message || "The graphic background could not be saved.";
+          render();
+        }
+      }, writable() && !busy);
+      body.append(controls.node);
     }
     if (state.message) {
       const alert = row("z73-refusal", text("", state.message));

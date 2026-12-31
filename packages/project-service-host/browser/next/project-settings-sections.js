@@ -3,6 +3,7 @@ import { debt, condition } from "./unavailable-control.js";
 import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
 // project-settings.js; a control with no data behind it goes through unwired().
+import { graphicBackgroundKind } from "./project-settings.js";
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
@@ -629,6 +630,37 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     h("label", "ps-choice ps-muted", null, "Camera color", select(h, ["Automatic"], { disabled: true }))));
   // Not in r7. Kept last so every approved card keeps its place.
   releases.push(mountAppearanceCard(parent, settings.appearance));
+  const backdrop = settings.graphicBackground;
+  const amounts = ["blur", "darken"].map(key => {
+    const label = key === "blur" ? "Blur" : "Darken";
+    const input = h("input", "", { type: "range", min: "0", max: "100", step: "0.1", "aria-label": label + " starting amount" });
+    const value = h("span", "ps-unit", null, "");
+    return { key, input, value, node: h("label", "ps-choice ps-wrap", null, label, input, value) };
+  });
+  const backdropRow = card(h, "graphic-background", cardHead(h, "Graphic background"),
+    note(h, "Starting amounts for new quote boxes. Existing graphics stay unchanged."),
+    ...amounts.map(item => item.node));
+  add(backdropRow);
+  const backdropSetting = mountSetting(backdropRow, backdrop, {
+    key: "graphic-background", title: "Graphic background", label: graphicBackgroundKind.label,
+    isDefault: value => graphicBackgroundKind.same(value, graphicBackgroundKind.defaultValue),
+    draw(_s, enabled, value) {
+      for (const item of amounts) {
+        item.input.disabled = !enabled;
+        item.input.value = String((value?.[item.key] ?? graphicBackgroundKind.defaultValue[item.key]) * 100);
+        item.value.textContent = item.input.value + "%";
+      }
+    },
+  });
+  for (const item of amounts) {
+    item.input.addEventListener("input", () => { item.value.textContent = item.input.value + "%"; });
+    item.input.addEventListener("change", () => {
+      const value = Object.fromEntries(amounts.map(({ key, input }) => [key, Number(input.value) / 100]));
+      backdrop.edit(value); void backdrop.save();
+    });
+  }
+  void backdrop.open();
+  releases.push(() => backdropSetting.release());
   const low = number(h, { min: "-60", max: "0", step: "any", "aria-label": "Low audio attenuation in dB" });
   const lowRow = card(h, "audio-low", cardHead(h, "Low audio level"),
     note(h, "Attenuation relative to Full for audio cues. Applies to previews and the next build. Default: −15 dB."),

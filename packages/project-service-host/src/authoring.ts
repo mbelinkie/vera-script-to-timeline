@@ -24,6 +24,7 @@ import {
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
@@ -1196,6 +1197,15 @@ export function createAuthoringHandler(
     if (!response.ok) return undefined;
     const view = await response.json() as { settings?: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 | null };
     return view.settings?.schemaVersion === "authoring-project-settings/v2" ? view.settings.transitions : undefined;
+  }
+
+  async function projectGraphicBackground(projectId: string) {
+    const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, { headers: { authorization } }));
+    if (response.status === 404) return { enabled: true, ...DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE };
+    if (!response.ok) throw new Error("Project graphic background settings are unavailable.");
+    const { settings } = await response.json() as { settings?: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 | null };
+    return { enabled: true, ...(settings?.schemaVersion === "authoring-project-settings/v2"
+      ? settings.graphicBackgroundAppearance ?? DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE : DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE) };
   }
 
   async function projectVisualHoldMs(projectId: string): Promise<number> {
@@ -2512,7 +2522,8 @@ export function createAuthoringHandler(
             const current = await catalog.still(researchProjectId, item.still.itemId, item.still.itemVersion);
             if (!isDeepStrictEqual(current, item.still)) return researchResponse(409, { error: "research_still_changed" });
           }
-          result = consumeResearchStashItemV2(document, item.id, body.target);
+          result = consumeResearchStashItemV2(document, item.id, body.target,
+            item.kind === "quote" ? await projectGraphicBackground(body.timelineProjectId) : undefined);
         } else return researchResponse(400, { error: "invalid_research_stash" });
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
@@ -2543,7 +2554,8 @@ export function createAuthoringHandler(
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         const { quote, background } = await resolveResearchQuote(research.catalog, researchProjectId, quoteId, quoteVersion, () => projectQuotePin(body.timelineProjectId));
-        const result = placeResearchQuoteV2(document, quote, background, body.request);
+        const result = placeResearchQuoteV2(document, quote, background, body.request, undefined,
+          { backgroundEffect: await projectGraphicBackground(body.timelineProjectId) });
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
       } catch (error) {

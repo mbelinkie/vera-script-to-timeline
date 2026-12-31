@@ -116,6 +116,7 @@ describe("place Research quote as one document edit", () => {
     }), generator());
     expect(first.ok, JSON.stringify(first.diagnostics)).toBe(true);
     const wide = placed(first.document);
+    expect(wide.row.overlayEvents[0]!.backgroundEffect).toEqual({ enabled: true, blur: .015, darken: .4 });
     const narrow = placeResearchQuoteV2(first.document, { ...quote(), displayText: "A second authored box", sourceRemoved: true },
       picture(), { ...request(wide.row, {
         kind: "selected_words", startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[1]!.id,
@@ -135,6 +136,7 @@ describe("place Research quote as one document edit", () => {
         endTokenId: row.tokens[1]!.id, tokenIds: [row.tokens[1]!.id] },
       quote: { ...quote(), spokenText: "A second authored box", displayText: "A second authored box", sourceRemoved: true },
       background: picture(),
+      backgroundEffect: { enabled: true, blur: .015, darken: .4 },
     }]);
     const remaining = placed(capture.document).row;
     expect(remaining.tokens).toEqual(row.tokens);

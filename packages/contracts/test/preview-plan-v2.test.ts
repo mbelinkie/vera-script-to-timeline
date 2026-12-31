@@ -359,15 +359,16 @@ describe("preview plan for an unfinished script", () => {
     const { id, input, rows } = unfinished();
     const slot = rows.last.primaryVisualSequence!.slots[0] as ContentSlot;
     slot.payload = { ...visual(id, 1), displayName: "Calm", showResearchStillCredit: true, researchStill: { title: "Calm", credit: " Photo: A. Keeper " } } as NarratedVisualPayloadV2;
-    const quote = { ...overlay(id, rows.last, 0, 1), quoteBox: { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4", italicSpan: null, templateRevision: digest("t"), backgroundPayloadId: id() } };
-    const table = { ...overlay(id, rows.last, 2, 3), table: { templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274" as const,
+    const quote = { ...overlay(id, rows.last, 0, 1), backgroundEffect: { enabled: true, blur: .015, darken: .4 }, quoteBox: { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4", italicSpan: null, templateRevision: digest("t"), backgroundPayloadId: id() } };
+    const table = { ...overlay(id, rows.last, 2, 3), backgroundEffect: { enabled: false, blur: .02, darken: .5 }, table: { templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274" as const,
       values: { title: "Tides", tableData: [["Day", "High"], ["Mon", "4.1"]] as [[string, string], [string, string]], layout: "auto" as const, highlightRows: [1], tableTextSize: 60, shrinkToFit: false, highlightWord: wordAnchor(rows.last, 3) } } };
     // Overlapping graphics are kept too, although the build would ask for a change.
     rows.last.overlayEvents.push(quote, table, overlay(id, rows.last, 1, 2, { ...visual(id, 1), displayName: "Over the photo" }));
     const plan = buildPreviewPlanV2(input);
     const last = plan.rows.at(-1)!;
     expect(plan.graphics.find((item) => item.kind === "quote_box")).toMatchObject({ quote: "It rang twice.", speaker: "Ada", speakerTitle: "Keeper", citation: "Log, p. 4", startFrame: last.startFrame });
-    expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, highlightFrame: last.words[3]!.startFrame });
+    expect(plan.graphics.find((item) => item.kind === "quote_box")?.backgroundEffect).toEqual(quote.backgroundEffect);
+    expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, backgroundEffect: table.backgroundEffect, highlightFrame: last.words[3]!.startFrame });
     // The credit leaves when another picture covers the photo.
     expect(plan.graphics.filter((item) => item.kind === "photo_credit")).toEqual([expect.objectContaining({ text: "Photo: A. Keeper", startFrame: last.startFrame, endFrame: last.words[1]!.startFrame })]);
   });

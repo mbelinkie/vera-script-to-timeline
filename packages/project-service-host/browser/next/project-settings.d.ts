@@ -16,6 +16,7 @@ export const stillKind: SettingKind<number>;
 export const motionKind: SettingKind<ImageMotion>;
 export const barsKind: SettingKind<boolean>;
 export const jumpCutsKind: SettingKind<boolean>;
+export const graphicBackgroundKind: SettingKind<{ blur: number; darken: number }>;
 export const lowAudioKind: SettingKind<number>;
 export const defaultQuoteTemplate: string;
 export const unavailableQuoteTemplate: string;
@@ -36,6 +37,8 @@ export function createProjectSettings(options: SettingOptions & {
   title: SettingController<string>; pace: SettingController<NarrationPace>; still: SettingController<number>;
   motion: SettingController<ImageMotion>; bars: SettingController<boolean>; jumpCuts: SettingController<boolean>; lowAudio: SettingController<number>;
   transitions: SettingController<ProjectTransitions>;
+  graphicBackground: SettingController<{ blur: number; darken: number }>;
+  readGraphicBackgroundAppearance(): Promise<{ blur: number; darken: number }>;
   transitionCatalog(): Promise<unknown[]>;
   quoteTemplate: SettingController<string>;
   quoteTemplateLabel(id: string | null): string;

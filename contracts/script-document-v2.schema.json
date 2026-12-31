@@ -289,6 +289,7 @@
         "quote": {
           "$ref": "#/$defs/StashResearchQuoteSnapshotV2"
         },
+        "backgroundEffect": { "$ref": "#/$defs/GraphicBackgroundEffectV2" },
         "originalQuoteCue": {
           "description": "Historical overlay spoken-word interval, independent of its background coverage and Stash location.",
           "$ref": "#/$defs/OriginalVisualCueV2"
@@ -296,7 +297,8 @@
         "background": {
           "$ref": "#/$defs/StashResearchQuoteBackgroundV2"
         }
-      }
+      },
+      "dependentRequired": { "backgroundEffect": ["originalQuoteCue"] }
     },
     "StashResearchStillV2": {
       "type": "object",
