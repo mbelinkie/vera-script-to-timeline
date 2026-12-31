@@ -3,7 +3,7 @@ import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { introOutroItemV2, outroMusicStartV2, validIntroOutroCommandV2, type IntroOutroCommandV2, type OutroV2 } from "../src/authoring-v2-intro-outro.js";
 import { applyRowEditV2, serializeAuthoringDocumentV2 } from "../src/authoring-v2-rows.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2.js";
-import { docOf, id, rowOf } from "./support/helper-examples-v2.js";
+import { docOf, rowOf } from "./support/helper-examples-v2.js";
 
 const version = { id: "made-up-show-1", name: "Made-up Show" };
 const rows = () => [rowOf("Cold open words.", 10), rowOf("", 20), rowOf("One two three. Four five six.", 30), rowOf("Seven eight.", 40), rowOf("The end.", 50)];
