@@ -5197,20 +5197,6 @@ def run_workflow_delivery_v2(
             and not native_otio
             and all(is_swish(plan) for plan in direct_transitions)
         )
-        if connected_identity == STUDIO_21_2_1:
-            try:
-                _require_studio_2121_build(
-                    package,
-                    transition_plans,
-                    existing_project=existing_project,
-                    external_scripting=external_scripting,
-                    qualified_route=qualified_route,
-                    bar_removal=has_bar_removal_candidate,
-                    swish_only=swish_only,
-                )
-            except WorkflowV2Error as error:
-                result["refusal"] = str(error)
-                raise
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
@@ -5339,6 +5325,21 @@ def run_workflow_delivery_v2(
                 )
             except WorkflowV2Error as error:
                 # Fixed, locally authored text; the CLI relays it to the writer.
+                result["refusal"] = str(error)
+                raise
+        # Keep the effect-specific recovery instructions above the version gate.
+        if connected_identity == STUDIO_21_2_1:
+            try:
+                _require_studio_2121_build(
+                    package,
+                    transition_plans,
+                    existing_project=existing_project,
+                    external_scripting=external_scripting,
+                    qualified_route=qualified_route,
+                    bar_removal=has_bar_removal_candidate,
+                    swish_only=swish_only,
+                )
+            except WorkflowV2Error as error:
                 result["refusal"] = str(error)
                 raise
         otio_path = _verify_native_otio_plan(package) if native_otio else None
