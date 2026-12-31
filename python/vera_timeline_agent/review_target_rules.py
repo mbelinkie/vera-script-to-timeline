@@ -612,13 +612,15 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             ):
                 built_sections = set()
                 for row in saved:
-                    clips = [i for i in row["items"] if not is_music(i)]
-                    words = [i for i in clips if kinds.get(i["eventId"]) == "narration"]
-                    anchors = words or clips
+                    built_clips = [i for i in row["items"] if not is_music(i)]
+                    built_words = [
+                        i for i in built_clips if kinds.get(i["eventId"]) == "narration"
+                    ]
+                    built_anchors = built_words or built_clips
                     if (
-                        anchors
-                        and min(i["startFrame"] for i in anchors) < _end(item)
-                        and item["startFrame"] < max(map(_end, anchors))
+                        built_anchors
+                        and min(i["startFrame"] for i in built_anchors) < _end(item)
+                        and item["startFrame"] < max(map(_end, built_anchors))
                     ):
                         built_sections.add(sections.get(row["rowId"]))
                 if len(built_sections) > 1:
