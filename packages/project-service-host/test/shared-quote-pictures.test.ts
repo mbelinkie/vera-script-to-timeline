@@ -46,7 +46,7 @@ it("uses the opened release for recovered pictures and both new kinds of retaine
   }) };
   const principal = { principalKind: "user" as const, principalId: randomUUID() };
   const catalog = (root?: string) =>
-    createSharedResearchAccess(pool, "http://127.0.0.1:43581", Buffer.from("synthetic"), root).researchFor(principal);
+    createSharedResearchAccess(pool, "http://127.0.0.1:43581", "synthetic", root).researchFor(principal);
   try {
     vi.stubEnv("HOME", home);
     await mkdir(home, { mode: 0o700 });
@@ -54,17 +54,17 @@ it("uses the opened release for recovered pictures and both new kinds of retaine
     await mkdir(dirname(recoveredFile), { recursive: true, mode: 0o700 });
     await writeFile(recoveredFile, recovered.bytes, { mode: 0o600 });
     const shared = await catalog(candidate);
-    await expect(shared.retainedQuotePicture(recovered.picture)).resolves.toEqual(recovered.bytes);
+    await expect(shared.retainedQuotePicture!(recovered.picture)).resolves.toEqual(recovered.bytes);
     reads.readQuotePicture.mockResolvedValue(added);
     reads.readQuotePassage.mockResolvedValue({ passage, bytes: excerpt.bytes });
-    await expect(shared.quotePicture(project, quote)).resolves.toEqual(added.picture);
-    await expect(shared.quotePassage(project, quote)).resolves.toEqual(passage);
+    await expect(shared.quotePicture!(project, quote)).resolves.toEqual(added.picture);
+    await expect(shared.quotePassage!(project, quote)).resolves.toEqual(passage);
     for (const { picture, bytes } of [added, excerpt]) {
       await expect(readFile(path(candidate, picture))).resolves.toEqual(bytes);
       await expect(readFile(path(personal, picture))).rejects.toMatchObject({ code: "ENOENT" });
     }
     const olderLauncher = await catalog();
-    await expect(olderLauncher.quotePicture(project, quote)).resolves.toEqual(added.picture);
+    await expect(olderLauncher.quotePicture!(project, quote)).resolves.toEqual(added.picture);
     await expect(readFile(path(personal, added.picture))).resolves.toEqual(added.bytes);
   } finally {
     vi.unstubAllEnvs();
