@@ -157,19 +157,23 @@ def test_measured_formats(rate, size):
 
 
 def test_only_deliverable_boxes_are_counted_as_placed():
-    base = event("clip", "picture", 0, 200)
-    base["v2Event"] = {
+    base = event("clip", "picture", 0, 80)
+    mixed_rate = event("mixed clip", "picture", 80, 200)
+    mixed_rate["v2Event"] = {
         "sourceTimeMapping": {"deliveredRate": {"numerator": 30, "denominator": 1}}
     }
     good = event("good", "graphic", 52, 80, graphic=True)
-    fractional = event("partial frame", "graphic", 81, 100, graphic=True)
+    fractional = event("partial frame", "graphic", 81, 96, graphic=True)
+    aligned_mixed = event("aligned but mixed", "graphic", 96, 100, graphic=True)
     occupied = event("occupied lane", "graphic", 100, 132, graphic=True)
     overlap_a = event("overlap a", "graphic", 140, 160, graphic=True)
     overlap_b = event("overlap b", "graphic", 152, 172, graphic=True)
     blocked = view(
         base,
+        mixed_rate,
         good,
         fractional,
+        aligned_mixed,
         occupied,
         overlap_a,
         overlap_b,
@@ -181,9 +185,9 @@ def test_only_deliverable_boxes_are_counted_as_placed():
     )
 
     placement, skipped = select(blocked, ("21.2.1", "7"), "Local")
-    assert skipped == 4
+    assert skipped == 5
     assert placement is not None
     (segment,) = placement.segments
     assert segment.graphic is good
     assert source_trim(segment, 2, Fraction(30), Fraction(24)) == (67, 102)
-    assert select(blocked, ("21.2.0", "6"), "Local") == (None, 5)
+    assert select(blocked, ("21.2.0", "6"), "Local") == (None, 6)

@@ -121,17 +121,7 @@ def plan(view: Mapping[str, Any]) -> Placement | None:
         ):
             continue
         segments = _picture_segments(graphic, pictures, lanes)
-        try:
-            for segment in segments:
-                mapping = segment.picture.get("v2Event", {}).get("sourceTimeMapping")
-                if mapping is not None:
-                    source_trim(
-                        segment,
-                        0,
-                        _rate(mapping["deliveredRate"]),
-                        _rate(view["timeline"]["frameRate"]),
-                    )
-        except GraphicBackgroundError:
+        if any(not _uses_timeline_clock(segment.picture, view) for segment in segments):
             continue
         if segments:
             eligible.append((graphic, segments))
@@ -155,6 +145,15 @@ def plan(view: Mapping[str, Any]) -> Placement | None:
             for group in groups
             for segment in group
         ),
+    )
+
+
+def _uses_timeline_clock(picture: Mapping[str, Any], view: Mapping[str, Any]) -> bool:
+    mapping = picture.get("v2Event", {}).get("sourceTimeMapping")
+    # A raw mixed-rate copy can repeat the same processed frame across two
+    # timeline frames. Prep's conformed deliverable has the timeline clock.
+    return mapping is None or _rate(mapping["deliveredRate"]) == _rate(
+        view["timeline"]["frameRate"]
     )
 
 
@@ -361,11 +360,16 @@ def _copy_trim(
         source_rate = Fraction(24000, 1001)
     elif source_rate == Fraction("29.97"):
         source_rate = Fraction(30000, 1001)
+    timeline_rate = _rate(rate)
+    if source_rate != timeline_rate:
+        raise GraphicBackgroundError(
+            "Resolve imported the background video at a different frame rate"
+        )
     start, end = source_trim(
         segment,
         picture.GetSourceStartFrame(),
         source_rate,
-        _rate(rate),
+        timeline_rate,
     )
     return start, end, False
 

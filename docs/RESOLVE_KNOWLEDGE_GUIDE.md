@@ -193,8 +193,11 @@ duration for linear Dynamic Zoom. At a touching quote or picture cut, the
 copies continue the same envelope. Fusion scales the Gaussian Blur control
 with resolution. Use the same blur value in its 1080p reference units for
 both output sizes to preserve the normalized radius. Readback verifies the
-copies and their links before counting the authored clips. Preflight skips
-unavailable copies with a counted warning. For the extra 29.97 HD and 23.976
+copies and their links before counting the authored clips. A 24 fps source
+conformed during Prep rendered on time in the 23.976 Build. A raw 25 fps clip
+on a 30 fps timeline delayed the first blur frame even with aligned cuts.
+Preflight skips copies that still use a different delivered clock and reports
+a counted warning. For the extra 29.97 HD and 23.976
 UHD still-motion profiles, native delivery requires the qualified quote
 background route.
 
