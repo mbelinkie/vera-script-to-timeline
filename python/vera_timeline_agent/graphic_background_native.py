@@ -10,7 +10,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from .native_image_motion import native_endpoint_from_focus
+from .native_image_motion import (
+    native_endpoint_from_focus,
+    quote_background_motion_format,
+)
+from .resolve_studio_versions import STUDIO_21_2_1
 from .studio_spike import _still_source_frame_duration
 
 
@@ -34,16 +38,58 @@ class Placement:
     segments: tuple[Segment, ...]
 
 
-def plan(view: Mapping[str, Any]) -> Placement | None:
-    events = view["events"]
-    graphics = sorted(
+def enabled_graphics(view: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return sorted(
         (
             event
-            for event in events
+            for event in view["events"]
             if (event.get("v2Event") or {}).get("backgroundEffect", {}).get("enabled")
         ),
         key=lambda event: event["recordRange"]["startFrame"],
     )
+
+
+def supports(
+    timeline: Mapping[str, Any], identity: tuple[object, object], route: str | None
+) -> bool:
+    rate = timeline["frameRate"]
+    clock = rate["numerator"], rate["denominator"]
+    size = timeline["width"], timeline["height"]
+    return (
+        identity == STUDIO_21_2_1
+        and route == "Local"
+        and (
+            (
+                size == (1920, 1080)
+                and clock in {(24, 1), (24000, 1001), (25, 1), (30, 1)}
+            )
+            or quote_background_motion_format(*size, clock)
+        )
+    )
+
+
+def select(
+    view: Mapping[str, Any], identity: tuple[object, object], route: str | None
+) -> tuple[Placement | None, int]:
+    graphics = enabled_graphics(view)
+    if not graphics:
+        return None, 0
+    if not supports(view["timeline"], identity, route):
+        return None, len(graphics)
+    try:
+        placement = plan(view)
+    except GraphicBackgroundError:
+        return None, len(graphics)
+    delivered = (
+        {segment.graphic["id"] for segment in placement.segments}
+        if placement
+        else set()
+    )
+    return placement, len(graphics) - len(delivered)
+
+
+def plan(view: Mapping[str, Any]) -> Placement | None:
+    graphics = enabled_graphics(view)
     if not graphics:
         return None
 
@@ -53,68 +99,122 @@ def plan(view: Mapping[str, Any]) -> Placement | None:
         if track["kind"] == "video"
     }
     graphic_lane = min(lanes[event["trackId"]] for event in graphics)
+    lane = graphic_lane - 1
+    if lane < 1:
+        return None
     pictures = [
         event
-        for event in events
+        for event in view["events"]
         if lanes.get(event["trackId"], graphic_lane) < graphic_lane
     ]
-    lane = graphic_lane - 1
     reserved = [picture for picture in pictures if lanes[picture["trackId"]] == lane]
-    if any(
-        _overlap(_bounds(picture), _bounds(graphic))
-        for picture in reserved
-        for graphic in graphics
-    ):
-        raise GraphicBackgroundError("No free video track directly below the graphic")
-
-    groups: list[list[Mapping[str, Any]]] = []
-    group_end = 0
+    eligible = []
     for graphic in graphics:
         start, end = _bounds(graphic)
-        if not groups or start > group_end:
-            groups.append([])
-        elif start < group_end:
-            raise GraphicBackgroundError(
-                "Background graphics overlap on the graphics track"
+        if (
+            lanes[graphic["trackId"]] != graphic_lane
+            or any(_overlap((start, end), _bounds(other)) for other in reserved)
+            or any(
+                other is not graphic and _overlap((start, end), _bounds(other))
+                for other in graphics
             )
-        groups[-1].append(graphic)
-        group_end = end
+        ):
+            continue
+        segments = _picture_segments(graphic, pictures, lanes)
+        try:
+            for segment in segments:
+                mapping = segment.picture.get("v2Event", {}).get("sourceTimeMapping")
+                if mapping is not None:
+                    source_trim(
+                        segment,
+                        0,
+                        _rate(mapping["deliveredRate"]),
+                        _rate(view["timeline"]["frameRate"]),
+                    )
+        except GraphicBackgroundError:
+            continue
+        if segments:
+            eligible.append((graphic, segments))
 
-    segments = []
-    for group in groups:
-        group_start = _bounds(group[0])[0]
-        group_end = _bounds(group[-1])[1]
-        for graphic in group:
-            start, end = _bounds(graphic)
-            boundaries = {start, end}
-            for picture in pictures:
-                boundaries.update(
-                    frame for frame in _bounds(picture) if start < frame < end
-                )
-            cuts = sorted(boundaries)
-            for first, last in zip(cuts, cuts[1:]):
-                active = [
-                    picture
-                    for picture in pictures
-                    if _bounds(picture)[0] <= first < _bounds(picture)[1]
-                ]
-                if active:
-                    picture = max(active, key=lambda event: lanes[event["trackId"]])
-                    previous = segments[-1] if segments else None
-                    if (
-                        previous
-                        and previous.graphic is graphic
-                        and previous.picture is picture
-                        and previous.end == first
-                    ):
-                        segments[-1] = replace(previous, end=last)
-                    else:
-                        segments.append(
-                            Segment(
-                                graphic, picture, first, last, group_start, group_end
-                            )
-                        )
-    return Placement(lane, tuple(segments))
+    groups: list[list[Segment]] = []
+    for graphic, segments in eligible:
+        start, _ = _bounds(graphic)
+        if not groups or start != _bounds(groups[-1][-1].graphic)[1]:
+            groups.append([])
+        groups[-1].extend(segments)
+    if not groups:
+        return None
+    return Placement(
+        lane,
+        tuple(
+            replace(
+                segment,
+                group_start=_bounds(group[0].graphic)[0],
+                group_end=_bounds(group[-1].graphic)[1],
+            )
+            for group in groups
+            for segment in group
+        ),
+    )
+
+
+def _picture_segments(
+    graphic: Mapping[str, Any],
+    pictures: Sequence[Mapping[str, Any]],
+    lanes: Mapping[str, int],
+) -> list[Segment]:
+    start, end = _bounds(graphic)
+    boundaries = {start, end}
+    for picture in pictures:
+        boundaries.update(frame for frame in _bounds(picture) if start < frame < end)
+    cuts = sorted(boundaries)
+    segments: list[Segment] = []
+    for first, last in zip(cuts, cuts[1:]):
+        active = [
+            picture
+            for picture in pictures
+            if _bounds(picture)[0] <= first < _bounds(picture)[1]
+        ]
+        if active:
+            picture = max(active, key=lambda event: lanes[event["trackId"]])
+            previous = segments[-1] if segments else None
+            if previous and previous.picture is picture and previous.end == first:
+                segments[-1] = replace(previous, end=last)
+            else:
+                segments.append(Segment(graphic, picture, first, last, start, end))
+    return segments
+
+
+def _rate(rate: Mapping[str, int]) -> Fraction:
+    return Fraction(rate["numerator"], rate["denominator"])
+
+
+def observed_plan(view: Mapping[str, Any], timeline: Any) -> Placement | None:
+    """Discover delivered groups by their copy comps, then verify every segment and link."""
+    try:
+        placement = plan(view)
+    except GraphicBackgroundError:
+        return None
+    if placement is None or timeline.GetTrackCount("video") < placement.lane:
+        return None
+    candidate_starts = {segment.start for segment in placement.segments}
+    starts = set()
+    for item in timeline.GetItemListInTrack("video", placement.lane):
+        start = item.GetStart(False)
+        if start not in candidate_starts or item.GetType() == "transition":
+            continue
+        comp = item.GetFusionCompByIndex(1) if item.GetFusionCompCount() == 1 else None
+        if comp is not None and comp.FindTool("VERABackgroundDarken") is not None:
+            starts.add(start)
+    delivered = {
+        segment.graphic["id"]
+        for segment in placement.segments
+        if segment.start in starts
+    }
+    segments = tuple(
+        segment for segment in placement.segments if segment.graphic["id"] in delivered
+    )
+    return replace(placement, segments=segments) if segments else None
 
 
 def _bounds(event: Mapping[str, Any]) -> tuple[int, int]:
@@ -177,11 +277,13 @@ def zoom_inputs(segment: Segment, render_start: int) -> tuple[str, str] | None:
     )
 
 
-def composition(seed: str, segment: Segment, render_start: int, height: int) -> str:
+def composition(seed: str, segment: Segment, render_start: int) -> str:
     """Keep Resolve's own MediaIn binding and insert the picture processing."""
     effect = segment.graphic["v2Event"]["backgroundEffect"]
     amount = envelope(segment)
-    blur = effect["blur"] * height
+    # Fusion scales Blur's HD units with the output resolution. Converting to
+    # UHD pixels here as well doubled the normalized radius in rendered frames.
+    blur = effect["blur"] * 1080
     darken = effect["darken"]
     source = "MediaIn1"
     nodes = ""
@@ -263,7 +365,7 @@ def _copy_trim(
         segment,
         picture.GetSourceStartFrame(),
         source_rate,
-        Fraction(rate["numerator"], rate["denominator"]),
+        _rate(rate),
     )
     return start, end, False
 
@@ -363,7 +465,6 @@ def place(
                     seed_path.read_text(),
                     segment,
                     render_start,
-                    view["timeline"]["height"],
                 )
             )
             # Import replaces the active seed comp on an ordinary timeline clip.

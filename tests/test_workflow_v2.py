@@ -714,6 +714,102 @@ class _FakeAdapter:
         }
 
 
+@pytest.mark.parametrize(
+    ("identity", "occupied", "rate", "size", "delivers"),
+    [
+        (("21.2.0", "6"), False, (25, 1), (1920, 1080), False),
+        (("21.2.1", "7"), True, (25, 1), (1920, 1080), False),
+        (("21.2.1", "7"), False, (24000, 1001), (1920, 1080), True),
+        (("21.2.1", "7"), False, (25, 1), (1920, 1080), True),
+        (("21.2.1", "7"), False, (30000, 1001), (1920, 1080), True),
+        (("21.2.1", "7"), False, (30, 1), (1920, 1080), True),
+        (("21.2.1", "7"), False, (24000, 1001), (3840, 2160), True),
+    ],
+)
+def test_quote_background_build_uses_the_measured_profile_or_warns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    occupied: bool,
+    rate: tuple[int, int],
+    size: tuple[int, int],
+    delivers: bool,
+) -> None:
+    attestation, digest, _ = _make_package(tmp_path, frame_rate=rate)
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    for timeline in (package.view["timeline"], package.manifest["timeline"]):
+        timeline.update(width=size[0], height=size[1])
+    if occupied:
+        # This Studio is independently admitted by its measured Swish route.
+        object.__setattr__(package, "swish_cut", True)
+        package.view["tracks"].append(
+            {"id": "occupied", "kind": "video", "index": 3, "name": "Occupied"}
+        )
+        event = deepcopy(package.view["events"][0])
+        event.update(id="occupied-event", trackId="occupied")
+        package.view["events"].append(event)
+        source_event = deepcopy(package.manifest["events"][0])
+        source_event.update(eventId="occupied-event", trackId="occupied")
+        package.manifest["events"].append(source_event)
+        event["v2Event"] = source_event
+    package.view["tracks"].append(
+        {"id": "quotes", "kind": "video", "index": 4, "name": "Quotes"}
+    )
+    graphic = deepcopy(package.view["events"][0])
+    graphic.update(id="quote", kind="quote_box", trackId="quotes")
+    package.view["events"].append(graphic)
+    quote = deepcopy(package.manifest["events"][0])
+    quote.update(
+        eventId="quote",
+        kind="quote_box",
+        trackId="quotes",
+        backgroundEffect={"enabled": True, "blur": 0.015, "darken": 0.4},
+    )
+    graphic["v2Event"] = quote
+    package.manifest["events"].append(quote)
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+    monkeypatch.setattr(workflow_v2, "_admit_quote_templates", lambda *_: {})
+
+    placements: list[Any] = []
+    monkeypatch.setattr(
+        workflow_v2.graphic_background_native,
+        "place",
+        lambda placement, *_: placements.append(placement),
+    )
+
+    class Adapter(_FakeAdapter):
+        timeline = object()
+        pool = object()
+
+        def connected_facts(self) -> Any:
+            return _Connected(version=identity[0], build=identity[1])
+
+    adapter = Adapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        allow_fractional_native=True,
+        adapter_factory=lambda _: adapter,
+    )
+    assert result["status"] == "verified", result
+    assert adapter.calls.count("place_event") == len(package.view["events"])
+    if delivers:
+        (placement,) = placements
+        assert adapter._v2_graphic_background is placement
+        assert "graphicBackgroundWarning" not in result
+    else:
+        assert not placements
+        assert adapter._v2_graphic_background is None
+        warning = result["graphicBackgroundWarning"]
+        assert warning["code"] == "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE"
+        assert warning["count"] == 1
+        assert "1 graphic" in warning["message"]
+
+
 @pytest.mark.slow
 def test_verified_v2_badge_reaches_native_configuration_and_reopen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

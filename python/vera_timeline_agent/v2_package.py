@@ -5139,6 +5139,11 @@ def _native_motion_for_event(
                     cast(int, timeline["frameRate"]["numerator"]),
                     cast(int, timeline["frameRate"]["denominator"]),
                 ),
+                quote_background=any(
+                    graphic["kind"] == "quote_box"
+                    and graphic.get("backgroundEffect", {}).get("enabled")
+                    for graphic in manifest["events"]
+                ),
             )
         qualified = native_image_motion.admit_motion(
             motion,

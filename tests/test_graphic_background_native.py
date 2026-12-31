@@ -7,6 +7,8 @@ from vera_timeline_agent.graphic_background_native import (
     composition,
     envelope,
     plan,
+    select,
+    supports,
     source_trim,
     zoom_inputs,
 )
@@ -87,8 +89,7 @@ def test_highest_picture_wins_and_gap_restarts_envelope():
     blocked = view(base, first)
     blocked["tracks"].append({"id": "other", "kind": "video", "index": 3})
     blocked["events"] += (event("other", "other", 50, 100),)
-    with pytest.raises(GraphicBackgroundError, match="free video track"):
-        plan(blocked)
+    assert plan(blocked) is None
     blocked["events"] = (base, first, event("other", "other", 99, 120))
     assert plan(blocked) is not None
 
@@ -118,7 +119,7 @@ def test_comp_keeps_source_binding_and_separates_zoom_from_trimmed_envelope():
             Input = Input { SourceOp = "MediaIn1", Source = "Output" }
         } },
     } }"""
-    result = composition(seed, segment, 3, 1080)
+    result = composition(seed, segment, 3)
     assert 'Binding = "original"' in result
     assert 'SourceOp = "VERABackgroundDarken"' in result
     assert 'XBlurSize = Input { Expression = "16.2*' in result
@@ -129,4 +130,60 @@ def test_comp_keeps_source_binding_and_separates_zoom_from_trimmed_envelope():
     assert "RenderStart" not in result.split("VERABackgroundBlur =", 1)[0]
     assert "comp.RenderStart" in result.split("VERABackgroundBlur =", 1)[1]
     with pytest.raises(GraphicBackgroundError, match="unrecognized MediaIn"):
-        composition("Composition {}", segment, 3, 1080)
+        composition("Composition {}", segment, 3)
+
+
+@pytest.mark.parametrize(
+    ("rate", "size"),
+    [
+        ((24, 1), (1920, 1080)),
+        ((24000, 1001), (1920, 1080)),
+        ((25, 1), (1920, 1080)),
+        ((30000, 1001), (1920, 1080)),
+        ((30, 1), (1920, 1080)),
+        ((24000, 1001), (3840, 2160)),
+    ],
+)
+def test_measured_formats(rate, size):
+    numerator, denominator = rate
+    width, height = size
+    timeline = dict(
+        width=width,
+        height=height,
+        frameRate=dict(numerator=numerator, denominator=denominator),
+    )
+    assert supports(timeline, ("21.2.1", "7"), "Local")
+    assert not supports(timeline, ("21.2.0", "6"), "Local")
+
+
+def test_only_deliverable_boxes_are_counted_as_placed():
+    base = event("clip", "picture", 0, 200)
+    base["v2Event"] = {
+        "sourceTimeMapping": {"deliveredRate": {"numerator": 30, "denominator": 1}}
+    }
+    good = event("good", "graphic", 52, 80, graphic=True)
+    fractional = event("partial frame", "graphic", 81, 100, graphic=True)
+    occupied = event("occupied lane", "graphic", 100, 132, graphic=True)
+    overlap_a = event("overlap a", "graphic", 140, 160, graphic=True)
+    overlap_b = event("overlap b", "graphic", 152, 172, graphic=True)
+    blocked = view(
+        base,
+        good,
+        fractional,
+        occupied,
+        overlap_a,
+        overlap_b,
+        event("other", "reserved", 115, 116),
+    )
+    blocked["tracks"].append({"id": "reserved", "kind": "video", "index": 3})
+    blocked["timeline"] = dict(
+        width=1920, height=1080, frameRate={"numerator": 24, "denominator": 1}
+    )
+
+    placement, skipped = select(blocked, ("21.2.1", "7"), "Local")
+    assert skipped == 4
+    assert placement is not None
+    (segment,) = placement.segments
+    assert segment.graphic is good
+    assert source_trim(segment, 2, Fraction(30), Fraction(24)) == (67, 102)
+    assert select(blocked, ("21.2.0", "6"), "Local") == (None, 5)

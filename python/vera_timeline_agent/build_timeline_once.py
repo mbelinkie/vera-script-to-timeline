@@ -106,6 +106,7 @@ class DeliveryResult:
     narration_trim_warnings: tuple[str, ...] = ()
     omitted_notes: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
+    graphic_background_warning: str | None = None
 
 
 @dataclass
@@ -981,6 +982,11 @@ def deliver_compiled(
                 "MUSIC_SETTINGS_UNSUPPORTED",
                 "SPEECH_OVER_NARRATION",
             }
+        ),
+        graphic_background_warning=(
+            f"{background_warning['code']}: {background_warning['message']}"
+            if (background_warning := native.get("graphicBackgroundWarning"))
+            else None
         ),
         narration_trim_warnings=narration_trim_warnings(_read_json(compiled.report)),
         omitted_notes=omitted_note_warnings(_read_json(compiled.report)),
