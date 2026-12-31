@@ -8,7 +8,7 @@ import type { createPreviewPlayer, PreviewPlayer, PreviewPlayerState } from "../
 import { expectations, generateMedia, generateScript, servePreview } from "./preview-player-fixture.js";
 
 interface SoundEvent { type: "on" | "off" | "word"; time: number }
-interface Page_ { preview: { player: PreviewPlayer; log: { sound: SoundEvent[]; states: PreviewPlayerState[] }; context: AudioContext; visibleName: () => string; heardAt: (at: number) => number;
+interface Page_ { preview: { player: PreviewPlayer; log: { sound: SoundEvent[]; states: PreviewPlayerState[]; frame: number | null }; context: AudioContext; visibleName: () => string; heardAt: (at: number) => number;
   peak: () => number; barcode: () => { frame: number; clip: number }; createPreviewPlayer: typeof createPreviewPlayer } }
 
 const script = generateScript(75), { plan } = script, expected = expectations(script);
@@ -80,15 +80,17 @@ it("plays through cuts with the frame on screen matching the words being heard",
   // Row 6 is four quick clips. Start two seconds before its second cut.
   const second = expected.shots.find(shot => shot.file === clipFile(6))!, from = Math.round((second.start - 2) * rate);
   expect(await play({ from })).toBe("playing");
-  const seen = await page.evaluate(async () => {
+  // Watch by script time, not by a number of samples, so every machine sees the same three clips and two cuts.
+  const until = expected.shots.find(shot => shot.file === clipFile(7))!.end - 0.4;
+  const seen = await page.evaluate(async until => {
     const { preview } = window as unknown as Page_, samples: { heard: number; name: string; clip: number; frame: number }[] = [];
-    for (let index = 0; index < 70; index += 1) {
+    while (preview.player.state().status === "playing" && preview.player.state().seconds < until) {
       await new Promise(resolve => { requestAnimationFrame(resolve); });
       samples.push({ heard: preview.heardAt(performance.now()), name: preview.visibleName(), ...preview.barcode() });
       await new Promise(resolve => { setTimeout(resolve, 80); });
     }
     return samples;
-  });
+  }, until);
   const { events, peak } = await sound(), start = seconds(from), zero = expectUnbroken(words(events), start);
   const files = new Set<string>();
   for (const sample of seen) {
@@ -100,9 +102,51 @@ it("plays through cuts with the frame on screen matching the words being heard",
     expect(clipFile(sample.clip)).toBe(shot.file);
     expect(Math.abs(sample.frame / rate - (shot.source + now - shot.start))).toBeLessThan(0.1);
   }
-  // Two cuts at least. How far 70 samples reach depends on the machine: a slower one also sees the fourth clip, checked above like the rest.
-  expect(files.size).toBeGreaterThanOrEqual(3);
+  expect([...files]).toEqual([clipFile(5), clipFile(6), clipFile(7)]);
   expect(peak).toBeLessThan(0.55);
+  expect(errors).toEqual([]);
+}, 60_000);
+
+it("shows the same zoom and blur at a frame whether it is played to or scrubbed to", async () => {
+  await open();
+  const photo = plan.pictures.find(picture => picture.name === "Photo 0")!, from = photo.startFrame + 24, to = from + 60;
+  const quote: PreviewPlanV2["graphics"][number] = { id: "played-backdrop", rowId: photo.rowId, timing: "measured",
+    startFrame: from, endFrame: to, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
+    speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
+  const zoom = { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .5, focusY: .5, scale: 1.2 } };
+  await load({ ...plan, graphics: [quote], pictures: plan.pictures.map(picture => picture === photo ? { ...picture, zoom } : picture) });
+  expect(await play({ from: from - 12 })).toBe("playing");
+  type Look = { frame: number; name: string; filter: string; transform: string };
+  const played = await page.evaluate(async until => {
+    const { preview } = window as unknown as Page_, looks: Look[] = [];
+    const image = () => [...document.querySelectorAll<HTMLElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1");
+    while (preview.player.state().status === "playing" && preview.log.frame! < until) {
+      await new Promise(resolve => { requestAnimationFrame(resolve); });
+      // The frame and its styles are set in one pass, so they belong together.
+      looks.push({ frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter, transform: image()?.style.transform ?? "" });
+    }
+    preview.player.pause();
+    return looks;
+  }, to + 6);
+  const byFrame = new Map(played.filter(look => look.name.endsWith(".jpg")).map(look => [look.frame, look]));
+  const within = (start: number, end: number) => [...byFrame.keys()].filter(frame => frame >= start && frame < end).length;
+  // On its way on, held, on its way off, and clear again.
+  for (const [start, end] of [[from + 3, from + 14], [from + 14, to - 9], [to - 9, to - 1], [to, to + 6]] as const) expect(within(start, end), `${start}-${end}`).toBeGreaterThan(0);
+  const scrubbed: Look[] = [];
+  for (const frame of byFrame.keys()) {
+    scrubbed.push(await page.evaluate(async at => {
+      const { preview } = window as unknown as Page_;
+      await preview.player.seek(at);
+      const image = [...document.querySelectorAll<HTMLElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1");
+      return { frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter, transform: image?.style.transform ?? "" };
+    }, frame));
+  }
+  expect(scrubbed).toEqual([...byFrame.values()]);
+  // The zoom goes on through the effect: every later frame is larger, with no jump or restart.
+  const sizes = [...byFrame.values()].map(look => Number(/scale\(([\d.]+)\)/u.exec(look.transform)?.[1]));
+  sizes.forEach((size, index) => { if (index) expect(size).toBeGreaterThan(sizes[index - 1]!); });
+  expect(sizes[0]).toBeGreaterThan(1.05);
+  expect(sizes.at(-1)).toBeLessThan(1.2);
   expect(errors).toEqual([]);
 }, 60_000);
 

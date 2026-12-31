@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import { createRowEditSessionV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { compileTimelineV2, planWallCountdownsV2 } from "../src/compiler-core-v2.js";
 import { EV24_SETTING_HASH } from "../src/ev24-identity.js";
 import { readEv24AutomaticText } from "../src/ev24-lower-third.js";
+import { graphicBackgroundAt } from "../src/graphic-background-effect.js";
 import type {
   CompilerDependenciesV2, ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, NarrationTokenTimingMapV2, OverlayEventV2, RowAudioSpanIntentV2,
   ScriptDocumentV2, TimelineManifestV2, VisualOnlyBlockV2,
@@ -371,6 +372,70 @@ describe("preview plan for an unfinished script", () => {
     expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, backgroundEffect: table.backgroundEffect, highlightFrame: last.words[3]!.startFrame });
     // The credit leaves when another picture covers the photo.
     expect(plan.graphics.filter((item) => item.kind === "photo_credit")).toEqual([expect.objectContaining({ text: "Photo: A. Keeper", startFrame: last.startFrame, endFrame: last.words[1]!.startFrame })]);
+  });
+
+  it("moves the background effect when the graphic's first or last word changes, and Undo puts both back", () => {
+    const id = freshIds(2549_000);
+    const row = narration(id, "One ferry leaves at dawn and nine more follow it before the harbor bell rings twice at noon.", "r0");
+    const quoteBox = { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4",
+      italicSpan: null, templateRevision: digest("quote"), backgroundPayloadId: id() };
+    row.overlayEvents.push({ ...overlay(id, row, 2, 14), quoteBox, backgroundEffect: { enabled: true, blur: .015, darken: .4 } });
+    const session = createRowEditSessionV2(documentOf(id, [row]));
+    const look = () => {
+      const plan = buildPreviewPlanV2({ document: session.document, frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000 });
+      const { startFrame, endFrame } = plan.graphics.find((item) => item.kind === "quote_box")!;
+      return { startFrame, endFrame, words: plan.rows[0]!.words, darken: Array.from({ length: plan.durationFrames }, (_, frame) => graphicBackgroundAt(frame, plan.graphics, RATE).darken) };
+    };
+    const move = (from: number, to: number) => {
+      const now = narrationRows(session.document)[0]!, event = now.overlayEvents[0]!;
+      const result = session.apply({ kind: "edit_row", rowId: now.id, row: { ...now, overlayEvents: [{ ...event, version: event.version + 1, timing: overlay(id, now, from, to).timing }] } });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    };
+    const expectOn = ({ startFrame, endFrame, words, darken }: ReturnType<typeof look>, first: number) => {
+      expect(startFrame).toBe(words[first]!.startFrame);
+      expect(darken.findIndex(Boolean)).toBe(startFrame + 3);
+      expect(darken[startFrame + 14]).toBeCloseTo(.4, 9);
+      expect(darken[endFrame - 10]).toBeCloseTo(.4, 9);
+      expect(darken.slice(endFrame - 1).every((value) => value === 0)).toBe(true);
+    };
+    const before = look();
+    expectOn(before, 2);
+    move(6, 14);
+    const later = look();
+    expectOn(later, 6);
+    expect(later.endFrame).toBe(before.endFrame);
+    move(6, 10);
+    const shorter = look();
+    expectOn(shorter, 6);
+    expect(shorter.endFrame).toBeLessThan(later.endFrame);
+    expect(session.undo().ok).toBe(true);
+    expect(look()).toEqual(later);
+    expect(session.undo().ok).toBe(true);
+    expect(look()).toEqual(before);
+  });
+
+  it("gives a still the build's slow zoom, and none where the build holds it", () => {
+    const id = freshIds(2549_500), row = narration(id, "One ferry leaves at dawn.", "r0"), slot = row.primaryVisualSequence!.slots[0] as ContentSlot;
+    const automatic = { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .5, focusY: .5, scale: 1.2 } };
+    const picture = (change: object, more: Partial<PreviewPlanInputV2> = {}) => {
+      const payload = { ...visual(id, 1), imageMotion: undefined, ...change } as NarratedVisualPayloadV2;
+      for (const key of ["framingPolicy", "imageMotion"] as const) if (payload[key] === undefined) delete payload[key];
+      slot.payload = payload;
+      const { framingPolicy, zoom } = buildPreviewPlanV2({ document: documentOf(freshIds(2549_800), [row]), frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000, ...more }).pictures[0]!;
+      return { framingPolicy, zoom };
+    };
+    const own = { mode: "native_dynamic_zoom" as const, start: { focusX: .5, focusY: .5, scale: 1 }, end: { focusX: .5, focusY: .5, scale: 1.1 }, easing: "linear" as const };
+    expect(picture({ framingPolicy: undefined })).toEqual({ framingPolicy: "cover", zoom: automatic });
+    expect(picture({ framingPolicy: "contain" })).toEqual({ framingPolicy: "contain", zoom: undefined });
+    expect(picture({ framingPolicy: "contain", imageMotion: own }).zoom).toEqual({ start: own.start, end: own.end });
+    expect(picture({ framingPolicy: "contain" }, { imageMotionDefault: own }).zoom).toEqual({ start: own.start, end: own.end });
+    expect(picture({ framingPolicy: undefined }, { imageMotionDefault: { mode: "none" } }).zoom).toBeUndefined();
+    // A page fills the frame to zoom, unless its zoom is off or it is held.
+    const page = { pictureKind: "capture", framingPolicy: "contain" };
+    expect(picture(page)).toEqual({ framingPolicy: "cover", zoom: automatic });
+    expect(picture({ ...page, imageMotion: { mode: "none" } })).toEqual({ framingPolicy: "contain", zoom: undefined });
+    expect(picture({ ...page, pageFraming: { target: { kind: "auto" }, startPercent: 0, endPercent: 0 } }).zoom).toBeUndefined();
+    expect(picture({ ...page, articlePresentation: {} }).zoom).toBeUndefined();
   });
 
   it("plays music across rows, past an empty one, and says when the file is missing", () => {
