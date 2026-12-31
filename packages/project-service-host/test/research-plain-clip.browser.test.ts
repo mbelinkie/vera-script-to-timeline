@@ -299,8 +299,14 @@ it.each(["classic", "rebuilt"])("plays a stored local preview from %s Stash and 
 it("lists Library-only and hand-marked clips in the Library panel and places them for both people (#1015)", async () => {
   const { doc } = researchStashFixture(false);
   doc.activeDraft.blocks = [narration("Start the script here")];
-  const project = libraryResearchCandidate().projectId;
-  const kept = libraryResearchCandidate();
+  const original = libraryResearchCandidate();
+  const project = doc.projectId;
+  // Research owns the import. Its fixture exposes the original in A and the completed copy in B.
+  const kept = { ...original, id: randomUUID(), projectId: project, version: 1,
+    source: { ...original.source, id: randomUUID() },
+    importProvenance: { originProjectId: original.projectId, originProjectName: "Source Research",
+      originItemId: original.id, originVersion: original.version, importedBy: original.createdBy,
+      importedAt: original.updatedAt, operationId: randomUUID() } };
   const hidden = { ...kept, id: randomUUID(), title: "Hidden reel", hidden: true };
   const player = plainPlayerClip();
   const marked = { id: player.clipId, projectId: project, version: player.clipVersion, catalogVideoId: player.sourceId,
@@ -310,10 +316,13 @@ it("lists Library-only and hand-marked clips in the Library panel and places the
   // Research over HTTP, read by the product's own client.
   const research = createServer((request, response) => {
     const { pathname } = new URL(request.url!, "http://research.test");
-    const body = pathname === "/api/projects" ? [{ id: project, name: "Fixture Research" }] :
-      pathname.endsWith("/clip-catalog") ? { projectId: project, clips: [kept, hidden, marked], nextCursor: null, syncCursor: "1" } :
-        pathname.endsWith("/library-clips/" + kept.id) ? kept : pathname.endsWith("/clips/" + marked.id) ? marked :
-          pathname.endsWith("/items") ? [] : null;
+    const target = `/api/authoring/projects/${project}`, source = `/api/authoring/projects/${original.projectId}`;
+    const body = pathname === "/api/projects" ? [
+      { id: original.projectId, name: "Source Research" }, { id: project, name: "Destination Research" },
+    ] : pathname === target + "/clip-catalog" ? { projectId: project, clips: [kept, hidden, marked], nextCursor: null, syncCursor: "1" } :
+      pathname === source + "/clip-catalog" ? { projectId: original.projectId, clips: [original], nextCursor: null, syncCursor: "1" } :
+        pathname === target + "/library-clips/" + kept.id ? kept : pathname === source + "/library-clips/" + original.id ? original :
+          pathname === `/api/projects/${project}/clips/${marked.id}` ? marked : pathname.endsWith("/items") ? [] : null;
     response.writeHead(body ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(body));
   }).listen(0, "127.0.0.1");
   await once(research, "listening");
@@ -335,6 +344,7 @@ it("lists Library-only and hand-marked clips in the Library panel and places the
         await page.setViewportSize(viewport);
         await card(kept.id).waitFor();
         expect(await page.locator("[data-z41-card]").count()).toBe(2);
+        expect(await card(original.id).count()).toBe(0);
         expect(await page.getByText("Hidden reel").count()).toBe(0);
         const text = await card(kept.id).innerText();
         for (const words of ["Boats leave", "1.5s · 1.000–2.500 s", "Boats leave the harbor."]) expect(text).toContain(words);
@@ -352,7 +362,7 @@ it("lists Library-only and hand-marked clips in the Library panel and places the
           await dialog.getByRole("radio", { name: /At the start, before/ }).check();
           await dialog.locator("[data-placego]").click();
           await dialog.waitFor({ state: "hidden" });
-          await expect.poll(clips, { timeout: 15_000 }).toMatchObject([{ clipId: id, form, transcriptEvidence: "none" }]);
+          await expect.poll(clips, { timeout: 15_000 }).toMatchObject([{ researchProjectId: project, clipId: id, form, transcriptEvidence: "none" }]);
           await expect.poll(() => card(id).locator("[data-fpill]").innerText()).toBe("Used once");
           await other.locator("[data-z31-footage]").first().waitFor({ timeout: 15_000 });
           if (shots && id === kept.id) await page.screenshot({ path: join(shots, `library-plain-placed-${viewport.width}.png`) });
