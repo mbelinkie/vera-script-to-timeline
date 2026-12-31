@@ -3278,6 +3278,10 @@ export function projectedPrimaryRow(rowId) {
 // A UI intent can be a function: resolve it *inside* the serialized queue,
 // after any typing or paragraph action has returned real current token IDs.
 export function queueVisualCommand(intent, label) {
+  if (intent?.kind === "set_quote_passage_highlight") {
+    return queueCommand(latest => ({ ...intent, expectedRevision: latest.rowEditRevision ?? 0 }),
+      label, { structural: true });
+  }
   return queueCommand(intent, label, { visual: true, structural: true });
 }
 
