@@ -267,7 +267,7 @@ export function createEdits({ document, status, remount }) {
   // again when the writer moves the caret or selects a range.
   const editDraft = (prose, event) => {
     const draft = drafts.get(prose.getAttribute("data-prose"));
-    if (!draft || draft.before !== prose.textContent) return false;
+    if (!draft || draft.before !== prose.textContent || !writer?.read().unstorable) return false;
     const type = event.inputType, intent = writingIntent(event);
     const deletion = /^delete(Content|Word)(Backward|Forward)$/u.exec(type);
     if (!intent && !deletion) return false;
@@ -280,9 +280,9 @@ export function createEdits({ document, status, remount }) {
     let start = continuing ? draft.caret : draft.positions[range.start].after;
     let end = collapsed ? start : Math.max(start, draft.positions[range.end].before);
     if (extended) {
-      if (extension.focus == null) return true;
-      start = Math.min(draft.caret, extension.focus);
-      end = Math.max(draft.caret, extension.focus);
+      const focus = extension.focus ?? draft.caret;
+      start = Math.min(draft.caret, focus);
+      end = Math.max(draft.caret, focus);
     } else if (deletion && collapsed) {
       const word = deletion[1] === "Word";
       if (deletion[2] === "Backward") start = stepDraft(draft.text, start, true, word);

@@ -852,7 +852,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           typeof at.documentDigest === "string") {
         status.recoveryHead = { revision: at.documentRevision, digest: at.documentDigest, liveSequence: at.liveSequence, keepRecoveryWords };
       }
-      return { ...status, save: "failed", message: unstorable };
+      return { ...status, save: "failed", message: unstorable, unstorable: true };
     }
     if (live.hasUnsyncedChanges) status.save = "saving";
     status.draftReadRetry = !signal.aborted && !ended && !demoted && !live.held &&
