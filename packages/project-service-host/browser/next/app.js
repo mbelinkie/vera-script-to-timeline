@@ -27,6 +27,8 @@ import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-
 import { createLibraryImportCapability } from "./library-import-target.js";
 import { veraLogo } from "./vera-logo.js";
 import { mountClipBreaker } from "../clip-breaker.js";
+import { mountYouTubeComments } from "./youtube-comments.js";
+import { createYouTubeCommentsSettings } from "./youtube-comments-settings.js";
 import { readRuntimePace } from "./footer.js";
 
 const frame = document.getElementById("next-frame");
@@ -53,6 +55,14 @@ let actorId;
 let membershipVersion;
 let admissionGeneration;
 let commentAccount;
+let youtubeComments;
+let youtubeCommentsSettings;
+let youtubeCommentsEnabled = true;
+let youtubeCommentsEnded = false;
+addEventListener("pagehide", event => {
+  youtubeCommentsSettings?.close(false);
+  if (!event.persisted) { youtubeCommentsEnded = true; youtubeCommentsSettings?.dispose(); }
+});
 // What other people changed since this person last reviewed it (#793). Undefined where the host has it off.
 let catchUp;
 let sessionGet;
@@ -159,6 +169,8 @@ function leaveProject(left) {
     { kind: own.kind === "delete" ? "deleted" : "archived", name: left.name }));
   let stayed;
   leaving = new Promise(resolve => { stayed = resolve; });
+  youtubeComments?.dispose();
+  youtubeCommentsSettings?.dispose();
   clipBreakerLifetime.abort();
   const say = staying => {
     // Kept words follow this in the same narrow line, so nothing more goes in front of them.
@@ -199,7 +211,7 @@ let mountedReceipt;
 let redrawing;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
+    projectSettings, youtubeCommentsSettings, sortTrial, commentAccount, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
     observeBuild: buildHandoff?.observe,
     // The page supplies current writer and navigation capabilities; regions own their choices.
     scriptActions: {
@@ -216,6 +228,9 @@ function regionReceipt(project) {
     accessEnded() {
       // Leave the comment in place so any unposted text can still be copied.
       commentAccount?.dispose();
+      youtubeCommentsEnded = true;
+      youtubeComments?.dispose();
+      youtubeCommentsSettings?.dispose();
       clipBreakerLifetime.abort();
       if (projectSettings?.canManageMembers || projectSettings?.canManageCatalogMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
       void explainEnd();
@@ -514,7 +529,7 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions, youtubeComments: commentsSupported } = await sessionRead;
     sessionGet = badgeGet = get;
     sharedLibrary = sharedCatalog === true;
     async function refreshLibraryCatalog(scriptDocument) {
@@ -614,6 +629,12 @@ async function start() {
     }
     // The region runtime loads browser-local view preferences only from the
     // verified actor in this receipt, never from the address or a pending read.
+    const commentsCurrent = () => !youtubeCommentsEnded && actorId === verifiedActor && !!savedProject && !leaving && frame.dataset.state !== "error";
+    if (commentsSupported === true && verifiedActor && accountAccess) {
+      youtubeCommentsSettings = createYouTubeCommentsSettings({ document, actorId: verifiedActor, current: commentsCurrent,
+        onConfirmed(value) { youtubeCommentsEnabled = value; youtubeComments?.setEnabled(value); },
+        onDispose() { youtubeCommentsEnded = true; youtubeComments?.dispose(); } });
+    }
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     syncClipBreaker = startClipBreaker(projectId, project.head);
@@ -624,6 +645,18 @@ async function start() {
     // The live writer may redraw as soon as the script is mounted. Optional
     // Library reads still contribute to the full-data readiness signal.
     opened = true;
+    if (commentsSupported === true && verifiedActor && accountAccess) {
+      // Optional styling must load before the first notification; failure is silent.
+      const sheet = document.createElement("link");
+      sheet.rel = "stylesheet"; sheet.href = "/next/youtube-comments.css";
+      sheet.addEventListener("load", () => {
+        if (commentsCurrent()) {
+          youtubeComments = mountYouTubeComments({ document, actorId: verifiedActor, current: commentsCurrent });
+          youtubeComments.setEnabled(youtubeCommentsEnabled);
+        }
+      }, { once: true });
+      document.head.append(sheet);
+    }
     if (status.textContent === "Loading project…") status.textContent = "";
     const catalogMounted = libraryRead && finishInitialLibrary(load, libraryRead, {
       membershipVersion: verifiedMembershipVersion,
@@ -671,6 +704,11 @@ function signInButton() {
 }
 
 function failProject(reason, memberCode) {
+  youtubeCommentsEnded = true;
+  youtubeComments?.dispose();
+  youtubeCommentsSettings?.dispose();
+  youtubeComments = undefined;
+  youtubeCommentsSettings = undefined;
   clipBreakerLifetime.abort();
   buildHandoff?.stop();
   buildHandoff = undefined;

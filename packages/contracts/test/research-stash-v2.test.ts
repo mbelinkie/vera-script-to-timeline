@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ScriptDocumentV2, StashResearchQuoteV2, StashResearchStillV2 } from "../src/generated/contracts-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, type RowEditCommandV2 } from "../src/authoring-v2-rows.js";
-import { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, type StashResearchItemV2 } from "../src/research-stash-v2.js";
+import { captureResearchStashItemV2, consumeResearchStashItemV2, captureResearchQuoteBoxV2, consumeRestoredResearchQuoteV2, resolveReviewedResearchQuoteV2, type StashResearchItemV2 } from "../src/research-stash-v2.js";
+import { spokenTokensV2 } from "../src/authoring-v2-stage-directions.js";
+import { placeResearchQuoteV2 } from "../src/research-quote-placement.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
-import { createSortingTrialV2 } from "../src/authoring-v2-sorting.js";
+import { createSortingTrialV2, resumeSortingTrialV2 } from "../src/authoring-v2-sorting.js";
 import { researchId, researchStashFixture } from "./issue-367-fixture.js";
 
 const id = researchId;
@@ -122,12 +124,118 @@ describe("saved compact Research Stash", () => {
       id(910013), q.quote.spokenText, null);
     expect(captured.ok, JSON.stringify(captured.diagnostics)).toBe(true);
     expect(captured.document.rowEditRevision).toBe(placed.document.rowEditRevision! + 1);
-    expect(captured.document.stashResearchItems).toEqual([still(), { ...q, id: id(910013) }]);
+    const tokenIds = spokenTokensV2(row).map(token => token.id);
+    const origin = { rowId: row.id, sectionId: null, startTokenId: tokenIds[0]!,
+      endTokenId: tokenIds.at(-1)!, tokenIds };
+    expect(captured.document.stashResearchItems).toEqual([still(), { ...q, id: id(910013), originalQuoteCue: origin }]);
     const after = captured.document.activeDraft.blocks[0]!;
     if (after.type !== "narration") throw new Error("Missing quote row");
     expect(after.tokens).toEqual(row.tokens);
     expect(after.primaryVisualSequence).toEqual(row.primaryVisualSequence);
     expect(after.overlayEvents).toEqual([]);
+    const attachRequest = { expectedDocumentRevision: captured.document.rowEditRevision!, rowId: after.id,
+      expectedRowVersion: after.version, expectedSequenceVersion: after.primaryVisualSequence!.version,
+      destination: { kind: "selected_words" as const, startTokenId: origin.startTokenId, endTokenId: origin.endTokenId } };
+    const snapshotAfter = structuredClone(captured.document);
+    const resolved = { ...q.quote, sourceRemoved: true as const };
+    // A valid ordinary quote insertion gap is forbidden for this historical
+    // occurrence. The positive control isolates the attach-only guard.
+    const validGap = { expectedDocumentRevision: captured.document.rowEditRevision!,
+      destination: { kind: "gap" as const, sectionId: null, afterRowId: null, beforeRowId: after.id } };
+    const ordinaryInsertion = placeResearchQuoteV2(captured.document, resolved, q.background, validGap);
+    expect(ordinaryInsertion.ok, JSON.stringify(ordinaryInsertion.diagnostics)).toBe(true);
+    expect(ordinaryInsertion.document.activeDraft.blocks).toHaveLength(captured.document.activeDraft.blocks.length + 1);
+    for (const refused of [
+      consumeResearchStashItemV2(captured.document, id(910013), { kind: "quote", request: attachRequest }),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), validGap, resolved),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest,
+        { ...resolved, researchSourceId: id(999999) }),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest,
+        { ...resolved, templateRevision: "different" }),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest, resolved, () => row.id),
+      consumeRestoredResearchQuoteV2(captured.document, id(910013), { ...attachRequest,
+        destination: { ...attachRequest.destination, endTokenId: id(999999) } }, resolved),
+    ]) {
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toBe(captured.document);
+    }
+    const trial = createSortingTrialV2(captured.document);
+    const ids = Array.from({ length: 32 }, (_, index) => id(990100 + index));
+    const action = { kind: "reviewed_quote" as const, itemId: id(910013), request: attachRequest, resolved, ids };
+    expect(trial.applyReviewedQuote({ ...action, ids: [row.id] }).ok).toBe(false);
+    expect(trial.document).toEqual(captured.document);
+    expect(trial.undoDepth).toBe(0);
+    const trialResult = trial.applyReviewedQuote(action);
+    expect(trialResult.ok, JSON.stringify(trialResult.diagnostics)).toBe(true);
+    expect(trial.undoDepth).toBe(1);
+    expect(trialResult.document.stashResearchItems).toEqual([still()]);
+    const resumed = resumeSortingTrialV2(trial.serialize());
+    expect(resumed.document).toEqual(trialResult.document);
+    expect(resumed.undoDepth).toBe(1);
+    const accepted = trial.accept(captured.document);
+    expect(accepted.document).toEqual(trialResult.document);
+    expect(resumed.undo().ok).toBe(true);
+    expect(resumed.document.stashResearchItems).toEqual(captured.document.stashResearchItems);
+    const selective = createSortingTrialV2(captured.document);
+    expect(selective.applyReviewedQuote(action).ok).toBe(true);
+    expect(selective.accept(captured.document, "sorting_only").document).toEqual(trialResult.document);
+    const editsOnly = createSortingTrialV2(captured.document);
+    expect(editsOnly.applyReviewedQuote(action).ok).toBe(true);
+    expect(editsOnly.accept(captured.document, "edits_only").document).toEqual(captured.document);
+    const restored = consumeRestoredResearchQuoteV2(captured.document, id(910013), attachRequest, resolved);
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.stashResearchItems).toEqual([still()]);
+    expect(restored.document.rowEditRevision).toBe(captured.document.rowEditRevision! + 1);
+    expect(restored.document.activeDraft.blocks.length).toBe(captured.document.activeDraft.blocks.length);
+    const restoredRow = restored.document.activeDraft.blocks[0]!;
+    if (restoredRow.type !== "narration") throw new Error("Missing restored row");
+    expect(restoredRow.tokens).toEqual(after.tokens);
+    expect(restoredRow.primaryVisualSequence).toEqual(after.primaryVisualSequence);
+    expect(restoredRow.overlayEvents[0]!.quoteBox).toMatchObject({
+      displayText: q.quote.displayText, speakerName: q.quote.speakerName, speakerTitle: q.quote.speakerTitle,
+      citationText: q.quote.citationText, italicSpan: q.quote.italicSpan, sourceRemoved: true,
+      citationOverridden: true, templateRevision: q.quote.templateRevision,
+      backgroundPayloadId: event.quoteBox!.backgroundPayloadId,
+    });
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document))).toEqual({ ok: true, document: restored.document });
+    expect(captured.document).toEqual(snapshotAfter);
+    expect(consumeRestoredResearchQuoteV2(restored.document, id(910013), attachRequest, resolved).ok).toBe(false);
+  });
+
+  it("resolves only an exact reviewed version and preserves the saved template and removal marker", () => {
+    const saved = quote().quote;
+    const updated = { ...saved, researchQuoteVersion: 4, displayText: "Current wording",
+      speakerName: "Current speaker", italicSpan: null, templateRevision: "untrusted-current" };
+    const live = { kind: "found" as const, quote: updated };
+    expect(resolveReviewedResearchQuoteV2(saved, live, { kind: "current", version: 4 })).toBeNull();
+    expect(resolveReviewedResearchQuoteV2(saved, live, { kind: "changed", version: 5, choice: "use_current" })).toBeNull();
+    expect(resolveReviewedResearchQuoteV2(saved, { kind: "found", quote: { ...updated, researchSourceId: id(999999) } },
+      { kind: "changed", version: 4, choice: "use_current" })).toBeNull();
+    expect(resolveReviewedResearchQuoteV2(saved, live, { kind: "changed", version: 4, choice: "keep_saved" })).toEqual(saved);
+    expect(resolveReviewedResearchQuoteV2(saved, live, { kind: "changed", version: 4, choice: "use_current" }))
+      .toMatchObject({ displayText: "Current wording", speakerName: "Current speaker", researchQuoteVersion: 4,
+        templateRevision: saved.templateRevision });
+    expect(resolveReviewedResearchQuoteV2(saved, { kind: "removed" }, { kind: "current", version: 3 })).toBeNull();
+    expect(resolveReviewedResearchQuoteV2(saved, { kind: "removed" }, { kind: "removed" })).toEqual({ ...saved, sourceRemoved: true });
+    expect(resolveReviewedResearchQuoteV2({ ...saved, sourceRemoved: true }, { kind: "found", quote: saved },
+      { kind: "current", version: 3 })).toEqual(saved);
+  });
+
+  it("validates historical quote cues without requiring live row or words", () => {
+    const { doc } = researchStashFixture(false);
+    const cue = { rowId: id(910020), sectionId: id(910021),
+      startTokenId: id(910022), endTokenId: id(910023), tokenIds: [id(910022), id(910023)] as [string, ...string[]] };
+    const saved = capture(doc, { ...quote(), originalQuoteCue: cue });
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(saved))).toEqual({ ok: true, document: saved });
+    for (const invalid of [
+      { ...cue, startTokenId: id(910024) },
+      { ...cue, tokenIds: [cue.startTokenId, cue.startTokenId, cue.endTokenId] as [string, ...string[]] },
+      { ...cue, cameraCutaways: [{ startTokenId: cue.startTokenId, endTokenId: cue.endTokenId }] as [{ startTokenId: string; endTokenId: string }] },
+    ]) {
+      const result = captureResearchStashItemV2(doc, doc.rowEditRevision ?? 0, { ...quote(), originalQuoteCue: invalid });
+      expect(result.ok).toBe(false);
+      expect(result.document).toBe(doc);
+    }
   });
 
   it("retires only the unshared generated quote placeholder and preserves the exact attributed words", () => {
@@ -161,7 +269,10 @@ describe("saved compact Research Stash", () => {
     const savedBox = captureResearchQuoteBoxV2(placed.document, request, location, id(910015), null, null);
     expect(savedBox.ok, JSON.stringify(savedBox.diagnostics)).toBe(true);
     expect(savedBox.document.rowEditRevision).toBe(placed.document.rowEditRevision! + 1);
-    expect(savedBox.document.stashResearchItems).toEqual([{ ...q, id: id(910015) }]);
+    const tokenIds = spokenTokensV2(row).map(token => token.id);
+    expect(savedBox.document.stashResearchItems).toEqual([{ ...q, id: id(910015),
+      originalQuoteCue: { rowId: row.id, sectionId: null, startTokenId: tokenIds[0]!,
+        endTokenId: tokenIds.at(-1)!, tokenIds } }]);
     const after = savedBox.document.activeDraft.blocks[0]!;
     if (after.type !== "narration") throw new Error("Missing quote row");
     expect(after.text).toBe(row.text);

@@ -15,8 +15,8 @@ const focused = (page: Page) => page.evaluate(() => document.activeElement?.getA
 const unsaved = "Couldn’t save the script. Your unsaved changes are still here.";
 const reader = "You can still read this script, its comments and its history";
 
-async function cutOff(page: Page, disconnected = () => true) {
-  await page.route("**/collaboration-ticket", route => disconnected() ? route.abort() : route.continue());
+async function cutOff(page: Page) {
+  await page.route("**/collaboration-ticket", route => route.abort());
   await page.evaluate(() => { window.dispatchEvent(new Event("test-cut-sockets")); });
 }
 const reconnect = (page: Page) => page.unroute("**/collaboration-ticket");
@@ -196,20 +196,25 @@ it.each(["reconnect", "reload"])("#2501 offers the original offline line after a
 
 it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once after a %s drop", async drop => {
   await people(["one two"], async ({ h, rows, open }) => {
-    let disconnected = false;
-    const page = await open("editor", "", p => p.routeWebSocket(/collaboration/u, socket => {
-      const server = socket.connectToServer();
-      socket.onMessage(bytes => { if (!disconnected) server.send(bytes); });
-    }));
+    const page = await open("editor");
     let warned = false;
     page.on("dialog", dialog => { warned = dialog.type() === "beforeunload"; void dialog.accept(); });
     await caret(page, rows[0]!, 7);
-    disconnected = true;
-    if (drop === "detected") await cutOff(page, () => disconnected);
+    // Cut only this document's connection. Page routes survive reload and can
+    // block the new document's first ticket or handshake before we reconnect.
+    await page.evaluate(mode => {
+      if (mode === "silent") {
+        WebSocket.prototype.send = () => undefined;
+        return;
+      }
+      const request = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if (typeof input === "string" && input.endsWith("/collaboration-ticket")) throw new TypeError("Failed to fetch");
+        return request(input, init);
+      };
+      window.dispatchEvent(new Event("test-cut-sockets"));
+    }, drop);
     await page.keyboard.type(" three!");
-    // Keep the old page offline through unload. Restore both ticket and
-    // socket traffic at navigation commit, before the new editor starts.
-    page.once("framenavigated", () => { disconnected = false; });
     await page.reload({ waitUntil: "commit" });
     expect(warned).toBe(true);
     await page.locator('#next-frame[data-state="ready"]').waitFor();

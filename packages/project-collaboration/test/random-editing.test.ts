@@ -4,10 +4,11 @@ import { randomUUID } from "node:crypto";
 import { applyRowEditV2, type RowEditCommandV2 } from "@vera/contracts/authoring-v2-rows";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { expect, it, vi } from "vitest";
+import * as Y from "yjs";
 
 import { CollaborationClient, type RetainedRestoreDraft } from "../src/client.js";
 import { decodeMessage } from "../src/protocol.js";
-import type { JsonObject } from "../src/tree.js";
+import { readRoot, type JsonObject } from "../src/tree.js";
 import { editRow, harness, link, server, settle } from "./helpers.js";
 
 function documentOf(client: CollaborationClient) {
@@ -275,6 +276,7 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
     await running.documents.createCheckpoint(projectId, owner, {
       checkpointId, clientMutationId: randomUUID(), name: "Opening", sourceRevision: start.revision,
     });
+    let refusedSplit: CollaborationClient | undefined;
     const verify = (action: string, stored?: ScriptDocumentV2) => {
       // Read the current clients, including any replacement after a reload.
       // Establish agreement first so a wrong-row failure shows that even
@@ -287,7 +289,7 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
       if (stored) checkWords(stored, draft, `${action} stored`, parked);
       for (const client of clients) {
         assert.equal(client.state, "synced", `${action}: ${client.failure ?? client.state}`);
-        assert.equal(client.updateRefusals, 0);
+        assert.equal(client.updateRefusals, client === refusedSplit ? 1 : 0);
       }
     };
 
@@ -310,6 +312,7 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
       return i === opening.length + 14 ? { ...step, kind: step.by === 1 ? "refused" : "lostAck" } : step;
     };
     let offline = false;
+    let beforeAppend: Uint8Array | undefined;
     let splitRow: string | undefined;
     const peerRows = new Set<string>();
     for (let i = 0; i < (replay?.length ?? opening.length + 15); i++) {
@@ -331,7 +334,7 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
             const { replayWriterStep } = await import(writer) as {
               replayWriterStep(this: void, binding: { readDocument(): ScriptDocumentV2; undo(): unknown;
                 dropHistory(direction: string, action: unknown): void }, direction: "undo",
-                action: unknown, entry: { created: { id: string; stashed: boolean }[] }, peers: Set<string>): boolean;
+                action: unknown, entry: { created: string[] }, peers: Set<string>): boolean;
             };
             const stack = alice.undoManager.undoStack;
             const applied = replayWriterStep({
@@ -341,7 +344,7 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
                 assert.equal(direction, "undo");
                 assert.equal(stack.pop(), action);
               },
-            }, "undo", stack.at(-1), { created: [{ id: splitRow, stashed: false }] }, peerRows);
+            }, "undo", stack.at(-1), { created: [splitRow] }, peerRows);
             assert.equal(applied, false, "Undo must refuse to remove a stashed sentence");
             assert.equal(alice.undoManager.canUndo(), false);
             break;
@@ -349,16 +352,44 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
           case "Alice goes offline and appends LIGHT-75":
             links[0]!.drop();
             offline = true;
+            beforeAppend = Y.encodeStateAsUpdate(alice.doc);
             append(alice, 0, ". LIGHT-75.");
             checkWords(documentOf(alice), [{ id: draft[0]!.id, text: initial[0] + ". LIGHT-75." }, ...draft.slice(1)], step);
             continue;
           case "Alice reconnects":
-          case "Alice reloads and reconnects":
-            assert.ok(offline && draft.length === 4, "invalid offline split");
-            await reconnect(0, step === "Alice reloads and reconnects");
+          case "Alice reloads and reconnects": {
+            assert.ok(offline && beforeAppend && draft.length === 4, "invalid offline split");
+            // The editor offers the original sentence for copying. Neither
+            // half of Bob's saved split should acquire the offline suffix.
+            const original = startingWords();
+            original[0]!.text += ". LIGHT-75.";
+            if (step === "Alice reconnects") {
+              await reconnect(0, false);
+              assert.equal(alice.retainedRestoreDrafts.length, 1);
+              const copy = alice.retainedRestoreDrafts[0]!;
+              assert.equal(copy.reason, "update_refused");
+              checkWords(copy.root.document as unknown as ScriptDocumentV2, original, "refused split copy");
+              refusedSplit = alice;
+              links[0] = await connect(0);
+            } else {
+              const kept = alice.unsentUpdate();
+              assert.ok(kept);
+              alice.destroy();
+              clients[0] = create(0);
+              links[0] = await connect(0);
+              await sync();
+              assert.equal(clients[0].adopt(kept), false);
+              // Verify the actual saved bytes against their original base.
+              const copy = new Y.Doc();
+              try {
+                Y.applyUpdate(copy, beforeAppend);
+                Y.applyUpdate(copy, kept.update);
+                checkWords(readRoot(copy).document as unknown as ScriptDocumentV2, original, "offline split copy");
+              } finally { copy.destroy(); }
+            }
             offline = false;
-            draft[1]!.text += ". LIGHT-75.";
             break;
+          }
           case "Bob appends BELL-76":
             append(bob, 0, ". BELL-76.");
             draft[0]!.text += ". BELL-76.";
@@ -367,8 +398,9 @@ async function session(seed: number, trace: Step[], replay?: Step[], capturePeer
             assert.ok(draft.length === 2 && alice.undoManager.canUndo(), "invalid join Undo");
             const appended = trace.includes("Bob appends BELL-76");
             alice.undo();
-            draft = startingWords();
-            if (appended) draft[1]!.text += ". BELL-76.";
+            // Refuse the Undo and leave Bob's sentence in the joined row.
+            if (appended) assert.equal(alice.undoManager.canUndo(), false);
+            else draft = startingWords();
             break;
           }
         }

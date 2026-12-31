@@ -28,7 +28,7 @@ import * as Y from "yjs";
 import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
 
 import {
-  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, staleJoinUndo, upgradeRows,
+  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, checkRowRemovals, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -155,14 +155,14 @@ const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base6
 const fromBase64 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, "base64"));
 
 /** The collaboration-owned bookkeeping fields are not script content. */
-/** A reversible return can remove its copy without changing the source
- * checklist. Save it before the head loses the copy's live character IDs. */
-function removesPlacedNoteCopy(previous: unknown, next: unknown): boolean {
+/** A row with words leaves Draft. Comments on them, and a returned Stash copy, are
+ * checked against its live characters, so save it before the head loses them. */
+function removesWords(previous: unknown, next: unknown): boolean {
   const before = (previous as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
   const after = (next as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
   if (!Array.isArray(before) || !Array.isArray(after)) return false;
-  return before.some(block => block?.type === "narration" && block.stashOrigin?.sourceNoteRowId &&
-    block.stashOrigin.returnEligible === true && !after.some(candidate => candidate?.id === block.id));
+  const kept = new Set(after.map(block => block?.id));
+  return before.some(block => block?.type === "narration" && !kept.has(block.id));
 }
 
 function withoutLiveFields(document: unknown): JsonObject {
@@ -591,11 +591,13 @@ export class ProjectCollaborationService {
   ): Promise<Uint8Array | undefined> {
     if (update.byteLength > this.maxUpdateBytes) throw new CollaborationError("update_too_large");
     let clients: number[];
+    let unguardedWriters: () => Set<number>;
     const inserted: Y.ID[] = [];
     let deleted: ReturnType<typeof Y.createDeleteSet>;
     try {
       const decoded = Y.decodeUpdate(update);
-      if (lostAppendAnchor(room.doc, decoded) || staleJoinUndo(room.doc, decoded)) throw new CollaborationError("update_refused");
+      if (lostAppendAnchor(room.doc, decoded)) throw new CollaborationError("update_refused");
+      unguardedWriters = checkRowRemovals(room.doc, decoded);
       const { structs, ds } = decoded;
       deleted = ds;
       clients = [...new Set(structs.map((struct) => struct.id.client))];
@@ -632,6 +634,13 @@ export class ProjectCollaborationService {
       room.doc.off("update", onUpdate);
     }
     if (!changed) return undefined;
+    for (const client of unguardedWriters()) {
+      const owner = await db.query<{ actor_id: string }>(
+        "SELECT actor_id FROM stt_live_clients WHERE project_id=$1 AND yjs_client_id=$2",
+        [projectId, client],
+      );
+      if (owner.rows[0]?.actor_id !== actor) throw new CollaborationError("update_refused");
+    }
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
     let cueChange: boolean;
@@ -658,7 +667,7 @@ export class ProjectCollaborationService {
     // A cue delta advances its pin once. Persist each accepted delta so a
     // delayed batch cannot collapse multiple distinct pin advances into one
     // unverifiable saved transition (or lose the exact Undo basis).
-    if (cueChange || removesPlacedNoteCopy(previousDocument, nextDocument)) {
+    if (cueChange || removesWords(previousDocument, nextDocument)) {
       await this.materialize(db, projectId, room);
       if (cueChange && this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
     }

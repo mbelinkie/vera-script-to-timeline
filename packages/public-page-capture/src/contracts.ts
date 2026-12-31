@@ -7,6 +7,8 @@ import {
   type ValidateFunction,
 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
+import { classifyAddress } from "./policy.js";
+import type { CaptureObservationProvenance } from "./observation-provenance.js";
 
 const contractDirectory = new URL("../../../contracts/", import.meta.url);
 
@@ -96,11 +98,20 @@ export function validateProvenance(value: unknown): void {
   }
 }
 
-/** The v1 public contract is unchanged. The synthetic watch path uses its own strict schema. */
+/** The v1 public contract is unchanged. Watch observations use their own strict schema. */
 export function validateCaptureObservationProvenance(value: unknown): void {
   if (value && typeof value === "object" && "schemaVersion" in value &&
       value.schemaVersion === "public-page-capture-provenance/v2") {
     if (!validators.qualifiedProvenance(value)) throw new ContractValidationError(
       "qualifiedProvenance", safeFieldPaths(validators.qualifiedProvenance.errors));
+    const { network } = value as CaptureObservationProvenance;
+    // The bounded count describes retained, verified connections, not guesses
+    // about sockets whose evidence was unavailable. A labelled private IP is
+    // not public evidence just because the JSON says so.
+    if (network.evidenceClass === "live" &&
+        (network.actualConnectionCount !== network.peerConnections.length ||
+         network.peerConnections.some(peer => classifyAddress(peer.address).addressClass !== "public"))) {
+      throw new ContractValidationError("qualifiedProvenance", ["/network/peerConnections", "/network/actualConnectionCount"]);
+    }
   } else validateProvenance(value);
 }
