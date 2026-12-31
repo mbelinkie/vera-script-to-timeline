@@ -104,3 +104,63 @@
   overflow-wrap: anywhere;
   box-shadow: 0 10px 28px rgb(0 0 0 / 45%);
 }
+
+/* Authored personal settings entry: leave the locked account templates intact. */
+#next-z10-header [data-acct-settings] {
+  display: block;
+  width: 100%;
+  padding: 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #e7e4dd;
+  text-align: left;
+  font: 600 13px Inter, sans-serif;
+  cursor: pointer;
+}
+#next-z10-header [data-acct-settings]:hover {
+  background: #2a2f38;
+}
+.yt-personal-settings {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 32px));
+  padding: 20px;
+  border: 1px solid #444952;
+  border-radius: 10px;
+  color: #e7e4dd;
+  background: #191c22;
+  font: 13px/1.45 Inter, sans-serif;
+}
+.yt-personal-settings::backdrop {
+  background: #0008;
+}
+.yt-personal-settings h2 {
+  margin: 0 0 16px;
+  font-size: 18px;
+}
+.yt-personal-settings label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 0;
+  border-block: 1px solid #444952;
+}
+.yt-personal-settings input {
+  accent-color: #c49b50;
+  width: 20px;
+  height: 20px;
+}
+.yt-personal-settings button {
+  padding: 6px 12px;
+  border: 1px solid #444952;
+  border-radius: 6px;
+  background: #252a33;
+  color: inherit;
+  cursor: pointer;
+}
+.yt-personal-settings button:focus-visible,
+.yt-personal-settings input:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}

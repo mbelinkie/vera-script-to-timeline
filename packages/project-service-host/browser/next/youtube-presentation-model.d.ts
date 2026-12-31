@@ -41,3 +41,8 @@ export function setAuthoredBody(projectId: string, head: Head, card: Card, proje
   Omit<ReadBody, "rowId" | "payloadId" | "action"> & { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;
 /** The acknowledged state with its measurements put back, to compare with what was saved. */
 export function remeasured(prior: YouTubePresentationV2, state: YouTubePresentationV2): YouTubePresentationV2;
+
+export function acquisitionBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
+  clientMutationId: string): NonNullable<ReturnType<typeof toggleBody>> & { acquisition: { kind: "begin" } } | null;
+export function captureFailureMessage(reason: unknown): string;
+export function captureWarningText(codes: readonly unknown[]): string;

@@ -3,7 +3,9 @@ import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
+import { shareChromium } from "./shared-chromium.js";
 
+const launchShared = shareChromium();
 const asset = (name: string) => readFile(new URL(`../browser/${name}`, import.meta.url), "utf8");
 
 it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
@@ -238,7 +240,7 @@ it("Chromium: real authoring app observes the exact saved build, opens only on c
 // Test-only asset host mounts the real production HTML, CSS and controller.
 // It supplies saved-document fixtures, not production fixture parameters.
 it("Chromium: approved wall layouts fit both sizes; reduced motion and typed wall accessibility", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchShared();
   try {
     const context = await browser.newContext({ reducedMotion: "reduce" });
     const page = await context.newPage();
@@ -428,7 +430,7 @@ it("Chromium: real saved Clip Breaker fidelity states at both viewports", async 
 // A busy runner answers the poll slowly. The capture's clock must not expire that healthy read.
 it("Chromium: a slow build read does not withdraw the offer or close the game while the capture settles", async () => {
   const h = await accountFixture();
-  const browser = await chromium.launch({ headless: true });
+  const browser = await launchShared().catch(async error => { await h.stop(); throw error; });
   try {
     const { seedClipBreakerFixtures } = await import("./clip-breaker-fidelity-fixture.js");
     const { openClipBreakerState } = await import("../../../scripts/clip-breaker-fidelity-state.mjs");
