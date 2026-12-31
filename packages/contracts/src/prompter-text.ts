@@ -146,7 +146,9 @@ function textWithDirections(item: PrompterSpokenItem, start: number, end: number
 function directionCue(authored: string): string {
   const text = authored.replace(/[\s\p{Cc}]+/gu, " ").trim();
   const inner = /^\[[^[\]]*\]$/u.test(text) ? text.slice(1, -1).trim() : text;
-  return `[${inner.replaceAll("[", "(").replaceAll("]", ")")}]`;
+  const safe = inner.replaceAll("[", "(").replaceAll("]", ")");
+  // Only actual camera labels may use these two exact reserved cues.
+  return safe === "OC" || safe === "VO" ? `[Direction: ${safe}]` : `[${safe}]`;
 }
 
 export function sectionCue(title: string): string {

@@ -101,6 +101,17 @@ describe("stage directions in prompter text", () => {
     expect(spokenOf(result)).toEqual(["First.", "Last."]);
   });
 
+  it("never exports a literal stage direction as a camera state", () => {
+    const direction: Block = { type: "direction", id: id(2000), orderKey: "r2", text: " OC ", buildBehavior: "none", version: 1 };
+    const document = script(row(1, "Hello [VO] there."), direction, row(3, "Next [OC] line.", [[0, "VO"]]), row(4, "Back."));
+    const on = exported(document);
+    const off = exported(document, { ...plain, includeNonSpokenAnnotations: false });
+    expect(on.text).toBe("[OC] Hello [Direction: VO] there.\n\n[Direction: OC]\n\n[VO] Next [Direction: OC] line.\n\n[OC] Back.\n");
+    expect(off.text).toBe("[OC] Hello there.\n\n[VO] Next line.\n\n[OC] Back.\n");
+    expect(spokenOf(on)).toEqual(["Hello there.", "Next line.", "Back."]);
+    expect(on.sidecar.beats).toEqual(off.sidecar.beats);
+  });
+
   it("puts a section label before the direction that opens it", () => {
     const section = { type: "section", id: id(9000), orderKey: "s", title: "Pier", version: 1 } as unknown as Block;
     const direction: Block = { type: "direction", id: id(4000), orderKey: "d", text: "Walk.", buildBehavior: "none", version: 1 };

@@ -249,6 +249,8 @@ interface Reached {
 /** Every place in `spoken` reached from `start` by saying the reading's words `from` to `to`. */
 type Heard = (spoken: readonly string[], start: Reached, from: number, to: number) => Reached[];
 
+const closingDash = (text: string): boolean => /[-\u2010\u2011\u2212\u2013\u2014][^\p{L}\p{N}]*$/u.test(text);
+
 /**
  * Each recorded sentence is taken as the script had it or as it was said, never
  * a mix, even when several uses of one reading share it. Two recorded sentences
@@ -256,7 +258,8 @@ type Heard = (spoken: readonly string[], start: Reached, from: number, to: numbe
  */
 function heardWords(use: PresenterReadingUse, script: string[][], ends: readonly boolean[]): Heard {
   const { words, readingId } = use;
-  const said = spokenPartsByWord(words.map((word) => word.said === undefined ? word : { text: word.said }));
+  const saidWords = words.map((word) => word.said === undefined ? word : { text: word.said });
+  const said = spokenPartsByWord(saidWords);
 
   const read = (wording: Wording, spoken: readonly string[], start: number, from: number, to: number, last: boolean): Set<number> => {
     let positions = new Set([start]);
@@ -264,15 +267,23 @@ function heardWords(use: PresenterReadingUse, script: string[][], ends: readonly
       const text = wording === "script" ? words[index]!.text : words[index]!.said;
       if (text === undefined) return new Set();
       const options = [(wording === "script" ? script : said)[index]!];
-      // A closing dash counts only by what follows it, and a row break or a
-      // change of take can put that on the other side. Accept it either way.
+      // A row break can change whether a closing dash is spoken. At a take
+      // boundary within the sentence, however, the following words still
+      // decide whether it is a numeric sign or ordinary punctuation.
       if (last && index === to) {
         for (const after of ["", "1", "a"]) options.push(spokenPartsByWord([{ text }, { text: after }])[0]!);
       }
       const following = new Set<number>();
       for (const position of positions) {
         for (const option of options) {
-          if (option.every((part, offset) => part === spoken[position + offset])) following.add(position + option.length);
+          if (!option.every((part, offset) => part === spoken[position + offset])) continue;
+          const end = position + option.length;
+          if (last && index === to && closingDash(text) && end < spoken.length) {
+            const preceding = (wording === "script" ? words : saidWords).slice(0, index);
+            const context = spokenPartsByWord([...preceding, { text }, { text: spoken.slice(end).join(" ") }])[index]!;
+            if (!sameParts(option, context)) continue;
+          }
+          following.add(end);
         }
       }
       positions = following;
@@ -495,7 +506,10 @@ function wordsToSay(script: PresenterScript, sentence: PresenterSentence, use: P
     for (let index = edge + step; index >= use.from && index <= use.to && !place(index); index += step) {
       const holder = now[index];
       if (holder ? holder !== "both" && holder !== sentence : !cameFrom(homes[index]!)) break;
-      if (parts[index]!.length === 0) continue;
+      // A separately recorded take may end with a dash whose number is in
+      // the next take. Keep it for the contextual comparison even if it said
+      // nothing in the isolated reading.
+      if (parts[index]!.length === 0 && !(index === use.to && closingDash(use.words[index]!.text))) continue;
       clear &&= holder !== "both";
       end = index;
     }
