@@ -639,10 +639,12 @@ export {
 
 export {
   adaptYouTubePresentationV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+  youtubePresentationModeV2, youtubeNarrationCoverageV2, lookupYouTubeNarrationAnchorV2,
+  youtubeNarrationCueProblemsV2, validYouTubeNarrationCueEditV2,
 } from "./authoring-v2-youtube-presentation.js";
 export type {
   AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,
-  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2,
+  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2, YouTubeNarrationAnchorLookupV2,
 } from "./authoring-v2-youtube-presentation.js";
 
 export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT } from "./youtube-presentation-evaluator.js";

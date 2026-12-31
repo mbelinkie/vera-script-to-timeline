@@ -95,8 +95,10 @@ export function copyStashNoteAsSpokenV2(note: NarrationBlockV2, seed: string): N
   };
   const copyPresentation = (state: import("./generated/contracts-v2.js").YouTubePresentationV2) => {
     const copy = structuredClone(state);
-    for (const frame of copy.frames) frame.id = presentationId(frame.id);
-    for (const group of copy.groups) {
+    // Narration cues name this row's own words, which the copy has renamed.
+    if (copy.narration) copy.narration = replace(copy.narration) as NonNullable<typeof copy.narration>;
+    for (const frame of [...copy.frames, ...copy.narration?.frames ?? []]) frame.id = presentationId(frame.id);
+    for (const group of [...copy.groups, ...copy.narration?.groups ?? []]) {
       group.id = presentationId(group.id);
       for (const box of group.boxes) box.id = presentationId(box.id);
     }

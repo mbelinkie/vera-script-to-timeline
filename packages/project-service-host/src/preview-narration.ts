@@ -110,7 +110,7 @@ export class PreviewNarration {
     this.voice = buildRoots.some((path) => holds(path, this.root) || holds(this.root, path)) ? null : options.voice ?? null;
   }
 
-  /** The plan as it can be heard now. Missing computer speech is started, from `fromRowId` onward first. */
+  /** Missing speech starts only in playback mode. A cached read covers one row, or the whole script when no row is named. */
   async plan(base: PreviewPlanBase, fromRowId?: string, cachedOnly = false): Promise<PreviewSpeech> {
     const { document } = base; const { projectId } = document;
     const input: PreviewPlanInputV2 = { ...base, ...await this.generated(document) };

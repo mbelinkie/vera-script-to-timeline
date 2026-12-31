@@ -21,7 +21,7 @@ function indexOfAnchor(base, anchor, counts) {
 export function cameraLayout(saved, base) {
   const counts = new Map();
   for (const h of base.holds) counts.set(h.ref.tokenId, (counts.get(h.ref.tokenId) ?? 0) + 1);
-  const holds = saved.frames.map(f => ({
+  const holds = saved.frames.filter(f => !saved.narrationReviewIds?.includes(f.id)).map(f => ({
     id: f.id, start: indexOfAnchor(base, f.first, counts), end: indexOfAnchor(base, f.last, counts), outgoing: f.outgoing,
   }));
   return { holds, ...layout(holds) };
