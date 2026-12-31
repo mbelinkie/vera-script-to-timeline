@@ -152,6 +152,7 @@ describe("place Research quote as one document edit", () => {
     expect(final.primaryVisualSequence).toEqual(remaining.primaryVisualSequence);
     expect(final.overlayEvents[1]!.quoteBox).toMatchObject({ sourceRemoved: true,
       backgroundPayloadId: wide.background.payload.payloadId });
+    expect(final.overlayEvents[1]!.backgroundEffect).toEqual(event.backgroundEffect);
     expect(restored.document.stashResearchItems).toBeUndefined();
   });
 

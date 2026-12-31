@@ -4986,6 +4986,20 @@ describe("Quote box compiler bindings", () => {
     expect(compiled.manifest.sources.some((source) => source.id === quote!.provenance.sourceId)).toBe(false);
   });
 
+  it("blocks Resolve delivery only while the occurrence backdrop is enabled", () => {
+    const { doc, deps, overlayId } = quoteBoxFixture();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const box = row.overlayEvents[0]!;
+    box.backgroundEffect = { enabled: true, blur: .015, darken: .4 };
+    const blocked = compileTimelineV2(doc, deps);
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE", entityId: overlayId }),
+    ]));
+    box.backgroundEffect.enabled = false;
+    expect(compileTimelineV2(doc, deps).ok).toBe(true);
+  });
+
   it("carries the edited publication span from Research through compilation", () => {
     const { doc, deps, overlayId } = quoteBoxFixture();
     const citation = researchQuoteCitation({
