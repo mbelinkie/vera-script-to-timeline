@@ -134,7 +134,7 @@ function restoreClearedNarration(
     const { selectedSourceRange } = visual.visualOnlyTiming;
     // A frozen system default can be discarded when the visual waits for words;
     // custom timing and active music matching cannot.
-    if (!slot || audioPolicy === "full" || visual.visualOnlyTiming.matchAudioDuration ||
+    if (!slot || (audioPolicy === "full" && pictureKind !== "clip") || visual.visualOnlyTiming.matchAudioDuration ||
         hasNondefaultAuthoredHoldV2(visual.visualOnlyTiming)) {
       return diagnostic("RANGE_SEQUENCE_UNRESOLVED", "Review this row’s picture timing and audio before adding narration.");
     }
@@ -142,7 +142,7 @@ function restoreClearedNarration(
       ...visual.payload,
       pictureKind,
       source,
-      audioPolicy,
+      audioPolicy: audioPolicy === "full" ? "mute" : audioPolicy,
       sourceUsage: selectedSourceRange ? { sourceInFrame: selectedSourceRange.startFrame } : null,
       ...(selectedSourceRange ? { selectedSourceRange } : {}),
       ...(visual.researchClip ? { researchClip: visual.researchClip } : {}),
@@ -1419,19 +1419,31 @@ function mirroredAttachmentPayload(noteId: string, clip: VisualOnlyBlockV2, slot
   };
 }
 
+/** Explicit transfer into narrated ownership consumes the pending default and mutes full clips.
+ * Non-clip Full remains unsupported; a refused edit discards its working clone. */
+function normalizeAttachedClipAudioV2(clip: VisualOnlyBlockV2): boolean {
+  if (clip.payload.audioPolicy === "full") {
+    if (clip.payload.pictureKind !== "clip" || !Number.isSafeInteger(clip.version + 1)) return false;
+    clip.payload.audioPolicy = "mute";
+    clip.version++;
+  }
+  delete clip.researchGapAudioDefaultPending;
+  return true;
+}
+
 /** Active representation mirrors the owned clip in one primary visual slot; no second clip row is created. */
-export function presentAttachedFootageForSortingV2(note: NarrationBlockV2): boolean {
+export function presentAttachedFootageForSortingV2(note: NarrationBlockV2, normalizeFullClip = false): boolean {
   const clip = note.attachedFootage?.clip;
   if (!clip) return true;
-  // A narration visual cannot represent independent full-source audio. Never mute it implicitly.
-  if (clip.payload.audioPolicy === "full") return false;
+  // Read/re-presentation callers remain strict. Only an actual narrated transfer may mute Full.
+  if (clip.payload.audioPolicy === "full" && !normalizeFullClip) return false;
   const sequence = note.primaryVisualSequence;
   const slot = sequence?.slots.length === 1 ? sequence.slots[0] : undefined;
   if (!slot || slot.kind !== "content" || slot.relation.kind !== "base" ||
     slot.boundaryBefore.kind !== "row_start" || slot.playoutPolicy !== "match_structural_interval" ||
     slot.payload.kind !== "on_camera" || slot.payload.presenterChoiceId !== null) return false;
   const mirror = mirroredAttachmentPayload(note.id, clip, slot.id);
-  if (!mirror) return false;
+  if (!mirror || (normalizeFullClip && !normalizeAttachedClipAudioV2(clip))) return false;
   slot.payload = mirror;
   return true;
 }
@@ -2840,7 +2852,7 @@ export function applyRowEditV2(
     const newIds = copy.tokens.map((token) => token.id);
     let picture: { id: string; payload: NarratedVisualPayloadV2; version: number } | undefined;
     if (source.attachedFootage) {
-      if (!presentAttachedFootageForSortingV2(copy)) {
+      if (!presentAttachedFootageForSortingV2(copy, true)) {
         return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The attached footage needs one unambiguous source slot and quiet or muted audio.");
       }
       const slot = copy.primaryVisualSequence?.slots[0];
@@ -2969,6 +2981,7 @@ export function applyRowEditV2(
     const rows = selectedRows(blocks, command.rowIds);
     if (!rows) return refused(document, "ROW_SELECTION_INVALID", "Select an ordered contiguous run within one section.");
     moved = rows;
+    for (const row of rows) if (row.type === "visual_only") delete row.researchGapAudioDefaultPending;
     const from = blocks.findIndex((block) => block.id === rows[0]!.id);
     if (command.kind === "move_rows") {
       const index = gapIndex(blocks, command.destination);
@@ -3043,6 +3056,7 @@ export function applyRowEditV2(
           }
           const attached = structuredClone(row);
           delete attached.stashOrigin;
+          if (!normalizeAttachedClipAudioV2(attached)) return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The attached footage cannot be represented safely.");
           owner.attachedFootage = { clip: attached };
           reattached.add(row.id);
           continue;
@@ -3142,7 +3156,7 @@ export function applyRowEditV2(
       const row = stashRowById(working, rowId)!;
       row.stashOrigin = { kind: "row", parentRowId: entry.parentRowId, sectionId: entry.sectionId,
         ...anchors, returnEligible: true };
-      if (row.type === "narration" && !presentAttachedFootageForSortingV2(row)) {
+      if (row.type === "narration" && !presentAttachedFootageForSortingV2(row, true)) {
         return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The attached footage cannot be represented safely in the active row's visual slot.");
       }
     }
@@ -3796,6 +3810,7 @@ export function applyRowEditV2(
           return refused(document, "STASH_ATTACHMENT_BUNDLE_INVALID", "Choose an unused bundle ID for the released footage.");
         }
       }
+      if (!normalizeAttachedClipAudioV2(clip)) return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The attached footage cannot be represented safely.");
       note.attachedFootage = { clip };
     } else if (attachmentCommand.kind === "detach_stash_footage") {
       if (!note.attachedFootage) return refused(document, "STASH_ATTACHMENT_SLOT_EMPTY", "This note has no footage to detach.");
@@ -4115,7 +4130,7 @@ export function applyRowEditV2(
           completionCaused: firstCheck,
           completionManualRevision: checklist.manualRevision,
         };
-        if (!presentAttachedFootageForSortingV2(copied)) {
+        if (!presentAttachedFootageForSortingV2(copied, true)) {
           return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The copied note needs one safe visual slot for its owned footage.");
         }
         if (firstCheck) row.stashChecklist = {
@@ -4127,7 +4142,7 @@ export function applyRowEditV2(
       } else if (row) {
         row.stashOrigin = origins.get(entry.rowId)!;
         if (row.type === "visual_only") delete row.stashChecklist;
-        if (row.type === "narration" && !presentAttachedFootageForSortingV2(row)) {
+        if (row.type === "narration" && !presentAttachedFootageForSortingV2(row, true)) {
           return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The note needs an unambiguous primary visual slot and footage with an explicitly muted or quiet source-audio policy.");
         }
       }

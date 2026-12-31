@@ -210,6 +210,10 @@ export type VisualOnlyBlockV2 = {
   payload: StandaloneVisualPayloadV2;
   visualOnlyTiming: VisualOnlyTimingV2;
   /**
+   * One-shot default for a newly inserted, still-unbound logged Research clip in its own Draft row.
+   */
+  researchGapAudioDefaultPending?: true;
+  /**
    * @minItems 1
    */
   additionalVisuals?: [VisualOnlyAdditionalV2, ...VisualOnlyAdditionalV2[]];

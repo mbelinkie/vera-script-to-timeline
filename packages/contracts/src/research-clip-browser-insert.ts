@@ -91,6 +91,7 @@ export function insertResearchClipBrowserV2(
   try {
     const occurrence = createResearchClipOccurrenceV2({
       rowId: nextId(), payloadId: nextId(), orderKey: `research-${nextId()}`, candidate,
+      ...(placement.kind === "gap" ? { defaultAudioOnVerifiedGapBind: true as const } : {}),
       // No frameBinding or selectedRange: logged milliseconds are not media frames.
     });
     if (placement.kind === "gap") {

@@ -7,6 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2, youtubePresentationModeV2, spokenTokensV2,
+  hasPendingResearchGapAudioDefaultV2, verifiedResearchGapAudioPolicyV2, hasSavedRowTransitionV2,
 } from "@vera/contracts/authoring-v2";
 import { isPlainResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
@@ -389,7 +390,7 @@ function target(document: ScriptDocumentV2, selector: string, id: string, stashP
     const pin = visual.researchClip;
     if (!pin) return undefined;
     return {
-      rowId: row.id, payloadId: visual.payload.payloadId, pin, bindable: false,
+      rowId: row.id, payloadId: visual.payload.payloadId, pin, bindable: false, defaultGapAudio: false,
       binding: visual.frameBinding, range: visual.visualOnlyTiming.selectedSourceRange,
       narrated: false, audioPolicy: visual.payload.audioPolicy,
       independentDuration: !!(visual.visualOnlyTiming.placementDuration || visual.visualOnlyTiming.matchAudioDuration),
@@ -404,7 +405,7 @@ function target(document: ScriptDocumentV2, selector: string, id: string, stashP
     if (!pin) return undefined;
     const sequence = row.primaryVisualSequence;
     return {
-      rowId: row.id, payloadId: payload.payloadId, pin, bindable: !grouped(row.id),
+      rowId: row.id, payloadId: payload.payloadId, pin, bindable: !grouped(row.id), defaultGapAudio: false,
       binding: payload.frameBinding, range: payload.selectedSourceRange,
       narrated: true, audioPolicy: payload.audioPolicy, independentDuration: false,
       attach(binding: ResearchFrameBindingV2) {
@@ -444,14 +445,17 @@ function target(document: ScriptDocumentV2, selector: string, id: string, stashP
   return {
     rowId: row.id, payloadId: row.payload.payloadId, pin,
     bindable,
+    defaultGapAudio: !stashed && !attachment && hasPendingResearchGapAudioDefaultV2(row),
     binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange,
     narrated: !!attachment, audioPolicy: row.payload.audioPolicy,
     independentDuration: !!(row.visualOnlyTiming.placementDuration || row.visualOnlyTiming.matchAudioDuration),
-    attach(binding: ResearchFrameBindingV2) {
+    attach(binding: ResearchFrameBindingV2, defaultAudio?: "full" | "mute") {
       if (!Number.isSafeInteger(row.version + 1) || (attachment &&
         (!sequence || !slot || ![attachment.version, sequence.version, slot.version].every(version =>
           Number.isSafeInteger(version + 1)) || !parkAttachedFootageForSortingV2(attachment)))) return false;
       row.frameBinding = binding;
+      if (defaultAudio !== undefined) row.payload.audioPolicy = defaultAudio;
+      delete row.researchGapAudioDefaultPending;
       row.payload.pictureKind = "clip";
       row.payload.source = { kind: "media_reference", mediaReferenceId: binding.mediaReferenceId };
       // A system-frozen placeholder hold is superseded by the verified clip range.
@@ -803,8 +807,27 @@ export async function handleResearchMedia(
         ...(action === "describe" ? { presentationTiming: describePresentationTiming(owner, verified, transcriptTiming) } : {}),
         revision: head.revision, digest: head.digest });
     }
+    let defaultAudio: "full" | "mute" | undefined;
+    if (owner.defaultGapAudio) {
+      // The protected worker, not a browser preference, establishes source audio.
+      // Check the exact descriptor/occurrence and verified cut before consuming the intent.
+      const { descriptor, sourceFrameMap, binding } = verified;
+      if (!descriptor || descriptor.owner?.kind !== "visual_only_block" || descriptor.owner.blockId !== owner.rowId ||
+          descriptor.payloadId !== owner.payloadId || descriptor.mediaReferenceId !== binding.mediaReferenceId ||
+          descriptor.sourceSnapshot?.system !== "research" || descriptor.sourceSnapshot.snapshotId !== pin.clipId ||
+          descriptor.sourceSnapshot.version !== pin.clipVersion ||
+          descriptor.sourceSnapshot.probeHash !== sourceFrameMap?.probeHash ||
+          binding.clipId !== pin.clipId || binding.clipVersion !== pin.clipVersion ||
+          binding.loggedStartFrame !== 0 || sourceFrameMap?.decodedPackageFrameCount !== binding.loggedEndFrame ||
+          !isDeepStrictEqual(descriptor.sourceFrameMap, sourceFrameMap)) {
+        return response(422, { error: "research_media_unavailable" });
+      }
+      defaultAudio = verifiedResearchGapAudioPolicyV2(sourceFrameMap);
+      if (defaultAudio === undefined) return response(422, { error: "research_media_unavailable" });
+      if (hasSavedRowTransitionV2(head.document, owner.rowId)) defaultAudio = "mute";
+    }
     const revision = (head.document.rowEditRevision ?? 0) + 1;
-    if (!Number.isSafeInteger(revision) || !owner.attach(verified.binding)) return stale();
+    if (!Number.isSafeInteger(revision) || !owner.attach(verified.binding, defaultAudio)) return stale();
     head.document.rowEditRevision = revision;
     if (!validateScriptDocumentV2(head.document).valid) return response(409, { error: "research_binding_invalid" });
     return await projects(new Request(url, {

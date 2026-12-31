@@ -24,6 +24,11 @@ export function transitionRowShapeForEffectV2(row: Row, effect: string | undefin
   return effect === "Swish" && onCameraTransitionSlotV2(row) !== null || qualifiedTransitionRowShapeV2(row);
 }
 
+/** Even a review-state intent must not be invalidated by enabling independent sound. */
+export function hasSavedRowTransitionV2(document: Pick<ScriptDocumentV2, "rowTransitions">, rowId: string): boolean {
+  return (document.rowTransitions ?? []).some(intent => intent.fromRowId === rowId || intent.toRowId === rowId);
+}
+
 /** Structural eligibility only. The compiler still verifies media and handles. */
 export function qualifiedTransitionRowShapeV2(row: Row): boolean {
   if (row.type === "visual_only") {

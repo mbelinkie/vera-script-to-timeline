@@ -956,7 +956,7 @@ function reconcileAttachmentPresentation(row: Row, slot: RowSlot): Row | null {
   const copy = structuredClone(row);
   const visual = copy.primaryVisualSequence?.slots[0];
   if (copy.primaryVisualSequence?.slots.length !== 1 || visual?.kind !== "content") return null;
-  if (slot.surface === "draft" && visual.payload.kind === "on_camera" && !presentAttachedFootageForSortingV2(copy)) return null;
+  if (slot.surface === "draft" && visual.payload.kind === "on_camera" && !presentAttachedFootageForSortingV2(copy, true)) return null;
   if (slot.surface === "stash" && visual.payload.kind === "visual" && !parkAttachedFootageForSortingV2(copy)) return null;
   return copy;
 }
