@@ -110,7 +110,7 @@ export function onCameraRow(row) {
   const slots = row.primaryVisualSequence?.slots;
   const slot = slots?.length === 1 ? slots[0] : null;
   return row.type === "narration" && row.state === "active" && row.plainDirection !== true &&
-    row.tokens.some(token => token.spoken !== false) && row.overlayEvents.every(overlay => overlay.lowerThird) && slot?.kind === "content" && slot.relation.kind === "base" &&
+    !!row.tokens?.some(token => token.spoken !== false) && row.overlayEvents.every(overlay => overlay.lowerThird) && slot?.kind === "content" && slot.relation.kind === "base" &&
     slot.boundaryBefore.kind === "row_start" && slot.playoutPolicy === "match_structural_interval" &&
     slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId === null;
 }
