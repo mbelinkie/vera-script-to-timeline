@@ -15,9 +15,11 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFilter
 
+from .build_jobs import NeedsAction
 from .narration.models import identity_hash
 from .native_image_motion import native_still_stem
-from .youtube_page_package import SOURCE_TOKEN, media_out, picture_loader
+from .quote_spotlight import highlighted_quotes, quote_passage_revision
+from .youtube_page_package import SOURCE_TOKEN, _background, media_out, picture_loader
 
 Json = dict[str, Any]
 # Feather is saved in page units: a full page is this wide.
@@ -104,10 +106,48 @@ def check_page_spotlights(
     }
     rate = manifest["timeline"]["frameRate"]
     shown: list[str] = []
+    quotes = {}
+    for _, boxes in highlighted_quotes(dict(document)):
+        require(len(boxes) == 1, "a highlighted quote background is shared")
+        box = boxes[0]
+        quotes[box["backgroundPayloadId"]] = box
     for event in manifest["events"]:
         payload_id = event["provenance"].get("payloadId")
         payload = payloads.get(payload_id or "", {})
         visual = event["kind"] in {"primary_visual", "overlay_visual"}
+        if visual and payload_id in quotes:
+            box = quotes[payload_id]
+            label = f"quote background {payload_id}"
+            try:
+                revision = quote_passage_revision(box)
+            except NeedsAction as error:
+                raise SpotlightPackageError(str(error)) from error
+            given = inputs.get(payload_id)
+            if given is None:
+                raise SpotlightPackageError(f"{label} has no prepared matte")
+            require(
+                is_spotlight_event(event) and given["revision"] == revision,
+                f"{label} does not show its saved passage highlight",
+            )
+            group_id = box["researchQuoteUseId"]
+            require(
+                event["pageSpotlight"]
+                == {
+                    "version": 1,
+                    "revisionHash": revision["revisionHash"],
+                    "appearance": given["appearance"],
+                    "fadeFrames": ceil(
+                        Fraction(3 * rate["numerator"], 10 * rate["denominator"])
+                    ),
+                    "cues": [{"cueId": group_id, "frame": 0, "groupIds": [group_id]}],
+                }
+                and event["provenance"]["originalSourceHash"]
+                == revision["capture"]["rasterDigest"]
+                and "background" not in event["pictureTreatment"],
+                f"{label} shows different highlights from the saved passage",
+            )
+            shown.append(payload_id)
+            continue
         # Article frames supersede the old masks without deleting the authored cues
         # or their frozen revision. Validate the revision but do not draw it again.
         if (
@@ -166,6 +206,10 @@ def check_page_spotlights(
             f"{label} does not show the page its highlights were marked on",
         )
     require(
+        all(payload_id in shown for payload_id in quotes),
+        "a saved passage highlight has no picture",
+    )
+    require(
         len(inputs) == len(prepared) and sorted(shown) == sorted(inputs),
         "prepared highlights and the pages that show them differ",
     )
@@ -193,7 +237,9 @@ def _letters(index: int) -> str:
     return chr(ord("a") + index // 26) + chr(ord("a") + index % 26)
 
 
-def spotlight_files(event: Json, given: Json, page_png: bytes) -> dict[str, bytes]:
+def spotlight_files(
+    event: Json, given: Json, page_png: bytes, output: tuple[int, int] | None = None
+) -> dict[str, bytes]:
     """Package paths and exact bytes: one picture per highlight state, one recipe."""
     spotlight = event["pageSpotlight"]
     states: list[list[str]] = []
@@ -214,13 +260,94 @@ def spotlight_files(event: Json, given: Json, page_png: bytes) -> dict[str, byte
         )
         for index, groups in enumerate(states)
     }
+    # Quote revisions carry exact picture coordinates without a Page capture ID.
+    passage = (
+        (_boxes(given["revision"], states[0]), page.size, output)
+        if output is not None and "captureId" not in capture
+        else None
+    )
     files[f"{_FOLDER}/{stem}.comp"] = spotlight_composition(
-        event, states, stem
+        event, states, stem, passage
     ).encode()
     return files
 
 
-def spotlight_composition(event: Json, states: list[list[str]], stem: str) -> str:
+def _passage_frame(
+    event: Json,
+    foreground: str,
+    last: int,
+    boxes: list[Json],
+    source: tuple[int, int],
+    output: tuple[int, int],
+) -> str:
+    """Frame the saved passage once, then apply the same camera to base and matte."""
+    left = min(box["x"] for box in boxes)
+    top = min(box["y"] for box in boxes)
+    right = max(box["x"] + box["width"] for box in boxes)
+    bottom = max(box["y"] + box["height"] for box in boxes)
+    width, height = source
+    out_width, out_height = output
+    treatment = event["pictureTreatment"]
+    ratios = (out_width / width, out_height / height)
+    base = min(ratios) if treatment["framingPolicy"] == "contain" else max(ratios)
+    fit_width, fit_height = out_width / (right - left), out_height / (bottom - top)
+    # Keep a passage that fits at the base scale inside even the tightest zoom.
+    # For a taller passage, keep its first line at the top of the view.
+    limit = (
+        min(fit_width, fit_height) if fit_height >= min(base, fit_width) else fit_width
+    )
+
+    def origin(first: int, end: int, full: int, visible: float) -> float:
+        if visible >= full:
+            return (full - visible) / 2
+        target = first if end - first > visible else (first + end - visible) / 2
+        return min(max(0, target), full - visible)
+
+    def endpoint(zoom: float) -> tuple[float, float, float]:
+        scale = min(base * zoom, limit)
+        x = origin(left, right, width, out_width / scale)
+        y = origin(top, bottom, height, out_height / scale)
+        return (
+            (width / 2 - x) * scale / out_width,
+            1 - (height / 2 - y) * scale / out_height,
+            scale,
+        )
+
+    motion = treatment.get("imageMotion", {})
+    zooming = motion.get("mode") == "native_dynamic_zoom"
+    start = endpoint(motion["start"]["scale"] if zooming else 1)
+    end = endpoint(motion["end"]["scale"] if zooming else 1) if last else start
+    progress = f"(time / {max(1, last)})"
+
+    def interpolate(a: float, b: float) -> str:
+        return f"({a!r} + {b - a!r} * {progress})"
+
+    x, y, size = (interpolate(a, b) for a, b in zip(start, end, strict=True))
+    # In screen pixels a point is affine in Center and Size, so checking the
+    # two endpoints also bounds the passage on the frames between them.
+    canvas = _background("PassageCanvas", *output, last, 0)
+    return (
+        canvas
+        + f"""
+        PassageFrame = Merge {{ Inputs = {{
+            Background = Input {{ SourceOp = "PassageCanvas", Source = "Output", }},
+            Foreground = Input {{ SourceOp = "{foreground}", Source = "Output", }},
+            Center = Input {{
+                Value = {{ {start[0]!r}, {start[1]!r} }},
+                Expression = "Point({x}, {y})",
+            }},
+            Size = Input {{ Value = {start[2]!r}, Expression = "{size}", }},
+            PerformDepthMerge = Input {{ Value = 0, }},
+        }}, }},"""
+    )
+
+
+def spotlight_composition(
+    event: Json,
+    states: list[list[str]],
+    stem: str,
+    passage: tuple[list[Json], tuple[int, int], tuple[int, int]] | None = None,
+) -> str:
     """The page, then one dissolve per cue over whatever already shows.
 
     Each fade starts from the previous fade's own output, so a cue that lands
@@ -249,11 +376,15 @@ def spotlight_composition(event: Json, states: list[list[str]], stem: str) -> st
             Foreground = Input {{ SourceOp = "{target}", Source = "Output", }},
         }}, }},"""
         showing = name
+    framing = ""
+    if passage is not None:
+        framing = _passage_frame(event, showing, duration - 1, *passage)
+        showing = "PassageFrame"
     return f"""Composition {{
     CurrentTime = 0, RenderRange = {{ 0, {duration - 1} }},
     GlobalRange = {{ 0, {duration - 1} }}, HiQ = true,
     Tools = {{
-        {SOURCE_TOKEN}{pictures}{fades}{media_out(showing)}
+        {SOURCE_TOKEN}{pictures}{fades}{framing}{media_out(showing)}
     }}
 }}
 """

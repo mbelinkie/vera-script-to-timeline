@@ -46,7 +46,8 @@ import type {
   VisualSequenceResolutionV2,
   YouTubePageInputV1,
 } from "./generated/contracts-v2.js";
-import { pageSpotlight } from "./page-spotlight.js";
+import { quotePassageEvidence } from "./research-quote-spotlight.js";
+import { pageSpotlight, fadeFrames } from "./page-spotlight.js";
 import { planArticleShot, type ArticleShotPlan } from "./article-presentation-timing.js";
 import { ordinaryPdfComposite, savedPageEnlargement, savedPageSoftMessage } from "./ordinary-pdf-composite.js";
 import { youTubePageComposite, youTubeStillFraming } from "./youtube-page-composite.js";
@@ -861,6 +862,43 @@ function attachPageSpotlights(document: ScriptDocumentV2, dependencies: Compiler
   const refuse = (payloadId: string, message: string) => diagnostics.push(spotlightUnavailable(payloadId, message));
   const inputs = new Map((dependencies.pageSpotlights ?? []).map(input => [input.payloadId, input]));
   const used = new Set<string>();
+  for (const row of document.activeDraft.blocks) {
+    if (row.type !== "narration" || row.state !== "active") continue;
+    for (const { quoteBox: box } of row.overlayEvents) {
+      if (!box?.highlightPassage) continue;
+      const payloadId = box.backgroundPayloadId;
+      // The quote box can outlive its background. Undo restores the same link.
+      if (!row.primaryVisualSequence?.slots.some(slot => slot.kind === "content" &&
+          "payloadId" in slot.payload && slot.payload.payloadId === payloadId)) continue;
+      used.add(payloadId);
+      if (row.overlayEvents.filter(({ quoteBox }) => quoteBox?.backgroundPayloadId === payloadId).length !== 1) {
+        refuse(payloadId, "This quote background is shared. Highlighting the passage needs a background for just one quote.");
+        continue;
+      }
+      const passage = quotePassageEvidence(box), input = inputs.get(payloadId);
+      if (!passage || !input) {
+        refuse(payloadId, "The quote’s saved passage picture and highlight rectangles are unavailable.");
+        continue;
+      }
+      const { groupId, picture: { original }, rectangles } = passage;
+      const capture = { rasterDigest: `sha256:${original.sha256}`, width: original.width, height: original.height };
+      const revision = { capture, groups: [{ id: groupId, regions: rectangles.map(box => ({ shape: "box", box })) }] };
+      const revisionHash = sha256CanonicalJson(revision);
+      const pictures = events.filter(event => event.provenance.payloadId === payloadId && event.kind === "primary_visual");
+      const event = pictures[0];
+      // Still preparation can normalize the picture without moving the marked
+      // pixels. The original source hash identifies the raster they came from.
+      if (!sameJson({ ...revision, revisionHash }, input.revision) || !event ||
+          pictures.length !== 1 || event.provenance.originalSourceHash !== capture.rasterDigest ||
+          !event.pictureTreatment || "background" in event.pictureTreatment) {
+        refuse(payloadId, "The quote’s saved passage picture and highlight rectangles could not be prepared for this background.");
+        continue;
+      }
+      event.pageSpotlight = { version: 1, revisionHash, appearance: input.appearance,
+        fadeFrames: fadeFrames(dependencies.timeline.frameRate),
+        cues: [{ cueId: groupId, frame: 0, groupIds: [groupId] }] };
+    }
+  }
   for (const [payloadId, payload] of authoredVisualPayloads(document)) {
     if (!payload.pageCues?.length) continue;
     // Explicit article intent is the editable successor to legacy cues. Keep
@@ -1318,7 +1356,7 @@ function joinAdjacentQuoteBackgrounds(document: ScriptDocumentV2, plan: Resolved
   const joinedSources = new Set<string>();
   const eventsByPayload = new Map(plan.events.filter((event) =>
     event.kind === "primary_visual" && event.trackRole === "primary_root" &&
-    event.pictureTreatment?.kind === "still_frame" && event.pictureTreatment.pictureKind === "image" &&
+    !event.pageSpotlight && event.pictureTreatment?.kind === "still_frame" && event.pictureTreatment.pictureKind === "image" &&
     event.provenance.payloadId && event.provenance.deliveredSourceHash,
   ).map((event) => [event.provenance.payloadId!, event]));
   const transitionRows = new Set((document.rowTransitions ?? [])

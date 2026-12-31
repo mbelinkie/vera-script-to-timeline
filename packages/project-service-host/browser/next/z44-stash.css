@@ -186,7 +186,11 @@
   background: #fff; color: #16181c; font: inherit;
 }
 [data-cmt-stash] [data-z44-note-line] { padding: 3px 7px; color: #16181c; white-space: pre-wrap; overflow-wrap: anywhere; }
-[data-cmt-stash]:has(> [data-picker]) > :not([data-picker]) { display: none !important; }
+/* Name the panel children. A universal target after :has() makes Chromium
+   restyle the entire Draft even for a change outside Stash (#2494). */
+[data-cmt-stash]:has(> [data-picker]) > :is([data-stashctl], [data-empty], [data-tree], [data-ostashdrop]) {
+  display: none !important;
+}
 [data-cmt-stash] [data-picker] {
   position: relative; min-height: 240px; max-height: 70vh; box-sizing: border-box;
   display: flex; flex-direction: column; gap: 8px; overflow: auto;

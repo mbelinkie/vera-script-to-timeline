@@ -138,6 +138,7 @@
         "spokenText"
       ],
       "properties": {
+        "passage": { "$ref": "#/$defs/ResearchQuotePassageV2" },
         "researchQuoteId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -2859,6 +2860,8 @@
         "backgroundPayloadId"
       ],
       "properties": {
+        "passage": { "$ref": "#/$defs/ResearchQuotePassageV2" },
+        "highlightPassage": { "const": true },
         "researchQuoteId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -5153,6 +5156,30 @@
         },
         "original": {
           "$ref": "#/$defs/ResearchStillAssetV2"
+        }
+      }
+    },
+    "ResearchQuotePassageV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["picture", "rectangles"],
+      "properties": {
+        "picture": { "$ref": "#/$defs/ResearchQuotePictureV2" },
+        "rectangles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "width", "height"],
+            "properties": {
+              "x": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+              "y": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+              "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+              "height": { "$ref": "#/$defs/PositiveSafeInteger" }
+            }
+          }
         }
       }
     },

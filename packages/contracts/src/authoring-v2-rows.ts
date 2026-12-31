@@ -1,6 +1,7 @@
 import type { YouTubePresentationV2, YouTubePresentationPlayerRectV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2, RowGapV2, SupportingItemV2, StashOutlineEntryV2, StashOriginV2, StashRowGroupV2, NarrationBlockV2, NarratedVisualPayloadV2, VisualOnlyBlockV2, RowAudioSourceV2, MusicCueTimingV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2, VisualSequenceEditCommandV2, VisualSequenceEditResultV2 } from "./authoring-v2.js";
 import { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
+import { isQuoteBackground, quotePassageEvidence } from "./research-quote-spotlight.js";
 import { consumeRestoredResearchQuoteV2, editResearchStashItemsV2, isResearchStashCommandV2, reconcileResearchStashLocationsV2, retireUnusedQuoteBackgroundV2, type ResearchStashCommandV2 } from "./research-stash-v2.js";
 import { editMusicCueV2, moveMusicCueEndpointV2, type MoveMusicCueEndpointV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 import { validateScriptDocumentV2, isMusicCuePointCurrentV2, isSupportingPlacementCurrentV2, wordBoundaryOrderV2, wordAnchorForTokenV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
@@ -344,6 +345,7 @@ export type RowEditCommandV2 =
   | { kind: "edit_row"; rowId: string; row: Row }
   | { kind: "edit_narration_text"; rowId: string; startOffset: number; endOffset: number; insertedText: string; editId: string }
   /** Rename this use of a clip/still, never its shared media source. Blank clears the alias. */
+  | { kind: "set_quote_passage_highlight"; rowId: string; payloadId: string; overlayId: string; enabled: boolean }
   | { kind: "rename_visual_placement"; rowId: string; payloadId: string; name: string }
   /** Reorder the first and additional visuals together without changing their metadata. */
   | { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] }
@@ -2494,7 +2496,7 @@ export function applyRowEditV2(
 
   // Existing single-member edit routes cannot bypass the group's atomic Save boundary.
   const grouped = new Set((document.stashGroups ?? []).flatMap((group) => group.rowIds));
-  if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy") && grouped.has(command.rowId) ||
+  if ((command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "set_quote_passage_highlight" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy") && grouped.has(command.rowId) ||
     command.kind === "move_wordless_visual" && (grouped.has(command.sourceRowId) || grouped.has(command.destinationRowId)) ||
     isStageDirectionKind(command.kind) && grouped.has((command as StageDirectionEditCommandV2).blockId)) {
     return refused(document, "STASH_GROUP_ATOMIC_REQUIRED", "Edit grouped members with a single group Save, not an independent row command.");
@@ -3206,6 +3208,32 @@ export function applyRowEditV2(
     if (checklist.completed === command.completed) return refused(document, "ROW_EDIT_NO_CHANGE", "The Stash checkbox already has this state.");
     if (checklist.manualRevision === Number.MAX_SAFE_INTEGER) return refused(document, "STASH_CHECKLIST_REVISION_EXHAUSTED", "Manual checkbox history cannot advance.");
     row.stashChecklist = { completed: command.completed, manualRevision: checklist.manualRevision + 1 };
+  } else if (command.kind === "set_quote_passage_highlight") {
+    if (typeof command.enabled !== "boolean" || !exactKeys(command, ["kind", "rowId", "payloadId", "overlayId", "enabled"])) {
+      return refused(document, "ROW_COMMAND_INVALID", "Choose one quote background and whether to highlight its passage.");
+    }
+    const row = blocks.find(block => block.type === "narration" && block.id === command.rowId);
+    if (row?.type !== "narration" || row.state !== "active") return refused(document, "ROW_NOT_FOUND", "Choose a quote background in an active row.");
+    const slot = row.primaryVisualSequence?.slots.find(slot =>
+      slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === command.payloadId);
+    const owners = row.overlayEvents.filter(({ quoteBox }) => quoteBox?.backgroundPayloadId === command.payloadId);
+    const owner = owners.find(({ id }) => id === command.overlayId);
+    const box = owner?.quoteBox;
+    if (!owner || !box) return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "This quote no longer owns the background.");
+    if (command.enabled) {
+      if (owners.length !== 1) return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "Highlighting needs a background for just one quote.");
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual" || !isQuoteBackground(slot.payload)) {
+        return refused(document, "QUOTE_PASSAGE_UNAVAILABLE", "Choose a still image background for this quote.");
+      }
+      if (!quotePassageEvidence(box)) return refused(document, "QUOTE_PASSAGE_EVIDENCE_REQUIRED",
+        "Research could not verify a saved passage picture and highlight rectangles for this quote.");
+    }
+    if (Boolean(box.highlightPassage) === command.enabled) return refused(document, "ROW_EDIT_NO_CHANGE", "The passage already has that setting.");
+    if (command.enabled) box.highlightPassage = true;
+    else delete box.highlightPassage;
+    owner.version += 1;
+    row.version += 1;
+    markStashOriginEditedV2(row);
   } else if (command.kind === "rename_visual_placement") {
     const row = [...blocks, ...(working.stash ?? []).flatMap((bundle) => bundle.rows)]
       .find((item): item is NarrationBlockV2 | VisualOnlyBlockV2 =>
@@ -4151,7 +4179,7 @@ export function applyRowEditV2(
     ...(stashWordPlacements.length ? { stashWordPlacements } : {}),
     ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
   };
-  if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "set_quote_passage_highlight" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);
