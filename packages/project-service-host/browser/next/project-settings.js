@@ -8,6 +8,7 @@ import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
 import { createCatalogMembers } from "./catalog-members.js";
 import { createCatalogSettingsClient } from "./catalog-settings-client.js";
+import { createPaidRequests } from "./paid-requests.js";
 import { createProjectClosure } from "./project-closure.js";
 import { createResolveCheck } from "./resolve-check.js";
 import { validMember } from "./read-project.js";
@@ -238,6 +239,8 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   const catalogSettings = sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null;
   const catalogMembers = catalogSettings && createCatalogMembers({ client: catalogSettings, projectId: access.projectId,
     actorId, allowed: canManageCatalogMembers, signal: lifetime.signal, recheckAccess: recheckMemberAccess });
+  const paidRequests = catalogSettings && createPaidRequests({ client: catalogSettings, projectId: access.projectId, signal: lifetime.signal,
+    isProducer: () => access.role === "producer", canRead: () => signedIn && uuid(actorId) && !!access.role });
   const denied = error => error?.status === 401 || error?.status === 403;
   const rosterListeners = new Set();
   const memberFeedbackListeners = new Set();
@@ -268,7 +271,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     if (!canManageMembers()) memberAddFeedback = "";
     catalogMembers?.accessChanged();
     void settings.dictionary.setAccess({ role, headers, archived });
-    if (moved) { resolveCheck.accessChanged(); if (view.open) void resolveCheck.open(); emit({}); }
+    if (moved) { void paidRequests?.refresh(); resolveCheck.accessChanged(); if (view.open) void resolveCheck.open(); emit({}); }
   }
   async function recheckMemberAccess() {
     let fresh;
@@ -294,7 +297,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     get archived() { return access.archived === true; },
     sharedCatalog,
     get canManageCatalogMembers() { return canManageCatalogMembers(); },
-    catalogSettings, catalogMembers,
+    catalogSettings, catalogMembers, paidRequests,
     get nameDraft() { return nameDraft; },
     setNameDraft(value) { nameDraft = value; },
     hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,

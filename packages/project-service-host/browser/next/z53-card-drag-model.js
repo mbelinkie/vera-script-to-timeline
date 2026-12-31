@@ -167,12 +167,14 @@ export function captureLibraryCard(doc, catalog, identity) {
   if (matching.length !== 1 || matching[0].projectId !== catalog.projectId ||
       matching[0].clipVersion !== identity.clipVersion) return null;
   return Object.freeze({ timelineProjectId: doc.projectId, documentId: doc.id,
-    projectId: identity.projectId, clipId: identity.clipId, clipVersion: identity.clipVersion });
+    projectId: identity.projectId, clipId: identity.clipId, clipVersion: identity.clipVersion,
+    ...(matching[0].form ? { form: matching[0].form } : {}) });
 }
 
 export function resolveLibraryCard(doc, catalog, snapshot) {
   return same(captureLibraryCard(doc, catalog, snapshot), snapshot)
-    ? { researchProjectId: snapshot.projectId, clipId: snapshot.clipId, clipVersion: snapshot.clipVersion } : null;
+    ? { researchProjectId: snapshot.projectId, clipId: snapshot.clipId, clipVersion: snapshot.clipVersion,
+      ...(snapshot.form ? { form: snapshot.form } : {}) } : null;
 }
 
 // The picker captures the exact structural gap, including empty sections and
