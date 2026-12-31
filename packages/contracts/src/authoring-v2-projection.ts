@@ -529,7 +529,7 @@ function coalesceAppearances(
       const before = appearances.at(-1);
       const onCameraResumes = framing !== null && before !== undefined && before.hostState !== "on_camera" &&
         before.endTokenIndexExclusive === start &&
-        appearances.some((earlier) => earlier.hostState === "on_camera" && earlier.framing === framing);
+        appearances.findLast((earlier) => earlier.hostState === "on_camera")?.framing === framing;
       appearances.push({
         framing,
         slotId: slot.slotId,
