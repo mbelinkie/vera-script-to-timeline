@@ -263,6 +263,33 @@ describe("authoring v2 validation and pure row projection", () => {
     expect(projected.renderable).toBe(true);
   });
 
+  it("compacts a return only when it matches the closest preceding camera framing", () => {
+    for (const [pattern, resumes] of [["W1W", [2]], ["WT1W", []], ["WT1W2W3T4T", [5, 9]]] as const) {
+      const row = narration({
+        words: [...pattern].map((_, index) => "word" + index),
+        slots: (r) => [...pattern].map((letter, index) => contentSlot(
+          300 + index,
+          letter === "W" || letter === "T"
+            ? { kind: "on_camera", presenterChoiceId: null, framing: letter === "W" ? "wide" : "tight" }
+            : visual(400 + index),
+          index === 0 ? { kind: "row_start" } : { kind: "spoken_word", anchor: anchor(r, index) },
+          index === 0 ? "base" : "sequential",
+        )),
+      });
+      const document = documentWith([row]);
+      const reloaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(document));
+      expect(reloaded.ok).toBe(true);
+      if (!reloaded.ok) throw new Error("Fixture could not be reloaded");
+      for (const source of [document, reloaded.document]) {
+        const projected = projectPrimarySequenceV2(source).rows[0]!;
+        expect(projected.renderable).toBe(true);
+        expect(projected.tokens.flatMap((token, index) => token.onCameraResumes ? [index] : []), pattern).toEqual(resumes);
+        expect(projected.cards.filter(card => card.kind === "on_camera" && card.compact)
+          .map(card => card.startTokenIndex), pattern).toEqual(resumes);
+      }
+    }
+  });
+
   it("does not call an On Camera-to-On Camera child a presenter resume", () => {
     const row = narration({ slots: (r) => {
       const base = contentSlot(220, onCamera(), { kind: "row_start" });
