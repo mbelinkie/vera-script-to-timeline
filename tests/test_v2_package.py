@@ -1228,7 +1228,7 @@ def test_short_spoken_outro_packages_music_through_the_picture_tail(
             / "delivery-view.json"
         ).read_bytes()
     )
-    music = next(event for event in view["events"] if event["eventId"] == event_id)
+    music = next(event for event in view["events"] if event["id"] == event_id)
     outro_event_ids = {
         event["eventId"]
         for event in compiled["manifest"]["events"]
@@ -1237,7 +1237,7 @@ def test_short_spoken_outro_packages_music_through_the_picture_tail(
     outro = {
         event["kind"]: event["recordRange"]
         for event in view["events"]
-        if event["eventId"] in outro_event_ids
+        if event["id"] in outro_event_ids
     }
     assert outro["primary_visual"] == {"startFrame": 96, "durationFrames": 96}
     assert outro["narration"] == {"startFrame": 96, "durationFrames": 24}
