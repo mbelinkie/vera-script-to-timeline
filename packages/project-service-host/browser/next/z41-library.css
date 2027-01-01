@@ -75,34 +75,44 @@
   outline-offset: 1px;
 }
 
-/* #2476: reserve the same button footprint in every selection state. */
+/* #2476 approved r2: one permanent right-aligned 158×28 action.
+   The compact 259px footer leaves a 5px gap; wider cards use 8px.
+   Keep the use count slot independent of the selected words and count. */
+#next-side-panel [data-z41-card] [data-ffoot]:has([data-fplace]) {
+  min-height: 28px;
+  gap: 8px;
+  column-gap: clamp(5px, calc(100% - 254px), 8px);
+}
 #next-side-panel [data-z41-card] [data-fplace] {
   position: static;
-  width: 154px;
-  min-width: 154px;
-  max-width: 154px;
+  width: 158px;
+  min-width: 158px;
+  max-width: 158px;
   box-sizing: border-box;
   white-space: nowrap;
-  height: 24px;
-  margin: 0;
-  padding: 0 8px;
+  height: 28px;
+  margin: 0 0 0 auto;
+  padding: 0;
   clip: auto;
   overflow: visible;
-  border: 1px solid #c9cdd3;
+  border: 1px solid #9aa1ab;
   border-radius: 6px;
   background: #ffffff;
-  color: #2b2f36;
-  font: 600 11px/1 Inter, sans-serif;
+  color: #16181c;
+  font: 600 12px/normal Inter, sans-serif;
   outline: none;
+  cursor: pointer;
 }
-/* A once-used clip can become multiply used without reflowing the footer.
-   Keep the count available in its existing accessible name; very large counts
-   can use the native title rather than spilling into the placement button. */
+#next-side-panel [data-z41-card] [data-fplace]:hover {
+  border-color: #c49b50;
+  background: #fbf3e2;
+}
 #next-side-panel [data-z41-card] [data-fpill] {
   width: 96px;
   min-width: 96px;
   max-width: 96px;
   box-sizing: border-box;
+  padding: 0 8px;
 }
 #next-side-panel [data-z41-card] [data-fpill] span {
   min-width: 0;

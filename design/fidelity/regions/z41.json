@@ -508,9 +508,9 @@
       "id": "s03.dfz-z41-footer-used-multiple.default",
       "kind": "region",
       "status": "locked",
-      "authority": "s03-r30",
+      "authority": "s03-r36-2476-library-placement-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "s03-r36-2476-library-placement-r2",
         "entry": "default"
       },
       "viewports": [
@@ -554,15 +554,15 @@
           }
         ]
       },
-      "note": "DF-41 usage footer: the Used N times pill and the hidden Place in script button. The whole card differs by data the catalog does not have (named differences in PR #1413); this part does not."
+      "note": "Approved #2476 r2 persistent right-aligned placement action and fixed usage slot, integrated into r36. Strict locked comparison at both viewports."
     },
     {
       "id": "s03.dfz-z41-footer-used-single.default",
       "kind": "region",
       "status": "locked",
-      "authority": "s03-r30",
+      "authority": "s03-r36-2476-library-placement-r2",
       "reference": {
-        "design": "s03-r36",
+        "design": "s03-r36-2476-library-placement-r2",
         "entry": "default"
       },
       "viewports": [
@@ -606,7 +606,7 @@
           }
         ]
       },
-      "note": "DF-41 usage footer: the Used once pill and the hidden Place in script button. The whole card differs by data the catalog does not have (named differences in PR #1413); this part does not."
+      "note": "Approved #2476 r2 persistent right-aligned placement action and fixed usage slot, integrated into r36. Strict locked comparison at both viewports."
     },
     {
       "id": "s03.dfz-z41-transcript-used-single-plain.default",

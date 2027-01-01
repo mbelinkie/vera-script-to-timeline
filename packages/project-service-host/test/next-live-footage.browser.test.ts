@@ -748,7 +748,7 @@ it("warns before placing too-short footage without moving any Library controls (
     expect(await place.isVisible()).toBe(true);
     await expect.poll(() => place.innerText()).toBe("Place in script…");
     await expect.poll(() => card.locator("[data-fpill]").innerText()).toBe("Used once");
-    expect(await place.evaluate(node => { const r = node.getBoundingClientRect(); return [r.width, r.height]; })).toEqual([154, 24]);
+    expect(await place.evaluate(node => { const r = node.getBoundingClientRect(); return [r.width, r.height]; })).toEqual([158, 28]);
     // Position the Library as a person would before the workflow. The target
     // footer is low in this fixture; a Playwright click otherwise scrolls it
     // into view. From here every comparison still uses absolute rectangles.

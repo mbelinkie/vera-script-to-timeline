@@ -3,6 +3,7 @@ import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+import { selectText } from "./select-text.mjs";
 import { stateHook } from "./z41-library-footage.measure-state.mjs";
 
 const selector = "[data-z41-card]";
@@ -167,15 +168,77 @@ async function assertRest(next) {
   const resting = await next.locator(selector + " button").evaluateAll(nodes => nodes.map(node => ({
     name: node.getAttribute("aria-label"), focus: node.matches(":focus-visible"),
     ring: getComputedStyle(node).outlineStyle, note: getComputedStyle(node, "::after").content,
-    hiddenPlace: !node.hasAttribute("data-fplace") || node.getBoundingClientRect().height <= 1,
+    place: node.hasAttribute("data-fplace") ? { width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height,
+      display: getComputedStyle(node).display, visibility: getComputedStyle(node).visibility,
+      opacity: getComputedStyle(node).opacity, clip: getComputedStyle(node).clip } : null,
   })));
   assert.ok(resting.length);
   for (const control of resting) {
     assert.equal(control.focus, false, control.name);
     assert.equal(control.ring, "none", control.name);
     assert.equal(control.note, "none", control.name);
-    assert.ok(control.hiddenPlace, control.name + " is hidden at rest");
+    if (control.place) {
+      assert.equal(control.place.width, 158, control.name);
+      assert.equal(control.place.height, 28, control.name);
+      assert.notEqual(control.place.display, "none", control.name);
+      assert.equal(control.place.visibility, "visible", control.name);
+      assert.equal(control.place.opacity, "1", control.name);
+      assert.equal(control.place.clip, "auto", control.name);
+    }
   }
+}
+// Compare all card and footer controls relative to their own card so native
+// script selection/scroll cannot hide a change in Library geometry.
+async function placementGeometry(next) {
+  const cards = await next.locator(selector).evaluateAll(nodes => nodes.map(card => {
+    const bounds = card.getBoundingClientRect();
+    const footer = card.querySelector("[data-ffoot]");
+    const button = footer.querySelector("[data-fplace]");
+    const pill = footer.querySelector("[data-fpill]");
+    const fr = footer.getBoundingClientRect(), br = button.getBoundingClientRect();
+    const pr = pill?.getBoundingClientRect();
+    const style = getComputedStyle(button);
+    const rect = node => { const r = node.getBoundingClientRect(); return [r.x - bounds.x, r.y - bounds.y, r.width, r.height]; };
+    return { id: card.getAttribute("data-z41-card"), button: [br.width, br.height],
+      right: fr.right - br.right, gap: pr ? br.left - pr.right : null,
+      statusWidth: pr?.width ?? null, visibility: style.visibility, clip: style.clip,
+      opacity: style.opacity, display: style.display, text: button.textContent,
+      geometry: [bounds.width, bounds.height, ...[...card.querySelectorAll("[data-ffoot], button")].map(rect)] };
+  }));
+  assert.ok(cards.length, "placement geometry covers the live catalog");
+  for (const card of cards) {
+    assert.deepEqual(card.button, [158, 28], card.id + " visible placement footprint");
+    assert.equal(card.right, 0, card.id + " right-aligned placement");
+    assert.equal(card.visibility, "visible", card.id);
+    assert.equal(card.clip, "auto", card.id);
+    assert.equal(card.opacity, "1", card.id);
+    assert.notEqual(card.display, "none", card.id);
+    if (card.statusWidth !== null) {
+      assert.equal(card.statusWidth, 96, card.id + " fixed usage slot");
+      assert.ok(card.gap >= 5, card.id + " nonoverlapping footer slots");
+    }
+  }
+  return cards;
+}
+async function assertPlacementSelection(next, saved) {
+  const before = await placementGeometry(next);
+  assert.ok(before.every(card => card.text === "Place in script…"), "unselected labels");
+  const row = saved.document.activeDraft.blocks.find(block => block.tokens?.filter(token => token.spoken !== false).length >= 3);
+  assert.ok(row, "seeded narration for placement selection");
+  const words = row.tokens.filter(token => token.spoken !== false);
+  const prose = next.locator(`[data-prose="${row.id}"]`);
+  await selectText(next, prose, words[1].startOffset, words[2].endOffset);
+  await next.waitForFunction(() => [...document.querySelectorAll("[data-z41-card] [data-fplace]")]
+    .every(button => button.getAttribute("data-library-selected") === "true"));
+  const selected = await placementGeometry(next);
+  assert.ok(selected.every(card => card.text === "Add to selected words" || /^⚠ Add · [\d.]+s too short$/u.test(card.text)), "selected labels");
+  const geometry = cards => cards.map(({ text: _text, ...card }) => card);
+  assert.deepEqual(geometry(selected), geometry(before), "selecting narration does not move any Library control");
+  // A native caret gesture clears the retained selection without writing.
+  await selectText(next, prose, words[1].startOffset, words[1].startOffset);
+  await next.waitForFunction(() => [...document.querySelectorAll("[data-z41-card] [data-fplace]")]
+    .every(button => button.textContent === "Place in script…"));
+  assert.deepEqual(await placementGeometry(next), before, "clearing selection restores labels only");
 }
 async function assertKeyboard(control) {
   const style = await controlStyle(control);
@@ -185,7 +248,7 @@ async function assertKeyboard(control) {
   assert.equal(style.color, "rgb(196, 155, 80)");
   const unwired = await control.getAttribute("data-z41-unwired") !== null;
   assert.equal(style.note, unwired ? unavailable : "none");
-  if (await control.getAttribute("data-fplace") !== null) assert.equal(style.height, 24, "Place revealed on focus");
+  if (await control.getAttribute("data-fplace") !== null) assert.equal(style.height, 28, "Place keeps its visible height on focus");
   return unwired;
 }
 async function exerciseKeyboard(next, card, expected) {
@@ -335,6 +398,7 @@ export default {
     await next.evaluate(() => document.activeElement?.blur());
     try {
       await assertRest(next);
+      await assertPlacementSelection(next, saved);
       const labelled = expected.find(c => c.labels.length > 1);
       const repeated = expected.find(c => c.scriptCount > 1);
       const once = expected.find(c => c.scriptCount === 1);

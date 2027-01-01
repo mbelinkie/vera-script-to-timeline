@@ -263,6 +263,7 @@ const approvedRegister = [
   ["tl2000-release-comments-r7", 2000, "r7"], ["tl153-prompter-r3", 153, "r3"],
   ["tl124-presenter-takes-r5g", 124, "r5G"], ["tl2048-ask-to-build-r1", 2048, "r1"],
   ["tl1531-recording-status-r6-3", 1531, "r6.3"],
+  ["s03-r36-2476-library-placement-r2", 2476, "r2"],
 ];
 
 function assertApprovedRegister(references) {
