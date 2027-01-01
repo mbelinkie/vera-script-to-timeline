@@ -478,15 +478,58 @@ it("offers words typed while disconnected when the other person joins the row an
   });
 }, 90_000);
 
-it("offers words this person joined into another row or redid while disconnected, when the other person deletes that row", async () => {
+/** Keep this page's confirmations from it while `hold`, so it cannot know what the host has stored. */
+function heldConfirmations() {
+  const held = { hold: false, highest: 0, dropped: 0, beforeLoad: (page: Page) => page.routeWebSocket(/\/collaboration/u, socket => {
+    const server = socket.connectToServer();
+    server.onMessage(bytes => {
+      const message = typeof bytes === "string" ? null : decodeMessage(bytes);
+      if (message?.type === "status") {
+        if (held.hold && message.body.ackedSeq > held.highest) { held.dropped++; return; }
+        held.highest = Math.max(held.highest, message.body.ackedSeq);
+      }
+      socket.send(bytes);
+    });
+  }) };
+  return held;
+}
+/** B types " again" and undoes it. The host stores both, but B hears only of the typing. */
+async function undoUnconfirmed(a: Page, b: Page, rowId: string, link: ReturnType<typeof heldConfirmations>, others: string[]) {
+  await caret(b, rowId, 4);
+  await b.keyboard.type(" again");
+  await shows(a, [...others, "four again"]);
+  await expect.poll(() => link.highest).toBeGreaterThan(0);
+  await b.locator('#next-frame[data-save="saved"]').waitFor();
+  link.hold = true;
+  await b.keyboard.press("ControlOrMeta+z");
+  await shows(a, [...others, "four"]);
+  await expect.poll(() => link.dropped).toBeGreaterThan(0);
+  await b.locator('#next-frame[data-save="saving"]').waitFor();
+}
+const redo = async (page: Page, row: number) => {
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  await expect.poll(async () => (await texts(page))[row]).toBe("four again");
+};
+async function openAgain(h: Fixture, page: Page) {
+  await page.goto(h.origin + "/next/?project=" + h.projectId);
+  await page.locator('#next-frame[data-state="ready"]').waitFor();
+}
+
+// #2604: the host can have stored an Undo that this page never heard was stored. The words read the
+// same after Redo as before the Undo, and still are in no saved script.
+it.each(["confirmed", "unconfirmed"])("offers words this person joined into another row or redid while disconnected, when the other person deletes that row (Undo %s)", async undo => {
   await studio(["zero", "one", "two", "three", "four"], async ({ h, rows, open }) => {
-    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const link = heldConfirmations();
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", link.beforeLoad)]);
     a.on("dialog", dialog => { void dialog.accept(); });
-    await caret(b, rows[4]!, 4);
-    await b.keyboard.type(" again");
-    await shows(a, ["zero", "one", "two", "three", "four again"]);
-    await b.keyboard.press("ControlOrMeta+z");
-    await shows(a, ["zero", "one", "two", "three", "four"]);
+    if (undo === "unconfirmed") await undoUnconfirmed(a, b, rows[4]!, link, ["zero", "one", "two", "three"]);
+    else {
+      await caret(b, rows[4]!, 4);
+      await b.keyboard.type(" again");
+      await shows(a, ["zero", "one", "two", "three", "four again"]);
+      await b.keyboard.press("ControlOrMeta+z");
+      await shows(a, ["zero", "one", "two", "three", "four"]);
+    }
     await expect.poll(() => status(b)).toBe("");
     await cutOff(b);
     await b.keyboard.press("ControlOrMeta+Shift+z");
@@ -501,10 +544,85 @@ it("offers words this person joined into another row or redid while disconnected
     await undoFocused(a);
     await rowMenu(a, rows[4]!, "delete");
     await shows(a, ["zero", "two", "three"]);
+    link.hold = false;
     await reconnect(b);
     await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(["zero", "three"]);
     await expect.poll(() => status(b)).toBe(offered("one\ntwo offline\nfour again"));
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["zero", "three"]);
+    // The offer is kept in this browser, and not only on the screen.
+    await openAgain(h, b);
+    await expect.poll(() => status(b)).toBe(offered("one\ntwo offline\nfour again"));
+    expect(await savedTexts(h)).toEqual(["zero", "three"]);
+  });
+}, 90_000);
+
+it("offers words redone after an unconfirmed Undo when the page is closed before it reconnects, and the row is deleted", async () => {
+  await studio(["zero", "four"], async ({ h, rows, open }) => {
+    const link = heldConfirmations();
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", link.beforeLoad)]);
+    for (const page of [a, b]) page.on("dialog", dialog => { void dialog.accept(); });
+    await undoUnconfirmed(a, b, rows[1]!, link, ["zero"]);
+    await cutOff(b);
+    await redo(b, 1);
+    await expect.poll(() => status(b)).toBe(unsaved);
+    await rowMenu(a, rows[1]!, "delete");
+    await shows(a, ["zero"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["zero"]);
+    await b.goto("about:blank");
+    link.hold = false;
+    await reconnect(b);
+    for (let visit = 0; visit < 2; visit++) {
+      await openAgain(h, b);
+      await expect.poll(() => status(b)).toBe(offered("four again"));
+      expect(await texts(b)).toEqual(["zero"]);
+    }
+    expect(await savedTexts(h)).toEqual(["zero"]);
+  });
+}, 90_000);
+
+it("offers words redone after an unconfirmed Undo when the script is locked first", async () => {
+  await studio(["zero", "four"], async ({ h, rows, open }) => {
+    const link = heldConfirmations();
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", link.beforeLoad)]);
+    b.on("dialog", dialog => { void dialog.accept(); });
+    await undoUnconfirmed(a, b, rows[1]!, link, ["zero"]);
+    await cutOff(b);
+    await redo(b, 1);
+    const response = await h.request(`/authoring/projects/${h.projectId}/script-lock`, "owner", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ locked: true }) });
+    expect(response.status).toBe(200);
+    link.hold = false;
+    await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(["zero", "four"]);
+    await expect.poll(() => status(b)).toContain("four again");
+    await openAgain(h, b);
+    await expect.poll(() => status(b)).toContain("four again");
+    expect(await savedTexts(h)).toEqual(["zero", "four"]);
+  });
+}, 90_000);
+
+it("says nothing when typing the host stored without confirming was undone while disconnected and its row deleted", async () => {
+  await studio(["zero", "four"], async ({ h, rows, open }) => {
+    const link = heldConfirmations();
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", link.beforeLoad)]);
+    a.on("dialog", dialog => { void dialog.accept(); });
+    link.hold = true;
+    await caret(b, rows[1]!, 4);
+    await b.keyboard.type(" again");
+    await shows(a, ["zero", "four again"]);
+    await expect.poll(() => link.dropped).toBeGreaterThan(0);
+    await cutOff(b);
+    await b.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => texts(b)).toEqual(["zero", "four"]);
+    await rowMenu(a, rows[1]!, "delete");
+    await shows(a, ["zero"]);
+    link.hold = false;
+    await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(["zero"]);
+    await b.locator('#next-frame[data-save="saved"]').waitFor();
+    await b.waitForTimeout(500);
+    expect(await status(b)).toBe("");
+    expect(await savedTexts(h)).toEqual(["zero"]);
   });
 }, 90_000);
 

@@ -339,7 +339,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   let pointer = false, composing = false, timer, dueAt = 0, quietSince = 0, waitingSince = 0, redrawn = 0;
   const entries = new WeakMap(), batches = new WeakMap(), follows = new Map(), typedRows = new Set(), unproven = new Map();
   // Rows changed here that the host has not stored yet: what each read before, its shared text,
-  // and which of this person's changes was the last in it.
+  // and which of this person's changes was the last in it. `sent`: the host may hold it as it reads now.
+  // `without`: a text since `before` that the host may hold and that lacks words `before` has (#2604).
   const unsentRows = new Map();
   let lastCommit = null, recordingAccessEpoch = 0, recordingWritable;
   // #1184. `waiting`: this person's edits while the host cannot confirm them, also kept in this
@@ -440,7 +441,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     // Held before the new connection takes over: it knows nothing of these words and reads as saved.
     if (unsentEdits && before && !nowReads) for (const row of before.activeDraft.blocks) {
       const held = unsentRows.get(row.id), words = wordsOf(row);
-      if (held && words && words !== held.before) unproven.set(row.id, words);
+      if (words && unstoredSince(held, words) !== undefined) unproven.set(row.id, words);
     }
     await connect();
     previous.close();
@@ -477,10 +478,12 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const items = [];
     for (const row of after) {
       const text = wordsOf(row), old = before.has(row.id) ? wordsOf(before.get(row.id)) : null;
+      // Back at its old words, which the host may have stored a change away from.
+      const since = text === old ? unstoredSince(unsentRows.get(row.id), text) : undefined;
       // A collaborator's change can have arrived after this person's first unsent one.
-      if (text === old || peerRows.has(row.id) && !unsentRows.has(row.id)) continue;
+      if (text === old ? !addsWords(since, text) : peerRows.has(row.id) && !unsentRows.has(row.id)) continue;
       if (!text) wordlessRows.push({ id: row.id, removed: false });
-      else items.push({ rowId: row.id, text, before: old ?? "", ...(numbers.has(row.id) && { label: "Row " + numbers.get(row.id) }) });
+      else items.push({ rowId: row.id, text, before: since ?? old ?? "", ...(numbers.has(row.id) && { label: "Row " + numbers.get(row.id) }) });
     }
     return { items, wordlessRows, counted: !wordlessRows.length && items.length > 0 };
   }
@@ -493,6 +496,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (waiting && connected) settleWaiting(live);
       return;
     }
+    if (!["offline", "sync failed"].includes(live.state)) for (const held of unsentRows.values()) held.sent = true;
     const away = live.held || live.failure !== undefined || ["offline", "sync failed"].includes(live.state);
     if (!waiting && away) waiting = { ids: [view.crypto.randomUUID()], since: view.performance.now(), reconnected: true,
       binding, documents: live.documentsReplaced, lost: [], items: [], counted: false };
@@ -723,6 +727,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       for (const { rowId, text } of updateRefusedWords.slice(takenUpdateWords)) unproven.set(rowId, text);
       takenUpdateWords = updateRefusedWords.length;
     }
+    for (const row of known.activeDraft.blocks) {
+      const words = wordsOf(row), held = unsentRows.get(row.id);
+      if (words && words === held?.before && held.without !== undefined) unproven.set(row.id, words);
+    }
     releaseFollows();
     forgetUnsent();
     movedTo = null;
@@ -936,6 +944,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     return { ok: false, message: stillMoving };
   }
 
+  const addsWords = (from, to) => from !== undefined && !!textEdit(from, to)?.insertedText;
+  /** An earlier text of an unsent row that the host may still hold instead of `words`. The words can be
+   * the same as before the first unsent change, as after Undo and Redo, and still not be stored (#2604). */
+  const unstoredSince = (held, words) => held && words === held.before ? held.without : held?.before;
   // Hold the rows whose words this person's change altered, with the text each has now: their
   // own Undo can bring a row back with a new one.
   function holdUnsent(before, after, onlyRow) {
@@ -948,8 +960,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       const held = unsentRows.get(id);
       if (!held && words === text) continue;
       held?.watch?.close();
+      // Once it may have reached the host, what this change replaces is what others may be looking at.
+      const without = held?.sent && addsWords(text, held.before) ? text : held?.without;
       const section = row.type === "section";
-      unsentRows.set(id, { before: held ? held.before : text,
+      unsentRows.set(id, { before: held ? held.before : text, without, sent: held && words === text ? held.sent : false,
         watch: binding.watchRowText(id, words, section ? "title" : "text"),
         // Renaming a section also writes a new row version, even if only letters were deleted.
         storedTitle: words === text ? held?.storedTitle : section ? binding.watchStoredChange() : undefined,
@@ -970,7 +984,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       return sum;
     }, 0);
     const lost = new Map();
-    for (const [id, { before, watch, storedTitle }] of unsentRows) {
+    for (const [id, { before, without, watch, storedTitle }] of unsentRows) {
       if (!watch) continue;
       const gone = watch.gone;
       if (gone && next === known) continue;
@@ -981,7 +995,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       if (!gone) continue;
       const row = allRows(known).find(row => row.id === id);
       const words = row && wordsOf(row);
-      if (!words || words === before) continue;
+      if (!words || unstoredSince({ before, without }, words) === undefined) continue;
       // The same line can stand in another row too: it arrived only if none of them went missing.
       // Section names have no join destination: only this break can retain its title.
       const missing = row.type === "section" ? rowOf(next, id)?.title !== words :
