@@ -51,8 +51,11 @@ export function isScriptPreviewByteRead(request: Request, origin: string): boole
     (supplied === null || supplied === origin) && ["video", "audio", "image", "empty"].includes(request.headers.get("sec-fetch-dest") ?? "") &&
     request.headers.get("sec-fetch-mode") !== "navigate";
 }
-export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string, sharedQueue?: ScriptPreviewQueue) {
+export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string, sharedQueue?: ScriptPreviewQueue,
+  /** Only the account gateway, after verifying the signed Research front-door session, may supply this. */
+  verifiedFrontDoorSessionId?: string) {
   const queue = sharedQueue ?? new ScriptPreviewQueue(port);
+  const requestSession = (request: Request) => verifiedFrontDoorSessionId ?? session(request);
   const pending = new Set<string>();
   const handles = new Map<string, Handle>();
   const issuedSessions = new Map<string, number>();
@@ -102,7 +105,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string,
       const body: unknown = await request.json().catch(() => null);
       if (!body || typeof body !== "object" || Array.isArray(body)) return reply(400, { error: "invalid_request" });
       const b = body as Record<string, unknown>;
-      const sid = session(request);
+      const sid = requestSession(request);
       try {
         if (b.action === "describe" || b.action === "cancel") {
           if (Object.keys(b).length !== 2 || typeof b.handle !== "string") return reply(400, { error: "invalid_request" });
@@ -124,7 +127,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string,
         const basis: PreviewBasis = { timelineProjectId: b.timelineProjectId, payloadId: b.payloadId,
           expectedDigest: b.expectedDigest, expectedRevision: Number(b.expectedRevision), expectedRowEditRevision: Number(b.expectedRowEditRevision) };
         const id = token();
-        const sessionId = sid && issuedSessions.has(sid) ? sid : token();
+        const sessionId = verifiedFrontDoorSessionId ?? (sid && issuedSessions.has(sid) ? sid : token());
         if (handles.size >= maximumHandles || (!issuedSessions.has(sessionId) && issuedSessions.size >= maximumHandles))
           return reply(503, { error: "preview_capacity" });
         const verify = (signal: AbortSignal) => port.verify(basis, signal);
@@ -145,7 +148,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string,
           handles.set(id, h);
           issuedSessions.set(sessionId, h.expires);
           void ticket.completion.then(result => { if (handles.get(id) === h) h.result = result; });
-          return reply(200, describe(h), { "Set-Cookie": `${cookieName}=${sessionId}; Path=${PREVIEW_ROUTE}; HttpOnly; SameSite=Strict; Max-Age=600` +
+          return reply(200, describe(h), verifiedFrontDoorSessionId !== undefined ? undefined : { "Set-Cookie": `${cookieName}=${sessionId}; Path=${PREVIEW_ROUTE}; HttpOnly; SameSite=Strict; Max-Age=600` +
             (origin.startsWith("https:") ? "; Secure" : "") });
         } catch (error) { queue.cancel(id); throw error; }
         finally { pending.delete(id); request.signal.removeEventListener("abort", abort); }
@@ -160,7 +163,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string,
       if (!isScriptPreviewByteRead(request, origin))
         return reply(403, { error: "same_origin_required" });
       const h = handles.get(match[1]!);
-      if (!h || h.session !== session(request)) return reply(404, { error: "preview_not_found" });
+      if (!h || h.session !== requestSession(request)) return reply(404, { error: "preview_not_found" });
       const representation = match[2] as Representation;
       try {
         const source = await assertCurrent(h, request.signal);

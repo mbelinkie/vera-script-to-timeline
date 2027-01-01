@@ -227,11 +227,12 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     const researchOrigin = `http://127.0.0.1:${address.port}`;
     const origin = `http://127.0.0.1:${port}`;
     const session = { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") };
-    const call = (path: string, method = "GET", body?: unknown, writeSessionId?: string, extraHeaders: Record<string, string> = {}) => fetch(origin + path, {
-      method, headers: { origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": session.csrfToken,
+    const call = (path: string, method = "GET", body?: unknown, writeSessionId?: string,
+      extraHeaders: Record<string, string> = {}, signedSession = session) => fetch(origin + path, {
+      method, headers: { origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": signedSession.csrfToken,
         "content-type": "application/json", ...(writeSessionId && { "x-vera-write-session": writeSessionId }), ...extraHeaders,
         [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method, path, issuedAt: Date.now(),
-          expiresAt: Date.now() + 60_000, personId, ...session }) },
+          expiresAt: Date.now() + 60_000, personId, ...signedSession }) },
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
     const runtime = createSharedCatalogPgPool((await prepareSharedStart(env)).config);
@@ -310,14 +311,16 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
       await vi.waitFor(() => { expect(previewRun.output()).toContain("listening"); }, 30_000);
       const outsider = randomUUID();
       await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Not a member')", [outsider]);
-      let cookie = "";
-      const native = (path: string, sessionId = session.sessionId, suppliedCookie = cookie) => fetch(origin + path, {
-        headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "audio", "sec-fetch-mode": "no-cors",
-          range: "bytes=0-43", ...(suppliedCookie && { cookie: suppliedCookie }),
+      // The actual Research adapter strips Cookie and Set-Cookie. All requests
+      // below use only the signed front-door session, including native range reads.
+      const otherSession = { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") };
+      const native = (path: string, signedSession = session, dest = "audio") => fetch(origin + path, {
+        headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": dest, "sec-fetch-mode": "no-cors",
+          range: "bytes=0-43",
           [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method: "GET", path, issuedAt: Date.now(),
-            expiresAt: Date.now() + 60_000, personId, ...session, sessionId }) },
+            expiresAt: Date.now() + 60_000, personId, ...signedSession }) },
       });
-      type PreviewAnswer = { handle: string; status: string; audioUrl: string | null };
+      type PreviewAnswer = { handle: string; status: string; audioUrl: string | null; videoUrl: string | null; originalUrl: string | null };
       for (const project of projects) {
         const { document, revision } = await documents.getDocument(project, principal);
         const row = createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(),
@@ -329,33 +332,61 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
         expect(planned.status, await planned.clone().text()).toBe(200);
         const answerPlan = await planned.json() as { revision: number; digest: string; plan: PreviewPlanV2 };
         expect(answerPlan).toMatchObject({ revision: saved.revision, digest: saved.digest,
-          plan: { documentId: saved.document.id, rows: expect.arrayContaining([expect.objectContaining({ rowId: row.id })]) } });
+          plan: { documentId: saved.document.id } });
+        expect(answerPlan.plan.rows.some(item => item.rowId === row.id)).toBe(true);
         const basis = { action: "prepare", timelineProjectId: project, expectedRevision: saved.revision, expectedDigest: saved.digest,
           expectedRowEditRevision: saved.document.rowEditRevision ?? 0, payloadId: row.payload.payloadId, distanceFrames: 0 };
-        const deny = await call(PREVIEW_ROUTE, "POST", { ...basis, timelineProjectId: outsider }, undefined, { cookie });
+        const deny = await call(PREVIEW_ROUTE, "POST", { ...basis, timelineProjectId: outsider });
         expect([403, 404]).toContain(deny.status);
-        expect((await deny.json()).error).not.toBe("preview_unconfigured");
-        expect((await call(PREVIEW_ROUTE, "POST", basis, undefined, { cookie, "x-vera-csrf": "wrong" })).status).toBe(403);
-        const prepared = await call(PREVIEW_ROUTE, "POST", basis, undefined, { cookie });
+        expect((await deny.json() as { error: string }).error).not.toBe("preview_unconfigured");
+        expect((await call(PREVIEW_ROUTE, "POST", basis, undefined, { "x-vera-csrf": "wrong" })).status).toBe(403);
+        const prepared = await call(PREVIEW_ROUTE, "POST", basis);
         expect(prepared.status, await prepared.clone().text()).toBe(200);
-        cookie = prepared.headers.get("set-cookie")!.split(";")[0]!;
         let answer = await prepared.json() as PreviewAnswer;
+        const describe = { action: "describe", handle: answer.handle };
+        const cancel = { action: "cancel", handle: answer.handle };
+        // A different authenticated session for the very same person cannot
+        // describe, cancel or fetch this handle, even if it has project access.
+        expect((await call(PREVIEW_ROUTE, "POST", describe, undefined, {}, otherSession)).status).toBe(404);
+        expect((await call(PREVIEW_ROUTE, "POST", cancel, undefined, {}, otherSession)).status).toBe(404);
         await vi.waitFor(async () => {
-          const described = await call(PREVIEW_ROUTE, "POST", { action: "describe", handle: answer.handle }, undefined, { cookie });
-          expect(described.status).toBe(200);
+          const described = await call(PREVIEW_ROUTE, "POST", describe);
+          expect(described.status, await described.clone().text()).toBe(200);
+          expect(described.headers.get("set-cookie")).toBeNull();
           answer = await described.json() as PreviewAnswer;
           expect(answer.status).toBe("ready");
           expect(answer.audioUrl).toBeTruthy();
+          expect(answer.videoUrl).toBeTruthy();
+          expect(answer.originalUrl).toBeTruthy();
         }, { timeout: 30_000, interval: 500 });
+        expect(prepared.headers.get("set-cookie")).toBeNull();
         const bytes = await native(answer.audioUrl!);
         expect(bytes.status).toBe(206);
         expect(bytes.headers.get("content-type")).toBe("audio/wav");
         expect(Buffer.from(await bytes.arrayBuffer()).subarray(0, 4).toString()).toBe("RIFF");
-        expect((await native(answer.audioUrl!, session.sessionId, "")).status).toBe(404);
-        expect((await native(answer.audioUrl!, randomBytes(32).toString("base64url"))).status).toBe(404);
+        for (const path of [answer.videoUrl!, answer.originalUrl!]) {
+          const picture = await native(path, session, "video");
+          expect(picture.status).toBe(206);
+          expect(picture.headers.get("content-type")).toBe("video/mp4");
+          expect((await picture.arrayBuffer()).byteLength).toBe(44);
+          expect((await native(path, otherSession, "video")).status).toBe(404);
+        }
+        expect((await native(answer.audioUrl!, otherSession)).status).toBe(404);
+        // Cookie injection cannot supply front-door proof.
+        expect((await fetch(origin + answer.audioUrl!, {
+          headers: { cookie: "vera-preview-session=" + "a".repeat(64), "sec-fetch-site": "same-origin", "sec-fetch-dest": "audio" },
+        })).ok).toBe(false);
+        // Same-session cancellation works without a cookie and invalidates bytes.
+        const cancellable = await call(PREVIEW_ROUTE, "POST", basis);
+        expect(cancellable.status).toBe(200);
+        const second = await cancellable.json() as PreviewAnswer;
+        expect((await call(PREVIEW_ROUTE, "POST", { action: "cancel", handle: second.handle })).status).toBe(200);
+        expect((await call(PREVIEW_ROUTE, "POST", { action: "describe", handle: second.handle })).status).toBe(404);
+        expect((await native(second.originalUrl!, session, "video")).status).toBe(404);
         // A live handle must not retain authority after a membership removal.
         await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [project, personId]);
         expect([403, 404]).toContain((await native(answer.audioUrl!)).status);
+        expect([403, 404]).toContain((await call(PREVIEW_ROUTE, "POST", describe)).status);
       }
       previewRun.child.kill("SIGTERM");
       expect(await previewRun.exited).toBe(0);

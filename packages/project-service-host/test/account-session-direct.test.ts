@@ -114,9 +114,9 @@ describe("direct account authoring gateway", () => {
           if (basis.payloadId !== payloadId) throw new PreviewRefusal(404, "preview_occurrence_unavailable");
           return source;
         },
-        lookup: async () => ({ key: previewKey(source), artifacts: {} }),
-        prepare: async () => ({ key: previewKey(source), artifacts: {} }),
-        lease: async () => ({ artifact: source.original, release: async () => {} }),
+        lookup: () => Promise.resolve({ key: previewKey(source), artifacts: {} }),
+        prepare: () => Promise.resolve({ key: previewKey(source), artifacts: {} }),
+        lease: () => Promise.resolve({ artifact: source.original, release: () => Promise.resolve() }),
       }),
     }));
     try {

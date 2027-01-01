@@ -56,11 +56,11 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     const python = process.env.VERA_PROOF_PYTHON ?? join(cwd, ".venv/bin/python");
     await execute(python, ["-c", manifest, JSON.stringify(pin), folder], { cwd, env: { ...process.env, PYTHONPATH: join(cwd, "python") } });
     const catalog: AuthoringResearchCatalog = {
-      projects: async () => [{ id: candidate.projectId, name: "Synthetic Research" }],
-      clips: async () => [candidate], placementCatalog: async () => ({ clips: [candidate], plainClips: [] }),
-      clip: async (project, id) => {
-        if (project !== candidate.projectId || id !== candidate.id) throw Error("Outside synthetic fixture");
-        return structuredClone(candidate);
+      projects: () => Promise.resolve([{ id: candidate.projectId, name: "Synthetic Research" }]),
+      clips: () => Promise.resolve([candidate]), placementCatalog: () => Promise.resolve({ clips: [candidate], plainClips: [] }),
+      clip: (project, id) => {
+        if (project !== candidate.projectId || id !== candidate.id) return Promise.reject(Error("Outside synthetic fixture"));
+        return Promise.resolve(structuredClone(candidate));
       },
     };
     const researchMedia = { projectId: seed.projectId, mediaRoot, exportRoot, cwd, python };
@@ -75,7 +75,7 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     await page.addInitScript(() => {
       const starts: Scheduled[] = [];
       Object.assign(window, { gapAudioStarts: starts });
-      const start = AudioBufferSourceNode.prototype.start;
+      const start = Object.getOwnPropertyDescriptor(AudioBufferSourceNode.prototype, "start")!.value as AudioBufferSourceNode["start"];
       AudioBufferSourceNode.prototype.start = function(when = 0, offset = 0, duration?: number) {
         const buffer = this.buffer!;
         let peak = 0;
@@ -91,12 +91,12 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
       if (response.url().includes("/preview-plan") && response.ok()) {
         void response.json().then((answer: { plan?: PreviewPlanV2 }) => { if (answer.plan) latestPlan = answer.plan; }).catch(() => {});
       }
-      if (response.url().endsWith("/authoring/research-media") && request.method() === "POST" && request.postDataJSON().action === "bind") bindStatus = response.status();
-      if (response.url().endsWith("/authoring/script-preview-media") && request.method() === "POST" && request.postDataJSON().action === "prepare") mediaStatus = response.status();
+      if (response.url().endsWith("/authoring/research-media") && request.method() === "POST" && (request.postDataJSON() as { action?: string } | null)?.action === "bind") bindStatus = response.status();
+      if (response.url().endsWith("/authoring/script-preview-media") && request.method() === "POST" && (request.postDataJSON() as { action?: string } | null)?.action === "prepare") mediaStatus = response.status();
     });
     // No API-context replay and no rewriting cookie, origin, auth or CSRF headers.
     await page.route("**/authoring/research-media", async route => {
-      if (route.request().method() === "POST" && route.request().postDataJSON().action === "bind") { binds++; await bindingGate; }
+      if (route.request().method() === "POST" && (route.request().postDataJSON() as { action?: string } | null)?.action === "bind") { binds++; await bindingGate; }
       await route.continue();
     });
     await page.route("**/authoring/script-preview-media/bytes/**/sound", async route => {

@@ -40,6 +40,8 @@ export interface BrowserAccountPort {
 export interface AccountMode {
   identity: SuiteIdentityPort;
   sessions?: BrowserAccountPort;
+  /** Host-only: Research verifies the browser and strips cookies in both directions. */
+  previewUsesVerifiedFrontDoorSession?: boolean;
   /** Isolated snapshot gateways have no shared Script room. */
   scriptPresence?: boolean;
   /** #793: the host's contribution routes are on. The page asks for nothing until its account says so. */
@@ -315,7 +317,8 @@ export function createAccountAuthoringHandler(
         return response;
       }
       // These two exact read routes cannot edit a script. The port reauthorizes the saved
-      // occurrence and its source; native bytes also require the private preview cookie.
+      // occurrence and its source. The signed front door owns shared session
+      // identity; directly enrolled account browsers still need the private preview cookie.
       if (previewCommand || previewBytes) {
         const own = await authoringFor?.(principal);
         if (!own?.scriptPreview) { dropPreview(session.sessionId); return reply(404, { error: "preview_unconfigured" }); }
@@ -331,7 +334,8 @@ export function createAccountAuthoringHandler(
           const port = own.scriptPreview(session.authorization);
           previewQueue ??= new ScriptPreviewQueue(port);
           cached = { authorization: session.authorization, actor: principal.principalId, catalog: own.research?.catalog,
-            expires: now + 10 * 60 * 1000, http: createScriptPreviewHttp(port, origin, previewQueue) };
+            expires: now + 10 * 60 * 1000, http: createScriptPreviewHttp(port, origin, previewQueue,
+              mode.previewUsesVerifiedFrontDoorSession ? session.sessionId : undefined) };
           previews.set(session.sessionId, cached);
         }
         cached.expires = now + 10 * 60 * 1000;

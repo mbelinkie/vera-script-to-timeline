@@ -271,7 +271,8 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
   // independently verified bearer credentials. Sign-in is front-door-owned.
   return await startServer(config, { ...rest, ...(contributionSigningKey && { contributionSigningKey }),
     historySize: infrastructure.historySize ?? historySizeOutput(process.env),
-    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile,
+    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions,
+      previewUsesVerifiedFrontDoorSession: frontDoor !== undefined } }, infrastructure.admission, frontDoor, pendingFile,
     privateResearchOrigin !== undefined && researchSecret ? { url: privateResearchOrigin, secret: researchSecret,
       ...(retainedPicturesRoot !== undefined && { picturesRoot: retainedPicturesRoot }) } : undefined);
 }
@@ -703,7 +704,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       Boolean(accountResearchCatalog), speech, readSavedHead,
       principal => requestService.listUnread(principal),
     );
-    closePreview = () => { authoring?.closePreview(); accountAuthoring && accountAuthoring.closePreview(); };
+    closePreview = () => { authoring?.closePreview(); accountAuthoring?.closePreview(); };
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
     // publish itself checks the same permission again in its own transaction.
