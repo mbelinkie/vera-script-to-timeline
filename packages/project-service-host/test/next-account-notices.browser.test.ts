@@ -378,6 +378,36 @@ it.each(["kept in storage", "typed while storage is slow"])("keeps the last word
   });
 }, 90_000);
 
+it("keeps text inserted in one go into an untouched row after reconnecting but before the host answers, when that row is deleted before a reload", async () => {
+  await people(["one two", "three four", "five"], async ({ h, rows, open }) => {
+    let hold = false;
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", page => page.routeWebSocket(/collaboration/u, ws => {
+      const server = ws.connectToServer();
+      ws.onMessage(message => { if (!hold || typeof message === "string" || decodeMessage(message)?.type !== "clientUpdate") server.send(message); });
+    }))]);
+    for (const page of [a, b]) leaves(page);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 7, " offline");
+    await expect.poll(() => heldWords(b)).toEqual(["one two offline"]);
+    hold = true;
+    await reconnect(b);
+    await b.locator('#next-frame[data-save="saving"]').waitFor({ timeout: 45_000 });
+    await caret(b, rows[1]!, 10);
+    // One change and no key after it: nothing later can make up for leaving this one out.
+    await b.keyboard.insertText(" pasted");
+    await expect.poll(() => texts(b)).toEqual(["one two offline", "three four pasted", "five"]);
+    await expect.poll(() => heldWords(b)).toEqual(["one two offline", "three four pasted"]);
+    await b.goto("about:blank");
+    await a.bringToFront();
+    await deleteLastRow(a, rows[1]!);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "five"]);
+    hold = false;
+    await load(h, b);
+    await expect.poll(() => status(b)).toBe("Input not applied; copy your pending text here: three four pasted");
+    await expect.poll(() => savedTexts(h)).toEqual(["one two offline", "five"]);
+  });
+}, 90_000);
+
 it("never takes the keys of someone still typing when the connection comes back", async () => {
   await people(["one two"], async ({ h, rows, open }) => {
     const b = await open("editor");

@@ -369,7 +369,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     } });
     binding = own;
     binding.subscribe(changed);
-    binding.subscribe(trackWaiting);
+    binding.subscribe(() => trackWaiting());
   }
   // The host is about to lock the script. Everything typed here reaches the shared script
   // first: a section name still in its field, a command on its way, a composed character.
@@ -487,7 +487,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     }
     return { items, wordlessRows, counted: !wordlessRows.length && items.length > 0 };
   }
-  function trackWaiting() {
+  /** `typed`: this person just changed the script, and `holdUnsent` has the rows of it. */
+  function trackWaiting(typed = false) {
     if (signal.aborted) return;
     const live = binding.readState();
     if (!live.hasUnsyncedChanges) {
@@ -507,8 +508,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (!waiting) return;
     // Counted while nobody else's changes can arrive.
     if (away) Object.assign(waiting, describeUnsent());
-    else if (waiting.described !== live.changeCount) describeTyped();
-    waiting.described = live.changeCount;
+    else if (typed) describeTyped();
     keepTimer ??= view.setTimeout(keepWaiting, keepEveryMs);
   }
   /** Connected again, but this person goes on typing before the host has answered (#2604). Other people's
@@ -657,7 +657,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     holdUnsent(start, known);
     for (const { text } of lost) edits.retain(text, true);
     // Under an ID of its own: the page that kept them may still be open and writing.
-    waiting = { ids: [view.crypto.randomUUID(), ...sent], described: binding.readState().changeCount, partly: sent.length < records.length, since: 0, reconnected: false, binding, documents: binding.readState().documentsReplaced,
+    waiting = { ids: [view.crypto.randomUUID(), ...sent], partly: sent.length < records.length, since: 0, reconnected: false, binding, documents: binding.readState().documentsReplaced,
       lost, wordless, items: sent.flatMap(({ items }) => items), counted: sent.every(({ counted }) => counted) };
     writer?.refresh();
     behind = true;
@@ -1125,7 +1125,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       const rowId = typing.rowId;
       // A join or a paste also puts words into a row that was already there.
       holdUnsent(basis, known, rowId);
-      trackWaiting();
+      trackWaiting(true);
       if (rowId !== undefined) {
         typedRows.add(rowId);
         // A page still missing someone else's row must not count as shown because of this key.
@@ -1179,7 +1179,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
         batches.delete(action);
         const after = known = binding.readDocument();
         holdUnsent(before, after);
-        trackWaiting();
+        trackWaiting(true);
         focus = (undoing ? entry?.focus : entry?.reverseFocus ?? entry?.focus) ?? null;
         if (focus?.rowId !== undefined) {
           const row = rowOf(after, focus.rowId);
