@@ -145,6 +145,59 @@ it("takes up a version that only timed the words without asking, and still asks 
   }, f => f.change(timedRange(24_100, 31_900)));
 });
 
+async function confirmTimedFootage(page: Page, f: Fixture) {
+  expect(await pinned(f)).toEqual([3, 96]);
+  expect(f.cutRequests).toEqual([]);
+  const update = page.getByRole("button", { name: "Use this range" });
+  expect(await update.isEnabled()).toBe(false);
+  await page.getByRole("checkbox", { name: "I confirm I am authorized to process this exact YouTube source for export." }).check();
+  const saved = page.waitForResponse(response => response.url().endsWith("/timed"), { timeout: 20_000 });
+  await update.click();
+  const response = await saved;
+  expect(response.status(), JSON.stringify(await response.json())).toBe(200);
+  await expect.poll(() => pinned(f)).toEqual([4, 96]);
+  await card(page, f).locator('[data-z36-message="ok"]').waitFor({ timeout: 20_000 });
+  expect(f.cutRequests).toHaveLength(1);
+}
+
+it("confirms missing timed footage after a rights-basis change with the Footage panel open", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const before = await f.head();
+    await card(page, f).locator(flag).waitFor();
+    await card(page, f).click();
+    const panel = page.locator("[data-next-occurrence-footage]");
+    await panel.waitFor();
+    await compare(page, f);
+    expect(await panel.count()).toBe(1);
+    await confirmTimedFootage(page, f);
+    expect((await f.head()).revision).toBe(before.revision + 1);
+  }, async f => {
+    f.change(timedRange(), "rights_basis_changed");
+    await f.media("missing");
+  }, { confirmFootage: true, singleUse: true });
+});
+
+it("a signed-in editor can confirm pre-record footage once for both uses of the same timed clip", async () => {
+  const f = await researchRangeFixture({ signedIn: true, confirmFootage: true });
+  f.change(timedRange(), "confirmation_missing");
+  await f.media("missing");
+  await signedIn({ ...f.host, stop: () => f.stop() }, async ({ open }) => {
+    const page = await open("editor", "", page => {
+      page.setDefaultTimeout(30_000);
+      return Promise.resolve();
+    });
+    const other = page.locator(`[data-z31-row="${f.otherId}"] ${flag}`);
+    await other.waitFor();
+    await compare(page, f);
+    await confirmTimedFootage(page, f);
+    await expect.poll(async () => (await f.head()).document.activeDraft.blocks.at(-1), { timeout: 15_000 }).toMatchObject({
+      id: f.otherId, researchClip: { clipVersion: 4 }, frameBinding: { clipVersion: 4 },
+    });
+    expect(await other.count()).toBe(0);
+    expect(f.cutRequests).toHaveLength(1);
+  });
+});
+
 it("takes up timed words for a clip placed without footage, while the one with footage waits for its cut", async () => {
   await opened(sizes[0]!, async (page, f) => {
     await expect.poll(async () => (await f.head()).document.activeDraft.blocks.at(-1), { timeout: 20_000 })
@@ -163,7 +216,11 @@ it("doesn't tell a viewer about a version that only timed the words", async () =
     await page.waitForTimeout(500);
     expect(await page.locator(flag).count()).toBe(0);
     expect((await f.head()).revision).toBe(1);
-  }, async f => { f.change(timedRange()); await f.setRole("viewer"); });
+  }, async f => {
+    f.change(timedRange(), "rights_basis_changed");
+    await f.media("missing");
+    await f.setRole("viewer");
+  }, { confirmFootage: true });
 });
 
 it("asks for no timed footage while a local script has Undo steps", async () => {

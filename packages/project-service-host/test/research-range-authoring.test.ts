@@ -140,6 +140,50 @@ describe("changed Research range routes", () => {
     } finally { await own.stop(); }
   });
 
+  it("only an editor’s explicit confirmation can acquire and adopt the exact missing timed cut", async () => {
+    const own = await researchRangeFixture({ confirmFootage: true, singleUse: true });
+    try {
+      const before = await own.head(), path = `${own.path}/${own.occurrenceId}`;
+      const timed = (confirm: boolean, clipId = loggedRange.id) => own.browser(path + "/timed", {
+        savedVersion: 3, latestVersion: 4, expectedRevision: before.revision, expectedDigest: before.digest,
+        clientMutationId: randomUUID(), ...(confirm && { authorizationConfirmed: true, researchProjectId: loggedRange.projectId, clipId }),
+      });
+      const prepare = () => own.browser(path + "/prepare", { clipVersion: 4 });
+      own.change(timedRange());
+      await own.media("missing");
+      await json(await prepare(), 404);
+      expect(await json(await own.browser(path))).not.toHaveProperty("footageConfirmation");
+
+      own.change(timedRange(), "rights_basis_changed");
+      expect(await json(await prepare(), 409)).toEqual({ error: "fresh_confirmation_required", reason: "rights_basis_changed" });
+      await json(await timed(false), 404);
+      await json(await timed(true, randomUUID()), 409);
+      expect(own.cutRequests).toEqual([]);
+      await own.setRole("viewer");
+      await json(await prepare(), 403);
+      await json(await timed(true), 403);
+      expect(own.cutRequests).toEqual([]);
+      expect(await own.head()).toEqual(before);
+      await own.setRole("editor");
+
+      own.replyToCut(503);
+      await json(await timed(true), 503);
+      expect(await own.head()).toEqual(before);
+      own.replyToCut(200);
+      await json(await timed(true));
+      expect(own.cutRequests).toEqual(Array.from({ length: 2 }, () => ({
+        path: `/api/projects/${loggedRange.projectId}/clips/cut`, authorization: "Bearer test-editor",
+        body: { clipIds: [loggedRange.id], expectedClipVersion: 4, authorizationConfirmed: true },
+      })));
+      const after = await own.head();
+      const use = savedResearchUse(after.document, own.occurrenceId)!;
+      expect(after.revision).toBe(before.revision + 1);
+      expect(await json(await own.browser(path))).toMatchObject({ kind: "current", saved: { clipVersion: 4 } });
+      expect(use.binding?.clipVersion).toBe(4);
+      expect(use.range).toEqual(savedResearchUse(before.document, own.occurrenceId)?.range);
+    } finally { await own.stop(); }
+  });
+
   it("moves a clip placed without footage to its timed version when no cut of it exists", async () => {
     const own = await researchRangeFixture({ noFootage: true });
     try {

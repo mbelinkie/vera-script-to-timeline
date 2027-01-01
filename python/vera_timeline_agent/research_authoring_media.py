@@ -42,8 +42,10 @@ from .research_cut_binding import (
     find_cached_research_cut,
     geometry_receipt,
     read_cached_cut_clock,
+    read_cut_manifest,
     research_clip_folder,
     reuse_geometry,
+    revision_matches,
     verified_presentation_clock,
 )
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
@@ -252,11 +254,11 @@ def select_cut_source(
     *,
     allow_export: bool = True,
     materialize: bool = False,
+    require_revision: bool = False,
 ) -> tuple[Path, bool]:
     """Locate a candidate cut; callers must still verify the entire package."""
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
-    require_revision = False
     if cut is None and export_root is not None and allow_export:
         # Library previews and frame reads may use verified exports without copying.
         revisioned = export_root / f"{directory.parent.name}-v{directory.name}"
@@ -269,8 +271,17 @@ def select_cut_source(
             )
         else:
             candidate = export_root / directory.parent.name
-            if candidate.exists():
-                cut = copy_cut(candidate, pin, directory) if materialize else candidate
+            if candidate.exists() and (
+                not require_revision
+                or revision_matches(read_cut_manifest(candidate, pin), pin)
+            ):
+                cut = (
+                    copy_cut(
+                        candidate, pin, directory, require_revision=require_revision
+                    )
+                    if materialize
+                    else candidate
+                )
     if cut is None:
         raise FileNotFoundError("Verified project cut is missing")
     return cut, require_revision
@@ -293,6 +304,7 @@ def resolve(
         allow_export=action
         in {"resolve", "frame", "library_frame", "library_preview", "library_segment"},
         materialize=action == "resolve" and request["materialize"],
+        require_revision=request.get("requireRevision") is True,
     )
     row = {
         "id": request["rowId"],
