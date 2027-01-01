@@ -97,7 +97,10 @@ it("#1930 cancels a pasted draft, leaves restored words alone, and refuses conse
     await prose(writer, row).evaluate(element => {
       const data = new DataTransfer();
       data.setData("text/plain", "first");
-      element.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data }));
+      // Chromium does not emit beforeinput for a synthetic clipboard event.
+      element.dispatchEvent(new InputEvent("beforeinput", {
+        inputType: "insertFromPaste", bubbles: true, cancelable: true, dataTransfer: data,
+      }));
     });
     await expect.poll(() => resume(writer).isEnabled()).toBe(true);
     expect(await prose(writer, row).innerText()).toBe("The first day.");
