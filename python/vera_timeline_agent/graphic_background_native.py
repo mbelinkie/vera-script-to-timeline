@@ -50,6 +50,16 @@ def enabled_graphics(view: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     )
 
 
+def overlays_clear_of_graphics(view: Mapping[str, Any]) -> bool:
+    """Ordinary muted overlays may play outside the measured blur intervals."""
+    ranges = [_bounds(graphic) for graphic in enabled_graphics(view)]
+    return all(
+        not any(_overlap(_bounds(event), graphic_range) for graphic_range in ranges)
+        for event in view["events"]
+        if event["kind"] == "overlay_visual"
+    )
+
+
 def supports(
     timeline: Mapping[str, Any], identity: tuple[object, object], route: str | None
 ) -> bool:

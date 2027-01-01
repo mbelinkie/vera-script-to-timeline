@@ -4866,11 +4866,12 @@ def _require_studio_2121_build(
         for source in manifest["sources"]
         if source.get("narrationAudio") is not None
     )
-    # #2550 measured these formats with pictures, narration and quote boxes only.
-    # Other graphics and sounds still need their own results on this version.
+    # #2550 measured pictures, narration and quote boxes. A separate picture
+    # overlay outside the effect intervals uses ordinary video placement.
     if (
         quote_background
-        and kinds <= {"primary_visual", "narration", "quote_box"}
+        and kinds <= {"primary_visual", "overlay_visual", "narration", "quote_box"}
+        and graphic_background_native.overlays_clear_of_graphics(view)
         and mono_narration
         and not applied
     ):

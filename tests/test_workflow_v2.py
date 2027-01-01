@@ -717,22 +717,24 @@ class _FakeAdapter:
 
 
 @pytest.mark.parametrize(
-    ("identity", "occupied", "rate", "size", "delivers"),
+    ("identity", "overlay", "rate", "size", "delivers"),
     [
-        (("21.2.0", "6"), False, (25, 1), (1920, 1080), False),
-        (("21.2.1", "7"), True, (25, 1), (1920, 1080), False),
-        (("21.2.1", "7"), False, (24000, 1001), (1920, 1080), True),
-        (("21.2.1", "7"), False, (25, 1), (1920, 1080), True),
-        (("21.2.1", "7"), False, (30000, 1001), (1920, 1080), True),
-        (("21.2.1", "7"), False, (30, 1), (1920, 1080), True),
-        (("21.2.1", "7"), False, (24000, 1001), (3840, 2160), True),
+        (("21.2.0", "6"), None, (25, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "occupied", (25, 1), (1920, 1080), False),
+        (("21.2.1", "7"), None, (24000, 1001), (1920, 1080), True),
+        (("21.2.1", "7"), None, (25, 1), (1920, 1080), True),
+        (("21.2.1", "7"), None, (30000, 1001), (1920, 1080), True),
+        (("21.2.1", "7"), None, (30, 1), (1920, 1080), True),
+        (("21.2.1", "7"), None, (24000, 1001), (3840, 2160), True),
+        (("21.2.1", "7"), "before", (24, 1), (1920, 1080), True),
+        (("21.2.1", "7"), "overlapping", (24, 1), (1920, 1080), False),
     ],
 )
 def test_quote_background_build_uses_the_measured_profile_or_warns(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     identity: tuple[str, str],
-    occupied: bool,
+    overlay: str | None,
     rate: tuple[int, int],
     size: tuple[int, int],
     delivers: bool,
@@ -741,19 +743,39 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
     package = workflow_v2.load_verified_package_v2(attestation, digest)
     for timeline in (package.view["timeline"], package.manifest["timeline"]):
         timeline.update(width=size[0], height=size[1])
-    if occupied:
-        # This Studio is independently admitted by its measured Swish route.
-        object.__setattr__(package, "swish_cut", True)
+    if overlay is not None:
+        if overlay == "occupied":
+            # This Studio is independently admitted by its measured Swish route.
+            object.__setattr__(package, "swish_cut", True)
         package.view["tracks"].append(
-            {"id": "occupied", "kind": "video", "index": 3, "name": "Occupied"}
+            {
+                "id": "occupied",
+                "kind": "video",
+                "index": 2 if overlay == "overlapping" else 3,
+                "name": "Overlay",
+            }
         )
         event = deepcopy(package.view["events"][0])
-        event.update(id="occupied-event", trackId="occupied")
+        event.update(id="overlay", kind="overlay_visual", trackId="occupied")
         package.view["events"].append(event)
         source_event = deepcopy(package.manifest["events"][0])
-        source_event.update(eventId="occupied-event", trackId="occupied")
+        source_event.update(
+            eventId="overlay",
+            kind="overlay_visual",
+            trackId="occupied",
+            trackRole="overlay",
+        )
         package.manifest["events"].append(source_event)
         event["v2Event"] = source_event
+        if overlay == "before":
+            # Ends on the same cut where the quote starts, outside its blur.
+            overlay_start = event["recordRange"]["startFrame"]
+            event["recordRange"]["durationFrames"] = 8
+            source_event["recordRange"]["endFrame"] = overlay_start + 8
+            event["sourceRange"]["durationFrames"] = 8
+            source_event["sourceRange"]["endFrame"] = (
+                source_event["sourceRange"]["startFrame"] + 8
+            )
     package.view["tracks"].append(
         {"id": "quotes", "kind": "video", "index": 4, "name": "Quotes"}
     )
@@ -767,6 +789,10 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         trackId="quotes",
         backgroundEffect={"enabled": True, "blur": 0.015, "darken": 0.4},
     )
+    if overlay == "before":
+        graphic["recordRange"]["startFrame"] += 8
+        graphic["recordRange"]["durationFrames"] -= 8
+        quote["recordRange"]["startFrame"] += 8
     graphic["v2Event"] = quote
     package.manifest["events"].append(quote)
     monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
@@ -799,11 +825,22 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         allow_fractional_native=True,
         adapter_factory=lambda _: adapter,
     )
+    if overlay == "overlapping":
+        assert graphic_background_native.plan(package.view) is not None
+        assert result["status"] == "stopped_safely", result
+        assert "not qualified" in result["refusal"]
+        assert adapter.mutations == 0
+        assert not placements
+        return
     assert result["status"] == "verified", result
     assert adapter.calls.count("place_event") == len(package.view["events"])
     if delivers:
         (placement,) = placements
         assert adapter._v2_graphic_background is placement
+        if overlay == "before":
+            assert {segment.picture["kind"] for segment in placement.segments} == {
+                "primary_visual"
+            }
         assert "graphicBackgroundWarning" not in result
     else:
         assert not placements
@@ -5233,6 +5270,7 @@ def test_studio_2121_still_and_music_requires_the_measured_profile(
         (False, None, None, 1, False),
         (True, "music", None, 1, False),
         (True, "row_audio", None, 1, False),
+        (True, "source_audio", None, 1, False),
         (True, "table", None, 1, False),
         (True, "lower_third", None, 1, False),
         (True, None, "apply", 1, False),
