@@ -21,7 +21,8 @@ it("#2520 keeps the confirmed local saved version when returning to a private-li
         musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "local warning" }] }),
     });
     expect(published.status).toBe(201);
-    const page = await browser.newPage({ viewport: viewports[0] });
+    const viewport = viewports[0];
+    const page = await browser.newPage(viewport ? { viewport } : {});
     page.setDefaultTimeout(10_000);
     await page.goto(h.origin + "/#launch=" + h.host.authoringLaunchCode!);
     await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
@@ -224,12 +225,17 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
 
     // Hold the first fetch in the browser itself so abort cannot prevent its
     // late success. A newer denied result must remain authoritative.
+    const confirmedBodyTop = await bodyTop();
+    const confirmedStatus = await status.textContent();
     await page.evaluate(report => window.dispatchEvent(new CustomEvent("test-hold-warning", { detail: report })),
       { ...newer, buildId: randomUUID(),
         musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "obsolete private warning" }] });
     await refresh();
     await page.locator('html[data-test-warning-held="yes"]').waitFor();
-    expect(await panel.isVisible()).toBe(false);
+    expect(await panel.isVisible()).toBe(true);
+    expect(await status.textContent()).toBe(confirmedStatus);
+    expect(await items.allTextContents()).toEqual(["Sound file missing: newer report"]);
+    expect(await bodyTop()).toBe(confirmedBodyTop);
     mode = "denied";
     await refresh();
     await expect.poll(() => status.textContent()).toBe("Latest build warnings could not be loaded.");

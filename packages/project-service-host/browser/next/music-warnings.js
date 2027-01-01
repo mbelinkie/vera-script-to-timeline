@@ -19,7 +19,7 @@ export function createMusicWarnings({ projectId, headers, access, saved, draw, c
   function syncSaved() {
     if (stopped || report === undefined) return;
     if (receipt !== access()) { invalidate(); return; }
-    if (!pending) draw(describeMusicWarnings(report, saved()));
+    draw(describeMusicWarnings(report, saved()));
   }
   async function refresh() {
     if (stopped) return;
@@ -30,7 +30,9 @@ export function createMusicWarnings({ projectId, headers, access, saved, draw, c
     const controller = new AbortController();
     pending = controller;
     const attempt = ++generation;
-    loading();
+    // Keep the last confirmed report in place while refreshing the same
+    // access identity. Initial and invalidated reads remain hidden.
+    if (report === undefined) loading();
     const timeout = AbortSignal.timeout(12_000);
     const signal = AbortSignal.any([controller.signal, timeout]);
     const current = () => !stopped && attempt === generation &&
