@@ -65,7 +65,8 @@ test("warning preference defaults on, is personal per verified account and proje
   assert.equal(listeners.size,0);
 });
 test("warnings off still classifies the exact proposal and consumes only a current preview", async () => {
-  const doc = {}, base = {document:doc,projectId:"p",accessEpoch:1,revision:1,digest:"d",liveSequence:1};
+  const doc = {id:"d",activeDraft:{blocks:[{id:"r",type:"narration",text:"one",tokens:[]}]}};
+  const base = {document:doc,projectId:"p",accessEpoch:1,revision:1,digest:"d",liveSequence:1};
   let committed=0, resolve;
   const controller = createRecordingHold({basis:()=>base,prepare:()=>new Promise(r=>resolve=r),commit:()=>{committed++;return {ok:true};},changed(){},warningsEnabled:()=>false});
   controller.edit({rowId:"r",before:"one",after:"two"},null);
@@ -140,9 +141,10 @@ test("row adornments and confirmation are siblings, never editable text, and tea
   } finally {globalThis.CSS=priorCSS;}
 });
 
-test("row status decorations only use the exact checked receipt or unchanged row identities", async () => {
+test("row status decorations only use the exact checked receipt or unchanged row content", async () => {
   const {startRecordingRead} = await import("../../packages/project-service-host/browser/next/recording-read.js");
-  const row={id:"r"}, other={id:"s"}, doc={id:"d",activeDraft:{blocks:[row,other]}};
+  const row={id:"r",type:"narration",text:"One.",tokens:[]}, other={id:"s",type:"narration",text:"Two.",tokens:[]};
+  const doc={id:"d",activeDraft:{blocks:[row,other]}};
   const sentences=[{rowId:"r",state:"recorded"},{rowId:"s",state:"changed"}];
   const receipt={projectId:"p",script:{documentId:"d",revision:2,digest:"d2"},sentences,entries:[],sections:[]};
   const request=async()=>new Response(JSON.stringify(receipt));
@@ -150,7 +152,9 @@ test("row status decorations only use the exact checked receipt or unchanged row
   const state={document:doc,settled:true,revision:2,digest:"d2"};
   assert.deepEqual(read.sentencesFor({...state,digest:"other"}),[]);
   assert.deepEqual(read.sentencesFor(state),sentences);
-  const newer={...doc,activeDraft:{blocks:[{...row},other]}};
+  const rebuilt=structuredClone(doc);
+  assert.deepEqual(read.sentencesFor({...state,document:rebuilt,settled:false}),sentences);
+  const newer={...doc,activeDraft:{blocks:[{...row,text:"Edited."},{...other}]}};
   assert.deepEqual(read.sentencesFor({...state,document:newer,settled:false}),[sentences[1]]);
   await read.refresh(async()=>new Response(null,{status:403}));
   assert.deepEqual(read.sentencesFor(state),[]);
