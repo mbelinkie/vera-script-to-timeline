@@ -143,6 +143,8 @@ export function z44Inert(root, writable = false, checklist = null) {
       "data-sechead": condition("stash.section-fold.no-controller"),
       "data-secmorest": condition("stash.section-menu.read-only"),
       "data-chev": condition("stash.note-fold.no-controller"),
+      // Recovery buttons are inert only in read-only views or when their
+      // respective Find/Replace action is not wired by the recovery controller.
       "data-stfind": condition("stash.find-source.unavailable"),
       "data-streplace": condition("stash.replace-source.unavailable"),
       "data-secnote": debt("stash.section-add-note"),

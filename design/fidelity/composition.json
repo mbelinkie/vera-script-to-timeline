@@ -733,6 +733,12 @@
     "stash.hide-completed.no-controller": [
       "z44-stash.js#z44Inert"
     ],
+    "stash.find-source.unavailable": [
+      "z44-stash.js#z44Inert"
+    ],
+    "stash.replace-source.unavailable": [
+      "z44-stash.js#z44Inert"
+    ],
     "stash.note-fold.no-controller": [
       "z44-stash.js#z44Inert"
     ],
