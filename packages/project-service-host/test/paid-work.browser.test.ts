@@ -83,7 +83,7 @@ describe("asking for one paid job", () => {
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await openPaid(page);
       await mode(page, "approved");
-      expect(await job(page).innerText()).toContain("Sends the source’s audio to the provider, which deletes it afterwards. Choosing Start accepts this.");
+      await expect.poll(() => job(page).innerText()).toContain("Sends the source’s audio to the provider, which deletes it afterwards. Choosing Start accepts this.");
       await job(page).getByRole("button", { name: "Start online transcription, about $0.92" }).click();
       await mode(page, "running");
       expect(await job(page).innerText()).toContain("Started 10:42 · Amazon Transcribe · about $0.92, held against this month’s limit");
