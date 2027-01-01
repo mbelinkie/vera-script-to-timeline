@@ -475,14 +475,47 @@ def inspect_verified_cut(
 ) -> tuple[Path, MediaInspection]:
     """Read the pinned package and qualify its exact decoded source clock."""
     video, digest = verify_cut(folder, snapshot, require_revision=require_revision)
-    # Research's renderer writes video first, followed by audio when present.
-    # Only an inspected absence of *all* audio streams permits silent footage.
+    # Research writes video first, followed by audio when present. Probe the
+    # exact cut separately so the qualified media inspector remains unchanged.
+    # Only a well-formed stream inventory with no audio permits silent footage.
+    probe = json.loads(
+        tools.run(
+            [
+                tools.ffprobe,
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=index,codec_type",
+                "-of",
+                "json",
+                str(video),
+            ]
+        )
+    )
+    streams = probe["streams"]
+    if (
+        not isinstance(streams, list)
+        or not streams
+        or any(
+            not isinstance(stream, dict)
+            or type(stream.get("index")) is not int
+            or not isinstance(stream.get("codec_type"), str)
+            for stream in streams
+        )
+    ):
+        raise ValueError("Invalid Research stream inventory")
+    if not any(
+        stream["index"] == 0 and stream["codec_type"] == "video" for stream in streams
+    ):
+        raise ValueError("Research cut has no primary video stream")
+    audio = [stream["index"] for stream in streams if stream["codec_type"] == "audio"]
+    if audio not in ([], [1]):
+        raise ValueError("Unexpected Research audio stream inventory")
     media = inspect_media(
         video,
         video_stream_index=0,
-        audio_stream_index=1,
+        audio_stream_index=1 if audio else None,
         tools=tools,
-        allow_missing_audio=True,
     )
     if media.content_hash != digest:
         raise ValueError("Research cut changed during inspection")

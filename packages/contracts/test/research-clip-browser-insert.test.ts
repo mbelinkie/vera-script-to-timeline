@@ -152,6 +152,30 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     expect(transcriptResearchClipV2(row.researchClip)?.video.title).toBe(savedCandidate.video.title);
   });
 
+  it("retains the pending Full default when the exact Draft row moves to another gap", () => {
+    const { doc, first, second } = fixture();
+    const result = insertResearchClipBrowserV2(doc, researchCandidate(),
+      request({ kind: "gap", destination: { sectionId: null, afterRowId: first.id, beforeRowId: second.id } }),
+      newIds(900100));
+    expect(result.ok).toBe(true);
+    const row = result.document.activeDraft.blocks[1]!;
+    const moved = applyRowEditV2(result.document, 1, {
+      kind: "move_rows", rowIds: [row.id],
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
+    });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    expect(moved.document.activeDraft.blocks.map(block => block.id)).toEqual([first.id, second.id, row.id]);
+    const pending = moved.document.activeDraft.blocks[2];
+    expect(pending).toEqual(row);
+    expect(pending?.type === "visual_only" && hasPendingResearchGapAudioDefaultV2(pending)).toBe(true);
+    const stashed = applyRowEditV2(moved.document, 2, {
+      kind: "stash_rows", rowIds: [row.id], bundleId: researchId(900900),
+    });
+    expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+    const saved = stashed.document.stash?.flatMap(bundle => bundle.rows).find(block => block.id === row.id);
+    expect(saved?.type === "visual_only" && saved.researchGapAudioDefaultPending).toBeUndefined();
+  });
+
   it("creates an authorized Stash clip and replaces an attached clip without changing Draft", () => {
     const { doc, note } = researchStashFixture();
     const candidate = researchCandidate();

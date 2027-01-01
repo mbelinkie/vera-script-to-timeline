@@ -3040,7 +3040,11 @@ export function applyRowEditV2(
     const rows = selectedRows(blocks, command.rowIds);
     if (!rows) return refused(document, "ROW_SELECTION_INVALID", "Select an ordered contiguous run within one section.");
     moved = rows;
-    for (const row of rows) if (row.type === "visual_only") delete row.researchGapAudioDefaultPending;
+    // Reordering a Draft row retains the exact pending occurrence. Stashing it
+    // changes ownership and must cancel the automatic default.
+    if (command.kind !== "move_rows") {
+      for (const row of rows) if (row.type === "visual_only") delete row.researchGapAudioDefaultPending;
+    }
     const from = blocks.findIndex((block) => block.id === rows[0]!.id);
     if (command.kind === "move_rows") {
       const index = gapIndex(blocks, command.destination);

@@ -910,26 +910,28 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     stale: stillGapChanged, refused: "The script refused the still image save.",
     unconfirmed: "The still image save could not be confirmed. Reload the saved script.",
   });
-  async function replayStillGap(direction, row, target, transitions) {
+  async function replayStillGap(direction, row, target, transitions, researchGap = false) {
     const at = await live.settledHead();
-    if (!at || !read().writable) return refuse("The script must be saved and editable to change the still image.");
+    const name = researchGap ? "footage" : "still image";
+    if (!at || !read().writable) return refuse("The script must be saved and editable to change the " + name + ".");
     const { activeDraft } = at.document;
     const blocks = activeDraft.blocks.slice();
     const index = blocks.findIndex(block => block.id === row.id);
     if (direction === "undo") {
       if (!same(blocks[index], row))
-        return { ...refuse("The still image row changed or was removed."), incompatible: true };
+        return { ...refuse("The " + name + " row changed or was removed."), incompatible: true };
       blocks.splice(index, 1);
     } else {
-      const gap = resolvePickerTarget(at.document, target)?.destination;
+      const gap = (researchGap ? resolveLibraryPlacement(at.document, { kind: "library-gap", target }) : resolvePickerTarget(at.document, target))?.destination;
       if (!gap || index >= 0)
-        return { ...refuse("The original gap is no longer available for the still image."), incompatible: true };
+        return { ...refuse("The original gap is no longer available for the " + name + "."), incompatible: true };
       const insertAt = gap.beforeRowId !== null
         ? blocks.findIndex(block => block.id === gap.beforeRowId)
         : blocks.findIndex(block => block.id === (gap.afterRowId ?? gap.sectionId)) + 1;
       blocks.splice(insertAt, 0, row);
     }
-    const next = { ...at.document, activeDraft: { ...activeDraft, blocks } };
+    const next = { ...at.document, ...(researchGap && { rowEditRevision: (at.document.rowEditRevision ?? 0) + 1 }),
+      activeDraft: { ...activeDraft, blocks } };
     if (transitions.length && next.rowTransitions) {
       const undoing = direction === "undo";
       next.rowTransitions = next.rowTransitions.map(intent => {
@@ -940,7 +942,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return same(intent, original) ? reviewed : intent;
       });
     }
-    return saveStillGap(at, next);
+    return researchGap ? saveGuardedDocument(at, next, {
+      stale: "The script changed before the footage could be restored.",
+      refused: "The footage change was refused.", unconfirmed: "The footage change could not be confirmed.",
+    }) : saveStillGap(at, next);
   }
   async function readPresenterHead() {
     const response = await send(`/authoring/projects/${projectId}/document`, "GET");
@@ -1933,13 +1938,26 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         automatic && !currentGap(automatic, document))
       return refuse("The saved script changed. Reopen this footage.");
     trustedPending = true; changed();
+    const unconfirmed = async () => {
+      if (automatic && !disposed) {
+        try {
+          const head = await readPresenterHead();
+          if (head?.revision === revision && head.digest === digest && same(head.document, document))
+            return refuse("Binding was not confirmed.");
+        } catch { /* unknown saved state still needs protection */ }
+      }
+      return refuse("Binding could not be confirmed. Reload the saved script.", true);
+    };
     try {
       const response = await send("/authoring/research-media", "POST", {
         timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest,
         expectedRowEditRevision: document.rowEditRevision ?? 0, ...owner, action: "bind",
       }, automatic?.controller.signal, 125_000);
       if (disposed) return { ok: false };
-      if (!response.ok) return refuse("Binding was not confirmed.", ![400, 401, 403, 404, 422].includes(response.status));
+      if (!response.ok) {
+        if (automatic && response.status >= 500) return await unconfirmed();
+        return refuse("Binding was not confirmed.", ![400, 401, 403, 404, 422, ...(automatic ? [409] : [])].includes(response.status));
+      }
       const receipt = await response.json();
       if (receipt.bound && receipt.revision === revision && receipt.digest === digest) return { ok: !automatic };
       const saved = await request(`/authoring/projects/${projectId}/document`, {
@@ -1968,7 +1986,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       }
       document = head.document; revision = head.revision; digest = head.digest;
       return { ok: true };
-    } catch { return disposed ? { ok: false } : refuse("Binding could not be confirmed. Reload the saved script.", true); }
+    } catch { return disposed ? { ok: false } : await unconfirmed(); }
     finally { trustedPending = false; changed(); }
   }
   // Shared writers can continue typing while a protected worker prepares the cut.
@@ -1976,7 +1994,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // the host's re-read and CAS refuse changes made during materialization.
   async function liveGapBinding(item) {
     const signal = item.controller.signal;
-    for (let attempt = 0; attempt < 2; attempt++) {
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
       const at = await live.settledHead();
       if (!at || !currentGap(item, at.document) || !currentGap(item, latest())) return { ok: false };
       try {
@@ -1990,17 +2008,28 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             !savedDigest.test(receipt.digest)) return { ok: false };
         if (!await live.arrived(receipt.revision)) return { ok: false };
         const saved = await live.settledHead();
-        return { ok: !!saved && saved.revision >= receipt.revision &&
+        const ok = !!saved && saved.revision >= receipt.revision &&
           (saved.revision !== receipt.revision || saved.digest === receipt.digest) &&
-          confirmedGap(saved.document, item.row) && confirmedGap(latest(), item.row) };
+          confirmedGap(saved.document, item.row) && confirmedGap(latest(), item.row);
+        if (ok && item.history) {
+          // When another revision has already arrived, only the exact bind
+          // revision can prove which row belongs to our history entry.
+          const response = saved.revision === receipt.revision ? null :
+            await send(`/authoring/projects/${projectId}/history/${receipt.revision}`, "GET");
+          const boundHead = response ? response.ok && await response.json() : saved;
+          if (boundHead?.revision === receipt.revision && boundHead.digest === receipt.digest &&
+              confirmedGap(boundHead.document, item.row))
+            item.history.row = structuredClone(gapRow(boundHead.document, item.row.id));
+        }
+        return { ok };
       } catch { return { ok: false }; }
     }
     return { ok: false };
   }
-  function prepareGap(next, use) {
+  function prepareGap(next, use, history = null) {
     const row = use && pendingGapRow(next, use.rowId);
     if (!row || use.placementId !== row.id || gapBindings.has(row.id)) return;
-    const item = { row: structuredClone(row), status: "pending", controller: new AbortController() };
+    const item = { row: structuredClone(row), status: "pending", controller: new AbortController(), history };
     gapBindings.set(row.id, item);
     // Do not await a queued edit from inside the placement command. The local
     // writer serializes its single saved-head mutation; the shared writer uses CAS.
@@ -3659,10 +3688,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (picker && blocked()) return refuse("Finish saving the script before choosing a visual.");
         if (picker && !stillGap && live && latest() !== document) throw scriptMoved;
         if (live && intent?.kind === "library-replace") return replaceFootage(intent, focus);
-        const at = stillGap ? (live ? await live.settledHead() : headNow()) : null;
-        if (stillGap && (!at || !Number.isSafeInteger(at.revision) || at.revision < 0 || !savedDigest.test(at.digest)))
+        const sharedLibraryGap = !!live && intent?.kind === "library-gap";
+        const at = stillGap || sharedLibraryGap ? (live ? await live.settledHead() : headNow()) : null;
+        if ((stillGap || sharedLibraryGap) && (!at || !Number.isSafeInteger(at.revision) || at.revision < 0 || !savedDigest.test(at.digest)))
           return refuse("Finish saving the script before choosing a gap.");
-        if (stillGap && (!read().writable || !current())) return refuse("The card placement is no longer current.");
+        if ((stillGap || sharedLibraryGap) && (!read().writable || !current())) return refuse("The card placement is no longer current.");
         const before = at?.document ?? document;
         let next, label, use;
         try {
@@ -3704,7 +3734,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
               ...identity, placement,
             });
-            if (!read().writable || !current() || picker && blocked() || document !== before ||
+            if (!read().writable || !current() || picker && blocked() || (sharedLibraryGap ? !same(latest(), before) : document !== before) ||
                 !resolveLibraryCard(before, libraryCatalog(), intent.source)) {
               return refuse("The footage changed before it was inserted. Choose it again.");
             }
@@ -3738,6 +3768,37 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           }
           historyChanged();
           return { ok: true, focus, undoToken: undoEpoch };
+        }
+        const pendingRow = sharedLibraryGap && use && pendingGapRow(next, use.rowId);
+        if (pendingRow) {
+          // The worker's verified binding is a saved-head write, not another
+          // user's edit. Record the original placement through guarded history
+          // rather than a Yjs insertion whose row a later binding changes.
+          if (!same(latest(), before)) return refuse("The script changed before the footage could be saved.");
+          const saved = await saveGuardedDocument(at, next, {
+            stale: "The script changed before the footage could be saved.",
+            refused: "The footage could not be saved.", unconfirmed: "The footage save could not be confirmed.",
+          });
+          if (!saved.ok) return saved;
+          const history = { row: structuredClone(pendingRow), task: null };
+          const transitions = (before.rowTransitions ?? []).filter(item => item.state === "active" &&
+            next.rowTransitions?.some(updated => same(updated, { ...item, state: "needs_review" })));
+          live.recordSaved(label, { focus, replay: async direction => {
+            if (direction === "undo" && history.task) {
+              const item = gapBindings.get(history.row.id);
+              if (item?.status === "pending") item.controller.abort();
+              await history.task;
+            }
+            const result = await replayStillGap(direction, history.row, intent.target, transitions, true);
+            if (result.ok && direction === "redo" && history.row.researchGapAudioDefaultPending)
+              history.task = prepareGap(latest(), use, history);
+            return result;
+          } });
+          historyChanged();
+          history.task = prepareGap(latest(), use, history);
+          changed();
+          return { ok: true, focus, use, undoToken: undoEpoch,
+            ...(history.task ? { preparation: history.task } : {}) };
         }
         commit({ document: before, label, focus }, next);
         changed();
