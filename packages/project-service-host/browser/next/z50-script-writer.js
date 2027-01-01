@@ -9,7 +9,7 @@ import { normalizeResearchStillPage } from "../research-still-panel.js";
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
-import { stillCreditFor } from "./z32-still-credit.js";
+import { captureStillCredit, stillCreditFor } from "./z32-still-credit.js";
 import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "./z44-research-capture.js";
 import { footageCatalogCards } from "./z41-library-data.js";
 import { graphicBackgroundCommand } from "./z33-graphic-background-action.js";
@@ -712,6 +712,36 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       cursor = step.before;
     }
     return captured;
+  }
+
+  async function stillCreditBasis(mounted, basis, show) {
+    if (!mounted || !stillCreditFor(mounted, basis, show)) return null;
+    await settled();
+    if (live && !read().settled) await live.shownHead();
+    const state = read(), current = state.document;
+    if (!state.writable || !state.settled || state.save !== "saved" ||
+        mounted.activeDraft.id !== current.activeDraft.id) return null;
+    if (stillCreditFor(current, basis, show)) return basis;
+    // The mounted checkbox may predate typing in its row. Advance only along
+    // this writer's exact local typing transitions, never a remote replacement.
+    const capture = doc => captureStillCredit(doc, basis.rowId, basis.slotId, basis.payloadId);
+    const slot = (doc, card) => {
+      const row = doc.activeDraft.blocks.find(item => item.id === card.rowId);
+      return card.placement === "content" ? row.primaryVisualSequence.slots.find(item => item.id === card.slotId)
+        : row.unattachedVisuals.find(item => item.slotId === card.slotId);
+    };
+    const original = slot(mounted, basis), fresh = capture(current);
+    let cursor = current;
+    while (cursor !== mounted) {
+      const step = typingTransitions.get(cursor), card = capture(cursor);
+      if (!step || step.generation !== nonTypingGeneration || step.rowId !== basis.rowId ||
+          !card || ["projectId", "documentId", "sequenceId", "placement", "credit", "show"].some(key => card[key] !== basis[key]) ||
+          cursor.activeDraft.id !== mounted.activeDraft.id ||
+          !same(slot(cursor, card).payload, original.payload) ||
+          !same(slot(cursor, card).relation ?? null, original.relation ?? null)) return null;
+      cursor = step.before;
+    }
+    return stillCreditFor(current, fresh, show) ? fresh : null;
   }
 
   // A read-only barrier must not enqueue work or change the typing generation.
@@ -2343,6 +2373,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      */
     captureSelection(target) { return captureQueuedTarget(target, captureSelection); },
     cardTypeBasis,
+    stillCreditBasis,
     resetCardTypeTyping() { typingTransitions = new WeakMap(); },
     captureReselect, previewReselect, cancelReselect,
     captureQuoteTarget(target) {

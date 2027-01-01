@@ -572,6 +572,12 @@ export function createEdits({ document, status, remount }) {
     },
     resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
     cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
+    async stillCreditBasis(mounted, basis, show) {
+      const owner = writer;
+      if (!edits.writable || composing || writing) return null;
+      const current = await owner.stillCreditBasis(mounted, basis, show);
+      return owner === writer && edits.writable ? current : null;
+    },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
     previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??
@@ -1357,7 +1363,7 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
 
 // Page-owned: a native press can move focus out of prose before the browser
 // delivers its click. Hold gestures into or out of History and Wall of Text,
-// and presses on the view and framing controls, side panel and page capture, whose
+// and presses on the view and framing controls, side panel, page capture and still credit, whose
 // rows, labels, threads and buttons are drawn again too. Let blur
 // reconciliation run when the gesture finishes and focus has moved away.
 export function mountHistoryBlur(document, edits) {
@@ -1386,7 +1392,7 @@ export function mountHistoryBlur(document, edits) {
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
         !wallControl(event.target) && !wallControl(document.activeElement) &&
         !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&
-        !event.target?.closest?.(".z32-page-capture")) return;
+        !event.target?.closest?.(".z32-page-capture") && !event.target?.closest?.(".z32-still-credit")) return;
     gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
   };
   const pointerup = event => {
