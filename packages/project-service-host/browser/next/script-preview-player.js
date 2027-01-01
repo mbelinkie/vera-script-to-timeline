@@ -50,7 +50,7 @@ export function pictureZoomAt(picture, frame) {
 /** Paint the same article frame as the editor, on the programme's frame clock. */
 export function paintPreviewArticleAt(ctx, image, picture, frame) {
   const article = picture?.article;
-  if (!ctx || !article || frame < article.recordRange.startFrame || frame >= article.recordRange.endFrame ||
+  if (!ctx || !article || !Number.isSafeInteger(frame) || frame < article.recordRange.startFrame || frame >= article.recordRange.endFrame ||
       image.naturalWidth !== article.raster.width || image.naturalHeight !== article.raster.height) return false;
   const seconds = (frame - article.recordRange.startFrame) * article.frameRate.denominator / article.frameRate.numerator;
   try {

@@ -667,12 +667,28 @@ describe("saved article moves in script preview", () => {
       expect(picture.articleNotice).toBeUndefined();
       expect(picture.zoom).toBeUndefined();
       const article = picture.article!;
+      expect(article.recordRange).toEqual({ startFrame: picture.startFrame, endFrame: picture.endFrame });
       expect(article.input.frames[0]!.hold.endSeconds).toBe((words[1]!.startFrame - picture.startFrame) / 25);
       expect(article.input.frames[1]!.hold.startSeconds).toBe((words[3]!.startFrame - picture.startFrame) / 25);
       expect(article.input.groups[0]!.onSeconds).toBe((words[1]!.startFrame - picture.startFrame) / 25);
       expect(article.input.groups[0]!.offSeconds).toBe((words[3]!.startFrame - picture.startFrame) / 25);
       expect(plan.rows[0]!.wordTiming).toBe(timing ? "measured" : "estimated");
     }
+  });
+  it("keeps the article clock behind a quote graphic, but refuses a genuinely interrupted shot", () => {
+    const { id, row, input } = setup();
+    const before = buildPreviewPlanV2(input).pictures[0]!.article;
+    expect(before).toBeDefined();
+    const quoteBox = { researchQuoteId: id(), displayText: "The news is here", speakerName: "Ada", speakerTitle: "Reporter", citationText: "Log, p. 4",
+      italicSpan: null, templateRevision: digest("quote"), backgroundPayloadId: id() };
+    row.overlayEvents.push({ ...overlay(id, row, 1, 4), quoteBox, backgroundEffect: { enabled: true, blur: .015, darken: .4 } });
+    const withQuote = buildPreviewPlanV2(input);
+    expect(withQuote.pictures[0]!.article).toEqual(before);
+    expect(withQuote.graphics.find(graphic => graphic.kind === "quote_box")?.backgroundEffect?.enabled).toBe(true);
+    row.primaryVisualSequence!.slots.push(slotAt(id, row, 2, placeholder(id, "Cutaway"), baseId(row)), returnAt(id, row, 3));
+    const interrupted = buildPreviewPlanV2(input);
+    expect(interrupted.pictures[0]!.article).toBeUndefined();
+    expect(interrupted.pictures[0]!.articleNotice).toMatch(/uninterrupted/);
   });
   it("retains the still with a reason when a saved word is lost, and does not animate ordinary captures", () => {
     const { id, payload, input } = setup();

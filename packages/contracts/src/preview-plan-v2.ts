@@ -772,7 +772,8 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     const visible = shots.filter(shot => shot.pictureId === picture.id);
     const article = planPreviewArticleShot({
       payload, row: owner?.block.type === "narration" ? owner.block : undefined,
-      words: owner?.row.words ?? [], picture, rowRange: owner?.row ?? picture, frameRate,
+      words: owner?.row.words ?? [], picture: { startFrame: picture.startFrame, endFrame: picture.endFrame },
+      rowRange: owner?.row ?? picture, frameRate,
       interrupted: visible.length !== 1 || visible[0]?.startFrame !== picture.startFrame || visible[0]?.endFrame !== picture.endFrame,
     });
     if (typeof article === "string") {
