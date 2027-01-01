@@ -20,8 +20,10 @@ const row = (id, slots, waiting = [], overlayEvents = []) => ({
 test("classifies all five saved kinds without guessing source or treating a wanted type as picked", () => {
   assert.deepEqual(z32CardData(still("a")), {
     kind: "still", pending: false, selected: true, detail: "Saved title",
-    payloadId: "a", credit: "Saved credit", url: null,
+    payloadId: "a", credit: "Saved credit", stillCredit: { show: false }, url: null,
   });
+  assert.deepEqual(z32CardData({ ...still("a"), showResearchStillCredit: true }).stillCredit, { show: true });
+  assert.equal(z32CardData(visual("plain", "image", { kind: "media_reference", mediaReferenceId: "m" })).stillCredit, undefined);
   assert.equal(z32CardData({ ...still("a"), displayName: "  My title  " }).detail, "  My title  ");
   const capture = visual("b", "capture", { kind: "capture_revision", captureId: "cap", revisionId: "rev" });
   assert.equal(z32CardData(capture).kind, "web-capture");

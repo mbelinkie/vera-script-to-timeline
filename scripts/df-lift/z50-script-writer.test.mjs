@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
+import { captureStillCredit, stillCreditFor } from "../../packages/project-service-host/browser/next/z32-still-credit.js";
 import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop, captureLibraryGap } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
 import { captureSavedPlacement, captureStashGroupPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
@@ -14,6 +15,49 @@ import { subscribePresentation, paintPresentationControls } from "../../packages
 const projectId = "11111111-2222-4333-8444-555555555555";
 const row = (id, text) => ({ id, type: "narration", state: "active", text });
 const doc = (...rows) => ({ projectId, activeDraft: { blocks: rows } });
+
+test("#2519 credit rebases only across this writer's exact typing with unchanged occurrence", async () => {
+  for (const scenario of ["typing", "non-typing", "changed payload", "changed placement", "wrong draft"]) {
+    const slot = { id: "slot", kind: "content", version: 1, relation: { kind: "sequential" },
+      payload: { kind: "visual", pictureKind: "image", payloadId: "still", researchStill: { credit: "Archive" } } };
+    const mounted = { projectId, id: "document", activeDraft: { id: "draft", blocks: [
+      { ...row("r1", "Before"), version: 1, primaryVisualSequence: { id: "sequence", version: 1, slots: [slot] } },
+    ] } };
+    const basis = captureStillCredit(mounted, "r1", "slot", "still");
+    const fake = host();
+    const w = createScriptWriter({ projectId, head: { document: mounted, revision: 4, digest: "initial" },
+      headers: {}, newId: () => "mutation", request: async (path, init) => {
+        if (path !== "/authoring/command") return fake.request(path, init);
+        const body = JSON.parse(init.body);
+        const next = structuredClone(body.document), nextRow = next.activeDraft.blocks[0];
+        assert.equal(body.command.kind, "edit_narration_text");
+        nextRow.text = "Before!";
+        nextRow.version++;
+        nextRow.primaryVisualSequence.version++;
+        nextRow.primaryVisualSequence.slots[0].version++;
+        if (scenario === "changed payload") nextRow.primaryVisualSequence.slots[0].payload.researchStill.title = "Different";
+        if (scenario === "changed placement") {
+          nextRow.unattachedVisuals = [{ slotId: "slot", version: 2, payload: slot.payload }];
+          nextRow.primaryVisualSequence.slots = [];
+        }
+        if (scenario === "wrong draft") next.activeDraft.id = "other";
+        return { ok: true, json: async () => ({ ok: true, document: next }) };
+      } });
+    assert.equal((await w.edit("r1", "Before", "Before!", { typing: scenario !== "non-typing" })).ok, true);
+    await w.settled();
+    const current = w.read().document;
+    assert.equal(stillCreditFor(current, basis, true), null, scenario);
+    const refreshed = await w.stillCreditBasis(mounted, basis, true);
+    if (scenario === "typing") {
+      assert.deepEqual(refreshed, captureStillCredit(current, "r1", "slot", "still"));
+      assert.equal(refreshed.sequenceVersion, 2);
+      assert.deepEqual(stillCreditFor(current, refreshed, true),
+        { kind: "set_research_still_credit", blockId: "r1", slotId: "slot", payloadId: "still", show: true });
+      assert.equal(await w.stillCreditBasis(mounted, { ...basis, slotVersion: 99 }, true), null);
+    } else assert.equal(refreshed, null, scenario);
+    assert.equal(fake.calls.length, 1, "basis capture must not write anything");
+  }
+});
 
 // A fake Authoring host: /authoring/command splices the row text exactly as
 // edit_narration_text does for plain words; PUT /document stores and counts.

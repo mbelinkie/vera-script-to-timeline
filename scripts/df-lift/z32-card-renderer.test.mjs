@@ -11,6 +11,7 @@ const adopt = (node, parent) => Object.defineProperty(node, "parent", { value: p
 const mockDocument = {
   baseURI,
   createTextNode: text => ({ text }),
+  createElement: tag => mockDocument.createElementNS(null, tag),
   createElementNS: (_, tag) => ({
     tag, localName: tag, attrs: {}, children: [],
     querySelectorAll(selector) { return elements(this).filter(node => selector.split(", ").includes(node.tag)); },
@@ -21,7 +22,7 @@ const mockDocument = {
       if (!this.events) Object.defineProperty(this, "events", { value: {} });
       this.events[type] = listener;
     },
-    append(child) { adopt(child, this); this.children.push(child); },
+    append(...children) { for (const child of children) { adopt(child, this); this.children.push(child); } },
     replaceWith(node) {
       adopt(node, this.parent);
       this.parent.children.splice(this.parent.children.indexOf(this), 1, node);
@@ -33,6 +34,8 @@ const mockDocument = {
   }),
 };
 const elements = node => node.children ? [node, ...node.children.flatMap(elements)] : [];
+const creditInput = node => node.tag === "input" && node.type === "checkbox";
+const holdInput = node => node.tag === "input" && !creditInput(node);
 const textOf = node => node.text ?? node.children.map(textOf).join("");
 const literal = ' <img src=x onerror=alert(1)> & "quoted" ';
 const visual = (pictureKind, source, extra = {}) =>
@@ -50,6 +53,48 @@ function card(payload, extra = {}) {
     displayOrdinal: 2, placement: "content", holdSeconds: null,
     rowName: "When the harbor… Its painted doors", rowWords: true, swappable: false, ...extra };
 }
+
+test("#2519 credit change keeps its own refresh hold until the exact receipt is resolved", async () => {
+  const basis = { credit: "Saved credit", show: false };
+  const mounted = {}, model = card(picked, { stillCredit: { show: false, basis } });
+  let finishBasis, held = false, writes = 0;
+  const edits = {
+    writable: true,
+    holdBlurRefresh(options) {
+      assert.deepEqual(options, { stillCredit: true });
+      held = true;
+      return async () => { held = false; };
+    },
+    stillCreditBasis(document, captured, choice) {
+      assert.equal(document, mounted);
+      assert.equal(captured, basis);
+      assert.equal(choice, true);
+      assert.equal(held, true);
+      return new Promise(resolve => { finishBasis = resolve; });
+    },
+    async visual(rowId, intent) {
+      assert.equal(held, true);
+      assert.equal(rowId, model.rowId);
+      assert.deepEqual(intent, { kind: "still_credit_intent", basis, show: true });
+      writes++;
+      return { ok: true };
+    },
+  };
+  const root = createZ32Card(mockDocument, model, "1280x800", "editor", edits, mounted);
+  root.isConnected = true;
+  const input = elements(root).find(creditInput);
+  assert.equal(input.disabled, false);
+  input.checked = true;
+  const change = input.events.change();
+  assert.equal(held, true);
+  assert.equal(input.disabled, true);
+  assert.equal(writes, 0);
+  finishBasis(basis);
+  await change;
+  assert.equal(writes, 1);
+  assert.equal(held, false);
+  assert.equal(input.checked, true);
+});
 
 test("every captured template binds every slot at both viewports; literal text and inert controls", () => {
   const cases = [
@@ -96,8 +141,17 @@ test("every captured template binds every slot at both viewports; literal text a
 
       assert.ok(root.attrs["aria-label"].includes(literal));
       assert.ok(!elements(root).some(n => n.tag === "img"));
+      const credits = elements(root).filter(creditInput);
+      assert.equal(credits.length, model.stillCredit && suffix !== "still-viewer" ? 1 : 0);
+      for (const input of credits) {
+        assert.equal(input.attrs["data-still-credit"], "");
+        assert.equal(input.checked, model.stillCredit.show);
+        assert.equal(input.disabled, true);
+        assert.equal(textOf(input.parent), "Show credit on screen");
+      }
       for (const element of elements(root)) {
         assert.ok(Object.keys(element.attrs).every(key => !/^(?:on|src|href|style|contenteditable|poster|formaction)/iu.test(key)));
+        if (creditInput(element)) continue;
         if (["select", "input", "button"].includes(element.tag)) {
           assert.equal(element.attrs.disabled, undefined);
           assert.equal(element.attrs["data-z32-unwired"], "");
@@ -106,7 +160,7 @@ test("every captured template binds every slot at both viewports; literal text a
         if (element.tag === "button") assert.equal(element.attrs.type, "button");
       }
       assert.equal(elements(root).filter(n => n.tag === "button").length, suffix === "still-viewer" ? 0 : 1);
-      if (suffix === "still-standalone") assert.equal(elements(root).find(n => n.tag === "input").attrs.value, "2.5");
+      if (suffix === "still-standalone") assert.equal(elements(root).find(holdInput).attrs.value, "2.5");
       if (suffix === "undefined") assert.deepEqual(elements(root).filter(n => n.tag === "option").map(n => n.attrs.value),
         ["undefined", "oc", "clip", "still", "capture", "graphic", "placeholder", "needfind"]);
       if (model.pending) assert.equal(root.attrs["data-z32-media"], "none");
@@ -129,7 +183,7 @@ test("#2248 the standalone Hold input saves only its exact placement; invalid, c
     holdSeconds: "2.5", canEditHold: true });
   const root = createZ32Card(mockDocument, model, "1280x800", "editor", edits);
   root.isConnected = true;
-  const input = elements(root).find(n => n.tag === "input");
+  const input = elements(root).find(holdInput);
   assert.equal(input.attrs["data-z32-unwired"], undefined);
   assert.equal(input.attrs.readonly, undefined);
   let message;
@@ -160,15 +214,15 @@ test("#2248 the standalone Hold input saves only its exact placement; invalid, c
   assert.equal(calls.length, 1);
   for (const role of ["editor", "producer", "viewer"]) {
     const denied = createZ32Card(mockDocument, { ...model, canEditHold: false }, "1024x768", role, edits);
-    const field = elements(denied).find(n => n.tag === "input");
+    const field = elements(denied).find(holdInput);
     if (role === "viewer") assert.equal(field, undefined);
     else assert.equal(field.attrs.readonly, "");
   }
   assert.equal(elements(createZ32Card(mockDocument, model, "1024x768", "editor", edits))
-    .find(n => n.tag === "input").attrs.readonly, "");
+    .find(holdInput).attrs.readonly, "");
   edits.writable = true;
   assert.equal(elements(createZ32Card(mockDocument, model, "1024x768", "viewer", edits))
-    .find(n => n.tag === "input"), undefined);
+    .find(holdInput), undefined);
 });
 
 test("#2248 a pending or refused hold cannot create a second write, and the default remains unset until edited", async () => {
@@ -182,7 +236,7 @@ test("#2248 a pending or refused hold cannot create a second write, and the defa
     holdSeconds: null, canEditHold: true });
   const root = createZ32Card(mockDocument, model, "1024x768", "producer", edits);
   root.isConnected = true;
-  const input = elements(root).find(n => n.tag === "input");
+  const input = elements(root).find(holdInput);
   assert.equal(input.attrs.value, "");
   assert.equal(input.attrs.readonly, undefined);
   input.value = "4";
@@ -250,10 +304,10 @@ test("r36's thumbnail words, hold and type labels, and the selected type", () =>
   assert.equal(textOf(named(make({ ...placeholder, source: { kind: "intentional_placeholder", text: "First. Second." } }))), "First.");
   assert.equal(textOf(named(make({ ...placeholder, source: { kind: "intentional_placeholder", text: "x".repeat(60) } }))), "x".repeat(42));
   const hold = make(picked, { placement: "standalone", displayOrdinal: null, rowWords: false, holdSeconds: "4" });
-  const input = elements(hold).find(n => n.tag === "input");
+  const input = elements(hold).find(holdInput);
   assert.equal(input.attrs["aria-label"], "Hold Harbor entrance overview for this many seconds");
   assert.equal(input.attrs.value, "4.0");
-  assert.equal(elements(make(picked, { placement: "standalone", holdSeconds: "2.5" })).find(n => n.tag === "input").attrs.value, "2.5");
+  assert.equal(elements(make(picked, { placement: "standalone", holdSeconds: "2.5" })).find(holdInput).attrs.value, "2.5");
   const undef = make(undefinedPayload);
   const select = elements(undef).find(n => n.tag === "select");
   assert.equal(select.attrs["aria-label"], "Visual type for this new visual in “When the harbor… Its painted doors”");
