@@ -23,6 +23,8 @@ async function loading(reducedMotion: "reduce" | "no-preference") {
       body: Buffer.from(await response.arrayBuffer()) });
   });
   await tab.goto(page);
+  // The served page draws the message; wait for the script to have started too (its header anchor).
+  await tab.locator("#next-z10-header").waitFor({ state: "attached" });
   await expect.poll(() => tab.locator("#next-status").textContent()).toBe("Loading project…");
   const read = () => tab.locator("#next-status").evaluate(status => ({
     height: status.getBoundingClientRect().height,
@@ -50,6 +52,7 @@ it("shows the logo while a project loads, its two sides taking turns", async () 
     const body = document.createElement("div");
     body.id = "next-body-row";
     frame.append(body);
+    delete (frame as HTMLElement).dataset.opening;
   });
   expect(await read()).toMatchObject({ height: 32, logoShown: false });
   await context.close();
@@ -61,5 +64,20 @@ it("keeps the loading logo still when the computer asks for reduced motion", asy
   expect(state.logoShown).toBe(true);
   expect(state.sides.map(side => side.animationName)).toEqual(["none", "none"]);
   expect(await tab.evaluate(() => document.getAnimations().length)).toBe(0);
+  await context.close();
+});
+
+it("serves the loading message in the project page itself, before its script runs", async () => {
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const tab = await context.newPage();
+  await tab.route("**/*", async route => {
+    const response = await host.handle(new Request(route.request().url()));
+    if (!response) return route.abort();
+    await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers),
+      body: Buffer.from(await response.arrayBuffer()) });
+  });
+  await tab.goto(page);
+  expect(await tab.locator("#next-status").textContent()).toBe("Loading project…");
+  expect(await tab.locator("#next-status .vera-logo").isVisible()).toBe(true);
   await context.close();
 });
