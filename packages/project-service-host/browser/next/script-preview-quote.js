@@ -56,5 +56,8 @@ export function sizeQuoteBorder(box) {
 }
 
 export function animateQuote(box, item, frame) {
-  for (const [part, progress] of Object.entries(quoteProgress(frame, item))) box.style.setProperty(`--ev24-${part}`, progress);
+  const progress = quoteProgress(frame, item);
+  for (const [part, value] of Object.entries(progress)) box.style.setProperty(`--ev24-${part}`, value);
+  // A full dash still has butt ends at the top-left. A solid closed path joins that corner.
+  box.style.setProperty("--ev24-border-dash", progress.border === 1 ? "none" : `${progress.border} 1`);
 }

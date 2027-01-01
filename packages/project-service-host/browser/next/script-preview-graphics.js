@@ -108,13 +108,14 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
 
   // ---- fitting
 
+  function nameSpills(name) {
+    // A right-aligned, nonwrapping name can overflow to the left of its scrollable area.
+    const range = document.createRange();
+    range.selectNodeContents(name);
+    return range.getBoundingClientRect().width > name.getBoundingClientRect().width + .01;
+  }
   const spills = panel => panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1 ||
-    [...panel.querySelectorAll(".preview-ev24-attribution .preview-speaker")].some(name => {
-      // A right-aligned, nonwrapping name can overflow to the left of its scrollable area.
-      const range = document.createRange();
-      range.selectNodeContents(name);
-      return range.getBoundingClientRect().width > name.getBoundingClientRect().width + .01;
-    });
+    [...panel.querySelectorAll(".preview-ev24-attribution .preview-speaker")].some(nameSpills);
   function fit(drawn) {
     const { element, item } = drawn;
     if (item.kind === "countdown" || !root.clientHeight) return;
@@ -128,8 +129,7 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
         element.style.setProperty("--quote-size", size);
         if (!spills(element)) { sizeQuoteBorder(element); return; }
       }
-      for (const node of [...element.querySelectorAll(".preview-long")].sort((a, b) => b.textContent.length - a.textContent.length)) {
-        if (!spills(element)) break;
+      const shorten = (node, overflows) => {
         const original = [...node.childNodes], points = Array.from(node.textContent);
         drawn.shortened.set(node, original);
         // Preserve the citation's saved italic span even when shortening it.
@@ -150,9 +150,17 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
         while (low < high) {
           const middle = Math.ceil((low + high) / 2);
           render(middle);
-          if (spills(element)) high = middle - 1; else low = middle;
+          if (overflows()) high = middle - 1; else low = middle;
         }
         render(low);
+      };
+      // Width overflow from the one-line attribution is independent of the quote's height.
+      // Resolve it before considering the body, and measure the name alone while shortening it.
+      const name = element.querySelector(".preview-ev24-attribution .preview-speaker");
+      if (name && nameSpills(name)) shorten(name, () => nameSpills(name));
+      for (const node of [...element.querySelectorAll(".preview-long")].filter(node => node !== name).sort((a, b) => b.textContent.length - a.textContent.length)) {
+        if (!spills(element)) break;
+        shorten(node, () => spills(element));
       }
       sizeQuoteBorder(element);
       return;

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright";
+import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { createAuthoringHandler } from "../src/authoring.js";
 
@@ -46,7 +47,7 @@ it("measures the four EV24 layouts, fitting and frame-driven animation in the re
     page.on("pageerror", error => errors.push(error.message));
     await page.route(origin + "/**", async route => {
       if (route.request().url() === origin + "/fixture") {
-        await route.fulfill({ contentType: "text/html", body: '<!doctype html><link rel="stylesheet" href="/next/script-preview.css"><style>body{margin:0} #next-preview .preview-picture{width:1920px;height:1080px;background:#40617a} @font-face{font-family:"EV24 Franklin";src:url("/next/saira-extra-condensed-semibold.ttf");font-weight:600}</style><div id="next-preview"><div class="preview-picture"></div></div>' });
+        await route.fulfill({ contentType: "text/html", body: '<!doctype html><link rel="stylesheet" href="/next/script-preview-font.css"><link rel="stylesheet" href="/next/script-preview.css"><style>body{margin:0} #next-preview .preview-picture{width:1920px;height:1080px;background:#40617a} #next-preview .preview-ev24-quote p{font-family:"EV24 Saira",sans-serif}</style><div id="next-preview"><div class="preview-picture"></div></div>' });
         return;
       }
       const response = await host.handle(new Request(route.request().url()));
@@ -57,7 +58,8 @@ it("measures the four EV24 layouts, fitting and frame-driven animation in the re
     // A browser-side module import, not a dynamic import transformed by Vitest's SSR loader.
     await page.evaluate(`(async () => {
       const { createPreviewGraphics } = await import("/next/script-preview-graphics.js");
-      await document.fonts.load('600 70px "EV24 Franklin"');
+      const faces = await document.fonts.load('600 70px "EV24 Saira"');
+      if (!faces.some(face => face.status === "loaded")) throw new Error("Bundled EV24 font did not load");
       window.quoteTest = createPreviewGraphics({ picture: document.querySelector(".preview-picture"), countdown: () => Promise.reject(new Error("no countdown")) });
     })()`);
     const capture = async (name: string) => {
@@ -98,6 +100,12 @@ it("measures the four EV24 layouts, fitting and frame-driven animation in the re
       within(m.height - last, 84);
       if (label === "name") within(m.height, 476);
       if (label === "citation") within(m.height, 522);
+      // A held closed path must paint the outer square corner, not two open butt ends.
+      const png = PNG.sync.read(await page.locator(".preview-ev24-quote").screenshot());
+      for (const [x, y] of [[2, 2], [png.width - 3, 2], [2, png.height - 3], [png.width - 3, png.height - 3]] as const) {
+        const offset = (y * png.width + x) * 4;
+        expect([...png.data.subarray(offset, offset + 3)], label + " held corner").toEqual([255, 255, 255]);
+      }
       await capture(label);
     }
 
@@ -107,6 +115,9 @@ it("measures the four EV24 layouts, fitting and frame-driven animation in the re
       await show(page, frame);
       const state = () => page.locator(".preview-ev24-quote").evaluate(box => ["border", "panel", "quote", "rule", "name", "citation"].map(part => Number((box as HTMLElement).style.getPropertyValue("--ev24-" + part))));
       const scrubbed = await state();
+      const dash = () => page.locator(".preview-ev24-border path").evaluate(node => getComputedStyle(node).strokeDasharray);
+      if (frame >= 12) expect(await dash()).toBe("none");
+      else expect(await dash()).not.toBe("none");
       const ease = (v: number) => 1 - (1 - Math.min(1, Math.max(0, v))) ** 3;
       expect(scrubbed).toEqual([[0, 12], [2, 12], [5, 10], [8, 9], [9, 8], [10, 8]].map(([start, length]) => ease((frame - start!) / length!)));
       await show(page, 0);
@@ -130,6 +141,23 @@ it("measures the four EV24 layouts, fitting and frame-driven animation in the re
       if (shortened) expect(m.text).toMatch(/…$/u);
       else expect(m.text).toBe(quote);
     }
+    // The quote is longer than the unwrappable attribution, but its lines fit at 50.
+    // Shortening the quote cannot cure the attribution's independent width overflow.
+    const longName = "Synthetic Harbor Authority, " + "Navigation and Operations ".repeat(5).trim();
+    const longQuote = Array.from({ length: 5 }, () => "The harbor was built by hand, stone by stone.").join("\n");
+    expect(longQuote.length).toBeGreaterThan(longName.length);
+    await load(page, { ...item, quote: longQuote, speaker: longName, citation: "" });
+    const wordy = await measure(page);
+    expect(wordy.size).toBe(50);
+    expect(wordy.spills).toBe(false);
+    expect(wordy.text).toBe(`“${longQuote}”`);
+    expect(await page.locator(".preview-speaker").innerText()).toMatch(/…$/u);
+    expect(wordy.name!.textWidth).toBeLessThanOrEqual(wordy.name!.width + 1);
+    within(wordy.rule!.width, wordy.name!.textWidth);
+    await show(page, 85);
+    expect(await page.locator(".preview-ev24-border path").evaluate(node => getComputedStyle(node).strokeDasharray)).not.toBe("none");
+    await show(page, 30);
+    expect(await page.locator(".preview-ev24-border path").evaluate(node => getComputedStyle(node).strokeDasharray)).toBe("none");
     await load(page, { ...item, templateProjectRevisionId: "custom" });
     expect(await page.locator(".preview-quote").count()).toBe(1);
     expect(await page.locator(".preview-ev24-quote").count()).toBe(0);

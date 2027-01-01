@@ -49,7 +49,8 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   expect(html).toContain('id="next-frame"');
   expect(html).toContain('href="/next/foundation-frame.generated.css"');
   expect(html).toContain('href="/next/frame.css"');
-  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"],
+  expect(html).toContain('href="/next/script-preview-font.css"');
+  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"], ["script-preview-font.css", "text/css"],
     ["foundation-frame.generated.css", "text/css"], ["frame.css", "text/css"]]) {
     const response = await get("/next/" + path);
     expect(response?.status).toBe(200);

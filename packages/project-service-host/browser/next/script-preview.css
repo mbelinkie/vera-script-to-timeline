@@ -330,19 +330,6 @@
   transform: translate(-50%, -50%);
 }
 
-/* #2577: the built-in EV24 title. Local licensed Franklin first, then the bundled OFL Saira Extra Condensed.
-   At a 46px cap height the latter's reference line measures about 1339px (target 1330). */
-@font-face {
-  font-family: "EV24 Franklin";
-  src: local("FranklinGothicLTPro-DmCm"), local("ITC Franklin Gothic LT Pro Demi Compressed");
-  font-weight: 600;
-}
-@font-face {
-  font-family: "EV24 Saira";
-  src: url("./saira-extra-condensed-semibold.ttf") format("truetype");
-  font-weight: 600;
-  font-display: swap;
-}
 #next-preview .preview-ev24-quote {
   --unit: calc(100cqw / 1920);
   --s: calc(var(--quote-size, 70) * var(--unit));
@@ -379,7 +366,7 @@
   fill: none;
   stroke: white;
   stroke-width: var(--edge);
-  stroke-dasharray: var(--ev24-border, 0) 1;
+  stroke-dasharray: var(--ev24-border-dash, 0 1);
 }
 #next-preview .preview-ev24-quote p {
   margin: 0;
