@@ -638,3 +638,54 @@ describe("preview plan isolation", () => {
     }
   });
 });
+
+describe("saved article moves in script preview", () => {
+  const setup = () => {
+    const id = freshIds(9500), row = narration(id, "The news is here again today", "row-1");
+    const hash = digest("article");
+    const source = { kind: "research_page_revision" as const, researchProjectId: id(), sourceId: id(),
+      pageId: id(), revision: 1, revisionHash: hash, captureId: id(), rasterDigest: hash, width: 1280, height: 4800 };
+    const payload: NarratedVisualPayloadV2 = {
+      kind: "visual", payloadId: id(), pictureKind: "capture", audioPolicy: "mute", sourceUsage: null, source,
+      articlePresentation: { captureId: source.captureId, captureVersion: hash, rasterDigest: hash,
+        frames: [
+          { id: id(), first: wordAnchor(row, 0), last: wordAnchor(row, 0), crop: { x: -100, y: 0, width: 1480 }, outgoing: "ease" },
+          { id: id(), first: wordAnchor(row, 3), last: wordAnchor(row, 5), crop: { x: 0, y: 4000, width: 960 }, outgoing: "ease" },
+        ], groups: [{ id: id(), on: wordAnchor(row, 1), off: wordAnchor(row, 3), fadeInSeconds: .3, fadeOutSeconds: .3,
+          boxes: [{ id: id(), x: 100, y: 4200, width: 150, height: 60 }] }] },
+    };
+    (row.primaryVisualSequence!.slots[0] as ContentSlot).payload = payload;
+    const document = documentOf(id, [row]);
+    const input: PreviewPlanInputV2 = { document, frameRate: { numerator: 25, denominator: 1 }, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000 };
+    return { id, row, payload, input };
+  };
+  it("uses estimated and measured preview word onsets for the saved holds and fades", () => {
+    const { id, row, input } = setup();
+    for (const timing of [undefined, [narrate(row, id())]]) {
+      const plan = buildPreviewPlanV2({ ...input, ...(timing && { timing }) });
+      const picture = plan.pictures[0]!, words = plan.rows[0]!.words;
+      expect(picture.articleNotice).toBeUndefined();
+      expect(picture.zoom).toBeUndefined();
+      const article = picture.article!;
+      expect(article.input.frames[0]!.hold.endSeconds).toBe((words[1]!.startFrame - picture.startFrame) / 25);
+      expect(article.input.frames[1]!.hold.startSeconds).toBe((words[3]!.startFrame - picture.startFrame) / 25);
+      expect(article.input.groups[0]!.onSeconds).toBe((words[1]!.startFrame - picture.startFrame) / 25);
+      expect(article.input.groups[0]!.offSeconds).toBe((words[3]!.startFrame - picture.startFrame) / 25);
+      expect(plan.rows[0]!.wordTiming).toBe(timing ? "measured" : "estimated");
+    }
+  });
+  it("retains the still with a reason when a saved word is lost, and does not animate ordinary captures", () => {
+    const { id, payload, input } = setup();
+    payload.articlePresentation!.groups[0]!.on.tokenId = id();
+    const plan = buildPreviewPlanV2(input), picture = plan.pictures[0]!;
+    expect(picture.article).toBeUndefined();
+    expect(picture.articleNotice).toMatch(/word/i);
+    expect(plan.rows[0]!.notices).toContain(picture.articleNotice);
+    expect(picture.source).toEqual(payload.source);
+    expect(picture.status).toBe("unchecked");
+    delete payload.articlePresentation;
+    const ordinary = buildPreviewPlanV2(input).pictures[0]!;
+    expect(ordinary.article).toBeUndefined();
+    expect(ordinary.articleNotice).toBeUndefined();
+  });
+});
