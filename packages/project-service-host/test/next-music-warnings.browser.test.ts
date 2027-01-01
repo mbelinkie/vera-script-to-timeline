@@ -7,6 +7,58 @@ import { caret } from "./next-live-studio.js";
 
 const viewports = [{ width: 1280, height: 800 }, { width: 1024, height: 768 }];
 
+it("#2520 keeps the confirmed local saved version when returning to a private-link page", async () => {
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true);
+  const browser = await chromium.launch();
+  try {
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const buildId = randomUUID();
+    const path = `/projects/${h.projectId}/music-warnings`;
+    const published = await fetch(h.origin + "/v1" + path, {
+      method: "POST", headers: { authorization: h.bearers.owner!, "content-type": "application/json" },
+      body: JSON.stringify({ projectId: h.projectId, documentId: saved.document.id,
+        documentDigest: sha256CanonicalJson(saved.document), buildId, builtAt: "2025-01-01T00:00:00.000Z",
+        musicWarnings: [{ code: "MUSIC_FILE_MISSING", message: "local warning" }] }),
+    });
+    expect(published.status).toBe(201);
+    const page = await browser.newPage({ viewport: viewports[0] });
+    page.setDefaultTimeout(10_000);
+    await page.goto(h.origin + "/#launch=" + h.host.authoringLaunchCode!);
+    await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
+    await page.goto(h.origin + "/next/?project=" + h.projectId);
+    await page.locator("#next-frame[data-state=ready]").waitFor();
+    const panel = page.locator("#music-warning-panel");
+    const status = panel.getByRole("status");
+    const label = (version: string) => `Build ${buildId.slice(0, 8)} · ${version} · 1 sound warning.`;
+    await expect.poll(() => status.textContent()).toBe(label("saved script"));
+    const documentReads: string[] = [], writes: string[] = [];
+    page.on("request", request => {
+      const pathname = new URL(request.url()).pathname;
+      if (!pathname.startsWith("/authoring/")) return;
+      if (request.method() !== "GET") writes.push(pathname);
+      else if (pathname.endsWith("/document")) documentReads.push(pathname);
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(() => status.textContent()).toBe(label("saved script"));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect.poll(() => status.textContent()).toBe(label("saved script"));
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await panel.waitFor({ state: "hidden" });
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect.poll(() => status.textContent()).toBe(label("saved script"));
+    expect(documentReads).toEqual([]);
+    expect(writes).toEqual([]);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(saved);
+
+    const row = saved.document.activeDraft.blocks.find(block => block.type === "narration")!;
+    await caret(page, row.id, 0);
+    await page.keyboard.type("New ");
+    await expect.poll(() => status.textContent(), { timeout: 15_000 }).toBe(label("earlier script version"));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect.poll(() => status.textContent()).toBe(label("earlier script version"));
+  } finally { await browser.close(); await h.stop(); }
+}, 90_000);
+
 it.each(viewports)("#2520 shows the real latest completed build's sound warnings at $width x $height", async viewport => {
   const h = await accountFixture();
   const browser = await chromium.launch();

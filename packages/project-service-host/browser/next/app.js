@@ -96,9 +96,11 @@ function syncMusicWarnings(state) {
 }
 function refreshMusicWarnings(returning = false) {
   if (!warningPageActive || musicWarningLifetime.signal.aborted) return;
-  // Without live saved-head receipts, another tab may have advanced the script.
-  // Do not force materialization with a document GET just to compare a report.
-  if (returning && !liveScript) {
+  // Local pages still show their last confirmed saved script on return; their
+  // own accepted writer receipts advance that basis. A non-live account page
+  // may have missed collaboration updates. Do not force materialization with
+  // a document GET just to compare a report.
+  if (returning && !liveScript && savedProject?.headerContext?.mode !== "local") {
     warningSaved = null;
     musicWarnings?.syncSaved();
   }
