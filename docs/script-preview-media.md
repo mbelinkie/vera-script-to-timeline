@@ -8,7 +8,14 @@ saved script. The local host must be configured with the existing
 kept beside the private identity file unless `VERA_SCRIPT_PREVIEW_CACHE_ROOT`
 names an absolute, dedicated folder outside original media roots, whose parent
 must already exist. Only the configured project is served.
-Signed-in account authoring may use the port only when explicitly configured on the host.
+Signed-in shared Authoring configures Preview from the existing private
+`VERA_STT_SHARED_RESEARCH_ORIGIN`, `VERA_STT_SHARED_RESEARCH_MEDIA_ROOT`,
+`VERA_STT_SHARED_RESEARCH_PYTHON` and optional export root. Its dedicated cache
+defaults beside the private Authoring database password file, or can be named
+with `VERA_STT_SHARED_RESEARCH_PREVIEW_CACHE_ROOT`. The cache must be separate
+from originals. Shared mode authorizes each requested Timeline project and
+Research source using the current signed-in account; the local single-project
+configuration remains restricted to its named project.
 Each request verifies the account; project and Research access, saved occurrence
 and source are checked by the same port. Unconfigured account hosts remain closed.
 

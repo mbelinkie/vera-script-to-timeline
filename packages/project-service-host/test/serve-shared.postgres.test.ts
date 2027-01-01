@@ -8,12 +8,14 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
 import { ProjectDocumentService, type DocumentView } from "@vera/project-documents";
+import { createResearchClipOccurrenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { PREVIEW_ROUTE } from "../src/script-preview-http.js";
 import { FRONT_DOOR_HEADER, signHandover } from "../src/front-door.js";
 import { createSharedCatalogPgPool } from "../src/pg-pool.js";
 import { RESEARCH_CREDENTIAL_PATH } from "../src/shared-research.js";
-import { writeReplacementWorker } from "./research-binding-proof-media.js";
+import { makeResearchBindingProofMedia, writeReplacementWorker } from "./research-binding-proof-media.js";
 import { protectedCheckoutRoots } from "../src/serve.js";
 import { builtRelease, nodeProblem, prepareSharedStart } from "../src/serve-shared.js";
 import { createPageAuthoringPort } from "../src/page-authoring.js";
@@ -181,9 +183,9 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     const researchOrigin = `http://127.0.0.1:${address.port}`;
     const origin = `http://127.0.0.1:${port}`;
     const session = { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") };
-    const call = (path: string, method = "GET", body?: unknown, writeSessionId?: string) => fetch(origin + path, {
+    const call = (path: string, method = "GET", body?: unknown, writeSessionId?: string, extraHeaders: Record<string, string> = {}) => fetch(origin + path, {
       method, headers: { origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": session.csrfToken,
-        "content-type": "application/json", ...(writeSessionId && { "x-vera-write-session": writeSessionId }),
+        "content-type": "application/json", ...(writeSessionId && { "x-vera-write-session": writeSessionId }), ...extraHeaders,
         [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method, path, issuedAt: Date.now(),
           expiresAt: Date.now() + 60_000, personId, ...session }) },
       ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -247,11 +249,72 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
       expect(issued.size).toBe(0);
       enabled.child.kill("SIGTERM");
       expect(await enabled.exited).toBe(0);
+
+      // Restart the shipped command with the actual Python media worker, not
+      // the replacement stand-in. The normal Research launcher settings alone
+      // must configure preview across the signed-in person's projects.
+      const previewMedia = at("preview-originals"), exports = at("preview-exports"), proofWork = at("preview-proof");
+      await Promise.all([mkdir(previewMedia), mkdir(exports), mkdir(proofWork)]);
+      const pin = snapshotResearchCandidateV2(clip);
+      const proof = await makeResearchBindingProofMedia(proofWork, pin, randomUUID(), randomUUID());
+      const manifest = join(proof.folder, pin.clipId + ".json");
+      await writeFile(manifest, JSON.stringify({ ...JSON.parse(await readFile(manifest, "utf8")) as object, clipVersion: pin.clipVersion }));
+      await rename(proof.folder, join(exports, `${pin.clipId}-v${pin.clipVersion}`));
+      const previewRun = start({ VERA_STT_SHARED_RESEARCH_ORIGIN: researchOrigin,
+        VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: previewMedia, VERA_STT_SHARED_RESEARCH_EXPORT_ROOT: exports,
+        VERA_STT_SHARED_RESEARCH_PYTHON: proof.python });
+      await vi.waitFor(() => { expect(previewRun.output()).toContain("listening"); }, 30_000);
+      const outsider = randomUUID();
+      await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Not a member')", [outsider]);
+      let cookie = "";
+      const native = (path: string, sessionId = session.sessionId, suppliedCookie = cookie) => fetch(origin + path, {
+        headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "audio", "sec-fetch-mode": "no-cors",
+          range: "bytes=0-43", ...(suppliedCookie && { cookie: suppliedCookie }),
+          [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method: "GET", path, issuedAt: Date.now(),
+            expiresAt: Date.now() + 60_000, personId, ...session, sessionId }) },
+      });
+      type PreviewAnswer = { handle: string; status: string; audioUrl: string | null };
+      for (const project of projects) {
+        const { document, revision } = await documents.getDocument(project, principal);
+        const row = createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(),
+          orderKey: "preview-proof", candidate: clip, frameBinding: proof.binding });
+        document.activeDraft.blocks.push(row);
+        await documents.putDocument(project, principal, { document, expectedRevision: revision, clientMutationId: randomUUID() });
+        const saved = await documents.getDocument(project, principal);
+        const basis = { action: "prepare", timelineProjectId: project, expectedRevision: saved.revision, expectedDigest: saved.digest,
+          expectedRowEditRevision: saved.document.rowEditRevision ?? 0, payloadId: row.payload.payloadId, distanceFrames: 0 };
+        const deny = await call(PREVIEW_ROUTE, "POST", { ...basis, timelineProjectId: outsider }, undefined, { cookie });
+        expect([403, 404]).toContain(deny.status);
+        expect((await deny.json()).error).not.toBe("preview_unconfigured");
+        expect((await call(PREVIEW_ROUTE, "POST", basis, undefined, { cookie, "x-vera-csrf": "wrong" })).status).toBe(403);
+        const prepared = await call(PREVIEW_ROUTE, "POST", basis, undefined, { cookie });
+        expect(prepared.status, await prepared.clone().text()).toBe(200);
+        cookie = prepared.headers.get("set-cookie")!.split(";")[0]!;
+        let answer = await prepared.json() as PreviewAnswer;
+        await vi.waitFor(async () => {
+          const described = await call(PREVIEW_ROUTE, "POST", { action: "describe", handle: answer.handle }, undefined, { cookie });
+          expect(described.status).toBe(200);
+          answer = await described.json() as PreviewAnswer;
+          expect(answer.status).toBe("ready");
+          expect(answer.audioUrl).toBeTruthy();
+        }, { timeout: 30_000, interval: 500 });
+        const bytes = await native(answer.audioUrl!);
+        expect(bytes.status).toBe(206);
+        expect(bytes.headers.get("content-type")).toBe("audio/wav");
+        expect(Buffer.from(await bytes.arrayBuffer()).subarray(0, 4).toString()).toBe("RIFF");
+        expect((await native(answer.audioUrl!, session.sessionId, "")).status).toBe(404);
+        expect((await native(answer.audioUrl!, randomBytes(32).toString("base64url"))).status).toBe(404);
+        // A live handle must not retain authority after a membership removal.
+        await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [project, personId]);
+        expect([403, 404]).toContain((await native(answer.audioUrl!)).status);
+      }
+      previewRun.child.kill("SIGTERM");
+      expect(await previewRun.exited).toBe(0);
     } finally {
       await runtime.close();
       await new Promise<void>((resolve, reject) => fake.close(error => error ? reject(error) : resolve()));
     }
-  }, 90_000);
+  }, 180_000);
 
   it("files viewer and catalog-only Researcher reports with the token from its private file (#1411)", async () => {
     const token = "synthetic_" + randomBytes(24).toString("hex"), projectId = randomUUID();

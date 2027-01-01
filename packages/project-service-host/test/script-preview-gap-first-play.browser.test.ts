@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
+import type { PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { researchCandidate, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -84,8 +85,12 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
       };
     });
     let binds = 0, bindStatus: number | undefined, mediaStatus: number | undefined, audioRequested = false;
+    let latestPlan: PreviewPlanV2 | undefined;
     page.on("response", response => {
       const request = response.request();
+      if (response.url().includes("/preview-plan") && response.ok()) {
+        void response.json().then((answer: { plan?: PreviewPlanV2 }) => { if (answer.plan) latestPlan = answer.plan; }).catch(() => {});
+      }
       if (response.url().endsWith("/authoring/research-media") && request.method() === "POST" && request.postDataJSON().action === "bind") bindStatus = response.status();
       if (response.url().endsWith("/authoring/script-preview-media") && request.method() === "POST" && request.postDataJSON().action === "prepare") mediaStatus = response.status();
     });
@@ -140,6 +145,33 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     expect(clip[0]!.offset).toBeCloseTo(0, 3);
     expect(clip.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(4, 2);
     for (let i = 1; i < clip.length; i++) expect(clip[i]!.when).toBeCloseTo(clip[i-1]!.when + clip[i-1]!.duration, 3);
+    // The preceding narration used to hide the rounded-up 4 ms from the startup lookahead.
+    // Exercise the same real whole-file clip in row-only playback, then seek into its tail.
+    const rowId = (await placed())!.id;
+    await expect.poll(() => latestPlan?.rows.find(row => row.rowId === rowId)?.endFrame).toBeDefined();
+    const clipRow = latestPlan!.rows.find(row => row.rowId === rowId)!;
+    expect(clipRow.endFrame - clipRow.startFrame).toBe(96);
+    const slider = preview.getByRole("slider");
+    await slider.fill(String(clipRow.startFrame));
+    await expect.poll(frame).toBe(clipRow.startFrame);
+    const prior = (await starts()).length;
+    await preview.getByRole("button", { name: "Play this row only" }).click();
+    await expect.poll(frame, { timeout: 30_000 }).toBeGreaterThan(clipRow.startFrame);
+    await expect.poll(() => play.isVisible(), { timeout: 30_000 }).toBe(true);
+    expect(await frame()).toBe(clipRow.endFrame);
+    const rowOnly = (await starts()).slice(prior).filter(item => item.peak > 0.05 && item.peak < 0.20);
+    expect(rowOnly.length).toBeGreaterThan(0);
+    expect(rowOnly[0]!.offset).toBeCloseTo(0, 3);
+    expect(rowOnly.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(4, 3);
+    await slider.fill(String(clipRow.startFrame + 48));
+    const beforeSeek = (await starts()).length;
+    await play.click();
+    await expect.poll(frame, { timeout: 30_000 }).toBeGreaterThan(clipRow.endFrame);
+    await expect.poll(() => play.isVisible(), { timeout: 30_000 }).toBe(true);
+    const tail = (await starts()).slice(beforeSeek).filter(item => item.peak > 0.05 && item.peak < 0.20);
+    expect(tail.length).toBeGreaterThan(0);
+    expect(tail[0]!.offset).toBeCloseTo(2.002, 3);
+    expect(tail.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(1.998, 3);
     expect(binds).toBe(1);
     expect(errors).toEqual([]);
   } finally {

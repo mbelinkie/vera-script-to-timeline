@@ -101,7 +101,12 @@ export function previewSounds(plan, quietGainDb = -18) {
   const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
   return plan.sounds.filter(sound => (sound.kind === "narration" || sound.kind === "clip") && playable(sound)).map(sound => {
     const picture = sound.kind === "clip" ? pictures.get(sound.pictureId) ?? null : null;
-    const end = Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate;
+    // A picture can occupy the rounded-up final project frame; PCM cannot.
+    // Use the exact selected source range rather than demanding nonexistent tail samples.
+    const clip = picture?.clip, sourceRate = clip?.frameRate;
+    const sourceEnd = sourceRate && clip.sourceOutFrame !== null ?
+      sound.startFrame / rate + (clip.sourceOutFrame - clip.sourceInFrame) * sourceRate.denominator / sourceRate.numerator : Infinity;
+    const end = Math.min(Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate, sourceEnd);
     return { start: sound.startFrame / rate, end, sound, picture,
       key: JSON.stringify(picture ? [picture.source, picture.mediaReferenceId, clipInPoint(picture, rate)] : [sound.voice, sound.audioId, sound.sourceStartFrame ?? 0]),
       inPoint: picture ? clipInPoint(picture, rate) : (sound.sourceStartFrame ?? 0) / rate,
@@ -494,6 +499,9 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   }
   function loadVoice(voice) {
     voice.state = "loading";
+    // A retry is a new verified source request, not permission to reuse old decoded pieces.
+    voice.pieces.clear();
+    voice.wav = undefined;
     askFor(voice);
     const { item } = voice, { signal } = voice.controller;
     void (async () => {
@@ -732,17 +740,29 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     for (const item of sounds) {
       if (item.sound.kind !== "clip" || item.sound.level !== "full" || item.start >= horizon || item.end <= now + EPSILON) continue;
       const voice = voices.get(item);
-      if (voice?.state === "failed" && voice.attempts > RETRIES) return "failed";
+      // A permanently unavailable source must not prevent the rest of the script playing.
+      if (voice?.state === "failed" && voice.attempts > RETRIES) continue;
       if (voice?.state !== "ready") { waiting = true; continue; }
       const from = Math.max(now, item.start), to = Math.min(horizon, item.end);
       const numbers = pieceNumbers(voice, from, to);
-      if (!numbers.length || !numbers.every(number => voice.pieces.get(number)?.buffer)) { waiting = true; continue; }
+      if (!numbers.length) { abandonClipSound(voice); continue; }
+      if (!numbers.every(number => voice.pieces.get(number)?.buffer)) { waiting = true; continue; }
       // A header or a truncated WAV does not prove the requested source samples exist.
       const first = voice.pieces.get(numbers[0]), last = voice.pieces.get(numbers.at(-1));
       if (first.at > voice.zero + from - item.start + EPSILON ||
-          last.at + last.buffer.duration < voice.zero + to - item.start - 1 / context.sampleRate) return "failed";
+          last.at + last.buffer.duration < voice.zero + to - item.start - 1 / context.sampleRate) {
+        abandonClipSound(voice);
+      }
     }
     return waiting ? "waiting" : "ready";
+  }
+
+  function abandonClipSound(voice) {
+    // Do not schedule an incomplete clip late after giving up on its start.
+    fail(voice, new Error("Clip sound unavailable"));
+    voice.attempts = RETRIES + 1;
+    voice.pieces.clear();
+    silence(voice);
   }
 
   async function play({ from, rowOnly = false } = {}) {
@@ -772,8 +792,17 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (context.state !== "running") { stop("blocked"); tick(); return "blocked"; }
     for (;;) {
       const elapsed = win.performance.now() - asked, clip = fullClipReadiness(base);
-      if (clip === "failed" || (clip === "waiting" && elapsed >= CLIP_START_WAIT_MS)) {
-        stop("paused"); tick(); return "media_unavailable";
+      if (clip === "waiting" && elapsed >= CLIP_START_WAIT_MS) {
+        // Bounded readiness wait. Abort only unresolved Full clips in this window,
+        // leaving pictures, already-ready sound and narration available.
+        for (const voice of voices.values()) {
+          if (voice.item.sound.kind !== "clip" || voice.item.sound.level !== "full" ||
+              voice.item.start >= Math.min(base + AHEAD, limit()) || voice.item.end <= base + EPSILON) continue;
+          const numbers = voice.state === "ready" ?
+            pieceNumbers(voice, Math.max(base, voice.item.start), Math.min(base + AHEAD, limit(), voice.item.end)) : [];
+          if (!numbers.length || !numbers.every(number => voice.pieces.get(number)?.buffer)) abandonClipSound(voice);
+        }
+        break;
       }
       if (clip === "ready" && (readyToStart(base) || elapsed >= START_WAIT_MS)) break;
       await pause(10);

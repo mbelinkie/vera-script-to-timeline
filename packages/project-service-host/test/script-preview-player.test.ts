@@ -137,3 +137,16 @@ it("paints a saved article on the displayed programme frame, with the same easin
   expect(paintPreviewArticleAt(ctx, image, picture, 200)).toBe(false);
   expect(paintPreviewArticleAt(ctx, { naturalWidth: 640, naturalHeight: 2400 } as HTMLImageElement, picture, 150)).toBe(false);
 });
+
+it("uses exact source seconds for a 96-frame 24fps Full clip on a 23.976 timeline", () => {
+  const item = plan.sounds.find(sound => sound.kind === "clip" && sound.level === "full")!;
+  if (item.kind !== "clip") throw Error("Expected clip");
+  const picture = plan.pictures.find(p => p.id === item.pictureId)!;
+  const next = { ...plan, frameRate: { numerator: 24000, denominator: 1001 },
+    pictures: [{ ...picture, startFrame: 0, endFrame: 96, clip: { sourceInFrame: 0, sourceOutFrame: 96, frameRate: { numerator: 24, denominator: 1 } } }],
+    sounds: [{ ...item, startFrame: 0, endFrame: 96 }] };
+  const [sound] = previewSounds(next);
+  expect(sound).toMatchObject({ start: 0, end: 4, inPoint: 0 });
+  expect(previewSounds({ ...next, pictures: [{ ...next.pictures[0]!, clip: { sourceInFrame: 48, sourceOutFrame: 96, frameRate: { numerator: 24, denominator: 1 } } }] })[0])
+    .toMatchObject({ start: 0, end: 2, inPoint: 2 });
+});

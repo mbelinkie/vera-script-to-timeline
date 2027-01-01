@@ -377,6 +377,21 @@ it.each([false, true])("#2569 waits for actual clip PCM before first Play (rowOn
   expect(errors).toEqual([]);
 }, 60_000);
 
+it.each([404, 409])("#2569 unavailable clip (%s) shows its card and continues narration", async status => {
+  const clip = row(4), after = row(5), picture = plan.pictures.find(picture => picture.rowId === clip.rowId)!;
+  await open(async target => {
+    await target.route(`**/${picture.mediaReferenceId}.wav`, route => route.fulfill({ status }));
+    await target.route(`**/${picture.mediaReferenceId}.mp4`, route => route.fulfill({ status }));
+  });
+  expect(await play({ from: clip.startFrame - 24 })).toBe("playing");
+  await expect.poll(async () => (await state()).card, { timeout: 15_000 }).toContain("Could not load:");
+  await expect.poll(async () => (await state()).soundProblem).toContain("Could not load the sound:");
+  await expect.poll(async () => (await state()).frame, { timeout: 20_000 }).toBeGreaterThan(after.startFrame + 24);
+  await page.evaluate(() => (window as unknown as Page_).preview.player.pause());
+  expect(words((await sound()).events).length).toBeGreaterThan(2);
+  expect(errors).toEqual([]);
+}, 60_000);
+
 it("stops at the end of the row, stays on its last picture, and plays it again from the start", async () => {
   await open();
   const end = row(0).endFrame;

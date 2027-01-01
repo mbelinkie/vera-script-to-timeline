@@ -116,6 +116,8 @@ export interface QaHostInfrastructure {
   researchMedia?: ResearchMediaConfig;
   accountResearchMedia?: (projectId: string) => ResearchMediaConfig;
   scriptPreview?: ScriptPreviewConfig;
+  /** Shared source-local Research preview, independently authorized for every account/project. */
+  accountScriptPreview?: ScriptPreviewConfig;
   /**
    * #1979: a signed-in person's own Research catalog, read with that person's own
    * credential, for quotes, trim, binding and presentation. Never the host catalog.
@@ -650,6 +652,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         await auth.authorizeRequest(projectId, principal, action);
       };
       const catalog = await accountResearchCatalog?.(principal);
+      const previewConfig = infrastructure.accountScriptPreview ?? infrastructure.scriptPreview;
       return { authorizeTimelineProject,
         prepareStashWordPlacements: (projectId, writeSessionId, placements) =>
           documents.prepareStashWordPlacements(projectId, principal, writeSessionId, placements),
@@ -658,8 +661,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
-        ...(catalog && infrastructure.scriptPreview && { scriptPreview: (bearer: string) =>
-          createScriptPreviewPort(infrastructure.scriptPreview!, { catalog, authorizeTimelineProject }, authorizeTimelineProject,
+        ...(catalog && previewConfig && { scriptPreview: (bearer: string) =>
+          createScriptPreviewPort(previewConfig, { catalog, authorizeTimelineProject }, authorizeTimelineProject,
             readSavedHead, origin, bearer) }),
         ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input),

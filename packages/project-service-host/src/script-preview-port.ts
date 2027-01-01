@@ -14,7 +14,8 @@ import { PreviewRefusal, type PreviewBasis, type ScriptPreviewPort } from "./scr
 import type { CachedPreview, PreviewArtifact, VerifiedPreviewSource } from "./script-preview-media.js";
 
 export interface ScriptPreviewConfig {
-  projectId: string;
+  /** Null only for a shared account port; each requested project is independently authorized. */
+  projectId: string | null;
   mediaRoot: string;
   exportRoot?: string;
   cacheRoot: string;
@@ -143,7 +144,7 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
   readSavedHead: (request: Request) => Promise<Response>, origin: string, authorization: string): ScriptPreviewPort {
   const protectedRoots = [config.mediaRoot, ...(config.exportRoot ? [config.exportRoot] : []), ...config.protectedRoots ?? []];
   if (![config.cacheRoot, config.python, config.cwd, ...protectedRoots].every(isAbsolute) ||
-      (config.localApproval && !config.protectedRoots?.length)) throw new Error("Invalid script preview configuration");
+      (config.localApproval && (!config.protectedRoots?.length || config.projectId === null)) || (config.projectId === null && !research)) throw new Error("Invalid script preview configuration");
   const run = async (command: object, signal: AbortSignal) => {
     const worker = startWorker(config, { mediaRoot: config.mediaRoot, exportRoot: config.exportRoot,
       cacheRoot: config.cacheRoot, protectedRoots, ...command }, signal);
@@ -154,14 +155,15 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
   // current package bytes and current access, not the cached permission.
   const clocks = new Map<string, SourceWire>();
   const saved = async (basis: PreviewBasis, signal: AbortSignal) => {
-    if (basis.timelineProjectId !== config.projectId) throw new PreviewRefusal(404, "preview_unconfigured");
-    await authorize(config.projectId, "view_document");
+    const projectId = basis.timelineProjectId;
+    if (config.projectId !== null && projectId !== config.projectId) throw new PreviewRefusal(404, "preview_unconfigured");
+    await authorize(projectId, "view_document");
     signal.throwIfAborted();
-    const response = await readSavedHead(new Request(new URL("/v1/projects/" + config.projectId + "/document", origin),
+    const response = await readSavedHead(new Request(new URL("/v1/projects/" + encodeURIComponent(projectId) + "/document", origin),
       { headers: { authorization }, signal }));
     if (!response.ok) throw new PreviewRefusal(response.status === 401 || response.status === 403 ? 403 : 404, "preview_document_unavailable");
     const head = await response.json() as DocumentView;
-    if (head.document.projectId !== config.projectId || head.revision !== basis.expectedRevision ||
+    if (head.document.projectId !== projectId || head.revision !== basis.expectedRevision ||
         head.digest !== basis.expectedDigest || (head.document.rowEditRevision ?? 0) !== basis.expectedRowEditRevision)
       throw new PreviewRefusal(409, "preview_document_changed");
     return placedOwner(head.document, basis.payloadId);
@@ -192,7 +194,7 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
         version: still.itemVersion, content: { title: still.title, credit: still.credit, licence: still.licence, usageNote: still.usageNote } };
       return { kind: "still", snapshot: still, item, manifest: { assets: { original: current.original }, provenance: current.provenance } };
     }
-    if (payload.source.kind !== "media_reference" || !config.localApproval || payload.researchQuotePicture)
+    if (payload.source.kind !== "media_reference" || !config.localApproval || config.projectId === null || payload.researchQuotePicture)
       throw new PreviewRefusal(404, "preview_source_unavailable");
     const mediaReferenceId = payload.source.mediaReferenceId;
     const local = await config.localApproval(config.projectId, mediaReferenceId, signal);
@@ -205,7 +207,7 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
       try {
         const owner = await saved(basis, signal);
         const selected = await selection(owner, signal);
-        const clockKey = selected.kind === "research" ? JSON.stringify(selected) : undefined;
+        const clockKey = selected.kind === "research" ? JSON.stringify([basis.timelineProjectId, selected]) : undefined;
         const previous = clockKey === undefined ? undefined : clocks.get(clockKey);
         const wire = await run({ action: "resolve", selection: selected, ...(previous ? { previous } : {}) }, signal) as SourceWire;
         const latest = await saved(basis, signal);

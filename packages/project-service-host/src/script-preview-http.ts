@@ -17,7 +17,8 @@ export type PreviewBasis = Readonly<{
   expectedRowEditRevision: number; payloadId: string;
 }>;
 export interface ScriptPreviewPort extends ScriptPreviewWorker {
-  projectId: string;
+  /** Null only for a host-owned multi-project port that authorizes each saved basis. */
+  projectId: string | null;
   verify(basis: PreviewBasis, signal: AbortSignal): Promise<VerifiedPreviewSource>;
   /** Acquire a checked immutable representation, with a cache pin if applicable. */
   lease(source: VerifiedPreviewSource, name: "original" | typeof names[keyof typeof names],
@@ -119,7 +120,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string,
             typeof b.expectedDigest !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(b.expectedDigest) ||
             ![b.expectedRevision, b.expectedRowEditRevision, b.distanceFrames].every(x => Number.isSafeInteger(x) && Number(x) >= 0))
           return reply(400, { error: "invalid_request" });
-        if (b.timelineProjectId !== port.projectId) return reply(404, { error: "preview_unconfigured" });
+        if (port.projectId !== null && b.timelineProjectId !== port.projectId) return reply(404, { error: "preview_unconfigured" });
         const basis: PreviewBasis = { timelineProjectId: b.timelineProjectId, payloadId: b.payloadId,
           expectedDigest: b.expectedDigest, expectedRevision: Number(b.expectedRevision), expectedRowEditRevision: Number(b.expectedRowEditRevision) };
         const id = token();
