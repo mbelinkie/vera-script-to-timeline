@@ -16,6 +16,8 @@ export const stateHook = {
         assert.ok(row, "saved reference narration");
         const quote = page.locator(card);
         await quote.waitFor();
+        // The attach helper deliberately enters the explicit quote picker.
+        // A direct Add click would mutate the shared saved document.
         await openTarget(page, row, await quote.getAttribute("data-z42-card"), kind, true);
       },
       async verify({ page }) {

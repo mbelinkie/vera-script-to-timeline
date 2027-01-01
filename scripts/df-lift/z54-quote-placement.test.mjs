@@ -409,8 +409,10 @@ test("outside focus and outside pointer press still cancel without writes", asyn
 test("#2476 clicking elsewhere in the script clears selected words; an invalid caret cannot reuse them", async () => {
   const f=domFixture(); f.choose(1,10);
   assert.equal(f.button.textContent, "Add to selected words");
+  assert.equal(f.button.dataset.librarySelected, "true", "only a retained target enables the selected placement style");
   f.fire(f.doc,"pointerdown",{target:f.prose}); f.choose(2);
   assert.equal(f.button.textContent, "Place in script…");
+  assert.equal(f.button.dataset.librarySelected, undefined, "clearing the selection restores ordinary card styling");
   await f.click(f.button);
   assert.equal(f.doc.body.querySelector("[data-q30go]"),undefined);
   assert.equal(f.doc.body.querySelector("[data-q30cancel]").textContent,"Close");

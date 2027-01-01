@@ -721,11 +721,16 @@ it("warns before placing too-short footage without moving any Library controls (
     const place = card.locator("[data-fplace]");
     const geometry = () => page.locator("#next-side-panel :is([data-z41-card], [data-z42-card], button, input, select)")
       .evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
-    expect(await place.isVisible()).toBe(true);
-    const before = await geometry();
+    // Ordinary r36 placement is hidden at rest and revealed by keyboard focus.
+    expect(await place.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(1);
+    await place.focus();
+    await expect.poll(() => place.evaluate(node => node.getBoundingClientRect().height)).toBe(24);
+    await card.locator("[data-fthumb]").focus();
+    expect(await place.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(1);
     await caret(page, rows[2]!, 0, passage.length);
     await expect.poll(() => place.innerText()).toMatch(/^⚠ Add · [\d.]+s too short$/u);
-    expect(await geometry()).toEqual(before);
+    await expect.poll(() => place.evaluate(node => node.getBoundingClientRect().height)).toBe(24);
+    const before = await geometry();
     await card.locator("[data-ftitle]").click();
     const player = page.getByRole("dialog", { name: "Clip player" });
     await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");

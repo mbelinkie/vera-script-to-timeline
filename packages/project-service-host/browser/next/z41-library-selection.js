@@ -202,6 +202,8 @@ export function refreshLibraryButtons(document, model, wpm) {
   for (const button of document.querySelectorAll('#next-side-panel [data-fplace], #next-side-panel [data-q30place]:not([aria-disabled="true"])')) {
     let text = held || stale ? "Add to selected words" : "Place in script…";
     const clip = button.closest("[data-z41-card]");
+    if (held || stale) button.dataset.librarySelected = "true";
+    else delete button.dataset.librarySelected;
     if (held && clip && Number.isFinite(wpm) && wpm > 0) {
       const shortfall = libraryShortfallSeconds(document, model, clip, held, wpm);
       if (shortfall) text = "⚠ Add · " + shortfall.toFixed(1) + "s too short";

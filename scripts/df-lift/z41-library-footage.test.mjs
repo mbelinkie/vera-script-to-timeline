@@ -510,8 +510,10 @@ test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-
     assert.match(bySelector.get(selector) ?? "", /outline: 2px solid #c49b50;/u);
     assert.match(bySelector.get(selector) ?? "", /outline-offset: [12]px;/u);
   }
-  assert.match(bySelector.get(prefix + "[data-fplace]") ?? "", /position: static;[\s\S]*height: 24px;[\s\S]*clip: auto;[\s\S]*overflow: visible;/u);
-  assert.match(bySelector.get(prefix + "[data-fplace]") ?? "", /width: 154px;[\s\S]*min-width: 154px;[\s\S]*max-width: 154px;/u);
+  const selected = prefix + "[data-fplace][data-library-selected]";
+  assert.equal(bySelector.has(prefix + "[data-fplace]"), false, "ordinary rest must not override the lifted hidden button");
+  assert.match(bySelector.get(place + ",\n" + selected) ?? "", /position: static;[\s\S]*width: auto;[\s\S]*height: 24px;[\s\S]*clip: auto;[\s\S]*overflow: visible;/u);
+  assert.match(bySelector.get(selected) ?? "", /width: 154px;[\s\S]*min-width: 154px;[\s\S]*max-width: 154px;/u);
   assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
   assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
   assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
