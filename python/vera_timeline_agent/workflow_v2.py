@@ -3760,6 +3760,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 _native_otio_transport_tracks(view)
                 if background is not None
                 or getattr(self, "_native_otio_imported", False)
+                or any(event["kind"] in _SOUND_KINDS for event in view["events"])
                 else view["tracks"]
             )
             actual_track_counts: dict[str, int] = {}
@@ -5545,9 +5546,15 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
-        graphic_background, skipped_backgrounds = graphic_background_native.select(
-            view, connected_identity, external_scripting
-        )
+        if direct_music:
+            # The Intro/Outro and Swish routes have no measured blur copy. Keep
+            # the quote itself and use the same warning as other skipped copies.
+            graphic_background = None
+            skipped_backgrounds = len(graphic_background_native.enabled_graphics(view))
+        else:
+            graphic_background, skipped_backgrounds = graphic_background_native.select(
+                view, connected_identity, external_scripting
+            )
         if skipped_backgrounds:
             result["graphicBackgroundWarning"] = {
                 "code": "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
@@ -5757,15 +5764,13 @@ def run_workflow_delivery_v2(
             raise WorkflowV2Error(INTRO_OUTRO_REFUSAL)
         if package.intro_outro and (
             native_otio
-            or graphic_background is not None
             or has_bar_removal_candidate
             or any(not is_swish(plan) for plan in direct_transitions)
             or any(event["kind"] == "row_audio" for event in view["events"])
         ):
             result["refusal"] = (
                 "An Intro or Outro needs direct delivery with Swish or Cut and "
-                "cannot be combined with native OTIO, quote backgrounds, black-bar "
-                "removal or row audio."
+                "cannot be combined with native OTIO, black-bar removal or row audio."
             )
             raise WorkflowV2Error(result["refusal"])
         try:

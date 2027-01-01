@@ -47,6 +47,7 @@ from vera_timeline_agent.studio_spike import (
 from vera_timeline_agent.transition_delivery_v2 import (
     QUALIFIED_EDGE_WIPE,
     QUALIFIED_EFFECT,
+    QUALIFIED_SWISH,
     TransitionRefusal,
     apply_guarded_transition,
     verify_edge_wipe_otio,
@@ -717,7 +718,7 @@ class _FakeAdapter:
 
 
 @pytest.mark.parametrize(
-    ("identity", "overlay", "rate", "size", "delivers"),
+    ("identity", "scenario", "rate", "size", "delivers"),
     [
         (("21.2.0", "6"), None, (25, 1), (1920, 1080), False),
         (("21.2.1", "7"), "occupied", (25, 1), (1920, 1080), False),
@@ -728,13 +729,15 @@ class _FakeAdapter:
         (("21.2.1", "7"), None, (24000, 1001), (3840, 2160), True),
         (("21.2.1", "7"), "before", (24, 1), (1920, 1080), True),
         (("21.2.1", "7"), "overlapping", (24, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "intro-outro", (24, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "swish-music", (24, 1), (1920, 1080), False),
     ],
 )
 def test_quote_background_build_uses_the_measured_profile_or_warns(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     identity: tuple[str, str],
-    overlay: str | None,
+    scenario: str | None,
     rate: tuple[int, int],
     size: tuple[int, int],
     delivers: bool,
@@ -743,15 +746,15 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
     package = workflow_v2.load_verified_package_v2(attestation, digest)
     for timeline in (package.view["timeline"], package.manifest["timeline"]):
         timeline.update(width=size[0], height=size[1])
-    if overlay is not None:
-        if overlay == "occupied":
+    if scenario in {"occupied", "before", "overlapping"}:
+        if scenario == "occupied":
             # This Studio is independently admitted by its measured Swish route.
             object.__setattr__(package, "swish_cut", True)
         package.view["tracks"].append(
             {
                 "id": "occupied",
                 "kind": "video",
-                "index": 2 if overlay == "overlapping" else 3,
+                "index": 2 if scenario == "overlapping" else 3,
                 "name": "Overlay",
             }
         )
@@ -767,7 +770,7 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         )
         package.manifest["events"].append(source_event)
         event["v2Event"] = source_event
-        if overlay == "before":
+        if scenario == "before":
             # Ends on the same cut where the quote starts, outside its blur.
             overlay_start = event["recordRange"]["startFrame"]
             event["recordRange"]["durationFrames"] = 8
@@ -789,12 +792,62 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         trackId="quotes",
         backgroundEffect={"enabled": True, "blur": 0.015, "darken": 0.4},
     )
-    if overlay == "before":
+    if scenario == "before":
         graphic["recordRange"]["startFrame"] += 8
         graphic["recordRange"]["durationFrames"] -= 8
         quote["recordRange"]["startFrame"] += 8
     graphic["v2Event"] = quote
     package.manifest["events"].append(quote)
+    if scenario in {"intro-outro", "swish-music"}:
+        assert graphic_background_native.plan(package.view) is not None
+        music_source = {
+            "id": "music-source",
+            "kind": "audio",
+            "path": package.view["sources"][0]["path"],
+        }
+        package.view["sources"].append(music_source)
+        music_track = {
+            "id": "music-a5",
+            "kind": "audio",
+            "index": 5,
+            "name": "A5 Music",
+        }
+        package.view["tracks"].append(music_track)
+        music = {
+            **deepcopy(package.view["events"][0]),
+            "id": "music",
+            "kind": "music",
+            "trackId": music_track["id"],
+            "trackKind": "audio",
+            "sourceId": music_source["id"],
+        }
+        music_event = {
+            **deepcopy(package.manifest["events"][0]),
+            "eventId": "music",
+            "kind": "music",
+            "trackId": music_track["id"],
+            "trackRole": "music",
+        }
+        music_event["provenance"]["sourceId"] = music_source["id"]
+        music["v2Event"] = music_event
+        package.view["events"].append(music)
+        package.manifest["events"].append(music_event)
+    if scenario == "intro-outro":
+        object.__setattr__(package, "intro_outro", {"items": [{"kind": "outro"}]})
+    elif scenario == "swish-music":
+        package.manifest["transitions"] = [
+            {
+                "id": "swish",
+                "effectIdentity": QUALIFIED_SWISH,
+                "disposition": "apply",
+                "trackId": "video-root",
+                "boundaryFrame": 4,
+                "startFrame": 1,
+                "endFrame": 7,
+                "outgoingEventId": package.view["events"][0]["id"],
+                "incomingEventId": "quote",
+            }
+        ]
     monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
     monkeypatch.setattr(workflow_v2, "_admit_quote_templates", lambda *_: {})
 
@@ -813,6 +866,10 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         def connected_facts(self) -> Any:
             return _Connected(version=identity[0], build=identity[1])
 
+        def apply_v2_transition(self, plan: Mapping[str, Any]) -> None:
+            assert plan["effectIdentity"] == QUALIFIED_SWISH
+            self._call("apply_v2_transition")
+
     adapter = Adapter()
     result = workflow_v2.run_workflow_delivery_v2(
         object(),
@@ -825,7 +882,7 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         allow_fractional_native=True,
         adapter_factory=lambda _: adapter,
     )
-    if overlay == "overlapping":
+    if scenario == "overlapping":
         assert graphic_background_native.plan(package.view) is not None
         assert result["status"] == "stopped_safely", result
         assert "not qualified" in result["refusal"]
@@ -834,10 +891,12 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         return
     assert result["status"] == "verified", result
     assert adapter.calls.count("place_event") == len(package.view["events"])
+    if scenario == "swish-music":
+        assert adapter.calls.count("apply_v2_transition") == 1
     if delivers:
         (placement,) = placements
         assert adapter._v2_graphic_background is placement
-        if overlay == "before":
+        if scenario == "before":
             assert {segment.picture["kind"] for segment in placement.segments} == {
                 "primary_visual"
             }
