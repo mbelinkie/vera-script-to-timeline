@@ -139,7 +139,8 @@
 }
 [data-approximate-times-tip] {
   position: fixed;
-  z-index: 90;
+  inset: auto;
+  margin: 0;
   padding: 4px 8px;
   border: 1px solid #3a4048;
   border-radius: 6px;
