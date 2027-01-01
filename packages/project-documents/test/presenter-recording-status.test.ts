@@ -41,6 +41,18 @@ async function setup(availability?: PresenterAvailabilityPort) {
   return { ...h, recordings, head, save, euros, dollars, states, submission: submissions[0] };
 }
 
+async function saveEditableNarration(h: Awaited<ReturnType<typeof setup>>) {
+  const { document } = await h.head();
+  const row = document.activeDraft.blocks.find((block) => block.type === "narration");
+  if (!row) throw new Error("missing narration");
+  // Match today's narration tokenizer while retaining the IDs of the words
+  // in the saved recording. The historical fixture leaves periods unbound.
+  row.tokens = row.tokens.map((token) => row.text[token.endOffset] === "."
+    ? { ...token, value: token.value + ".", endOffset: token.endOffset + 1 } : token);
+  await h.save(document);
+  return row;
+}
+
 describe("recording status of the saved script", () => {
   it("names the script it read, and follows edits both ways", async () => {
     const h = await setup();
@@ -64,11 +76,11 @@ describe("recording status of the saved script", () => {
   it("previews the exact saved row edit, retaining unchosen removal evidence without writing", async () => {
     const h = await setup();
     await h.recordings.publish(PROJECT, h.owner, h.submission);
+    const row = await saveEditableNarration(h);
     const before = await h.head();
     const status = await h.recordings.status(PROJECT, h.owner);
-    const row = before.document.activeDraft.blocks.find((block) => block.type === "narration")!;
-    if (row.type !== "narration") throw new Error("missing narration");
     const at = row.text.indexOf("dollars");
+    expect(at).toBeGreaterThanOrEqual(0);
     const command = { kind: "edit_narration_text", rowId: row.id, startOffset: at,
       endOffset: at + "dollars".length, insertedText: "euros", editId: randomUUID() };
     const request = { script: status.script, commands: [command] };
@@ -111,14 +123,7 @@ describe("recording status of the saved script", () => {
     const h = await setup(availability);
     await h.auth.changeMembership(PROJECT, h.owner, h.editor.principalId, "editor");
     await h.recordings.publish(PROJECT, h.owner, h.submission);
-    // The historical recording fixture excludes terminal punctuation from its
-    // tokens; current authored rows include it. Preserve IDs and spoken words.
-    const { document } = await h.head();
-    const row = document.activeDraft.blocks.find((block) => block.type === "narration")!;
-    if (row.type !== "narration") throw new Error("missing narration");
-    row.tokens = row.tokens.map((token) => row.text[token.endOffset] === "."
-      ? { ...token, value: token.value + ".", endOffset: token.endOffset + 1 } : token);
-    await h.save(document);
+    const row = await saveEditableNarration(h);
     const before = await h.head();
     const at = row.text.indexOf("dollars");
     expect(at).toBeGreaterThanOrEqual(0);
