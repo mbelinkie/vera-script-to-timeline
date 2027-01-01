@@ -93,9 +93,10 @@ it.each(sizes)("shows a lower third, a quote, a table and a credit on their own 
 
     await expectSpan(page, "quote_box", only(plan(), "quote_box"));
     const lineUp = await graphic(page, "quote_box").locator("p").evaluateAll(nodes => nodes.map(node => [node.textContent, getComputedStyle(node).textAlign]));
-    expect(lineUp).toEqual([["The bell rang twice, and then nobody rang it again.", "start"], ["Ada Keeper, Harbor master", "right"], ["The Harbor Log, page 4", "start"]]);
+    expect(lineUp).toEqual([["“The bell rang twice, and then nobody rang it again.”", "start"], ["Ada Keeper, Harbor master", "right"], ["The Harbor Log, page 4", "start"]]);
     expect(await graphic(page, "quote_box").locator("i").innerText()).toBe("The Harbor Log");
     await expectReadable(page, "quote_box", size.width === 1280 ? 10 : 9);
+    await at(page, only(plan(), "quote_box").startFrame + 18);
     await shot(page, "g2-quote", size);
 
     const placed = only(plan(), "table");
@@ -173,7 +174,7 @@ it("names an empty graphic in its place, and shrinks or shortens long text witho
     expect(await graphic(page, "quote_box").innerText()).toBe("Quote box: no quote yet");
     expect(await panel(page).locator(".script-preview-stage img").evaluateAll(images => images.some(image => (image as HTMLElement).style.zIndex === "1")), "the picture stays up behind it").toBe(true);
     await at(page, quotes[1]!.startFrame);
-    expect(await graphic(page, "quote_box").locator("p").first().innerText()).toBe(long);
+    expect(await graphic(page, "quote_box").locator("p").first().innerText()).toBe(`“${long}”`);
     await expectReadable(page, "quote_box", 4.5);
     await shot(page, "g5-long-quote", sizes[1]);
     await at(page, thirds[1]!.startFrame);

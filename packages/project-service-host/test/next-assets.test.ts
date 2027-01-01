@@ -77,6 +77,10 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   const font = await get("/next/fonts/Inter-Regular.ttf");
   expect(font?.status).toBe(200);
   expect(font?.headers.get("content-type")).toBe("font/ttf");
+  const quoteFont = await get("/next/saira-extra-condensed-semibold.ttf");
+  expect(quoteFont?.status).toBe(200);
+  expect(quoteFont?.headers.get("content-type")).toBe("font/ttf");
+  expect(await get("/next/saira-extra-condensed.LICENSE.txt")).toMatchObject({ status: 404 });
   expect(upstream).not.toHaveBeenCalled();
 });
 

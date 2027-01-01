@@ -329,3 +329,102 @@
   background: rgb(18 21 26 / 86%);
   transform: translate(-50%, -50%);
 }
+
+/* #2577: the built-in EV24 title. Local licensed Franklin first, then the bundled OFL Saira Extra Condensed.
+   At a 46px cap height the latter's reference line measures about 1339px (target 1330). */
+@font-face {
+  font-family: "EV24 Franklin";
+  src: local("FranklinGothicLTPro-DmCm"), local("ITC Franklin Gothic LT Pro Demi Compressed");
+  font-weight: 600;
+}
+@font-face {
+  font-family: "EV24 Saira";
+  src: url("./saira-extra-condensed-semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}
+#next-preview .preview-ev24-quote {
+  --unit: calc(100cqw / 1920);
+  --s: calc(var(--quote-size, 70) * var(--unit));
+  --c: max(calc(var(--s) * 4 / 7), calc(26 * var(--unit)));
+  --edge: calc(14 * var(--unit));
+  top: 50%;
+  left: 50%;
+  width: calc(1600 * var(--unit));
+  max-height: 100cqh;
+  padding: calc(var(--edge) + 1.25 * var(--s)) calc(var(--edge) + 100 * var(--unit)) calc(var(--edge) + var(--s));
+  transform: translate(-50%, -50%);
+  isolation: isolate;
+}
+#next-preview .preview-ev24-panel {
+  position: absolute;
+  inset: var(--edge);
+  z-index: -1;
+  background: linear-gradient(to bottom, rgb(255 255 255 / 7%), transparent 50%),
+    radial-gradient(circle calc(1572 * .54 * var(--unit)) at center, rgb(84 99 128 / 82%), rgb(35 41 53 / 82%));
+  opacity: var(--ev24-panel, 0);
+  transform: scale(calc(.98 + .02 * var(--ev24-panel, 0)));
+}
+#next-preview .preview-ev24-panel::after {
+  content: "";
+  position: absolute;
+  inset: calc(8 * var(--unit));
+  border: calc(3 * var(--unit)) solid rgb(255 255 255 / 12%);
+}
+#next-preview .preview-ev24-border {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: white;
+  stroke-width: var(--edge);
+  stroke-dasharray: var(--ev24-border, 0) 1;
+}
+#next-preview .preview-ev24-quote p {
+  margin: 0;
+  font: 600 var(--s) / calc(1.43 * var(--s)) "EV24 Franklin", "EV24 Saira", sans-serif;
+  font-size-adjust: cap-height .657;
+  text-box-trim: trim-both;
+  text-box-edge: cap alphabetic;
+  text-align: start;
+}
+#next-preview .preview-ev24-words {
+  opacity: var(--ev24-quote, 0);
+  transform: translateY(calc((1 - var(--ev24-quote, 0)) * 16 * var(--unit)));
+}
+#next-preview .preview-ev24-attribution {
+  width: max-content;
+  max-width: 100%;
+  margin-left: auto;
+}
+#next-preview .preview-ev24-words + .preview-ev24-attribution {
+  margin-top: calc(.9 * var(--s));
+}
+#next-preview .preview-ev24-rule {
+  height: max(calc(.12 * var(--s)), calc(4 * var(--unit)));
+  background: white;
+  transform-origin: right;
+  transform: scaleX(var(--ev24-rule, 0));
+  margin-bottom: calc(.4 * var(--s));
+}
+#next-preview .preview-ev24-quote .preview-speaker {
+  margin: 0;
+  white-space: nowrap;
+  text-align: right;
+  opacity: var(--ev24-name, 0);
+  transform: translateY(calc((1 - var(--ev24-name, 0)) * 10 * var(--unit)));
+}
+#next-preview .preview-ev24-quote .preview-citation {
+  margin: 0;
+  font-size: var(--c);
+  line-height: calc(1.295 * var(--c));
+  opacity: var(--ev24-citation, 0);
+  transform: translateY(calc((1 - var(--ev24-citation, 0)) * 10 * var(--unit)));
+}
+#next-preview .preview-ev24-words + .preview-citation {
+  margin-top: calc(.9 * var(--s));
+}
+#next-preview .preview-ev24-attribution + .preview-citation {
+  margin-top: calc(.6 * var(--s));
+}

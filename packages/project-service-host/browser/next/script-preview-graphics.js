@@ -4,6 +4,7 @@ import { checkTable } from "../table-paste.js";
 import { citationParts } from "./z42-quote-model.js";
 import { pinnedTableSchema } from "./z73-pinned-schema.js";
 import { tableGroups } from "./z73-table-model.js";
+import { QUOTE_SIZES, isBuiltInQuote, createEv24Quote, sizeQuoteBorder, animateQuote } from "./script-preview-quote.js";
 
 /** Text shrinks to this share of its size, then ends with an ellipsis. */
 const SMALLEST = 0.5, SMALLEST_WALL = 0.3, STEP = 0.05;
@@ -57,6 +58,7 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
       return panel;
     },
     quote_box(item) {
+      if (isBuiltInQuote(item)) return createEv24Quote(document, make, item);
       const panel = make("div", "preview-panel preview-quote");
       panel.append(make("p", "preview-strong preview-long", item.quote));
       const speaker = [item.speaker, item.speakerTitle].map(text => text.trim()).filter(Boolean).join(", ");
@@ -106,7 +108,8 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
 
   // ---- fitting
 
-  const spills = panel => panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1;
+  const spills = panel => panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1 ||
+    [...panel.querySelectorAll(".preview-ev24-attribution .preview-speaker")].some(name => name.scrollWidth > name.clientWidth + 1);
   function fit(drawn) {
     const { element, item } = drawn;
     if (item.kind === "countdown" || !root.clientHeight) return;
@@ -114,6 +117,41 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
     drawn.shortened = new Map();
     for (const row of element.querySelectorAll("tr[hidden]")) row.hidden = false;
     element.querySelector(".preview-more")?.remove();
+    if (isBuiltInQuote(item)) {
+      // Restore full text before trying the native size candidates, in order. Only then shorten.
+      for (const size of QUOTE_SIZES) {
+        element.style.setProperty("--quote-size", size);
+        if (!spills(element)) { sizeQuoteBorder(element); return; }
+      }
+      for (const node of [...element.querySelectorAll(".preview-long")].sort((a, b) => b.textContent.length - a.textContent.length)) {
+        if (!spills(element)) break;
+        const original = [...node.childNodes], points = Array.from(node.textContent);
+        drawn.shortened.set(node, original);
+        // Preserve the citation's saved italic span even when shortening it.
+        const render = count => {
+          let remaining = count;
+          const parts = [];
+          for (const child of original) {
+            const chars = Array.from(child.textContent), kept = chars.slice(0, remaining).join("");
+            remaining -= Math.min(remaining, chars.length);
+            if (!kept) continue;
+            const copy = child.cloneNode(false);
+            copy.textContent = kept;
+            parts.push(copy);
+          }
+          node.replaceChildren(...parts, "…");
+        };
+        let low = 0, high = points.length;
+        while (low < high) {
+          const middle = Math.ceil((low + high) / 2);
+          render(middle);
+          if (spills(element)) high = middle - 1; else low = middle;
+        }
+        render(low);
+      }
+      sizeQuoteBorder(element);
+      return;
+    }
     const least = item.kind === "wall" ? SMALLEST_WALL : SMALLEST;
     let size = 1;
     element.style.setProperty("--fit", size);
@@ -242,12 +280,15 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
         fit(drawn);
       }
       if (item.kind === "countdown") drawCountdown(drawn);
+      if (isBuiltInQuote(item)) animateQuote(drawn.element, item, frame);
       if (item.kind === "table") drawn.element.toggleAttribute("data-highlighted", item.highlightFrame === null || frame >= item.highlightFrame);
     }
     keepCountdown();
   }
   // Text measured in a stand-in font can be too small or too big; measure again in the page's own.
-  void document.fonts?.ready.then(() => { if (!closed) for (const drawn of shown.values()) fit(drawn); });
+  const refit = () => { if (!closed) for (const drawn of shown.values()) fit(drawn); };
+  void document.fonts?.ready.then(refit);
+  document.fonts?.addEventListener("loadingdone", refit);
 
   return {
     load(plan) { items = previewGraphics(plan); rate = plan.frameRate.numerator / plan.frameRate.denominator; draw(); },
@@ -266,6 +307,7 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
       closed = true;
       view.clearTimeout(timer);
       sizes.disconnect();
+      document.fonts?.removeEventListener("loadingdone", refit);
       for (const read of reads.values()) read.abort();
       for (const image of pictures.values()) image.close();
       root.remove();
