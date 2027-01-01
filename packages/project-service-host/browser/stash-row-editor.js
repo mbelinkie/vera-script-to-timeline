@@ -559,7 +559,9 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     const staleStash = sameScope && documentStashSnapshot(current) !== saving.stashSnapshot;
     if (!sameScope || staleStash || !membershipCurrent ||
         [...expected].some((id) => !currentStashRows.has(id)) || hasRefusedInput()) {
-      status.textContent = "The saved rows changed while you were editing. Reopen them before saving.";
+      status.textContent = sameScope && !staleStash && !hasRefusedInput() && !session.groupId && members.length !== 1
+        ? "A saved row must stay one row. Correct the row count, then Save again."
+        : "The saved rows changed while you were editing. Reopen them before saving.";
       // A locally invalid member count can be corrected and saved without
       // reopening. Do not persist copy-only words for that retryable refusal.
       if (sameScope && (staleStash || hasRefusedInput())) {
