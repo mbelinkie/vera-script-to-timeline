@@ -22,7 +22,7 @@ async function recordingStudio(work: (studio: Studio) => Promise<void>) {
     const span = { startFrame: 0, endFrame: 5 * words.length };
     const response = await fetch(h.origin + "/v1/projects/" + h.projectId + "/presenter-recordings/analyses", {
       method: "POST",
-      headers: { authorization: `Bearer ${h.bearers.editor!}`, "content-type": "application/json" },
+      headers: { authorization: h.bearers.editor!, "content-type": "application/json" },
       body: JSON.stringify({
         schemaVersion: "presenter-analysis-submission/v1", projectId: h.projectId,
         script: { documentId: document.id, revision, digest },
