@@ -11,10 +11,26 @@ const KINDS = Object.freeze({ color: "Color", size: "Text size", corner: "Corner
 const MAX_ROWS = 60;
 
 const hex2 = (n) => Math.round(n).toString(16).padStart(2, "0");
+const numeric = "[+-]?(?:\\d*\\.\\d+|\\d+)(?:e[+-]?\\d+)?";
+const oklchLiteral = new RegExp(`^oklch\\(\\s*(${numeric}%?)\\s+(${numeric}%?)\\s+(${numeric})(?:deg)?(?:\\s*/\\s*(${numeric}%?))?\\s*\\)$`, "i");
 
-/** `#rrggbb`, or `#rrggbb/NN%` when see-through, as comparison.md writes them. Null for fully clear. */
+function normalizeOklch(text) {
+  const match = oklchLiteral.exec(text);
+  if (!match) return null;
+  // 100% lightness/alpha is 1; 100% chroma is 0.4.
+  const component = (raw, divisor = 100) => raw.endsWith("%") ? Number(raw.slice(0, -1)) / divisor : Number(raw);
+  const l = component(match[1]);
+  const c = component(match[2], 250);
+  const h = Number(match[3]);
+  const a = match[4] === undefined ? 1 : component(match[4]);
+  if (![l, c, h, a].every(Number.isFinite) || a <= 0) return null;
+  return `oklch(${l} ${c} ${h}${a < 1 ? ` / ${a}` : ""})`;
+}
+
+/** Canonical hex or literal OKLCH, with alpha when see-through. Null for fully clear. */
 export function normalizeColor(raw) {
   const text = raw.toLowerCase();
+  if (text.startsWith("oklch(")) return normalizeOklch(text);
   if (text === "white") return "#ffffff";
   if (text === "black") return "#000000";
   let rgb;
@@ -56,7 +72,7 @@ export function extractValues(source, isCss) {
       .replace(/\.(fontSize|borderRadius|font)\s*=(?!=)/g, "; $1:")
       .replace(/setProperty\(\s*["']([-\w]+)["']\s*,/g, "; $1:");
   }
-  for (const { 0: raw, index } of text.matchAll(/(?<![\w&/.-])#[\da-f]{3,8}(?![\w(-])|rgba?\([^()]*\)/gi)) {
+  for (const { 0: raw, index } of text.matchAll(/(?<![\w&/.-])#[\da-f]{3,8}(?![\w(-])|rgba?\([^()]*\)|(?<![\w-])oklch\([^()]*\)/gi)) {
     // In code, "see #692" is an issue number, but "#333" and "color:#333" are colors.
     if (!isCss && /^#\d{3,4}$/.test(raw)) {
       const before = text.slice(Math.max(0, index - 12), index);
@@ -89,6 +105,10 @@ const section = (markdown, heading) => markdown.split(/^## /m).find((part) => pa
 const tableRows = (markdown) => markdown.split("\n").filter((line) => line.startsWith("|"))
   .map((line) => line.split("|").slice(1, -1).map((cell) => cell.trim()));
 const hexes = (text) => (text.match(/#[\da-f]{6}(?:\/\d+%)?(?![\w-])/gi) ?? []).map((value) => value.toLowerCase());
+const documentedColors = (text) => [
+  ...hexes(text),
+  ...[...text.matchAll(/(?<![\w-])oklch\([^()]*\)/gi)].map(([raw]) => normalizeColor(raw)).filter(Boolean),
+];
 
 /** Reads the approved values, and what to use instead of known strays, from the design rules. */
 export function readRules(read) {
@@ -100,16 +120,16 @@ export function readRules(read) {
   const switchTo = new Map();
 
   // The last table of replaced decisions lists values that are no longer right.
-  for (const value of hexes(rules.replace(section(rules, "When two decisions disagreed"), ""))) approved.add(`color ${value}`);
+  for (const value of documentedColors(rules.replace(section(rules, "When two decisions disagreed"), ""))) approved.add(`color ${value}`);
   const rule = (number) => rules.match(new RegExp(`^\\*\\*${number}\\.[\\s\\S]*?(?=^\\*Why)`, "m"))?.[0] ?? "";
   for (const [, sizes = ""] of tableRows(rule(6))) for (const size of sizes.match(/\d+(\.\d+)?/g) ?? []) approved.add(`size ${size}px`);
   for (const [, corner] of rule(9).split("\n")[0].replace(/^\*\*9\./, "").matchAll(/(?<![\w.])(\d+)(?![\w])/g)) approved.add(`corner ${corner}px`);
 
   for (const heading of ["Colors to add", "Colors that are exceptions"]) {
-    for (const [first] of tableRows(section(comparison, heading))) for (const value of hexes(first)) approved.add(`color ${value}`);
+    for (const [first] of tableRows(section(comparison, heading))) for (const value of documentedColors(first)) approved.add(`color ${value}`);
   }
   for (const [first, use] of tableRows(section(comparison, "Colors to switch"))) {
-    for (const value of hexes(first)) switchTo.set(`color ${value}`, use);
+    for (const value of documentedColors(first)) switchTo.set(`color ${value}`, use);
   }
   for (const [heading, kind] of [["Text sizes", "size"], ["Corners", "corner"]]) {
     for (const row of tableRows(section(comparison, heading))) {
@@ -142,7 +162,9 @@ export function newValues(files, { approved, switchTo }) {
     }
   }
   return [...totals].filter(([, entry]) => entry.change > 0).map(([key, entry]) => {
-    const [kind, value] = key.split(" ");
+    const boundary = key.indexOf(" ");
+    const kind = key.slice(0, boundary);
+    const value = key.slice(boundary + 1);
     return { kind, value, use: switchTo.get(key) ?? "", files: entry.files };
   }).sort((a, b) => Object.keys(KINDS).indexOf(a.kind) - Object.keys(KINDS).indexOf(b.kind) || a.value.localeCompare(b.value));
 }

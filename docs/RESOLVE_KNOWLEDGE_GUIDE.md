@@ -199,7 +199,9 @@ on a 30 fps timeline delayed the first blur frame even with aligned cuts.
 Preflight skips copies that still use a different delivered clock and reports
 a counted warning. For the extra 29.97 HD and 23.976
 UHD still-motion profiles, native delivery requires the qualified quote
-background route.
+background route. On 21.2.1 the admitted mix is pictures, mono narration
+and quote boxes. Music, row sound, native transitions, Tables and lower
+thirds alongside a background remain unqualified there.
 
 **#630 citation spans.** Studio 21.2 build 6 with Local scripting reopened
 the pinned EV24 Quote Box graph for both a generated MLA citation and an edit
@@ -1649,6 +1651,32 @@ after reopen. The verifier accepts that integer only when the precise
 source times at normal speed prove both edges to within one sample: the
 verified file's end for whole-file narration, and the expected frame
 boundary for a zero-start, record-matched standalone placement.
+
+**#2334 Studio 21.2.1 build 7.** Local CLI, Intel Mac, December 31,
+2026, at `e7b8b0cf` with process-local version admissions. Generated
+disposable projects passed Build, save, close, reopen and structural readback:
+
+| Profile | Measured scope |
+| --- | --- |
+| 24 fps direct Build | Plain picture and mono narration, and centered letterbox and pillarbox removal on a separate video-only fixture |
+| 24 fps transitions | Centered 24-frame Cross Dissolve, a 24-frame opening fade, and centered 24-frame Edge Wipe at 90° and 180°. The short-handle cut was retained |
+| 24 fps row audio | Picture and narration with music on A5, ambience on A6, effects on A7 and dialogue on A8 |
+| 24000/1001 still and music | One 1920×1080 default-zoom still with a trimmed A5 bed, 96 frames |
+
+The 24 fps Update check extended one row by 24 frames on 21.2.1. Reopen
+verified the archive, new baseline, later clip identities, and the scripted
+trim, Inspector zoom, clip color, narration level, marker and color node count.
+The same plain 288-frame Build passed on 21.2.0 build 6 with the shipping
+admission and matching track positions and durations for all eight items.
+On 21.2.1, Update admits lengthening one existing row at a time on a plain
+24 fps picture-and-narration timeline.
+
+Carry forward the measured Local CLI profiles only. Existing-project Build,
+injected Build, standalone source audio, quote templates and other combinations
+remain unqualified on 21.2.1. The Swish-specific result is in RK-41. The
+separate #593 reorder run on 21.2.0 found an incorrect section-marker position
+and leaves structural row changes gated. [Native results](https://github.com/mbelinkie/vera-script-to-timeline/issues/2334#issuecomment-8266199817)
+· [Reorder result](https://github.com/mbelinkie/vera-script-to-timeline/issues/593#issuecomment-8266352431)
 
 ### RK-50 — In-place row update on the original timeline, and two readback traps
 

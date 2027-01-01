@@ -190,7 +190,7 @@ def test_signed_plan_is_bound_to_the_measured_swish() -> None:
         validate_signed_transitions(document, deps, manifest, report)
 
 
-def test_builds_on_the_tested_resolve_only_when_a_swish_needs_it(
+def test_qualified_studio_builds_with_swish_or_cut(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     result, adapter = _issue769_run(tmp_path / "a", monkeypatch, TESTED, [_swish()])
@@ -198,8 +198,8 @@ def test_builds_on_the_tested_resolve_only_when_a_swish_needs_it(
     assert adapter.calls.count("apply_v2_transition") == 1
 
     result, adapter = _issue769_run(tmp_path / "b", monkeypatch, TESTED, [])
-    assert result["status"] == "stopped_safely"
-    assert "unsupported connected Resolve" in result["refusal"]
+    assert result["status"] == "verified"
+    assert "apply_v2_transition" not in adapter.calls
 
     # A Swish that became a named Cut still builds there, and places nothing.
     short = {**_swish(), "disposition": "cut_insufficient_handles", "reason": "short"}
