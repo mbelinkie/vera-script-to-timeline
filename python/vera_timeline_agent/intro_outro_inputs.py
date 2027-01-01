@@ -68,6 +68,7 @@ class IntroOutroBuild:
     _versions: dict[str, Json] = field(default_factory=dict)
     _music_paths: dict[str, Path] = field(default_factory=dict)
     _outro_span: str | None = None
+    _closing_source: Path | None = None
 
     def __post_init__(self) -> None:
         items = intro_outro_items(self.document)
@@ -96,8 +97,12 @@ class IntroOutroBuild:
             )
         if "intro" in items:
             self._expand_intro(items["intro"])
-        if "outro" in items and not self._spoken(items["outro"]["rowId"]):
-            self._bind_closing()
+        if "outro" in items:
+            self._closing_source = self._show_file(
+                self._versions["outro"]["resolve"]["closing"]
+            )
+            if not self._spoken(items["outro"]["rowId"]):
+                self._bind_closing()
         self.rehash()
 
     def rehash(self) -> None:
@@ -350,7 +355,8 @@ class IntroOutroBuild:
         """Play the closing animation once, then hold its last frame past the row."""
         item = intro_outro_items(self.document)["outro"]
         version = self._versions["outro"]
-        source = self._show_file(version["resolve"]["closing"])
+        source = self._closing_source
+        assert source is not None  # The original was verified before handoff reuse.
         fps = self._fps()
         plain = self._inspect(source)
         source_frames = len(plain.video_frames)

@@ -346,6 +346,16 @@ def test_repeat_preparation_rechecks_original_music(
         _build(show, *_script())
 
 
+def test_repeat_preparation_rechecks_the_spoken_outros_original_animation(
+    show: Any,
+) -> None:
+    first = _build(show, *_script())
+    first.bind_spoken_outro()
+    (show.files / "closing.mov").unlink()
+    with pytest.raises(ShowFilesError, match=r"closing\.mov is missing"):
+        _build(show, *_script())
+
+
 def test_a_silent_outro_lasts_until_its_music_ends(show: Any) -> None:
     document, dependencies = _script(outro_words=0)
     _build(show, document, dependencies)

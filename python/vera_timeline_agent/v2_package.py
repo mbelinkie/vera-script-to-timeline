@@ -2057,6 +2057,7 @@ def _word_pin_frame(
     dependencies: JsonObject,
     rows: list[tuple[str, str | None, int, int]],
     rate: Fraction,
+    narration_ends: Mapping[str, int] | None = None,
 ) -> int:
     if point["kind"] == "frame":
         return _safe_frame(point["frame"], "timeline pin")
@@ -2103,7 +2104,8 @@ def _word_pin_frame(
     if time is None:
         raise _error("timeline pin lacks evidence for the selected word edge")
     frame = row[2] + math.ceil(_fraction(time, "pinned word time") * rate)
-    if not row[2] <= frame <= row[3]:
+    narration_end = narration_ends.get(block_id, row[3]) if narration_ends else row[3]
+    if not row[2] <= frame <= narration_end:
         raise _error("word pin falls outside its narration row")
     return frame
 
@@ -2249,6 +2251,16 @@ def _validate_music_event(
     # Recover anchor positions from the ordinary program events and frozen inputs.
     timing = span.get("timing")
     rows: list[tuple[str, str | None, int, int]] = []
+    prepared = dependencies.get("introOutro") or {}
+    outro = next(
+        (item for item in prepared.get("items", []) if item["kind"] == "outro"), None
+    )
+    minimum = (
+        _safe_frame(prepared["outroMinimumFrames"], "Outro duration", positive=True)
+        if "outroMinimumFrames" in prepared
+        else 0
+    )
+    narration_ends: dict[str, int] = {}
     section: str | None = None
     for block in document["activeDraft"]["blocks"]:
         if block["type"] == "section":
@@ -2279,14 +2291,29 @@ def _validate_music_event(
         ranges = [
             _range(other["recordRange"], "music row timing") for other in possible
         ]
-        rows.append(
-            (
-                block["id"],
-                section,
-                min(pair[0] for pair in ranges),
-                max(pair[1] for pair in ranges),
-            )
-        )
+        row_start = min(pair[0] for pair in ranges)
+        row_end = max(pair[1] for pair in ranges)
+        if (
+            outro is not None
+            and block["id"] == outro["rowId"]
+            and block["type"] == "narration"
+            and minimum > row_end - row_start
+        ):
+            extended_end = row_start + minimum
+            picture_ranges = [
+                _range(other["recordRange"], "Outro picture timing")
+                for other in manifest["events"]
+                if other["kind"] == "primary_visual"
+                and other["trackRole"] == "primary_root"
+                and other["provenance"].get("blockId") == block["id"]
+            ]
+            if picture_ranges != [(row_start, extended_end)]:
+                raise _error("Outro picture differs from its signed row timing")
+            # Absolute and row-edge pins may use the picture tail. Word pins
+            # must still fall within the spoken interval.
+            narration_ends[block["id"]] = row_end
+            row_end = extended_end
+        rows.append((block["id"], section, row_start, row_end))
     record_start, record_end = _range(event["recordRange"], "music recordRange")
     source_start, source_end = _range(event["sourceRange"], "music sourceRange")
     samples = _safe_frame(binding["durationSamples"], "music samples", positive=True)
@@ -2379,7 +2406,9 @@ def _validate_music_event(
     )
     if timing is not None:
         fixed = {
-            key: _word_pin_frame(value, document, dependencies, rows, rate)
+            key: _word_pin_frame(
+                value, document, dependencies, rows, rate, narration_ends
+            )
             if key in {"timelineIn", "timelineOut"}
             else _safe_frame(value, "music source trim")
             for key, value in timing.items()
