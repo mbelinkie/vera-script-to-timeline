@@ -255,7 +255,7 @@ it("script preview reads the saved article raster as a viewer and falls back whe
         slot.kind === "content" && slot.payload.kind === "visual" && (slot.payload.articlePresentation?.groups.length ?? 0) > 0));
     }, patient).toBe(true);
     const viewer = await s.open("viewer");
-    const raster = viewer.waitForResponse(response => response.url().endsWith("/article-raster") && response.ok(), patient);
+    const raster = viewer.waitForResponse(response => response.url().endsWith("/article-raster"), patient);
     await openPanel(viewer);
     expect((await raster).status()).toBe(200);
     const canvas = panel(viewer).locator("canvas.script-preview-article");
