@@ -676,7 +676,7 @@ for (const edge of ["in", "out"] as const) {
       if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing inserted visual");
       const { payload } = slot;
       const after = await documentNow();
-      const projected = projectPrimarySequenceV2(after).rows.find(entry => entry.rowId === row.id);
+      const projected = projectPrimarySequenceV2(after).rows.find(entry => entry.blockId === row.id);
       expect(projected?.brackets.find(bracket => bracket.slotId === slot.id)).toMatchObject({
         startTokenIndex: 0, endTokenIndexExclusive: 1, startTokenId: word.id, lastTokenId: word.id,
       });
@@ -837,7 +837,7 @@ it("drags a pinned Library clip onto the exact retained words after Library sear
       if (slot?.kind !== "content" || slot.payload.kind !== "visual") return null;
       return {
         sourceUsage: slot.payload.sourceUsage,
-        bracket: projectPrimarySequenceV2(document).rows.find(entry => entry.rowId === row.id)?.brackets.find(entry => entry.slotId === slot.id),
+        bracket: projectPrimarySequenceV2(document).rows.find(entry => entry.blockId === row.id)?.brackets.find(entry => entry.slotId === slot.id),
       };
     }, { timeout: 20_000 }).toMatchObject({
       sourceUsage: { sourceOutFrame: 2 },

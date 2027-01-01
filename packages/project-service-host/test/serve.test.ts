@@ -693,7 +693,7 @@ describe("browser Sorting trial HTTP boundary", () => {
     const slot = row.primaryVisualSequence.slots.find(item => item.kind === "content" && item.payload.kind === "visual");
     if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture visual missing");
     slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-    slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+    slot.payload.sourceUsage = { sourceInFrame: 0 };
     const stashRowId = randomUUID(), bundleId = randomUUID(), destinationSlotId = randomUUID();
     const stashed = applyRowEditV2(f.head.document, f.head.document.rowEditRevision ?? 0, {
       kind: "stash_visual", rowId: row.id, slotId: slot.id, bundleId, stashRowId,
