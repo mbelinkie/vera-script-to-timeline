@@ -45,6 +45,14 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
   createdAt: "2026-11-25T16:00:00.000Z", logger: randomUUID(), topics: ["Harbor"], credit: "Synthetic quote credit",
   sourceKind: "web_page" as const };
 
+// #2476: ordinary selected-word Library placement is a single action. The
+// explicit EV24 picker tests below still open and confirm their own dialog.
+async function attachLibraryQuoteDirect(page: Page, button: Locator) {
+  await expect.poll(() => button.innerText()).toBe("Add to selected words");
+  await button.click();
+  expect(await page.locator("[data-q30dlg]").count()).toBe(0);
+}
+
 const longTranscript = "A documentary transcript about the harbor. ".repeat(12) + "Hidden lighthouse discovery.";
 let granted = true;
 async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said = quoteText, metadata = false,
@@ -1302,8 +1310,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       };
       await caret(a, initial.id, word.startOffset, word.endOffset);
       const libraryQuote = a.locator(`[data-z42-card="${quote.itemId}"]`);
-      await libraryQuote.locator("[data-q30place]").click();
-      await a.locator("[data-q30go]").click();
+      await attachLibraryQuoteDirect(a, libraryQuote.locator("[data-q30place]"));
       await expect.poll(async () => !!await box(), poll).toBe(true);
       const original = (await box())!;
       const graphic = a.locator(`[data-z33-card="${original.id}"]`);
@@ -1438,8 +1445,7 @@ it("#2240 Sorting requires a reviewed quote choice, keeps preview private, and r
     const word = initial.tokens[0]!, poll = { timeout: 20_000 };
     const parked = async () => (await read()).document.stashResearchItems?.find(item => item.kind === "quote");
     await caret(a, initial.id, word.startOffset, word.endOffset);
-    await a.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-    await a.locator("[data-q30go]").click();
+    await attachLibraryQuoteDirect(a, a.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
     const graphic = a.locator("[data-z33-card][data-z33-kind=overlay]").first();
     await graphic.hover();
     await graphic.locator("[data-vmore]").click();
@@ -1575,8 +1581,7 @@ it("#2240 accepts a reviewed quote and changed Research clip range atomically in
     const word = initial.tokens[0]!, poll = { timeout: 20_000 };
     const parked = async () => (await read()).document.stashResearchItems?.find(item => item.kind === "quote");
     await caret(page, initial.id, word.startOffset, word.endOffset);
-    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-    await page.locator("[data-q30go]").click();
+    await attachLibraryQuoteDirect(page, page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
     const graphic = page.locator("[data-z33-card][data-z33-kind=overlay]").first();
     await graphic.hover();
     await graphic.locator("[data-vmore]").click();
@@ -1962,8 +1967,7 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
     };
     const { text } = await read();
     await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
-    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-    await page.locator("[data-q30go]").click();
+    await attachLibraryQuoteDirect(page, page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
     await expect.poll(async () => (await read()).box?.displayText, { timeout: 15_000 }).toBe(quoteText);
     const placed = (await read()).box!;
     const effect = async () => {
@@ -2081,8 +2085,7 @@ async function openPlacedQuote({ h, rows, open }: Studio) {
   };
   const { text } = await read();
   await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
-  await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-  await page.locator("[data-q30go]").click();
+  await attachLibraryQuoteDirect(page, page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
   const card = page.locator("#z20-script [data-z33-quote]");
   await card.click({ position: { x: 12, y: 12 } });
   return { page, card, read };
@@ -2549,8 +2552,7 @@ it("#2428 a Quote Box's menu deletes that box and the empty picture made for it,
     };
     const { text, tokens, pictures } = await read();
     await caret(page, rowId, 0, text.split(" ")[0]!.length);
-    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-    await page.locator("[data-q30go]").click();
+    await attachLibraryQuoteDirect(page, page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
     await expect.poll(async () => (await read()).boxes.length, { timeout: 15_000 }).toBe(1);
     const placed = await read(), box = placed.boxes[0]!;
     expect(placed.pictures).toContain(box.quoteBox!.backgroundPayloadId);
