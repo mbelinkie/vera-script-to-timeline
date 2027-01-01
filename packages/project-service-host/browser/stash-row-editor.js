@@ -555,11 +555,16 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     const membershipCurrent = session.groupId
       ? currentGroup && JSON.stringify(currentGroup.rowIds) === JSON.stringify(expectedRowIds)
       : members.length === 1 && currentStashRows.has(expectedRowIds[0]);
-    if (current?.projectId !== session.projectId || current?.id !== session.documentId ||
-        documentStashSnapshot(current) !== session.stashSnapshot || !membershipCurrent ||
+    const sameScope = current?.projectId === saving.projectId && current?.id === saving.documentId;
+    const staleStash = sameScope && documentStashSnapshot(current) !== saving.stashSnapshot;
+    if (!sameScope || staleStash || !membershipCurrent ||
         [...expected].some((id) => !currentStashRows.has(id)) || hasRefusedInput()) {
       status.textContent = "The saved rows changed while you were editing. Reopen them before saving.";
-      retainRefusedMembers(baselineMembers, members, saving.refusedVersions, onRefusedText, saving.refusedInputs);
+      // A locally invalid member count can be corrected and saved without
+      // reopening. Do not persist copy-only words for that retryable refusal.
+      if (sameScope && (staleStash || hasRefusedInput())) {
+        retainRefusedMembers(baselineMembers, members, saving.refusedVersions, onRefusedText, saving.refusedInputs);
+      }
       return false;
     }
     const saveHandler = session.onSave ?? onSave;
