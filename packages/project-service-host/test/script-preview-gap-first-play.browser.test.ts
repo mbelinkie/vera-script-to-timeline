@@ -31,8 +31,9 @@ record={**cut_identity(pin),"clipVersion":pin["clipVersion"],"artifacts":artifac
 `;
 type Scheduled = { when: number; offset: number; duration: number; peak: number };
 
-it.each([["account", 96], ["enrolled", 96], ["account", 100], ["enrolled", 100]] as const)(
-  "#2569/#2570 first Play after delayed verified gap binding through real %s requests (%i source frames)", async (mode, sourceFrames) => {
+it.each([["account", 96, false], ["enrolled", 96, false], ["account", 100, false], ["enrolled", 100, false],
+  ["account", 96, true], ["enrolled", 96, true]] as const)(
+  "#2569/#2570 first Play through real %s requests (%i source frames, reopened saved row=%s)", async (mode, sourceFrames, freshSaved) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "vera-preview-gap-")));
   let h: Awaited<ReturnType<typeof accountFixture>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -40,6 +41,8 @@ it.each([["account", 96], ["enrolled", 96], ["account", 100], ["enrolled", 100]]
   const bindingGate = new Promise<void>(resolve => { release = resolve; });
   let releaseAudio!: () => void;
   const audioGate = new Promise<void>(resolve => { releaseAudio = resolve; });
+  let releasePrepare!: () => void;
+  const prepareGate = new Promise<void>(resolve => { releasePrepare = resolve; });
   try {
     const candidate = researchCandidate(), sourceSeconds = sourceFrames / 24;
     // Research logs integer milliseconds; the decoded source clock is exactly 24 fps.
@@ -73,62 +76,75 @@ it.each([["account", 96], ["enrolled", 96], ["account", 100], ["enrolled", 100]]
       undefined, undefined, undefined, undefined, mode === "enrolled", undefined, undefined,
       { accountResearchCatalog: () => catalog, researchMedia, scriptPreview: { ...researchMedia, cacheRoot } }, seed, undefined, toneVoice());
     browser = await chromium.launch({ args: ["--autoplay-policy=document-user-activation-required"] });
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-    if (mode === "account") await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.split("=")[1]!, url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-    const page = await context.newPage(), errors: string[] = [];
-    page.on("pageerror", error => errors.push(error.message));
-    await page.addInitScript(() => {
-      const starts: Scheduled[] = [];
-      Object.assign(window, { gapAudioStarts: starts });
-      const start = Object.getOwnPropertyDescriptor(AudioBufferSourceNode.prototype, "start")!.value as AudioBufferSourceNode["start"];
-      AudioBufferSourceNode.prototype.start = function(when = 0, offset = 0, duration?: number) {
-        const buffer = this.buffer!;
-        let peak = 0;
-        for (const sample of buffer.getChannelData(0)) peak = Math.max(peak, Math.abs(sample));
-        starts.push({ when, offset, duration: duration ?? buffer.duration - offset, peak });
-        return start.call(this, when, offset, duration);
-      };
-    });
+    const errors: string[] = [];
+    let reopened = false, prepareRequested = false;
     let binds = 0, bindStatus: number | undefined, mediaStatus: number | undefined, audioRequested = false;
     let latestPlan: PreviewPlanV2 | undefined;
     let verifiedRate: unknown, pcmSamples: number | undefined;
-    page.on("response", response => {
-      const request = response.request();
-      if (response.url().includes("/preview-plan") && response.ok()) {
-        void response.json().then((answer: { plan?: PreviewPlanV2 }) => { if (answer.plan) latestPlan = answer.plan; }).catch(() => {});
+    const openPage = async () => {
+      const context = await browser!.newContext({ viewport: { width: 1280, height: 800 } });
+      if (mode === "account") await context.addCookies([{ name: "qa_account", value: h!.cookies.owner!.split("=")[1]!, url: h!.origin, httpOnly: true, sameSite: "Strict" }]);
+      const page = await context.newPage();
+      page.on("pageerror", error => errors.push(error.message));
+      await page.addInitScript(() => {
+        const starts: Scheduled[] = [];
+        Object.assign(window, { gapAudioStarts: starts });
+        const start = Object.getOwnPropertyDescriptor(AudioBufferSourceNode.prototype, "start")!.value as AudioBufferSourceNode["start"];
+        AudioBufferSourceNode.prototype.start = function(when = 0, offset = 0, duration?: number) {
+          const buffer = this.buffer!;
+          let peak = 0;
+          for (const sample of buffer.getChannelData(0)) peak = Math.max(peak, Math.abs(sample));
+          starts.push({ when, offset, duration: duration ?? buffer.duration - offset, peak });
+          return start.call(this, when, offset, duration);
+        };
+      });
+      page.on("response", response => {
+        const request = response.request();
+        if (response.url().includes("/preview-plan") && response.ok()) {
+          void response.json().then((answer: { plan?: PreviewPlanV2 }) => { if (answer.plan) latestPlan = answer.plan; }).catch(() => {});
+        }
+        if (response.url().endsWith("/authoring/research-media") && request.method() === "POST" && (request.postDataJSON() as { action?: string } | null)?.action === "bind") bindStatus = response.status();
+        if (response.url().endsWith("/authoring/script-preview-media") && request.method() === "POST") {
+          if ((request.postDataJSON() as { action?: string } | null)?.action === "prepare") mediaStatus = response.status();
+          if (response.ok()) void response.json().then((answer: { sourceFrameRate?: unknown }) => {
+            if (answer.sourceFrameRate) verifiedRate = answer.sourceFrameRate;
+          }).catch(() => {});
+        }
+        if (response.status() === 206 && response.url().endsWith("/sound") && request.headers()["range"]?.startsWith("bytes=0-")) {
+          void response.body().then(bytes => {
+            const wav = readWavHead(Uint8Array.from(bytes).buffer);
+            const total = Number(/\/(\d+)$/u.exec(response.headers()["content-range"] ?? "")?.[1]);
+            if (wav && wav.sampleRate === 48000 && Number.isFinite(total))
+              pcmSamples = Math.floor(Math.min(wav.dataBytes || Infinity, total - wav.dataAt) / wav.frameBytes);
+          }).catch(() => {});
+        }
+      });
+      // No API-context replay and no rewriting cookie, origin, auth or CSRF headers.
+      await page.route("**/authoring/research-media", async route => {
+        if (route.request().method() === "POST" && (route.request().postDataJSON() as { action?: string } | null)?.action === "bind") { binds++; await bindingGate; }
+        await route.continue();
+      });
+      await page.route("**/authoring/script-preview-media/bytes/**/sound", async route => {
+        audioRequested = true;
+        await audioGate;
+        await route.continue();
+      });
+      if (reopened) await page.route("**/authoring/script-preview-media", async route => {
+        if (route.request().method() === "POST" && (route.request().postDataJSON() as { action?: string } | null)?.action === "prepare") {
+          prepareRequested = true;
+          await prepareGate;
+        }
+        await route.continue();
+      });
+      if (mode === "enrolled") {
+        await page.goto(`${h!.origin}/#launch=${h!.host.authoringLaunchCode!}`);
+        await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
       }
-      if (response.url().endsWith("/authoring/research-media") && request.method() === "POST" && (request.postDataJSON() as { action?: string } | null)?.action === "bind") bindStatus = response.status();
-      if (response.url().endsWith("/authoring/script-preview-media") && request.method() === "POST") {
-        if ((request.postDataJSON() as { action?: string } | null)?.action === "prepare") mediaStatus = response.status();
-        if (response.ok()) void response.json().then((answer: { sourceFrameRate?: unknown }) => {
-          if (answer.sourceFrameRate) verifiedRate = answer.sourceFrameRate;
-        }).catch(() => {});
-      }
-      if (response.status() === 206 && response.url().endsWith("/sound") && request.headers()["range"]?.startsWith("bytes=0-")) {
-        void response.body().then(bytes => {
-          const wav = readWavHead(Uint8Array.from(bytes).buffer);
-          const total = Number(/\/(\d+)$/u.exec(response.headers()["content-range"] ?? "")?.[1]);
-          if (wav && wav.sampleRate === 48000 && Number.isFinite(total))
-            pcmSamples = Math.floor(Math.min(wav.dataBytes || Infinity, total - wav.dataAt) / wav.frameBytes);
-        }).catch(() => {});
-      }
-    });
-    // No API-context replay and no rewriting cookie, origin, auth or CSRF headers.
-    await page.route("**/authoring/research-media", async route => {
-      if (route.request().method() === "POST" && (route.request().postDataJSON() as { action?: string } | null)?.action === "bind") { binds++; await bindingGate; }
-      await route.continue();
-    });
-    await page.route("**/authoring/script-preview-media/bytes/**/sound", async route => {
-      audioRequested = true;
-      await audioGate;
-      await route.continue();
-    });
-    if (mode === "enrolled") {
-      await page.goto(`${h.origin}/#launch=${h.host.authoringLaunchCode!}`);
-      await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64);
-    }
-    await page.goto(`${h.origin}/next/?project=${h.projectId}&panel=library`);
-    await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.goto(`${h!.origin}/next/?project=${h!.projectId}&panel=library`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      return { context, page };
+    };
+    let { context, page } = await openPage();
     await caret(page, rows[0]!.id, 0);
     await page.locator(`[data-z41-card="${candidate.id}"] [data-fplace]`).click();
     const dialog = page.getByRole("dialog", { name: "Place in script" });
@@ -138,26 +154,51 @@ it.each([["account", 96], ["enrolled", 96], ["account", 100], ["enrolled", 100]]
     const saved = async () => (await h!.documents.getDocument(h!.projectId, h!.actors.owner!)).document;
     const placed = async () => (await saved()).activeDraft.blocks.find(row => row.type === "visual_only");
     expect(await placed()).toMatchObject({ researchGapAudioDefaultPending: true, payload: { audioPolicy: "mute" } });
+    if (freshSaved) {
+      // Finish the placement without opening Preview, then start with a fresh browser profile.
+      release();
+      await expect.poll(() => bindStatus, { timeout: 60_000 }).toBe(200);
+      await expect.poll(placed, { timeout: 30_000 }).toMatchObject({ payload: { audioPolicy: "full" }, frameBinding: { loggedStartFrame: 0, loggedEndFrame: sourceFrames } });
+      await context.close();
+      reopened = true;
+      ({ context, page } = await openPage());
+    }
     await page.locator("[data-preview-toggle]").click();
     const preview = page.getByRole("region", { name: "Script preview" }), play = preview.getByRole("button", { name: "Play", exact: true });
     const frame = async () => Number(await preview.getByRole("slider").inputValue());
     const starts = () => page.evaluate(() => (window as unknown as { gapAudioStarts: Scheduled[] }).gapAudioStarts);
-    await expect.poll(() => preview.getByRole("status").innerText()).toContain("Getting this clip ready");
+    const savedRowId = freshSaved ? (await placed())!.id : null;
+    const savedRowStart = () => latestPlan?.rows.find(row => row.rowId === savedRowId)?.startFrame;
+    if (freshSaved) {
+      await expect.poll(savedRowStart).toBeDefined();
+      const start = savedRowStart()!;
+      await preview.getByRole("slider").fill(String(start));
+      await expect.poll(frame).toBe(start);
+      await expect.poll(() => prepareRequested).toBe(true);
+    } else {
+      await expect.poll(() => preview.getByRole("status").innerText()).toContain("Getting this clip ready");
+    }
     await play.click();
     const before = await frame();
+    // Measured narration may replace the estimated plan while media is held.
+    // The playhead must remain at the same row's start, not an obsolete frame number.
+    const heldFrame = () => freshSaved ? savedRowStart()! : before;
     await page.waitForTimeout(1400);
-    expect(await frame()).toBe(before);
+    await expect.poll(async () => (await frame()) - heldFrame()).toBe(0);
     expect(await starts()).toEqual([]);
-    release();
-    await expect.poll(() => bindStatus, { timeout: 60_000 }).toBe(200);
-    await expect.poll(placed, { timeout: 30_000 }).toMatchObject({ payload: { audioPolicy: "full" }, frameBinding: { loggedStartFrame: 0, loggedEndFrame: sourceFrames } });
+    if (freshSaved) releasePrepare();
+    else {
+      release();
+      await expect.poll(() => bindStatus, { timeout: 60_000 }).toBe(200);
+      await expect.poll(placed, { timeout: 30_000 }).toMatchObject({ payload: { audioPolicy: "full" }, frameBinding: { loggedStartFrame: 0, loggedEndFrame: sourceFrames } });
+    }
     await expect.poll(() => mediaStatus, { timeout: 60_000 }).toBe(200);
     await expect.poll(() => audioRequested, { timeout: 60_000 }).toBe(true);
     await page.waitForTimeout(1600);
-    expect(await frame()).toBe(before);
+    await expect.poll(async () => (await frame()) - heldFrame()).toBe(0);
     expect(await starts()).toEqual([]);
     releaseAudio();
-    await expect.poll(frame, { timeout: 30_000 }).toBeGreaterThan(before);
+    await expect.poll(async () => (await frame()) - heldFrame(), { timeout: 30_000 }).toBeGreaterThan(0);
     await expect.poll(() => play.isVisible(), { timeout: 30_000 }).toBe(true);
     const clip = (await starts()).filter(item => item.peak > 0.05 && item.peak < 0.20).sort((a,b) => a.when - b.when);
     expect(clip.length).toBeGreaterThan(0);
@@ -196,7 +237,7 @@ it.each([["account", 96], ["enrolled", 96], ["account", 100], ["enrolled", 100]]
     expect(binds).toBe(1);
     expect(errors).toEqual([]);
   } finally {
-    release(); releaseAudio();
+    release(); releaseAudio(); releasePrepare();
     try { await browser?.close(); } finally { try { await h?.stop(); } finally { await rm(root, { recursive: true, force: true }); } }
   }
 }, 240_000);
