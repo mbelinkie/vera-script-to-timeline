@@ -60,6 +60,7 @@ from .resolve_studio_versions import (
     ROW_AUDIO_IDENTITIES,
     SOURCE_AUDIO_IDENTITIES,
     STILL_WITH_MUSIC_IDENTITIES,
+    STUDIO_21_2_1,
     SWISH_IDENTITIES,
     unsupported_resolve_message,
 )
@@ -165,8 +166,8 @@ _UNVERIFIED_2997_REFUSAL = (
 _NATIVE_STILL_MUSIC_RATES = frozenset({(24000, 1001), (25, 1), (30, 1)})
 _NATIVE_MUSIC_RATES = frozenset({(24, 1), *_NATIVE_STILL_MUSIC_RATES})
 # A sound plays on its role's lane, or on another free one when it overlaps (#1194).
-# #646 admits A6-A8 and every non-music sound only at exact 24 fps, in a new
-# project, on Studio 21.2.0 build 6; music on A5 keeps its own profiles.
+# #646 and #2334 admit the measured A6-A8 routes only at exact 24 fps, in a
+# new project. Music on A5 keeps its own profiles.
 _SOUND_KINDS = frozenset({"music", "row_audio"})
 _ROW_AUDIO_RATE_REFUSAL = (
     "sounds that need audio tracks A6 to A8 can be built only at 24 fps"
@@ -175,7 +176,8 @@ _ROW_AUDIO_PROJECT_REFUSAL = (
     "sounds that need audio tracks A6 to A8 can be built only into a new project"
 )
 _ROW_AUDIO_BUILD_REFUSAL = (
-    "sounds that need audio tracks A6 to A8 need Resolve Studio 21.2.0 build 6"
+    "sounds that need audio tracks A6 to A8 need Resolve Studio "
+    "21.2.0 build 6 or a qualified Studio 21.2.1 build 7 Build"
 )
 # Read the reopened timeline's rate for these routes as well as the project's.
 _REOPENED_RATE_CHECKED = frozenset({"23.976", "25", "29.97", "30", "25.000", "30.000"})
@@ -4737,6 +4739,93 @@ _MEASURED_212_TRANSITION_FRAMES = 24
 QUALIFIED_CLI_ROUTE = object()
 
 
+def _plain_video_timeline(
+    view: Mapping[str, Any], *, allow_row_audio: bool = False
+) -> bool:
+    """The measured picture-and-narration layout, optionally with row sound."""
+    events = view["events"]
+    permitted = {"primary_visual", "narration"}
+    if allow_row_audio:
+        permitted.update(_SOUND_KINDS)
+    return (
+        view["timeline"]["startFrame"] == 0
+        and _frame_rate(view["timeline"]) == (24, 1)
+        and any(event["kind"] == "primary_visual" for event in events)
+        and all(
+            event["kind"] in permitted and event.get("pictureTreatment") is None
+            for event in events
+        )
+        and all(source["kind"] in {"video", "audio"} for source in view["sources"])
+    )
+
+
+def _require_studio_2121_build(
+    package: VerifiedPackageV2,
+    transitions: Sequence[Mapping[str, Any]],
+    *,
+    existing_project: str | None,
+    external_scripting: str | None,
+    qualified_route: object | None,
+    bar_removal: bool,
+    swish_only: bool,
+) -> None:
+    """Keep 21.2.1 admission at the profiles exercised in #2334."""
+    if existing_project is not None or (
+        external_scripting != "Local" or qualified_route is not QUALIFIED_CLI_ROUTE
+    ):
+        raise WorkflowV2Error(
+            "Studio 21.2.1 build 7 requires a new project "
+            "through the Local scripting CLI."
+        )
+    if swish_only:
+        return  # The separate #2557 geometry and composition checks still apply.
+
+    view, manifest = package.view, package.manifest
+    timeline = view["timeline"]
+    events = view["events"]
+    kinds = {event["kind"] for event in events}
+    sound = bool(kinds & _SOUND_KINDS)
+    applied = any(plan["disposition"] == "apply" for plan in transitions)
+    mono_narration = all(
+        source["narrationAudio"]["channels"] == 1
+        for source in manifest["sources"]
+        if source.get("narrationAudio") is not None
+    )
+    if (
+        _plain_video_timeline(view, allow_row_audio=True)
+        and mono_narration
+        and highest_sound_lane(view) <= max(SOUND_LANES.values())
+        and not (sound and (applied or bar_removal))
+        and not (bar_removal and (applied or "narration" in kinds))
+    ):
+        return
+
+    if (
+        _frame_rate(timeline) == _QUALIFIED_FRACTIONAL_RATE
+        and (timeline["startFrame"], timeline["width"], timeline["height"])
+        == (0, 1920, 1080)
+        and len(events) == 2
+        and kinds == {"primary_visual", "music"}
+        and not applied
+        and not bar_removal
+    ):
+        picture = next(event for event in events if event["kind"] == "primary_visual")
+        treatment = picture.get("pictureTreatment")
+        if (
+            isinstance(treatment, Mapping)
+            and treatment.get("framingPolicy") == "cover"
+            and treatment.get("imageMotion") == native_image_motion.DEFAULT_IMAGE_MOTION
+            and picture["sourceId"] in package.prepared_motion_sources
+        ):
+            return
+
+    raise WorkflowV2Error(
+        "This Build has a rate, media, or effect combination that is not qualified "
+        "on Studio 21.2.1 build 7. Use Studio 21.2.0 build 6 for other "
+        "supported profiles."
+    )
+
+
 def _require_native_transition_build(
     identity: tuple[object, object],
     plans: Sequence[Mapping[str, Any]],
@@ -4749,9 +4838,9 @@ def _require_native_transition_build(
     """Refuse native Cross Dissolve outside the exactly measured envelope.
 
     Studio 21.1.1 build 10 keeps its qualified behavior. Studio 21.2.0 build 6
-    was measured only at 24 fps, in a fresh project, through Local scripting,
-    for a 24-frame centered two-sided dissolve and a 24-frame frame-zero
-    opening fade. Every other input refuses before any native write. The
+    and 21.2.1 build 7 were measured at 24 fps in fresh projects through Local
+    scripting for a 24-frame centered dissolve and a 24-frame frame-zero opening
+    fade. Every other input refuses before any native write. The
     messages are fixed text, never SDK data.
     """
     applied = [plan for plan in plans if plan.get("disposition") == "apply"]
@@ -4780,7 +4869,7 @@ def _require_native_transition_build(
     ):
         raise WorkflowV2Error(
             "Opening fades at frame zero require "
-            "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6."
+            "Resolve Studio 21.1.1 build 10, 21.2.0 build 6, or 21.2.1 build 7."
         )
     if (
         any("outgoingEventId" in plan for plan in applied)
@@ -4788,22 +4877,25 @@ def _require_native_transition_build(
     ):
         raise WorkflowV2Error(
             "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
-            "or 21.2.0 build 6"
+            "or 21.2.0 build 6 or 21.2.1 build 7"
         )
     if identity not in RESTRICTED_TRANSITION_IDENTITIES:
         return
     if _frame_rate(timeline) != (24, 1):
         raise WorkflowV2Error(
-            "native Cross Dissolve on Studio 21.2.0 build 6 is measured only at 24 fps"
+            f"native Cross Dissolve on Studio {identity[0]} build {identity[1]} "
+            "is measured only at 24 fps"
         )
     if existing_project is not None:
         raise WorkflowV2Error(
-            "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+            f"native Cross Dissolve on Studio {identity[0]} build {identity[1]} "
+            "is measured "
             "only in a new project"
         )
     if external_scripting != "Local" or qualified_route is not QUALIFIED_CLI_ROUTE:
         raise WorkflowV2Error(
-            "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+            f"native Cross Dissolve on Studio {identity[0]} build {identity[1]} "
+            "is measured "
             "only with Local external scripting from the qualified CLI route"
         )
     frames = _MEASURED_212_TRANSITION_FRAMES
@@ -4828,7 +4920,8 @@ def _require_native_transition_build(
             shape = "a 24-frame centered dissolve at a cut"
         if not measured:
             raise WorkflowV2Error(
-                "native Cross Dissolve on Studio 21.2.0 build 6 is measured "
+                f"native Cross Dissolve on Studio {identity[0]} build {identity[1]} "
+                "is measured "
                 f"only as {shape}"
             )
 
@@ -5188,19 +5281,14 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
-        # Swish was measured in a version no other Build is cleared for yet. A Swish
-        # that became a named Cut must still build there (#2557).
-        accepted_identities: tuple[tuple[str, str], ...] = BUILD_IDENTITIES
-        if package.swish_cut or any(is_swish(plan) for plan in transition_plans):
-            accepted_identities = (*BUILD_IDENTITIES, *SWISH_IDENTITIES)
         if (
             edition != "studio"
             or not getattr(connected, "scripting_available", False)
             or getattr(connected, "suffix", "")
-            or connected_identity not in accepted_identities
+            or connected_identity not in BUILD_IDENTITIES
         ):
             result["refusal"] = unsupported_resolve_message(
-                edition, version, build, accepted_identities
+                edition, version, build, BUILD_IDENTITIES
             )
             if edition == "free" or (
                 edition == "studio"
@@ -5208,12 +5296,18 @@ def run_workflow_delivery_v2(
                 and build is not None
                 and (
                     getattr(connected, "suffix", "")
-                    or connected_identity not in accepted_identities
+                    or connected_identity not in BUILD_IDENTITIES
                 )
             ):
                 result["reasonCode"] = BuildProblemCode.UNSUPPORTED_RESOLVE
             # An unavailable connection does not establish the edition or build.
             raise RuntimeError(result["refusal"])
+        # Preserve the measured Swish-only direct route, including named Cuts.
+        swish_only = (
+            (package.swish_cut or any(is_swish(plan) for plan in transition_plans))
+            and not native_otio
+            and all(is_swish(plan) for plan in direct_transitions)
+        )
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
@@ -5226,7 +5320,8 @@ def run_workflow_delivery_v2(
         ):
             result["refusal"] = (
                 "Edge Wipe is unavailable for this Build. It requires Studio 21.2.0 "
-                "build 6, Local scripting, and a fresh 24 fps picture-and-narration "
+                "build 6 or 21.2.1 build 7, Local scripting, and a fresh 24 fps "
+                "picture-and-narration "
                 "timeline through the supported CLI route. Change to Cut to build."
             )
             if applied_wipes and has_bar_removal_candidate:
@@ -5239,7 +5334,9 @@ def run_workflow_delivery_v2(
         if has_bar_removal_candidate:
             if native_otio:
                 bar_removal_runtime_reason = "native_otio_route_unproven"
-            elif connected_identity not in BAR_REMOVAL_IDENTITIES:
+            elif connected_identity not in BAR_REMOVAL_IDENTITIES or (
+                connected_identity == STUDIO_21_2_1 and swish_only
+            ):
                 bar_removal_runtime_reason = "resolve_build_unproven"
             elif existing_project is not None:
                 result["barRemovalProjectScaling"] = "existing_project_readback"
@@ -5355,6 +5452,21 @@ def run_workflow_delivery_v2(
                 )
             except WorkflowV2Error as error:
                 # Fixed, locally authored text; the CLI relays it to the writer.
+                result["refusal"] = str(error)
+                raise
+        # Keep the effect-specific recovery instructions above the version gate.
+        if connected_identity == STUDIO_21_2_1:
+            try:
+                _require_studio_2121_build(
+                    package,
+                    transition_plans,
+                    existing_project=existing_project,
+                    external_scripting=external_scripting,
+                    qualified_route=qualified_route,
+                    bar_removal=has_bar_removal_candidate,
+                    swish_only=swish_only,
+                )
+            except WorkflowV2Error as error:
                 result["refusal"] = str(error)
                 raise
         otio_path = _verify_native_otio_plan(package) if native_otio else None

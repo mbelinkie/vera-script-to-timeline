@@ -26,6 +26,7 @@ from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
     lower_third_native,
+    native_image_motion,
     prep_media_inputs,
     quote_box_inputs,
     workflow_v2,
@@ -5011,13 +5012,13 @@ def test_preflight_never_includes_row_map(tmp_path: Path) -> None:
         ("21.2.0", "6", True),
         ("21.2.0", "7", False),
         ("21.2.1", "6", False),
-        ("21.2.1", "7", False),
+        ("21.2.1", "7", True),
     ],
 )
 def test_resolve_212_general_build_admission_is_exact_and_prewrite(
     tmp_path: Path, version: str, build: str, allowed: bool
 ) -> None:
-    attestation, digest, _ = _make_package(tmp_path)
+    attestation, digest, _ = _make_package(tmp_path, frame_rate=(24, 1))
 
     class SelectedBuild(_FakeAdapter):
         def connected_facts(self) -> Any:
@@ -5026,7 +5027,12 @@ def test_resolve_212_general_build_admission_is_exact_and_prewrite(
 
     adapter = SelectedBuild()
     result = workflow_v2.run_workflow_delivery_v2(
-        object(), attestation, digest, adapter_factory=lambda _: adapter
+        object(),
+        attestation,
+        digest,
+        external_scripting="Local",
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+        adapter_factory=lambda _: adapter,
     )
     assert result["status"] == ("preflight_passed" if allowed else "stopped_safely")
     if not allowed:
@@ -5034,6 +5040,90 @@ def test_resolve_212_general_build_admission_is_exact_and_prewrite(
         assert adapter.calls == ["connected_facts"]
     else:
         assert adapter.calls[:2] == ["connected_facts", "probe"]
+
+
+@pytest.mark.parametrize(
+    "options,reason",
+    [
+        ({"rate": (25, 1)}, "not qualified on Studio 21.2.1 build 7"),
+        ({"rate": (24000, 1001)}, "not qualified on Studio 21.2.1 build 7"),
+        ({"existing_project": "Review"}, "requires a new project"),
+        ({"qualified_route": False}, "through the Local scripting CLI"),
+        ({"external_scripting": "None"}, "through the Local scripting CLI"),
+    ],
+)
+def test_studio_2121_refuses_unmeasured_delivery_before_project_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: dict[str, Any],
+    reason: str,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, ("21.2.1", "7"), [], **options
+    )
+    assert result["status"] == "stopped_safely"
+    assert reason in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+
+
+@pytest.mark.parametrize(
+    "rate,prepared,default_zoom,qualified",
+    [
+        ((24000, 1001), True, True, True),
+        ((24000, 1001), True, False, False),
+        ((24000, 1001), False, True, False),
+        ((25, 1), True, True, False),
+    ],
+)
+def test_studio_2121_still_and_music_requires_the_measured_profile(
+    tmp_path: Path,
+    rate: tuple[int, int],
+    prepared: bool,
+    default_zoom: bool,
+    qualified: bool,
+) -> None:
+    picture = {
+        "kind": "primary_visual",
+        "sourceId": "still",
+        "pictureTreatment": {
+            "framingPolicy": "cover",
+            "imageMotion": (
+                native_image_motion.DEFAULT_IMAGE_MOTION
+                if default_zoom
+                else {"mode": "none"}
+            ),
+        },
+    }
+    package = workflow_v2.VerifiedPackageV2(
+        root=tmp_path,
+        manifest={"sources": []},
+        view={
+            "timeline": {
+                "startFrame": 0,
+                "width": 1920,
+                "height": 1080,
+                "frameRate": {"numerator": rate[0], "denominator": rate[1]},
+            },
+            "events": [picture, {"kind": "music"}],
+            "sources": [{"kind": "still"}],
+        },
+        attestation={},
+        prepared_motion_sources=frozenset({"still"} if prepared else {}),
+    )
+    with (
+        nullcontext()
+        if qualified
+        else pytest.raises(workflow_v2.WorkflowV2Error, match="not qualified")
+    ):
+        workflow_v2._require_studio_2121_build(
+            package,
+            [],
+            existing_project=None,
+            external_scripting="Local",
+            qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+            bar_removal=False,
+            swish_only=False,
+        )
 
 
 @pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
@@ -5617,7 +5707,9 @@ def _issue769_run(
     return result, adapter
 
 
-@pytest.mark.parametrize("identity", [("21.1.1", "10"), ("21.2.0", "6")])
+@pytest.mark.parametrize(
+    "identity", [("21.1.1", "10"), ("21.2.0", "6"), ("21.2.1", "7")]
+)
 @pytest.mark.parametrize("opening", [False, True])
 def test_issue769_build_places_measured_signed_transitions(
     tmp_path: Path,
@@ -5759,13 +5851,13 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
             ("21.1.0", "14"),
             [_issue769_opening(), _issue769_two_sided()],
             "Opening fades at frame zero require "
-            "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6.",
+            "Resolve Studio 21.1.1 build 10, 21.2.0 build 6, or 21.2.1 build 7.",
         ),
         (
             ("21.1.0", "14"),
             [_issue769_two_sided()],
             "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
-            "or 21.2.0 build 6",
+            "or 21.2.0 build 6 or 21.2.1 build 7",
         ),
         (
             ("21.2.0", "7"),
@@ -5773,7 +5865,7 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
             "unsupported connected Resolve edition or build. "
             "Found Resolve Studio 21.2.0 build 7. "
             "VERA accepts Resolve Studio 21.1.0 build 14, "
-            "21.1.1 build 10, 21.2.0 build 6.",
+            "21.1.1 build 10, 21.2.0 build 6, 21.2.1 build 7.",
         ),
         (
             ("21.2.0", "7"),
@@ -5781,7 +5873,7 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
             "unsupported connected Resolve edition or build. "
             "Found Resolve Studio 21.2.0 build 7. "
             "VERA accepts Resolve Studio 21.1.0 build 14, "
-            "21.1.1 build 10, 21.2.0 build 6.",
+            "21.1.1 build 10, 21.2.0 build 6, 21.2.1 build 7.",
         ),
     ],
 )
@@ -5846,12 +5938,16 @@ def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
 
 
 @pytest.mark.parametrize("action", ["preflight", "build"])
-@pytest.mark.parametrize("version", ["21.2.0", "21.2.1"])
+@pytest.mark.parametrize("version,build", [("21.2.0", "7"), ("21.2.1", "6")])
 def test_edge_wipe_reports_unsupported_studio_before_transition_guidance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, version: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    version: str,
+    build: str,
 ) -> None:
     result, adapter = _issue769_run(
-        tmp_path, monkeypatch, (version, "7"), [_issue1034_wipe()], action=action
+        tmp_path, monkeypatch, (version, build), [_issue1034_wipe()], action=action
     )
     assert result["status"] == "stopped_safely"
     assert result["partialTargetRetained"] is False
@@ -5862,8 +5958,9 @@ def test_edge_wipe_reports_unsupported_studio_before_transition_guidance(
         )
     assert str(refused.value) == (
         "unsupported connected Resolve edition or build. "
-        f"Found Resolve Studio {version} build 7. "
-        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+        f"Found Resolve Studio {version} build {build}. "
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, "
+        "21.2.0 build 6, 21.2.1 build 7."
     )
 
 
@@ -6006,7 +6103,8 @@ def test_issue1076_incompatible_applied_wipe_refuses_before_write(
         assert result["failureStage"] == "Resolve connection preflight"
         refusal = (
             "Edge Wipe is unavailable for this Build. It requires Studio 21.2.0 "
-            "build 6, Local scripting, and a fresh 24 fps picture-and-narration "
+            "build 6 or 21.2.1 build 7, Local scripting, and a fresh 24 fps "
+            "picture-and-narration "
             "timeline through the supported CLI route. Change to Cut to build."
         )
         assert adapter.calls == ["connected_facts"]
@@ -6249,13 +6347,15 @@ def test_issue1076_named_cut_still_refuses_unsupported_identity(
     assert result["refusal"] == (
         "unsupported connected Resolve edition or build. "
         "Found Resolve Studio 21.2.0 build 7. "
-        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, "
+        "21.2.0 build 6, 21.2.1 build 7."
     )
     assert adapter.calls == ["connected_facts"]
 
 
+@pytest.mark.parametrize("identity", [("21.2.0", "6"), ("21.2.1", "7")])
 def test_issue1076_applied_wipe_dispatches_checked_host_otio(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: tuple[str, str]
 ) -> None:
     attestation, digest, _ = _make_package(
         tmp_path, frame_rate=(24, 1), visual_event_count=2
@@ -6371,7 +6471,7 @@ def test_issue1076_applied_wipe_dispatches_checked_host_otio(
                 "observed": self.reopened_items,
             }
 
-    adapter = StrictImport("21.2.0", "6", (outgoing["id"], incoming["id"]))
+    adapter = StrictImport(*identity, (outgoing["id"], incoming["id"]))
     result = workflow_v2.run_workflow_delivery_v2(
         object(),
         attestation,
