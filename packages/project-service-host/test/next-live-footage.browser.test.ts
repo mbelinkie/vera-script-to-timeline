@@ -642,7 +642,10 @@ for (const edge of ["in", "out"] as const) {
       if (!word || !nextWord) throw new Error("Missing fixture words");
       const highlight = () => page.evaluate(() => {
         const ranges = CSS.highlights.get("vera-library-words");
-        return ranges ? [...ranges].map(range => range.toString()) : [];
+        return [...ranges ?? []].map(range => {
+          if (!(range instanceof Range)) throw new Error("Expected a live Library highlight range");
+          return range.toString();
+        });
       });
       await caret(page, row.id, word.startOffset, word.endOffset);
       await expect.poll(highlight).toEqual([word.value]);
