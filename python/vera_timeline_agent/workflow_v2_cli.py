@@ -25,6 +25,7 @@ LAUNCHER_NAME = "VERA Delivery v2.py"
 RUNTIME_FILES = (
     *V1_RUNTIME_FILES,
     "workflow_v2.py",
+    "intro_bubble_native.py",
     "build_problems.py",
     "row_timeline_map.py",
     "transition_delivery_v2.py",
@@ -93,6 +94,7 @@ def attest_package_v2(package_root: Path, output: Path) -> Path:
         Path("python/vera_timeline_agent/cropdetect.py"),
         Path("python/vera_timeline_agent/source_audio_endpoint.py"),
         Path("python/vera_timeline_agent/workflow_v2.py"),
+        Path("python/vera_timeline_agent/intro_bubble_native.py"),
         Path("python/vera_timeline_agent/quote_box_native.py"),
         Path("python/vera_timeline_agent/quote_template_registry.py"),
         Path("python/vera_timeline_agent/lower_third_native.py"),

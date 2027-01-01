@@ -171,10 +171,12 @@ export function createProjectApiWiring(
     const { pathname } = new URL(request.url);
     const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
     // Comments use the accepted live head inside their own transaction. A
-    // discussion request does not materialize or revalidate the script.
-    if (request.method === "POST" && /^\/v1\/projects\/[^/]+\/presenter-recordings\/edit-preview$/u.test(pathname)) return await route(request);
+    // discussion request does not materialize or revalidate the script. The
+    // article raster and recording edit preview read pinned saved heads
+    // without materializing pending edits.
     if (!projectId || isResolveCheckApiPath(pathname) || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
-        isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method)) return await route(request);
+        isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method) ||
+        (request.method === "POST" && /^\/v1\/projects\/[^/]+\/(?:document\/page-authoring\/article-raster|presenter-recordings\/edit-preview)$/u.test(pathname))) return await route(request);
     // Guarded writes must observe pending state inside their transaction.
     // Document consumers retain flush-before-read. A route with no saved
     // document dependency (the browser's per-edit access check, its build poll)

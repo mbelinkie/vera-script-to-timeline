@@ -168,6 +168,7 @@ const assets: Record<string, [URL, string]> = {
   "/page.js": [new URL("page.js", pages), "text/javascript; charset=utf-8"],
   "/tap.worklet.js": [new URL("tap.worklet.js", pages), "text/javascript; charset=utf-8"],
   "/contracts/browser/graphic-background-effect.js": [new URL("../../contracts/browser/graphic-background-effect.js", import.meta.url), "text/javascript; charset=utf-8"],
+  "/article-presentation-player.js": [new URL("../browser/next/article-presentation-player.js", import.meta.url), "text/javascript; charset=utf-8"],
   "/player.js": [new URL("../browser/next/script-preview-player.js", import.meta.url), "text/javascript; charset=utf-8"],
 };
 const mime: Record<string, string> = { ".mp4": "video/mp4", ".jpg": "image/jpeg", ".wav": "audio/wav" };

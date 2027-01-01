@@ -835,6 +835,9 @@
         "quoteBox": {
           "$ref": "script-document-v2.schema.json#/$defs/QuoteBoxV2"
         },
+        "introBubble": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/IntroBubbleV2"
+        },
         "backgroundEffect": {
           "$ref": "script-document-v2.schema.json#/$defs/GraphicBackgroundEffectV2"
         },

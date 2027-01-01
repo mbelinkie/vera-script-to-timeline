@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
@@ -74,6 +74,33 @@ describe("setting a show up by hand", () => {
     await expect(setUpIntroOutro(file, root, () => Promise.resolve(1))).rejects.toThrow("already set up");
     await writeFile(file, JSON.stringify({ ...version, id: "made-up-2026" }));
     expect((await setUpIntroOutro(file, root, () => Promise.resolve(1))).versions.map(({ id }) => id)).toEqual(["made-up-2025", "made-up-2026"]);
+  });
+});
+
+describe("an animation given as rendered pictures", () => {
+  it("becomes one movie, and a gap in the numbers is refused", async () => {
+    type Make = (folder: string, movie: string, rate: number) => Promise<void>;
+    const { setUpIntroOutro } = await import(new URL("../../../scripts/set-up-intro-outro.mjs", import.meta.url).href) as {
+      setUpIntroOutro: (file: string, root: string, seconds: () => Promise<number>, make?: Make) => Promise<{ versions: { resolve: { closing: { path: string } } }[] }> };
+    const root = await mkdtemp(join(tmpdir(), "vera-2559-setup-"));
+    roots.push(root);
+    for (const name of ["a.png", "one.mov", "in.wav"]) await writeFile(join(root, name), name);
+    await mkdir(join(root, "end"));
+    for (const n of [0, 1, 3]) await writeFile(join(root, "end", `end_0000${n}.png`), "x");
+    const file = join(root, "version.json");
+    await writeFile(file, JSON.stringify({ id: "made-up-2025", name: "Made-up 2025", framesPerSecond: 30,
+      intro: { shots: ["one.mov", "one.mov"], shotSeconds: [4, 2.5], title: "Bubble", music: "in.wav", musicLeadSeconds: 1,
+        pictures: { bubble: "a.png", second: "a.png" }, bubble: { left: 60, top: 40, width: 50 } },
+      outro: { animation: "end", music: "in.wav", hitSeconds: 90, startSeconds: 23, fadeInSeconds: 1, pictures: { closing: "a.png" } } }));
+    const seconds = () => Promise.resolve(12.5);
+    await expect(setUpIntroOutro(file, root, seconds)).rejects.toThrow("not numbered in one run: end_00003.png");
+    const made: unknown[] = [];
+    const show = await setUpIntroOutro(file, root, seconds, async (folder, movie, rate) => {
+      made.push([folder, rate]);
+      await writeFile(movie, "movie");
+    });
+    expect(made).toEqual([[join(root, "end"), 30]]);
+    expect(show.versions[0]!.resolve.closing.path).toBe(join(root, "intro-outro/made-up-2025-closing.mov"));
   });
 });
 

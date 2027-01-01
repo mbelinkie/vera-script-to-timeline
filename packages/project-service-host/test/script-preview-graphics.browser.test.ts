@@ -66,6 +66,13 @@ async function expectReadable(page: Page, kind: string, least: number) {
   expect(seen).toMatchObject({ inside: true, spills: false });
   expect(seen.size).toBeGreaterThanOrEqual(least);
 }
+// #2577 intentionally uses the native citation size (4/7 of the quote size),
+// not the old Inter placeholder's minimum point size. Check the frame-relative native size.
+async function expectNativeQuoteReadable(page: Page, quoteSize: number) {
+  const stage = (await panel(page).locator(".preview-picture").boundingBox())!;
+  await expectReadable(page, "quote_box", Math.max(26, quoteSize * 4 / 7) * stage.width / 1920 - 0.1);
+  expect(await graphic(page, "quote_box").evaluate(node => Number((node as HTMLElement).style.getPropertyValue("--quote-size")))).toBe(quoteSize);
+}
 const finish = async ({ errors, stop }: Opened, run: () => Promise<void>) => { try { await run(); expect(errors).toEqual([]); } finally { await stop(); } };
 
 it.each(sizes)("shows a lower third, a quote, a table and a credit on their own words at $width", async size => {
@@ -93,9 +100,10 @@ it.each(sizes)("shows a lower third, a quote, a table and a credit on their own 
 
     await expectSpan(page, "quote_box", only(plan(), "quote_box"));
     const lineUp = await graphic(page, "quote_box").locator("p").evaluateAll(nodes => nodes.map(node => [node.textContent, getComputedStyle(node).textAlign]));
-    expect(lineUp).toEqual([["The bell rang twice, and then nobody rang it again.", "start"], ["Ada Keeper, Harbor master", "right"], ["The Harbor Log, page 4", "start"]]);
+    expect(lineUp).toEqual([["“The bell rang twice, and then nobody rang it again.”", "start"], ["Ada Keeper, Harbor master", "right"], ["The Harbor Log, page 4", "start"]]);
     expect(await graphic(page, "quote_box").locator("i").innerText()).toBe("The Harbor Log");
-    await expectReadable(page, "quote_box", size.width === 1280 ? 10 : 9);
+    await expectNativeQuoteReadable(page, 70);
+    await at(page, only(plan(), "quote_box").startFrame + 18);
     await shot(page, "g2-quote", size);
 
     const placed = only(plan(), "table");
@@ -173,8 +181,11 @@ it("names an empty graphic in its place, and shrinks or shortens long text witho
     expect(await graphic(page, "quote_box").innerText()).toBe("Quote box: no quote yet");
     expect(await panel(page).locator(".script-preview-stage img").evaluateAll(images => images.some(image => (image as HTMLElement).style.zIndex === "1")), "the picture stays up behind it").toBe(true);
     await at(page, quotes[1]!.startFrame);
-    expect(await graphic(page, "quote_box").locator("p").first().innerText()).toBe(long);
-    await expectReadable(page, "quote_box", 4.5);
+    expect(await graphic(page, "quote_box").locator("p").first().innerText()).toBe(`“${long}”`);
+    const longSize = await graphic(page, "quote_box").evaluate(node => Number((node as HTMLElement).style.getPropertyValue("--quote-size")));
+    expect([70, 58, 50]).toContain(longSize);
+    await expectNativeQuoteReadable(page, longSize);
+    await at(page, Math.floor((quotes[1]!.startFrame + quotes[1]!.endFrame) / 2));
     await shot(page, "g5-long-quote", sizes[1]);
     await at(page, thirds[1]!.startFrame);
     expect(await graphic(page, "lower_third").locator("p").first().innerText()).toMatch(/^Every boat .+…$/u);
@@ -188,7 +199,7 @@ it("names an empty graphic in its place, and shrinks or shortens long text witho
     expect(await graphic(page, "table").locator("tr.preview-highlight").isVisible(), "the highlighted row is the last to go").toBe(true);
     expect(await graphic(page, "table").innerText()).toContain("…");
     await at(page, quotes[2]!.startFrame);
-    await expectReadable(page, "quote_box", 4.5);
+    await expectNativeQuoteReadable(page, 50);
     expect(await graphic(page, "quote_box").locator(".preview-speaker").innerText()).toMatch(/…$/u);
     expect(await graphic(page, "quote_box").locator("i").innerText(), "a citation that fits keeps its italics").toBe("The Harbor Log");
     const walls = plan().pictures.filter(item => item.kind === "wall_of_text");

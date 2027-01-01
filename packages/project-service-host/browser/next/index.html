@@ -8,6 +8,7 @@
   <link rel="icon" href="/vera-icon.svg" type="image/svg+xml" sizes="any">
   <link rel="stylesheet" href="/next/foundation-frame.generated.css">
   <link rel="stylesheet" href="/next/font.css">
+  <link rel="stylesheet" href="/next/script-preview-font.css">
   <link rel="stylesheet" href="/clip-breaker.css">
   <link rel="stylesheet" href="/next/frame.css">
   <link rel="stylesheet" href="/next/build-handoff.css">
@@ -29,6 +30,11 @@
       </button>
       <p class="cb-result" tabindex="-1" hidden></p>
     </div>
+    <section id="music-warning-panel" aria-labelledby="music-warning-heading" hidden>
+      <h2 id="music-warning-heading">Latest build</h2>
+      <p id="music-warning-status" role="status" aria-live="polite" aria-atomic="true"></p>
+      <ul id="music-warning-list" aria-labelledby="music-warning-heading" tabindex="0" hidden></ul>
+    </section>
   </div>
   <dialog id="clip-breaker" class="clip-breaker" aria-labelledby="clip-breaker-heading">
     <div class="cb-body">

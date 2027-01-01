@@ -11,6 +11,7 @@ const types = new Map([
   ["js", "text/javascript; charset=utf-8"],
   ["css", "text/css; charset=utf-8"],
   ["svg", "image/svg+xml"],
+  ["ttf", "font/ttf"],
 ]);
 const headers = {
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'; connect-src 'self'; " +
@@ -63,7 +64,8 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
       if (!face) return notFound();
       return new Response(await getInterFace(face.index), { headers: { ...headers, "Content-Type": "font/ttf" } });
     }
-    const match = pathname === "/next/youtube-logo.svg" ? [pathname, "youtube-logo.svg", "svg"] : /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$/u.exec(pathname);
+    const match = pathname === "/next/saira-extra-condensed-semibold.ttf" ? [pathname, "saira-extra-condensed-semibold.ttf", "ttf"] :
+      pathname === "/next/youtube-logo.svg" ? [pathname, "youtube-logo.svg", "svg"] : /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(js|css))$/u.exec(pathname);
     if (!projectEntry && pathname !== "/next/" && !match) return notFound();
     const name = match?.[1] ?? "index.html";
     const mime = match ? types.get(match[2]!)! : "text/html; charset=utf-8";

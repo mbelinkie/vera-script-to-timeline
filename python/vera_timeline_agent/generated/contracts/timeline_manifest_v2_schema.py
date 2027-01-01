@@ -385,6 +385,7 @@ class TimelineEventV2(TypedDict):
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]
     stillCredit: NotRequired[StillCredit]
     quoteBox: NotRequired[script_document_v2_schema.QuoteBoxV2]
+    introBubble: NotRequired[compiler_dependencies_v2_schema.IntroBubbleV2]
     backgroundEffect: NotRequired[script_document_v2_schema.GraphicBackgroundEffectV2]
     lowerThird: NotRequired[script_document_v2_schema.LowerThirdV2]
     table: NotRequired[script_document_v2_schema.TableV2]

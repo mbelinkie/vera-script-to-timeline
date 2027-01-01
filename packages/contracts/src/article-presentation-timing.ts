@@ -19,9 +19,7 @@ export interface ArticleShotPlan {
   input: EvaluationInput;
 }
 
-export function planArticleShot({
-  payload, row, wordFrames, picture, rowRange, frameRate, interrupted,
-}: {
+interface ArticleShotTimingInput {
   payload: Visual;
   row: NarrationBlockV2 | undefined;
   /** Verified compiler word onsets, in absolute program frames. */
@@ -30,7 +28,24 @@ export function planArticleShot({
   rowRange: FrameRangeV2;
   frameRate: RationalRate;
   interrupted: boolean;
-}): ArticleShotPlan | string {
+}
+
+/** Build-only entry point: callers supply verified recorded word onsets. */
+export function planArticleShot(input: ArticleShotTimingInput): ArticleShotPlan | string {
+  return resolveArticleShot(input, "Article presentation needs verified recorded word timing.");
+}
+
+/** Preview-only entry point. Its measured or estimated onsets never become Build evidence. */
+export function planPreviewArticleShot(
+  input: Omit<ArticleShotTimingInput, "wordFrames"> & { words: readonly { tokenId: string; startFrame: number }[] },
+): ArticleShotPlan | string {
+  return resolveArticleShot({ ...input, wordFrames: new Map(input.words.map(word => [word.tokenId, word.startFrame])) },
+    "Article presentation needs usable preview word timing.");
+}
+
+function resolveArticleShot({
+  payload, row, wordFrames, picture, rowRange, frameRate, interrupted,
+}: ArticleShotTimingInput, missingTiming: string): ArticleShotPlan | string {
   if (interrupted || !row) return "An article presentation needs one uninterrupted shot over its own narration.";
   const saved = payload.articlePresentation;
   const pin = articlePin(payload);
@@ -54,7 +69,7 @@ export function planArticleShot({
     const frame = wordFrames.get(tokenId);
     if (frame === undefined || !Number.isSafeInteger(frame) ||
         frame < rowRange.startFrame || frame >= rowRange.endFrame)
-      throw new RangeError("Article presentation needs verified recorded word timing.");
+      throw new RangeError(missingTiming);
     return frame;
   };
   const onset = (anchor: WordInpointAnchor) => {
@@ -66,8 +81,8 @@ export function planArticleShot({
   const holdEnd = (anchor: WordInpointAnchor) => {
     const i = words.findIndex(word => word.id === anchor.tokenId);
     const next = words[i + 1];
-    // The selected last word holds until the next verified onset, or the
-    // end of its own shot. Never invent a duration from an estimated clock.
+    // The selected last word holds until the next onset on the caller’s clock,
+    // or the end of its own shot.
     const stop = next ? exactFrame(next.id) : rowRange.endFrame;
     if (stop <= onset(anchor)) throw new RangeError("Article camera hold collapses at the output frame rate.");
     return Math.min(stop, endFrame);

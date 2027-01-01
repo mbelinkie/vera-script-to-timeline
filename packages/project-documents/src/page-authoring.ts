@@ -143,6 +143,10 @@ export function parseArticlePresentationRead(value: unknown): PageBasis {
   if (c.kind !== "article_presentation") throw invalid();
   return parseBasis(r);
 }
+export function parseArticleRasterRead(value: unknown): PageBasis {
+  const r = exact(value, ["occurrenceId", "expectedRevision", "expectedDigest"]);
+  return parseBasis(r);
+}
 export function parsePageCompare(value: unknown): PageBasis & { target: ResearchPageKey } {
   const r = exact(value, ["occurrenceId", "expectedRevision", "expectedDigest", "target"], ["writeSessionId"]);
   return { ...parseBasis(r), target: pageKey(r.target) };
@@ -662,6 +666,34 @@ export class PageAuthoringService {
     const target = pageOccurrence(head.document, input.occurrenceId);
     const { payload, row, start, end } = target;
     if (!row || start === undefined || end === undefined) throw invalid();
+    const { rasterBase64, researchRevision } = await this.readArticleRaster(head, target, principal);
+    const after = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
+    checkBasis(after, input);
+    checkCaptureTarget(head, target, after);
+    return projectArticlePresentation({ payload, row, start, end, projectId, documentId: head.document.id,
+      revision: head.revision, digest: head.digest, rowEditRevision: head.document.rowEditRevision ?? 0,
+      rasterBase64, ...(researchRevision && { researchRevision }) });
+  }
+  /** Read-only script preview: the saved occurrence owns the raster even when its cue words are stale.
+   * Verify the same head and the viewer's authorization on both sides of the external read. */
+  async articleRaster(projectId: string, principal: PrincipalRef, input: PageBasis) {
+    const head = await this.documents.getVerifiedSecondaryTimingBasis(projectId, principal);
+    checkBasis(head, input);
+    const target = pageOccurrence(head.document, input.occurrenceId);
+    const { payload } = target;
+    const pin = articlePin(payload);
+    if (payload.pictureKind !== "capture" || !payload.articlePresentation || !pin) throw stale();
+    const source = payload.source;
+    const raster = source.kind === "research_page_revision" ? source : source.kind === "capture_revision" ? source.identity : undefined;
+    if (!raster) throw stale();
+    const { rasterBase64 } = await this.readArticleRaster(head, target, principal);
+    const after = await this.documents.getVerifiedSecondaryTimingBasis(projectId, principal);
+    checkBasis(after, input);
+    checkCaptureTarget(head, target, after);
+    return { pin, width: raster.width, height: raster.height, mimeType: "image/png", base64: rasterBase64 };
+  }
+  private async readArticleRaster(head: DocumentView, target: Occurrence, principal: PrincipalRef) {
+    const { payload } = target, { projectId } = head;
     const source = payload.source;
     let rasterBase64: string, researchRevision: PageRevision | undefined;
     if (source.kind === "research_page_revision") {
@@ -679,12 +711,7 @@ export class PageAuthoringService {
       if (!isDeepStrictEqual(read.identity, source.identity) || typeof read.rasterBase64 !== "string") throw stale();
       rasterBase64 = read.rasterBase64;
     } else throw stale();
-    const after = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
-    checkBasis(after, input);
-    checkCaptureTarget(head, target, after);
-    return projectArticlePresentation({ payload, row, start, end, projectId, documentId: head.document.id,
-      revision: head.revision, digest: head.digest, rowEditRevision: head.document.rowEditRevision ?? 0,
-      rasterBase64, ...(researchRevision && { researchRevision }) });
+    return { rasterBase64, researchRevision };
   }
   async savedPage(projectId: string, principal: PrincipalRef, input: SavedPageRead) {
     if (!this.port.readSavedPage) throw unavailable();

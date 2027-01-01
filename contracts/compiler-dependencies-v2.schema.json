@@ -122,6 +122,36 @@
         "$ref": "#/$defs/PresenterAlignmentResolutionV1"
       }
     },
+    "introOutro": {
+      "description": "The Intro and Outro whose show files Prep Media placed in this script. One it did not prepare blocks the Build.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items", "musicSpanIds"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "rowId", "version"],
+            "properties": {
+              "kind": { "enum": ["intro", "outro"] },
+              "rowId": { "$ref": "#/$defs/EntityId" },
+              "version": { "$ref": "script-document-v2.schema.json#/$defs/IntroOutroVersionPinV2" }
+            }
+          }
+        },
+        "bubble": { "$ref": "#/$defs/IntroBubbleV2" },
+        "outroMinimumFrames": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "musicSpanIds": {
+          "description": "The show's own music, delivered as the file is.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/EntityId" }
+        }
+      }
+    },
     "wallOfTextCountdown": {
       "description": "Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.",
       "type": "object",
@@ -879,8 +909,27 @@
         "displayFilename": { "$ref": "#/$defs/NonEmptyString" },
         "status": { "const": "ready" },
         "sampleRate": { "const": 48000 },
-        "channels": { "const": 1 },
+        "channels": { "description": "Mono, or the show's own stereo Intro and Outro music.", "enum": [1, 2] },
         "durationSamples": { "$ref": "#/$defs/PositiveSafeInteger" }
+      }
+    },
+    "IntroBubbleV2": {
+      "description": "The installed title over the Intro's first shot, with the values its own controls take.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blockId", "title", "animationHash", "animationRate", "animationFrames", "pictureHash", "size", "centerX", "centerY", "angle", "photoBoost"],
+      "properties": {
+        "blockId": { "$ref": "#/$defs/EntityId" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "animationHash": { "description": "The show's own render, at its own rate.", "$ref": "#/$defs/ContentHash" },
+        "animationRate": { "$ref": "#/$defs/RationalRate" },
+        "animationFrames": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "pictureHash": { "$ref": "#/$defs/ContentHash" },
+        "size": { "type": "number", "minimum": 0.5, "maximum": 3 },
+        "centerX": { "type": "number" },
+        "centerY": { "type": "number" },
+        "angle": { "type": "number", "minimum": -45, "maximum": 45 },
+        "photoBoost": { "type": "number", "minimum": 0, "maximum": 1 }
       }
     },
     "MissingMusicBindingV2": {
