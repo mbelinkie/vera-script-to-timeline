@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { decodeMessage } from "@vera/project-collaboration";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -57,6 +58,19 @@ async function load(h: Fixture, page: Page) {
   await page.goto(h.origin + "/next/?project=" + h.projectId);
   await page.locator('#next-frame[data-state="ready"]').waitFor();
 }
+/** Let a test make this browser's storage of waiting edits answer late, as a busy disk does. */
+const slowStorage = async (page: Page) => { await page.addInitScript(() => {
+  const open = IDBFactory.prototype.open.bind(indexedDB);
+  IDBFactory.prototype.open = (name, version) => {
+    const request = open(name, version), ms = Number(localStorage.getItem("test-slow-storage") ?? 0);
+    if (!ms || name !== "vera-authoring-waiting-edits") return request;
+    let opened: ((event: Event) => void) | null = null;
+    Object.defineProperty(request, "onsuccess", { get: () => opened, set: (handler: typeof opened) => { opened = handler; } });
+    request.addEventListener("success", event => { setTimeout(() => opened?.call(request, event), ms); });
+    return request;
+  };
+}); };
+const storageTakes = (page: Page, ms: number) => page.evaluate(value => { localStorage.setItem("test-slow-storage", String(value)); }, ms);
 /** Leaving with unsent words still brings up the browser's own warning; this person leaves anyway. */
 const leaves = (page: Page) => { page.on("dialog", dialog => { void dialog.accept(); }); };
 const setLock = async (h: Fixture, locked: boolean) => {
@@ -263,6 +277,8 @@ it("saves waiting words after the page is opened again, and only then says so", 
     // The same again, with the host not answering yet: nothing is claimed.
     await cutOff(b);
     await typeAway(b, rows[1]!, 14, " again");
+    // Each write to this browser's storage takes as long as its disk does.
+    await expect.poll(() => heldWords(b)).toEqual(["three four too again"]);
     await b.waitForTimeout(3_200);
     hold = true;
     await reconnect(b);
@@ -279,6 +295,88 @@ it("saves waiting words after the page is opened again, and only then says so", 
     await shows(a, [merged[0]!, "three four too again"]);
   });
 }, 150_000);
+
+// #2604: storage can answer after the page stopped waiting for it and drew the script.
+it("saves waiting words, and says so, when this browser's storage answers after the script is drawn", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const b = await open("editor", "", slowStorage);
+    leaves(b);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 7, " offline");
+    await expect.poll(() => heldWords(b)).toEqual(["one two offline"]);
+    await storageTakes(b, 3_500);
+    await closeAway(b);
+    await load(h, b);
+    expect(await texts(b)).toEqual(["one two", "three four"]);
+    // They may have gone on writing by then.
+    await caret(b, rows[1]!, 10);
+    await b.keyboard.type(" five");
+    await expect.poll(() => kind(b), { timeout: 20_000 }).toBe("saved");
+    await shows(b, ["one two offline", "three four five"]);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two offline", "three four five"]);
+    await storageTakes(b, 0);
+    await expect.poll(() => heldWords(b)).toEqual([]);
+  });
+}, 90_000);
+
+it("adds words found late to those already waiting, when the connection was lost again meanwhile", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const b = await open("editor", "", slowStorage);
+    leaves(b);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 7, " offline");
+    await expect.poll(() => heldWords(b)).toEqual(["one two offline"]);
+    await storageTakes(b, 3_500);
+    await closeAway(b);
+    await load(h, b);
+    await cutOff(b);
+    await typeAway(b, rows[1]!, 10, " five");
+    await storageTakes(b, 0);
+    await expect.poll(async () => (await heldWords(b)).sort()).toEqual(["one two offline", "three four five"]);
+    await b.waitForTimeout(3_500);
+    await reconnect(b);
+    await expect.poll(() => savedTexts(h), { timeout: 45_000 }).toEqual(["one two offline", "three four five"]);
+    await shows(b, ["one two offline", "three four five"]);
+    await expect.poll(() => heldWords(b)).toEqual([]);
+  });
+}, 90_000);
+
+// #2604: after a reconnection the host may take a while to answer. What is typed then waits as well.
+it.each(["kept in storage", "typed while storage is slow"])("keeps the last words typed after reconnecting but before the host answers, when their row is deleted and the page reloads (%s)", async how => {
+  await people(["one two", "three four too"], async ({ h, rows, open }) => {
+    let hold = false;
+    const [a, b] = await Promise.all([open("owner"), open("editor", "", async page => {
+      await slowStorage(page);
+      await page.routeWebSocket(/collaboration/u, ws => {
+        const server = ws.connectToServer();
+        // Edits stop here while held, so the other person's changes still arrive.
+        ws.onMessage(message => { if (!hold || typeof message === "string" || decodeMessage(message)?.type !== "clientUpdate") server.send(message); });
+      });
+    })]);
+    for (const page of [a, b]) leaves(page);
+    const whole = ["three four too again"];
+    await cutOff(b);
+    await typeAway(b, rows[1]!, 14, " ");
+    await expect.poll(() => heldWords(b)).toEqual(["three four too "]);
+    hold = true;
+    await reconnect(b);
+    await b.locator('#next-frame[data-save="saving"]').waitFor({ timeout: 45_000 });
+    if (how !== "kept in storage") await storageTakes(b, 4_000);
+    await b.keyboard.type("again");
+    expect(await texts(b)).toEqual(["one two", ...whole]);
+    if (how === "kept in storage") await expect.poll(() => heldWords(b)).toEqual(whole);
+    await deleteLastRow(a, rows[1]!);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two"]);
+    await shows(b, ["one two"]);
+    await expect.poll(() => status(b)).toBe("Input not applied; copy your pending text here: " + whole[0]);
+    await storageTakes(b, 0);
+    await b.goto("about:blank");
+    hold = false;
+    await load(h, b);
+    await expect.poll(() => status(b)).toBe("Input not applied; copy your pending text here: " + whole[0]);
+    expect(await savedTexts(h)).toEqual(["one two"]);
+  });
+}, 90_000);
 
 it("never takes the keys of someone still typing when the connection comes back", async () => {
   await people(["one two"], async ({ h, rows, open }) => {

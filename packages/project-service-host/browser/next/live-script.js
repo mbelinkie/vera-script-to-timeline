@@ -493,7 +493,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (!live.hasUnsyncedChanges) {
       // They cancelled the leave warning and the host caught up.
       kept.clearExit();
-      if (waiting && connected) settleWaiting(live);
+      if (waiting && connected) {
+        settleWaiting(live);
+        // Kept words that storage gave late stood back for these.
+        if (!waiting && earlier.length) changed();
+      }
       return;
     }
     if (!["offline", "sync failed"].includes(live.state)) for (const held of unsentRows.values()) held.sent = true;
@@ -503,7 +507,19 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (!waiting) return;
     // Counted while nobody else's changes can arrive.
     if (away) Object.assign(waiting, describeUnsent());
+    else if (waiting.described !== live.changeCount) describeTyped();
+    waiting.described = live.changeCount;
     keepTimer ??= view.setTimeout(keepWaiting, keepEveryMs);
+  }
+  /** Connected again, but this person goes on typing before the host has answered (#2604). Other people's
+   * changes arrive too by now, so only the rows typed in here are looked at again. */
+  function describeTyped() {
+    const doc = binding.readDocument();
+    if (!doc) return;
+    const typed = new Map(describeUnsent().items.filter(({ rowId }) => unsentRows.has(rowId)).map(item => [item.rowId, item]));
+    const now = new Map(everyRow(doc).map(row => [row.id, wordsOf(row)]));
+    // A row that is gone keeps its words here. One put back as it was, or cleared, has none waiting.
+    waiting.items = [...waiting.items.filter(({ rowId, before }) => !typed.has(rowId) && !["", before].includes(now.get(rowId))), ...typed.values()];
   }
   /** Resolves to whether this browser now holds everything unsent. */
   function keepWaiting() {
@@ -590,7 +606,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   /** What an earlier visit left here, now that this account and what it may do are known. */
   function takeEarlier() {
     // An archived project makes everyone a reader for now: what waits goes on waiting.
-    if (!earlier.length || access.archived || !ready()) return;
+    // So does what storage gave late, until the edits waiting here by then are through.
+    if (!earlier.length || waiting || access.archived || !ready()) return;
     const live = binding.readState();
     if (!live.status || live.held) return;
     const saved = savedHead()?.document;
@@ -640,7 +657,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     holdUnsent(start, known);
     for (const { text } of lost) edits.retain(text, true);
     // Under an ID of its own: the page that kept them may still be open and writing.
-    waiting = { ids: [view.crypto.randomUUID(), ...sent], partly: sent.length < records.length, since: 0, reconnected: false, binding, documents: binding.readState().documentsReplaced,
+    waiting = { ids: [view.crypto.randomUUID(), ...sent], described: binding.readState().changeCount, partly: sent.length < records.length, since: 0, reconnected: false, binding, documents: binding.readState().documentsReplaced,
       lost, wordless, items: sent.flatMap(({ items }) => items), counted: sent.every(({ counted }) => counted) };
     writer?.refresh();
     behind = true;
@@ -653,10 +670,15 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       const own = await kept.load(), others = await kept.others();
       return { own, others };
     })().catch(() => null);
-    const found = await Promise.race([read, new Promise(resolve => { view.setTimeout(resolve, firstHeadMs, null); })]);
-    if (signal.aborted || !found) return;
-    earlier = found.own;
-    if (found.others) notices.show(otherAccountNotice({ name: access.displayName }), found.others.seen);
+    const take = found => {
+      if (signal.aborted || !found) return;
+      earlier = found.own;
+      if (found.others) notices.show(otherAccountNotice({ name: access.displayName }), found.others.seen);
+    };
+    let late = false;
+    await Promise.race([read.then(found => { take(found); if (late) changed(); }),
+      new Promise(resolve => { view.setTimeout(resolve, firstHeadMs); })]);
+    late = true;
   }
   /**
    * This page can send nothing any more. Its writer may have signed in again in another tab: open it
@@ -1480,8 +1502,9 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     const { hasUnsyncedChanges, changeCount, failure } = binding.readState();
     if (!hasUnsyncedChanges || waiting?.savedChange === changeCount) return;
     const pending = binding.unsentUpdate();
+    // Someone else can have removed a row whose words wait here: the script no longer has those.
     if (pending) kept.saveOnExit({ id: waiting?.ids[0] ?? view.crypto.randomUUID(),
-      ...describeUnsent(), ...pending, ...(neverStored.has(failure) && { copyOnly: true }) });
+      ...describeUnsent(), ...(waiting && { items: waiting.items, counted: waiting.counted }), ...pending, ...(neverStored.has(failure) && { copyOnly: true }) });
   });
   listen(document, "pointerdown", () => { pointer = true; });
   for (const type of ["pointerup", "pointercancel", "dragend"]) listen(document, type, () => { pointer = false; });
