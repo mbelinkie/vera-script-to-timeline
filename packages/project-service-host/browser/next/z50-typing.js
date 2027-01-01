@@ -6,6 +6,7 @@ import { textRanges } from "../spellcheck-controller.js";
 // Undo outside the mounted text snapshot, redraw from the writer’s document.
 import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { row2Markers } from "./sidebar-navigation.js";
+import { paintText } from "./row-text-paint.js";
 import { pasteBlocks, textEditAt, undoTitle } from "./z50-script-writer.js";
 import { wallControl, wallFocus } from "./z32-wall-of-text.js";
 
@@ -170,8 +171,11 @@ export function createEdits({ document, status, remount }) {
     // Why the project closed comes before either (Research #286).
     const closed = notice();
     const instead = !closed && retainedInput && state?.kept?.instead === state?.message ? state?.kept?.label : undefined;
-    // Re-announce failed writes, but don't destroy a selection in words being copied.
+    // Words held to copy keep the one-line strip to themselves: a draft read warning gives way.
+    // Re-announce failed write replays even when the status wording is unchanged.
+    const hold = state?.recordingHold;
     const text = state && [!instead && (closed || state.message),
+      hold?.phase === "invalid" && [hold.message, hold.draft.after && "Private draft: " + hold.draft.after].filter(Boolean).join(" "),
       !closed && !retainedInput && state.draftReadWarning,
       instead ? instead + retainedInput : retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
     if (state && (!retainedInput || status.textContent !== text)) status.textContent = text;
@@ -335,19 +339,31 @@ export function createEdits({ document, status, remount }) {
       }
       // A result is not a destination until the authoritative row is actually mounted.
       while (result.ok && writing === handoff && consumed < handoff.inputs.length) {
-        const row = owner.live ? liveTarget(owner, focus) : validTarget(handoff, focus);
+        const held = owner.read().recordingHold;
+        if (held?.phase === "invalid" || held?.draft.command) break;
+        if (held && focus?.rowId === held.draft.rowId) focus = { rowId: held.draft.rowId, offset: held.draft.caret };
+        const privateRow = held && focus?.rowId === held.draft.rowId && owner.read().writable &&
+          writer === owner && !handoff.cancelled;
+        const row = privateRow ? { id: held.draft.rowId, text: held.draft.after } :
+          owner.live ? liveTarget(owner, focus) : validTarget(handoff, focus);
         if (!row) break;
         const input = handoff.inputs[consumed];
         if (input.kind === "unsupported") break;
         let next;
-        if (input.kind === "split" || input.kind === "backspace" && focus.offset === 0 ||
+        if (privateRow && input.kind === "backspace" && focus.offset === 0) break;
+        if (privateRow && input.kind === "split") {
+          const offset = focus.offset, text = row.text.slice(0, offset) + "\n\n" + row.text.slice(offset);
+          next = await owner.edit(row.id, row.text, text, { typing: true, caret: offset + 2, splitOffsets: [offset] });
+          if (!next.ok) break;
+          focus = { rowId: row.id, offset: next.caret };
+        } else if (input.kind === "split" || input.kind === "backspace" && focus.offset === 0 ||
             input.kind === "paste" && pasteBlocks(input.text).length > 1) {
           const intent = input.kind === "split" ? { kind: "split", offset: focus.offset }
             : input.kind === "backspace" ? { kind: "join" }
             : { kind: "paste", startOffset: focus.offset, endOffset: focus.offset, blocks: pasteBlocks(input.text) };
           next = await owner.structural(row.id, intent);
           if (!next.ok) break;
-          focus = next.focus;
+          focus = next.held ? { rowId: row.id, offset: next.caret } : next.focus;
         } else {
           const applied = replayText(row.text, focus.offset, input);
           if (applied.text === row.text) { consumed += 1; continue; }
@@ -356,10 +372,17 @@ export function createEdits({ document, status, remount }) {
           next = await owner.edit(row.id, row.text, applied.text, { typing: true, paint: !!owner.live, caret: applied.offset });
           if (!next.ok) break;
           focus = { rowId: row.id, offset: next.caret };
-          if (owner.live && writing === handoff && writer === owner) { consumed += 1; continue; }
+          if (!next.held && owner.live && writing === handoff && writer === owner) { consumed += 1; continue; }
         }
         consumed += 1;
         if (writing !== handoff || writer !== owner) break;
+        if (next.held) {
+          const prose = editableProse(document.activeElement);
+          if (prose?.getAttribute("data-prose") === row.id) {
+            paintText(prose, next.row.text); edits.paintedText(row.id, next.row.text); placeCaret(prose, next.caret);
+          }
+          continue;
+        }
         await redraw(owner.live && handoff.cancelled ? null : focus);
       }
       return { ...result, bufferedInputs: handoff.inputs.slice() };
@@ -444,7 +467,7 @@ export function createEdits({ document, status, remount }) {
     const pending = pendingBlur;
     if (!pending) return;
     await writer.settled();
-    if (pending !== pendingBlur || writing || blurHolds.size || footage || article || editableProse(document.activeElement) ||
+    if (pending !== pendingBlur || writer.read().recordingHold || writing || blurHolds.size || footage || article || editableProse(document.activeElement) ||
         selectionControl(document.activeElement) || historyControl(document.activeElement) ||
         wallControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
@@ -534,7 +557,36 @@ export function createEdits({ document, status, remount }) {
     /** The words held to copy, and letting go of them once they are kept elsewhere. */
     retainedText: () => retainedInput,
     dropRetained() { drafts.clear(); retained.length = 0; retainedInput = ""; notify(); },
-    hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
+    hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length || !!writer?.read().recordingHold,
+    recordingRequired: rowId => writer?.recordingRequired?.(rowId) ?? false,
+    async cancelRecording() {
+      if (composing) return { ok: false };
+      const owner = writer, item = owner?.cancelRecording?.();
+      if (!item) return { ok: false };
+      const focus = item.originalFocus;
+      await redraw(focus, { preventScroll: true }, owner);
+      return { ok: true };
+    },
+    async continueRecording(id, version) {
+      const owner = writer;
+      if (composing || !owner) return { ok: false };
+      const rowId = activeRow();
+      return runWriting(rowId ?? null, async current => {
+        if (current !== owner || composing) return { ok: false };
+        const result = owner.continueRecording?.(id, version);
+        if (result?.ok && owner === writer) await redraw(result.focus, { preventScroll: true }, owner);
+        return result ?? { ok: false };
+      });
+    },
+    recordingApplied(result) {
+      if (result.redraw && writer) {
+        const rowId = activeRow();
+        void runWriting(rowId ?? null, async owner => {
+          await redraw(result.focus, { preventScroll: true }, owner);
+          return result;
+        });
+      }
+    },
     writingTarget(target) {
       return writing && (target === writing.sink ||
         editableProse(target) && [writing.source, writing.target].includes(editableProse(target))) ? writing.token : null;
@@ -603,7 +655,7 @@ export function createEdits({ document, status, remount }) {
       publish({ kind: "refusal", message });
     },
     changed: notify,
-    composition(active) { composing = active; },
+    composition(active) { composing = active; writer?.recordingComposition?.(active); },
     beginRestore(basis, token) {
       return !composing && !redraws && !!writer?.beginRestore(basis, token);
     },
@@ -810,15 +862,16 @@ export function createEdits({ document, status, remount }) {
       return edits.undoAction(receipt.undoToken);
     },
     /** Run one typed change of a row's text through the queue. */
-    async type(rowId, before, after, caret, { typing = true } = {}) {
+    async type(rowId, before, after, caret, { typing = true, originalFocus, splitOffsets = [] } = {}) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const owner = writer;
-      const result = await owner.edit(rowId, before, after, { typing, caret });
+      const result = await owner.edit(rowId, before, after, { typing, caret, originalFocus, splitOffsets });
       if (writer !== owner) {
         if (!result.ok) preserve([{ kind: "text", text: after }]);
         return result;
       }
+      if (result.held) return result;
       const prose = document.querySelector(`[data-prose="${CSS.escape(rowId)}"]`);
       // A refused edit, or one the model saved differently from what the row shows
       // (with nothing typed since), redraws the row from the writer's document.
@@ -868,8 +921,16 @@ export function createEdits({ document, status, remount }) {
       return runWriting(rowId, async owner => {
         typedSinceMount = true;
         const result = await owner.structural(rowId, intent);
-        if (result.ok && writer === owner) await redraw(result.focus);
-        return result;
+        if (result.ok && writer === owner) {
+          if (!result.held) await redraw(result.focus);
+          else {
+            const prose = editableProse(document.activeElement);
+            if (prose?.getAttribute("data-prose") === rowId) {
+              paintText(prose, result.row.text); edits.paintedText(rowId, result.row.text); placeCaret(prose, result.caret);
+            }
+          }
+        }
+        return result.held ? { ...result, focus: { rowId, offset: result.caret } } : result;
       });
     },
     async selectedRowTransform(intent) {
@@ -889,7 +950,7 @@ export function createEdits({ document, status, remount }) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.action(command, label, undoFocus, after, rowIntent);
-      if (owner !== writer) return result;
+      if (owner !== writer || result.held) return result;
       const wait = result.ok && await beforeRedraw?.() === false;
       if (owner !== writer) return result;
       if (wait) typedSinceMount = true;
@@ -1108,6 +1169,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */
     undo: (from, steps = 1) => serialHistory(async () => {
+      if (writer?.read().recordingHold) return edits.cancelRecording();
       if (!writer || writer.read().undo.length < steps) return;
       receiptSequence += 1;
       return runWriting(from === "keyboard" ? activeRow() : null, async owner => {
@@ -1142,7 +1204,7 @@ export function createEdits({ document, status, remount }) {
       return result;
     },
     redo: () => serialHistory(async () => {
-      if (!writer || !writer.read().redo.length) return;
+      if (!writer || writer.read().recordingHold || !writer.read().redo.length) return;
       receiptSequence += 1;
       return runWriting(activeRow(), async owner => {
         const result = await owner.redo();
@@ -1214,18 +1276,29 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
   note.append(document.createElement("span"));
   note.firstChild.textContent = focusHint;
 
-  const flush = (prose, typing = true) => {
+  let originalFocus;
+  const hold = edits.state().recordingHold;
+  if (hold && hold.phase !== "invalid" && !hold.draft.command) {
+    const prose = [...root.querySelectorAll("[data-prose]")].find(node => node.getAttribute("data-prose") === hold.draft.rowId);
+    if (prose) {
+      paintText(prose, hold.draft.after);
+      typed.set(hold.draft.rowId, hold.draft.after);
+    }
+  }
+  const flush = (prose, typing = true, splitOffsets = []) => {
     const rowId = prose.getAttribute("data-prose");
     const before = typed.get(rowId) ?? prose.getAttribute("data-z50-basis");
     const after = prose.textContent;
     if (before === after) return;
     typed.set(rowId, after);
-    void edits.type(rowId, before, after, edits.live ? caretOffset(prose, document.getSelection()) ?? undefined : undefined, { typing });
+    void edits.type(rowId, before, after, caretOffset(prose, document.getSelection()) ?? undefined,
+      { typing, originalFocus, splitOffsets });
   };
   // Insert plain text at the selection ourselves: Chromium ignores execCommand inside beforeinput.
-  const insertPlain = (prose, text, range, typing = true) => {
+  const insertPlain = (prose, text, range, typing = true, splitPaste = false) => {
     const selection = document.getSelection();
     if (!range) return;
+    const at = rangeOffsets(prose, range)?.start;
     range.deleteContents();
     const node = document.createTextNode(text);
     range.insertNode(node);
@@ -1236,12 +1309,20 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
     range.collapse(true);
     selection.removeAllRanges();
     selection.addRange(range);
-    flush(prose, typing);
+    flush(prose, typing, splitPaste && Number.isInteger(at) ? [...text.matchAll(/\n\n/gu)].map(match => at + match.index) : []);
   };
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
     if (!edits.writable || root.hasAttribute("data-z51-reselect-active")) { event.preventDefault(); return; }
+    if (!composing && !event.isComposing) {
+      const range = inputRange(prose, event);
+      originalFocus = { rowId: prose.getAttribute("data-prose"), offset: range?.start ?? caretOffset(prose, document.getSelection()) ?? 0 };
+    }
+    const pending = edits.state()?.recordingHold;
+    if (pending && (pending.phase === "invalid" || pending.draft.command || pending.draft.rowId !== prose.getAttribute("data-prose"))) {
+      event.preventDefault(); return;
+    }
     if (!typed.size && !composing) {
       const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
       const texts = [];
@@ -1270,7 +1351,8 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
       if (type === "insertReplacementText") { insertPlain(prose, text, domRange); return; }
       const blocks = pasteBlocks(text);
       if (blocks.length > 1 && range) {
-        void edits.structural(prose.getAttribute("data-prose"), { kind: "paste", startOffset: range.start, endOffset: range.end, blocks });
+        if (edits.recordingRequired(prose.getAttribute("data-prose"))) insertPlain(prose, blocks.join("\n\n"), domRange, false, true);
+        else void edits.structural(prose.getAttribute("data-prose"), { kind: "paste", startOffset: range.start, endOffset: range.end, blocks });
       } else if (blocks.length) insertPlain(prose, blocks[0], domRange);
     }
   };
@@ -1278,21 +1360,31 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
     const prose = editableProse(event.target);
     if (prose && !composing && !event.isComposing && edits.writable && !root.hasAttribute("data-z51-reselect-active")) flush(prose);
   };
-  const compositionstart = () => { if (root.hasAttribute("data-z51-reselect-active")) return; composing = true; edits.composition(true); };
+  const compositionstart = event => {
+    if (root.hasAttribute("data-z51-reselect-active")) return;
+    const prose = editableProse(event.target);
+    if (prose) originalFocus = { rowId: prose.getAttribute("data-prose"), offset: caretOffset(prose, document.getSelection()) ?? 0 };
+    composing = true; edits.composition(true);
+  };
   const compositionend = (event) => {
     composing = false;
-    edits.composition(false);
     const prose = editableProse(event.target);
     if (prose && edits.writable) {
       if (!root.hasAttribute("data-z51-reselect-active")) flush(prose);
     }
     // The script stopped taking edits while this was being composed: keep it to copy.
     else if (prose && event.data) edits.retain(event.data);
+    edits.composition(false);
   };
   const keydown = (event) => {
     const prose = editableProse(event.target);
     if (event.defaultPrevented || event.isComposing || composing || root.hasAttribute("data-z51-reselect-active")) return;
-    if (prose && event.key === "Escape") { event.preventDefault(); leaveForVisual(prose, edits); return; }
+    if (prose && event.key === "Escape") {
+      event.preventDefault();
+      if (edits.state()?.recordingHold) void edits.cancelRecording();
+      else leaveForVisual(prose, edits);
+      return;
+    }
     if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
@@ -1304,12 +1396,15 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
       }
       // Tab: the words from the caret on start a new row below (r36 r11ProseKey).
       event.preventDefault();
-      void edits.structural(prose.getAttribute("data-prose"), { kind: "split", offset: range.start });
+      if (edits.state()?.recordingHold) {
+        insertPlain(prose, "\n\n", inputDOMRange(prose, event), false, true);
+      } else void edits.structural(prose.getAttribute("data-prose"), { kind: "split", offset: range.start });
       return;
     }
     if (range && event.key === "Backspace" && range.end === 0) {
       // Backspace at the row's start joins it to the row above as a new paragraph.
       event.preventDefault();
+      if (edits.state()?.recordingHold) return;
       if (edits.editDraft(prose, { inputType: "deleteContentBackward" })) return;
       void edits.structural(prose.getAttribute("data-prose"), { kind: "join" });
       return;

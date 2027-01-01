@@ -1,16 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  applyRowEditV2, projectPrimarySequenceV2, serializeAuthoringDocumentV2, type PresenterChoiceChangeV2, type RowEditCommandV2,
+  applyRowEditV2, projectPrimarySequenceV2, serializeAuthoringDocumentV2, validateScriptDocumentV2, type PresenterChoiceChangeV2, type RowEditCommandV2,
 } from "../src/authoring-v2.js";
 import type {
   CatalogueRecording, ContentSlot, NarrationBlockV2, PresenterReadingRecordV1, ScriptDocumentV2,
 } from "../src/generated/contracts-v2.js";
 import {
-  presenterRecordingStatusV2, recordedSentencesTouchedV2, type PresenterRecordingStatusInputV2,
+  presenterRecordingStatusV2, prospectiveRecordedEditV2, recordedSentencesTouchedV2, type PresenterRecordingStatusInputV2,
 } from "../src/presenter-recording-status.js";
 import { docOf, id, narration, rowOf, still } from "./support/row-direction-examples-v2.js";
 import { recordingsExample } from "./support/presenter-recordings-example.js";
+import { sameNarrationSpokenWordsV2 } from "../src/presenter-sentences.js";
 import { buildPickupScriptV2 } from "../src/pickup-script.js";
 import { compareLastPrompterExportV2 } from "../src/prompter-staleness.js";
 
@@ -818,6 +819,80 @@ describe("before an edit is applied (#1930)", () => {
     expect(touched(document, retype(document, "d e. F", "x e, f"), readings)).toEqual(["a b c d e. changed", "F g h i j. changed"]);
     // Joined by a comma to a line nobody recorded: no spoken word changed.
     expect(touched(document, retype(document, "e. F", "e, f"), [readings[0]!])).toEqual([]);
+  });
+});
+
+describe("prospective edit and removed recording provenance (#1930)", () => {
+  it("keeps an unchosen recording without choosing a take or changing either input", () => {
+    const document = docOf(rowOf(1, TWO));
+    const row = rowAt(document);
+    const readings = [heard(row, "a", "e", T1), heard(row, "f", "j", T2)];
+    const proposed = retype(document, "a b c d e. ", "");
+    const beforeBytes = serializeAuthoringDocumentV2(document), proposedBytes = serializeAuthoringDocumentV2(proposed);
+    const { touched, retention } = prospectiveRecordedEditV2({ document, readings, recordings: RECORDINGS }, proposed);
+    expect(touched).toMatchObject([{ effect: "removed", sentence: { choice: "none", text: "a b c d e." } }]);
+    expect(retention.ok).toBe(true);
+    if (!retention.ok) throw new Error(retention.diagnostic.message);
+    const entry = retention.retained[0]!.entry;
+    expect(entry).toMatchObject({
+      text: "a b c d e.", readings: [], place: { afterTokenId: null, beforeTokenId: word(row, "f") },
+      recordedEvidence: { tokenIds: row.tokens.slice(0, 5).map(({ id }) => id), readings: [{ readingId: T1, from: 0, to: 4 }] },
+    });
+    expect(rowAt(retention.document).presenterReadings).toBeUndefined();
+    expect(validateScriptDocumentV2(retention.document).valid).toBe(true);
+    expect(status(retention.document, readings)).toMatchObject({ entries: [], removed: [{
+      id: entry.id, text: entry.text, readings: [{ readingId: T1, from: 0, to: 4 }],
+    }] });
+    expect(serializeAuthoringDocumentV2(document)).toBe(beforeBytes);
+    expect(serializeAuthoringDocumentV2(proposed)).toBe(proposedBytes);
+    const copy = retype(retention.document, "F g", "A b c d e. F g");
+    expect(states(copy, readings)).toEqual(["never_recorded", "recorded"]);
+    expect(status(copy, readings).removed).toHaveLength(1);
+    expect(states(document, readings)).toEqual(["recorded", "recorded"]);
+  });
+
+  it("augments rather than duplicates a removed chosen reading and keeps its exact choice", () => {
+    const { document, readings } = twoTakes();
+    const proposed = retype(document, "a b c d e. ", "");
+    const chosen = rowAt(proposed).presenterRemoved?.[0];
+    if (!chosen) throw new Error("missing removed chosen reading");
+    const { retention } = prospectiveRecordedEditV2({ document, readings, recordings: RECORDINGS }, proposed);
+    if (!retention.ok) throw new Error(retention.diagnostic.message);
+    expect(rowAt(retention.document).presenterRemoved).toHaveLength(1);
+    expect(retention.retained[0]!.entry).toMatchObject({ ...chosen, recordedEvidence: {
+      readings: [{ readingId: T1, from: 0, to: 4 }],
+    } });
+    expect(status(retention.document, readings).removed[0]!.readings).toHaveLength(1);
+  });
+
+  it("retains all removed sentences in order at the nearest surviving narration and refuses no destination", () => {
+    const document = docOf(rowOf(1, TWO), rowOf(2, "k l m."));
+    const row = rowAt(document);
+    const readings = [heard(row, "a", "e", T1), heard(row, "f", "j", T2)];
+    const proposed = edit(document, { kind: "delete_rows", rowIds: [row.id] });
+    const { retention } = prospectiveRecordedEditV2({ document, readings, recordings: RECORDINGS }, proposed);
+    if (!retention.ok) throw new Error(retention.diagnostic.message);
+    expect(retention.retained.map(({ rowId, entry }) => [rowId, entry.text])).toEqual([
+      [rowAt(proposed).id, "a b c d e."], [rowAt(proposed).id, "F g h i j."],
+    ]);
+    const empty = edit(document, { kind: "delete_rows", rowIds: narration(document).map(({ id }) => id) });
+    expect(prospectiveRecordedEditV2({ document, readings, recordings: RECORDINGS }, empty).retention)
+      .toMatchObject({ ok: false, diagnostic: { code: "RECORDED_SENTENCE_DESTINATION_REQUIRED" } });
+    const losesEvidence = applyRowEditV2(retention.document, retention.document.rowEditRevision ?? 0,
+      { kind: "delete_rows", rowIds: [rowAt(proposed).id] });
+    expect(losesEvidence).toMatchObject({ ok: false, document: retention.document });
+  });
+
+  it("only takes the spoken fast path with unchanged word identities and canonical wording", () => {
+    const document = docOf(rowOf(1, "a b. C d."));
+    const row = rowAt(document);
+    expect(sameNarrationSpokenWordsV2(row, rowAt(retype(document, "b. C", "b, c")))).toBe(true);
+    expect(sameNarrationSpokenWordsV2(row, rowAt(retype(document, " b", " x")))).toBe(false);
+    const reidentified = structuredClone(row);
+    reidentified.tokens[0]!.id = fresh();
+    expect(sameNarrationSpokenWordsV2(row, reidentified)).toBe(false);
+    const numbers = docOf(rowOf(1, "It cost 3.5 dollars."));
+    expect(sameNarrationSpokenWordsV2(rowAt(numbers), rowAt(retype(numbers, "3.5", "35")))).toBe(false);
   });
 });
 

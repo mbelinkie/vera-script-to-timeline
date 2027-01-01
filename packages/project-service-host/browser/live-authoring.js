@@ -304,6 +304,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       return client.adopt(kept);
     },
     editRow: module.applyRowEditV2,
+    sameSpoken: module.sameNarrationSpokenWordsV2,
     sameCommentRow: module.sameJson,
     watchRowText: (rowId, text, field) => module.watchDraftRowText(client, rowId, text, field),
     watchStoredChange: () => client.watchStoredChange(),

@@ -6,6 +6,7 @@
 // over the result. This module's own job is the screen: showing a collaborator's
 // change without disturbing what the person here is in the middle of doing.
 import { textEdit } from "./z50-script-writer.js";
+import { paintText } from "./row-text-paint.js";
 import { wallControl, wallEditing, wallFocus } from "./z32-wall-of-text.js";
 import { overlayOpen } from "./z64-overlays.js";
 import { matchingCommentView } from "./z22-data.js";
@@ -212,30 +213,6 @@ function select(prose, anchor, focus) {
       selection.focusNode === to[0] && selection.focusOffset === to[1]) return;
   selection.setBaseAndExtent(...from, ...to);
 }
-/** Make a row read `text`, editing its text nodes in place as typing does. */
-export function paintText(prose, text) {
-  const document = prose.ownerDocument;
-  const edit = textEdit(prose.textContent, text);
-  if (!edit) return;
-  const nodes = [];
-  const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
-  for (let node = walker.nextNode(), start = 0; node; node = walker.nextNode()) {
-    nodes.push([node, start]);
-    start += node.data.length;
-  }
-  const host = nodes.find(([node, start]) => edit.startOffset <= start + node.data.length);
-  for (const [node, start] of nodes) {
-    const from = Math.max(edit.startOffset, start), to = Math.min(edit.endOffset, start + node.data.length);
-    if (from < to) node.deleteData(from - start, to - from);
-  }
-  if (edit.insertedText) {
-    if (host) host[0].insertData(edit.startOffset - host[1], edit.insertedText);
-    else prose.prepend(document.createTextNode(edit.insertedText));
-  }
-  // As in z50-typing: a break at the very end has no line box of its own.
-  if (text.endsWith("\n") && prose.lastChild?.nodeName !== "BR") prose.append(document.createElement("br"));
-}
-
 // ---- the person's place in the page ------------------------------------------------
 
 /** Keep what is being read where it is while content above it changes height. */
@@ -364,13 +341,14 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // Rows changed here that the host has not stored yet: what each read before, its shared text,
   // and which of this person's changes was the last in it.
   const unsentRows = new Map();
-  let lastCommit = null;
+  let lastCommit = null, recordingAccessEpoch = 0, recordingWritable;
   // #1184. `waiting`: this person's edits while the host cannot confirm them, also kept in this
   // browser. `earlier`: what an earlier visit left there. `lostAccess`: unsaved edits of someone who
   // may only read now, offered in the notice. `copyIds`: kept records whose words the page offers to copy.
   const kept = waitingEdits(access.projectId, access.actorId, project.head.document.id);
   const notices = createAccountNotices({ document, frame, ready: () => connected && drawn(), drawing: () => drawing || edits.redrawing });
-  let waiting = null, earlier = [], lostAccess = null, keepTimer, handedOver = false, checkingAccount = false, unprovenIds = [];
+  let waiting = null, earlier = [], lostAccess = null, keepTimer, handedOver = false, unprovenIds = [];
+  let checkingAccount = false, checkAccountAgain = false;
   const copyIds = new Set();
   const refusedInput = keepRefusedInput(document, edits, kept, copyIds);
   const unapplied = { failed: new Map(), unconfirmed: new Map() };
@@ -430,6 +408,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   openPresence.denied = () => { ended = true; writer?.refresh(); void checkAccount(); };
   // A changed membership ends the old client for good. What it never sent is kept to copy.
   async function renew(fresh) {
+    recordingAccessEpoch++;
     const previous = binding, unsentEdits = previous.readState().hasUnsyncedChanges;
     const before = previous.readDocument();
     if (unsentEdits) ended = true;
@@ -680,8 +659,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
    * again, and what waits goes through. If it is somebody else, take the words off the screen first.
    */
   async function checkAccount() {
-    if (checkingAccount || handedOver || signal.aborted || !(ended || endedForGood)) return;
+    if (handedOver || signal.aborted || !(ended || endedForGood)) return;
     if (!waiting && !lostAccess?.items.length && !edits.hasRetainedInput()) return;
+    if (checkingAccount) {
+      // Returning after sign-in can race an account response from the ended session.
+      checkAccountAgain = true;
+      return;
+    }
     checkingAccount = true;
     try {
       const ask = async (path, more) => {
@@ -712,7 +696,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       handedOver = true;
       writer?.refresh();
       view.location.reload();
-    } catch { /* Asked again when the page is next looked at. */ } finally { checkingAccount = false; }
+    } catch { /* Asked again when the page is next looked at. */ } finally {
+      checkingAccount = false;
+      if (checkAccountAgain) {
+        checkAccountAgain = false;
+        void checkAccount();
+      }
+    }
   }
 
   // A lock got there first (#2046), or the host refused an update (#2274).
@@ -1036,6 +1026,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     state,
     labels: labelled,
     unchangedSinceLast: () => lastCommit !== null && binding.readDocument() === lastCommit,
+    sameSpoken: (before, after) => binding.sameSpoken(before, after),
+    recordingHead: savedHead,
+    accessEpoch() {
+      const current = JSON.stringify([writable(), access.role, binding.readState().scriptLock ?? null]);
+      if (recordingWritable !== current) { recordingWritable = current; recordingAccessEpoch++; }
+      return recordingAccessEpoch;
+    },
     applyRow: (document, command) => binding.editRow(document, document.rowEditRevision ?? 0, command),
     rebase(rowId, before, edit) {
       const watch = follows.get(rowId);
@@ -1277,6 +1274,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     }
     let restoreScroll;
     for (const id of ids) {
+      // The private draft is only in this client's prose; do not replace it
+      // with an unrelated paint. A changed basis invalidates it before paint.
+      const hold = writer?.read().recordingHold;
+      if (hold && hold.phase !== "invalid" && hold.draft.rowId === id && !hold.draft.command) continue;
       const prose = proseOf(document, id), text = rowOf(next, id).text ?? "";
       if (!prose || prose.textContent === text) continue;
       restoreScroll ??= holdScroll(document);
@@ -1352,7 +1353,10 @@ export async function openLiveScript({ document, frame, edits, access, project, 
           return null;
         }
         const low = Math.min(goes.anchor, goes.focus), high = Math.max(goes.anchor, goes.focus);
-        const at = !moved && watch?.map(low, high, false) || { start: Math.min(low, row.text.length), end: Math.min(high, row.text.length) };
+        const held = writer.read().recordingHold;
+        const privateText = held && held.phase !== "invalid" && !held.draft.command && held.draft.rowId === row.id;
+        const length = privateText ? held.draft.after.length : row.text.length;
+        const at = !privateText && !moved && watch?.map(low, high, false) || { start: Math.min(low, length), end: Math.min(high, length) };
         const writing = goes.focused && prose.isContentEditable;
         // They have since gone elsewhere on the page: only say where their keys belong.
         if (!taking) return writing ? { rowId: row.id, offset: at.end } : null;

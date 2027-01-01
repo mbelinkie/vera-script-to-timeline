@@ -555,19 +555,19 @@ class PresenterShortlistedTakeV2(TypedDict):
     id: EntityId
 
 
+PresenterRemovedReadingV2 = TypedDict(
+    "PresenterRemovedReadingV2",
+    {
+        "readingId": EntityId,
+        "from": NonNegativeSafeInteger,
+        "to": NonNegativeSafeInteger,
+    },
+)
+
+
 class Place(TypedDict):
     afterTokenId: EntityId | None
     beforeTokenId: EntityId | None
-
-
-class PresenterRemovedSentenceV2(TypedDict):
-    id: EntityId
-    text: str | None
-    wordMarks: PresenterWordMarksV2
-    place: Place
-    readings: list[PresenterReadingChoiceV2]
-    pickups: NotRequired[list[PresenterPickupV2]]
-    cuts: NotRequired[list[PresenterCutV2]]
 
 
 class PlacementDuration(TypedDict):
@@ -1037,6 +1037,22 @@ class ResolveCutV2(TypedDict):
     narrationAudioHash: NotRequired[ContentHash]
     clips: list[ResolveClipV2]
     fulfilsRequest: NotRequired[bool]
+
+
+class PresenterRemovedRecordingV2(TypedDict):
+    tokenIds: list[EntityId]
+    readings: list[PresenterRemovedReadingV2]
+
+
+class PresenterRemovedSentenceV2(TypedDict):
+    id: EntityId
+    text: str | None
+    wordMarks: PresenterWordMarksV2
+    place: Place
+    readings: list[PresenterReadingChoiceV2]
+    recordedEvidence: NotRequired[PresenterRemovedRecordingV2]
+    pickups: NotRequired[list[PresenterPickupV2]]
+    cuts: NotRequired[list[PresenterCutV2]]
 
 
 class StashOriginV2(TypedDict):

@@ -149,6 +149,27 @@ export function presenterWords(row: NarrationBlockV2): PresenterWord[] {
   return writtenWords(spokenNarrationViewV2(row));
 }
 
+/**
+ * Conservative no-warning fast path for an ordinary text splice on one row.
+ * Compare actual spoken narration, not raw editable text. Require the spoken
+ * token identities to remain in place as well as the words; anything less
+ * certain must use the full prospective recording classifier.
+ */
+export function sameNarrationSpokenWordsV2(before: NarrationBlockV2, after: NarrationBlockV2): boolean {
+  if (before.id !== after.id || before.state !== "active" || after.state !== "active") return false;
+  try {
+    const saying = (row: NarrationBlockV2) => {
+      const words = presenterWords(row);
+      return spokenPartsByWord(words).flatMap((parts, index) => parts.length ? [{ id: words[index]!.wordId, parts }] : []);
+    };
+    const left = saying(before), right = saying(after);
+    return left.length === right.length && left.every((word, index) =>
+      word.id === right[index]!.id && sameParts(word.parts, right[index]!.parts));
+  } catch {
+    return false;
+  }
+}
+
 function writtenWords(view: ReturnType<typeof spokenNarrationViewV2>): PresenterWord[] {
   const words: PresenterWord[] = [];
   let leading = view.text.slice(0, view.tokens[0]?.startOffset ?? 0).trimStart();

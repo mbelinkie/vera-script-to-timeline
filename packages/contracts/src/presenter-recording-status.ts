@@ -3,7 +3,7 @@ import type {
   CatalogueRecording, NarrationBlockV2, PresenterReadingChoiceV2, PresenterReadingRecordV1, PresenterRemovedSentenceV2,
   ScriptDocumentV2,
 } from "./generated/contracts-v2.js";
-import { presenterRunTokenIdsV2 } from "./presenter-choices.js";
+import { presenterRunTokenIdsV2, retainRecordedSentenceRemovalsV2 } from "./presenter-choices.js";
 import {
   matchPresenterSentence, presenterScript, presenterWords, sameSpokenWords, spokenWords,
   type PresenterReadingUse, type PresenterReadingWord, type PresenterScript, type PresenterSentence, type PresenterWord,
@@ -961,13 +961,16 @@ function rowEntries(
 }
 
 function removedStatus(row: Row, entry: PresenterRemovedSentenceV2, catalogue: Catalogue): PresenterRemovedStatusV2 {
-  const readings = entry.readings.flatMap(({ readingId, words: { from, to } }) => {
+  const refs = [...entry.readings.map(({ readingId, words: { from, to } }) => ({ readingId, from, to })),
+    ...entry.recordedEvidence?.readings ?? []];
+  const unique = [...new Map(refs.map((ref) => [`${ref.readingId}:${ref.from}:${ref.to}`, ref])).values()];
+  const readings = unique.flatMap(({ readingId, from, to }) => {
     const known = catalogue.byId.get(readingId);
-    return known && to < known.words.length ? [evidence({ known, use: { readingId, words: known.words, from, to } })] : [];
+    return known && from >= 0 && from <= to && to < known.words.length ? [evidence({ known, use: { readingId, words: known.words, from, to } })] : [];
   });
   return {
     rowId: row.id, id: entry.id, text: entry.text ?? (readings.map(({ scriptText }) => scriptText).join(" ") || null), place: entry.place, readings,
-    missingReadingIds: entry.readings.flatMap(({ readingId }) => readings.some((one) => one.readingId === readingId) ? [] : [readingId]),
+    missingReadingIds: [...new Set(unique.flatMap(({ readingId, from, to }) => readings.some((one) => one.readingId === readingId && one.from === from && one.to === to) ? [] : [readingId]))],
     shotOn: oneDate(readings), availability: together(readings),
   };
 }
@@ -1000,4 +1003,15 @@ export function recordedSentencesTouchedV2(input: PresenterRecordingStatusInputV
     if (then.size === 0) return [{ sentence: status, effect: "removed" }];
     return [...then].some((one) => after.judge(one).state !== "recorded" && reworded(one)) ? [{ sentence: status, effect: "changed" }] : [];
   });
+}
+
+/** The complete prospective edit, including recovery evidence for recordings
+ * that have no chosen take. The proposed document must come from row edits. */
+export function prospectiveRecordedEditV2(input: PresenterRecordingStatusInputV2, proposed: ScriptDocumentV2) {
+  const touched = recordedSentencesTouchedV2(input, proposed);
+  const removals = touched.flatMap(({ sentence, effect }) => effect === "removed" ? [{
+    rowId: sentence.rowId, startTokenId: sentence.startTokenId, endTokenId: sentence.endTokenId,
+    readings: sentence.readings.map(({ readingId, from, to }) => ({ readingId, from, to })),
+  }] : []);
+  return { touched, retention: retainRecordedSentenceRemovalsV2(input.document, proposed, removals) };
 }

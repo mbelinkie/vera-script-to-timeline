@@ -497,7 +497,15 @@ it.each(["after the edit is drawn", "while the edit is being drawn"])("follows a
       };
     });
     const editor = await open(h, { who: "editor", query: "" });
-    await editor.locator('[data-prose="00000000-0000-4000-8000-000000000003"]').click();
+    const rowId = "00000000-0000-4000-8000-000000000003";
+    const savedRowText = async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = document.activeDraft.blocks.find(block => block.id === rowId);
+      if (row?.type !== "narration") throw new Error("Missing pickup fixture narration");
+      return row.text;
+    };
+    const before = await savedRowText();
+    await editor.locator(`[data-prose="${rowId}"]`).click();
     await editor.keyboard.press("Control+End");
     await editor.keyboard.type(" Again.");
     if (drawing) await expect.poll(() => page.evaluate(() => (window as unknown as { held: number }).held), { timeout: 15_000 }).toBeGreaterThan(0);
@@ -506,6 +514,9 @@ it.each(["after the edit is drawn", "while the edit is being drawn"])("follows a
       await create(page).click();
       await copy(page).waitFor();
     }
+    // A held viewer response may come from an intermediate keystroke.
+    // Record the completed edit while the viewer's earlier response stays held.
+    await expect.poll(savedRowText, { timeout: 15_000 }).toBe(before + " Again.");
     await h.publish(document => readAll(document));
     const status = page.waitForResponse(/presenter-recordings\/status$/u);
     shoot();
