@@ -96,6 +96,23 @@ function clipInPoint(picture, rate) {
   return picture.clip.sourceInFrame / (own ? own.numerator / own.denominator : rate);
 }
 
+/** Cap sound at the selected source end, while retaining the plan's picture and row boundaries. */
+export function previewSoundEnd(sound, picture, rate, sourceRate = picture?.clip?.frameRate) {
+  const clip = picture?.clip;
+  const sourceEnd = clip && sourceRate && clip.sourceOutFrame !== null ?
+    sound.startFrame / rate + (clip.sourceOutFrame - clip.sourceInFrame) * sourceRate.denominator / sourceRate.numerator : Infinity;
+  return Math.min(Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate, sourceEnd);
+}
+
+/** A loaded clip's verified source clock supersedes the plan's estimate from rounded logged milliseconds. */
+function useVerifiedSoundClock(item, file, rate) {
+  if (item.sound.kind !== "clip" || !file?.sourceFrameRate) return;
+  const sourceRate = file.sourceFrameRate;
+  if (![sourceRate.numerator, sourceRate.denominator].every(value => Number.isSafeInteger(value) && value > 0))
+    throw new Error("Invalid verified clip sound clock");
+  item.end = previewSoundEnd(item.sound, item.picture, rate, sourceRate);
+}
+
 /** Narration and clip sound, in seconds. Music, ambience, effects and Resolve-only sound are left to Resolve. */
 export function previewSounds(plan, quietGainDb = -18) {
   const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
@@ -103,10 +120,7 @@ export function previewSounds(plan, quietGainDb = -18) {
     const picture = sound.kind === "clip" ? pictures.get(sound.pictureId) ?? null : null;
     // A picture can occupy the rounded-up final project frame; PCM cannot.
     // Use the exact selected source range rather than demanding nonexistent tail samples.
-    const clip = picture?.clip, sourceRate = clip?.frameRate;
-    const sourceEnd = sourceRate && clip.sourceOutFrame !== null ?
-      sound.startFrame / rate + (clip.sourceOutFrame - clip.sourceInFrame) * sourceRate.denominator / sourceRate.numerator : Infinity;
-    const end = Math.min(Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate, sourceEnd);
+    const end = previewSoundEnd(sound, picture, rate);
     return { start: sound.startFrame / rate, end, sound, picture,
       key: JSON.stringify(picture ? [picture.source, picture.mediaReferenceId, clipInPoint(picture, rate)] : [sound.voice, sound.audioId, sound.sourceStartFrame ?? 0]),
       inPoint: picture ? clipInPoint(picture, rate) : (sound.sourceStartFrame ?? 0) / rate,
@@ -506,7 +520,9 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     const { item } = voice, { signal } = voice.controller;
     void (async () => {
       const file = await locate(voice, options => media.sound({ sound: item.sound, picture: item.picture, durationSeconds: item.end - item.start, attempt: voice.attempts, ...options }));
-      voice.zero = file.startSeconds ?? item.inPoint;
+      // The plan can have been replaced while the file was loading. Use the current entry.
+      useVerifiedSoundClock(voice.item, file, fps(plan));
+      voice.zero = file.startSeconds ?? voice.item.inPoint;
       const response = await fetchSound(file.url, { signal, headers: { Range: `bytes=0-${WAV_HEAD_BYTES - 1}` } });
       if (!response.ok) throw new Error(`Sound could not be read (${response.status})`);
       let bytes = await response.arrayBuffer();
@@ -853,6 +869,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
       const same = sounds.find(item => !voices.has(item) && item.key === voice.item.key && item.end > base && covers(voice, item));
       voices.set(same ?? voice.item, voice);
       if (!same) continue;
+      useVerifiedSoundClock(same, voice.file, fps(next));
       const aligned = same.gain === voice.item.gain && [...voice.nodes].every(([number, entry]) => {
         const starts = same.start + number * PIECE_SECONDS - voice.zero, end = Math.min(starts + entry.node.buffer.duration, same.end, limit());
         return Math.abs(contextTimeAt(starts) - entry.zeroAt) < 0.002 && Math.abs(contextTimeAt(end) - entry.endsAt) < 0.002;

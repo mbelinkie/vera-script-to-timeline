@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { buildPreviewPlanV2, type PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { effectiveSettings } from "@vera/project-documents";
-import { paintPreviewArticleAt, pictureZoomAt, previewSegments, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
+import { paintPreviewArticleAt, pictureZoomAt, previewSegments, previewSoundEnd, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
 import { presentationPreviewPlan } from "../src/preview-authoring.js";
 import { generateScript } from "./preview-player-fixture.js";
 
@@ -149,4 +149,19 @@ it("uses exact source seconds for a 96-frame 24fps Full clip on a 23.976 timelin
   expect(sound).toMatchObject({ start: 0, end: 4, inPoint: 0 });
   expect(previewSounds({ ...next, pictures: [{ ...next.pictures[0]!, clip: { sourceInFrame: 48, sourceOutFrame: 96, frameRate: { numerator: 24, denominator: 1 } } }] })[0])
     .toMatchObject({ start: 0, end: 2, inPoint: 2 });
+});
+
+it("uses the verified source clock rather than the rounded 4167ms receipt for 100 frames", () => {
+  const sound = plan.sounds.find(item => item.kind === "clip" && item.level === "full")!;
+  if (sound.kind !== "clip") throw Error("Expected clip");
+  const rate = 24000 / 1001;
+  const picture = { ...plan.pictures.find(item => item.id === sound.pictureId)!,
+    clip: { sourceInFrame: 0, sourceOutFrame: 100, frameRate: { numerator: 100000, denominator: 4167 } } };
+  const range = { ...sound, startFrame: 0, endFrame: 100 };
+  expect(previewSoundEnd(range, picture, rate) * 48000).toBeCloseTo(200016, 5);
+  expect(previewSoundEnd(range, picture, rate, { numerator: 24, denominator: 1 }) * 48000).toBeCloseTo(200000, 5);
+  // The verified clock cannot extend beyond the planned cut, or change the picture boundary.
+  expect(previewSoundEnd({ ...range, endFrame: 80 }, picture, rate, { numerator: 24, denominator: 1 })).toBe(80 / rate);
+  expect(previewSoundEnd(range, { ...picture, clip: { ...picture.clip, sourceInFrame: 20 } }, rate,
+    { numerator: 24, denominator: 1 }) * 48000).toBeCloseTo(160000, 5);
 });

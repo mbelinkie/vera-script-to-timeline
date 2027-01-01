@@ -113,7 +113,8 @@ export function createPreviewMedia({ projectId, headers, head, distance = () => 
       if (!picture?.payloadId) return null;
       if (attempt) await reopen(picture);
       const file = open(picture), answer = await wait(file, item => item.audioUrl, signal);
-      if (answer.audioUrl) return { url: CLIP_SOUND + picture.payloadId, startSeconds: answer.startSeconds ?? 0, release: hold(file) };
+      if (answer.audioUrl) return { url: CLIP_SOUND + picture.payloadId, startSeconds: answer.startSeconds ?? 0, release: hold(file),
+        ...(answer.sourceFrameRate && { sourceFrameRate: answer.sourceFrameRate }) };
       if (answer.status === "ready") noSound.add(picture.id);
       return null;
     },

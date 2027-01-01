@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import type { PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { readWavHead } from "../browser/next/script-preview-player.js";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { researchCandidate, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { accountFixture } from "./account-fixture.js";
@@ -30,7 +31,8 @@ record={**cut_identity(pin),"clipVersion":pin["clipVersion"],"artifacts":artifac
 `;
 type Scheduled = { when: number; offset: number; duration: number; peak: number };
 
-it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed verified gap binding through real %s requests", async mode => {
+it.each([["account", 96], ["enrolled", 96], ["account", 100], ["enrolled", 100]] as const)(
+  "#2569/#2570 first Play after delayed verified gap binding through real %s requests (%i source frames)", async (mode, sourceFrames) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "vera-preview-gap-")));
   let h: Awaited<ReturnType<typeof accountFixture>> | undefined;
   let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
@@ -39,7 +41,10 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
   let releaseAudio!: () => void;
   const audioGate = new Promise<void>(resolve => { releaseAudio = resolve; });
   try {
-    const candidate = researchCandidate(), pin = snapshotResearchCandidateV2(candidate);
+    const candidate = researchCandidate(), sourceSeconds = sourceFrames / 24;
+    // Research logs integer milliseconds; the decoded source clock is exactly 24 fps.
+    candidate.selection.exportEndMs = candidate.selection.exportStartMs + Math.round(sourceSeconds * 1000);
+    const pin = snapshotResearchCandidateV2(candidate);
     const seed = researchStashFixture(false).doc;
     seed.projectId = randomUUID(); seed.id = randomUUID();
     const rows = [narration("Start with the shoreline."), narration("Now the narration continues.")];
@@ -48,8 +53,8 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     const exportRoot = join(root, "exports"), folder = join(exportRoot, `${candidate.id}-v${candidate.version}`);
     const mediaRoot = join(root, "project-media"), cacheRoot = join(root, "preview-cache");
     await mkdir(folder, { recursive: true }); await mkdir(mediaRoot);
-    await execute("ffmpeg", ["-v", "error", "-nostdin", "-f", "lavfi", "-i", "color=c=0x2362ac:s=320x180:r=24:d=4",
-      "-f", "lavfi", "-i", "sine=frequency=780:sample_rate=48000:duration=4", "-t", "4", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+    await execute("ffmpeg", ["-v", "error", "-nostdin", "-f", "lavfi", "-i", `color=c=0x2362ac:s=320x180:r=24:d=${sourceSeconds}`,
+      "-f", "lavfi", "-i", `sine=frequency=780:sample_rate=48000:duration=${sourceSeconds}`, "-t", String(sourceSeconds), "-c:v", "libx264", "-pix_fmt", "yuv420p",
       "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
       "-c:a", "aac", "-movflags", "+faststart", join(folder, candidate.id + ".mp4")]);
     await writeFile(join(folder, candidate.id + ".en.srt"), "1\n00:00:00,500 --> 00:00:03,500\nSynthetic narration gap\n");
@@ -86,13 +91,27 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     });
     let binds = 0, bindStatus: number | undefined, mediaStatus: number | undefined, audioRequested = false;
     let latestPlan: PreviewPlanV2 | undefined;
+    let verifiedRate: unknown, pcmSamples: number | undefined;
     page.on("response", response => {
       const request = response.request();
       if (response.url().includes("/preview-plan") && response.ok()) {
         void response.json().then((answer: { plan?: PreviewPlanV2 }) => { if (answer.plan) latestPlan = answer.plan; }).catch(() => {});
       }
       if (response.url().endsWith("/authoring/research-media") && request.method() === "POST" && (request.postDataJSON() as { action?: string } | null)?.action === "bind") bindStatus = response.status();
-      if (response.url().endsWith("/authoring/script-preview-media") && request.method() === "POST" && (request.postDataJSON() as { action?: string } | null)?.action === "prepare") mediaStatus = response.status();
+      if (response.url().endsWith("/authoring/script-preview-media") && request.method() === "POST") {
+        if ((request.postDataJSON() as { action?: string } | null)?.action === "prepare") mediaStatus = response.status();
+        if (response.ok()) void response.json().then((answer: { sourceFrameRate?: unknown }) => {
+          if (answer.sourceFrameRate) verifiedRate = answer.sourceFrameRate;
+        }).catch(() => {});
+      }
+      if (response.status() === 206 && response.url().endsWith("/sound") && request.headers()["range"]?.startsWith("bytes=0-")) {
+        void response.body().then(bytes => {
+          const wav = readWavHead(Uint8Array.from(bytes).buffer);
+          const total = Number(/\/(\d+)$/u.exec(response.headers()["content-range"] ?? "")?.[1]);
+          if (wav && wav.sampleRate === 48000 && Number.isFinite(total))
+            pcmSamples = Math.floor(Math.min(wav.dataBytes || Infinity, total - wav.dataAt) / wav.frameBytes);
+        }).catch(() => {});
+      }
     });
     // No API-context replay and no rewriting cookie, origin, auth or CSRF headers.
     await page.route("**/authoring/research-media", async route => {
@@ -131,7 +150,7 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     expect(await starts()).toEqual([]);
     release();
     await expect.poll(() => bindStatus, { timeout: 60_000 }).toBe(200);
-    await expect.poll(placed, { timeout: 30_000 }).toMatchObject({ payload: { audioPolicy: "full" }, frameBinding: { loggedStartFrame: 0, loggedEndFrame: 96 } });
+    await expect.poll(placed, { timeout: 30_000 }).toMatchObject({ payload: { audioPolicy: "full" }, frameBinding: { loggedStartFrame: 0, loggedEndFrame: sourceFrames } });
     await expect.poll(() => mediaStatus, { timeout: 60_000 }).toBe(200);
     await expect.poll(() => audioRequested, { timeout: 60_000 }).toBe(true);
     await page.waitForTimeout(1600);
@@ -143,14 +162,16 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     const clip = (await starts()).filter(item => item.peak > 0.05 && item.peak < 0.20).sort((a,b) => a.when - b.when);
     expect(clip.length).toBeGreaterThan(0);
     expect(clip[0]!.offset).toBeCloseTo(0, 3);
-    expect(clip.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(4, 2);
+    await expect.poll(() => verifiedRate).toEqual({ numerator: 24, denominator: 1 });
+    await expect.poll(() => pcmSamples).toBe(sourceFrames * 2000);
+    expect(clip.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(sourceSeconds, 4);
     for (let i = 1; i < clip.length; i++) expect(clip[i]!.when).toBeCloseTo(clip[i-1]!.when + clip[i-1]!.duration, 3);
-    // The preceding narration used to hide the rounded-up 4 ms from the startup lookahead.
     // Exercise the same real whole-file clip in row-only playback, then seek into its tail.
+    // 100 frames at 24 fps have 200000 samples, not the 200016 implied by the 4167 ms log.
     const rowId = (await placed())!.id;
     await expect.poll(() => latestPlan?.rows.find(row => row.rowId === rowId)?.endFrame).toBeDefined();
     const clipRow = latestPlan!.rows.find(row => row.rowId === rowId)!;
-    expect(clipRow.endFrame - clipRow.startFrame).toBe(96);
+    expect(clipRow.endFrame - clipRow.startFrame).toBe(sourceFrames);
     const slider = preview.getByRole("slider");
     await slider.fill(String(clipRow.startFrame));
     await expect.poll(frame).toBe(clipRow.startFrame);
@@ -162,7 +183,7 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     const rowOnly = (await starts()).slice(prior).filter(item => item.peak > 0.05 && item.peak < 0.20);
     expect(rowOnly.length).toBeGreaterThan(0);
     expect(rowOnly[0]!.offset).toBeCloseTo(0, 3);
-    expect(rowOnly.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(4, 3);
+    expect(rowOnly.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(sourceSeconds, 4);
     await slider.fill(String(clipRow.startFrame + 48));
     const beforeSeek = (await starts()).length;
     await play.click();
@@ -171,7 +192,7 @@ it.each(["account", "enrolled"] as const)("#2569/#2570 first Play after delayed 
     const tail = (await starts()).slice(beforeSeek).filter(item => item.peak > 0.05 && item.peak < 0.20);
     expect(tail.length).toBeGreaterThan(0);
     expect(tail[0]!.offset).toBeCloseTo(2.002, 3);
-    expect(tail.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(1.998, 3);
+    expect(tail.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(sourceSeconds - 2.002, 3);
     expect(binds).toBe(1);
     expect(errors).toEqual([]);
   } finally {
