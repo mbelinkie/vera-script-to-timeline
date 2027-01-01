@@ -25,7 +25,13 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import Any, TypedDict, TypeGuard, cast
 
-from . import lower_third_native, native_image_motion, quote_box_native, table_native
+from . import (
+    graphic_background_native,
+    lower_third_native,
+    native_image_motion,
+    quote_box_native,
+    table_native,
+)
 from .build_problems import BuildProblemCode
 from .intro_bubble_native import (
     BubbleShot,
@@ -2452,7 +2458,17 @@ def observe_current_timeline_v2(
         or timeline.GetEndFrame() != start + expected_timeline["durationFrames"]
     ):
         raise WorkflowV2Error("current timeline bounds differ from delivery view")
-    tracks = cast(list[Mapping[str, Any]], view["tracks"])
+    background = graphic_background_native.observed_plan(view, timeline)
+    tracks = (
+        _native_otio_transport_tracks(view)
+        if background is not None
+        or _requires_native_otio(view)
+        or any(
+            is_edge_wipe(plan) and plan["disposition"] == "apply"
+            for plan in transition_plans
+        )
+        else cast(list[dict[str, Any]], view["tracks"])
+    )
     by_slot = {(track["kind"], track["index"]): track for track in tracks}
     actual_counts: dict[str, int] = {}
     for kind in ("video", "audio", "subtitle"):
@@ -2468,6 +2484,11 @@ def observe_current_timeline_v2(
         if timeline.GetTrackName(track["kind"], track["index"]) != track["name"]:
             raise WorkflowV2Error(f"track name differs: {track['id']}")
 
+    copies = (
+        graphic_background_native.verify(background, view, timeline)
+        if background is not None
+        else set()
+    )
     events = cast(list[Mapping[str, Any]], view["events"])
     expected_events = {event["id"]: event for event in events}
     if len(expected_events) != len(events):
@@ -2482,6 +2503,8 @@ def observe_current_timeline_v2(
     for kind, count in actual_counts.items():
         for index in range(1, count + 1):
             for item in _read_track_items(timeline, kind, index):
+                if copies and item.GetUniqueId() in copies:
+                    continue
                 if (
                     applicable_transitions
                     and kind == "video"
@@ -3732,7 +3755,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 != timeline["startFrame"] + timeline["durationFrames"]
             ):
                 discrepancies.append("timeline-end")
-            expected_tracks = _native_otio_transport_tracks(view)
+            background = getattr(self, "_v2_graphic_background", None)
+            expected_tracks = (
+                _native_otio_transport_tracks(view)
+                if background is not None
+                or getattr(self, "_native_otio_imported", False)
+                else view["tracks"]
+            )
             actual_track_counts: dict[str, int] = {}
             for kind in ("video", "audio", "subtitle"):
                 expected_count = max(
@@ -3761,10 +3790,21 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     if value["id"] == event["trackId"]
                 )
                 by_track.setdefault((track["kind"], track["index"]), []).append(event)
+            copies = (
+                graphic_background_native.verify(background, view, self.timeline)
+                if background is not None
+                else set()
+            )
             for kind, track_count in actual_track_counts.items():
                 for index in range(1, track_count + 1):
                     expected = by_track.get((kind, index), [])
                     actual_items = list(self.timeline.GetItemListInTrack(kind, index))
+                    if copies:
+                        actual_items = [
+                            item
+                            for item in actual_items
+                            if item.GetUniqueId() not in copies
+                        ]
                     if self._v2_transition_plans and kind == "video":
                         actual_items = [
                             item
@@ -3937,8 +3977,15 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                         discrepancies.append("event-source-frames")
                                 actual_start = item.GetSourceStartFrame()
                                 actual_end = item.GetSourceEndFrame()
+                                background_video_clock = (
+                                    background is not None
+                                    and source_clock_rate in {(30, 1), (30000, 1001)}
+                                )
                                 if (
-                                    source_clock_rate == (25, 1)
+                                    (
+                                        source_clock_rate == (25, 1)
+                                        or background_video_clock
+                                    )
                                     and source_record.get("kind") == "video"
                                     and (actual_start, actual_end)
                                     != expected_source_range
@@ -3974,6 +4021,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                             media_properties=properties_method(),
                                             record_duration=record["durationFrames"],
                                             allow_25fps_video=True,
+                                            allow_background_video=background_video_clock,
                                         )
                                     )
                                     if not source_range_matches:
@@ -3995,9 +4043,30 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                         )
                                     elif actual_start != expected_source_range[0]:
                                         discrepancies.append("event-source-start")
+                                    exclusive_narration_end = (
+                                        background is not None
+                                        and self._exclusive_narration_end
+                                        and event["kind"] == "narration"
+                                        and source_clock_rate is not None
+                                        and actual_start == expected_source_range[0]
+                                        and actual_end == expected_source_range[1] + 1
+                                        and _audio_edges_match(
+                                            item,
+                                            Fraction(
+                                                expected_source_range[0]
+                                                * source_clock_rate[1],
+                                                source_clock_rate[0],
+                                            ),
+                                            Fraction(
+                                                actual_end * source_clock_rate[1],
+                                                source_clock_rate[0],
+                                            ),
+                                        )
+                                    )
                                     if (
                                         event["kind"] not in _SOUND_KINDS
                                         and actual_end != expected_source_range[1]
+                                        and not exclusive_narration_end
                                         and not (
                                             source_clock_rate
                                             == _QUALIFIED_FRACTIONAL_RATE
@@ -4124,6 +4193,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             self._verify_bins(discrepancies)
             self._verify_media_inventory(view, discrepancies)
             self._verify_v2_transitions(discrepancies)
+        except graphic_background_native.GraphicBackgroundError as error:
+            discrepancies.append(str(error))
         except (AttributeError, KeyError, TypeError, ValueError):
             discrepancies.append("readback-api")
         if discrepancies:
@@ -4506,18 +4577,21 @@ def _fractional_source_range_matches(
     record_duration: int,
     allow_24fps: bool = False,
     allow_25fps_video: bool = False,
+    allow_background_video: bool = False,
     transition_handles: tuple[int, int] = (0, 0),
     exclusive_narration_end: bool = False,
 ) -> bool:
-    """Check qualified fractional, 24 fps and observed 25 fps video clocks."""
+    """Check measured source clocks against source time and pinned media."""
     try:
         rate = _frame_rate(timeline)
-        integer_video = allow_25fps_video is True and rate == (25, 1)
+        exclusive_video = (allow_25fps_video is True and rate == (25, 1)) or (
+            allow_background_video is True and rate in {(30, 1), (30000, 1001)}
+        )
         if rate != _QUALIFIED_FRACTIONAL_RATE and not (
-            (allow_24fps is True and rate == (24, 1)) or integer_video
+            (allow_24fps is True and rate == (24, 1)) or exclusive_video
         ):
             return False
-        if integer_video and source.get("kind") != "video":
+        if exclusive_video and source.get("kind") != "video":
             return False
         rate_seconds = Fraction(rate[1], rate[0])
         source_id = event.get("sourceId")
@@ -4739,7 +4813,7 @@ def _fractional_source_range_matches(
             if isinstance(verification, Mapping)
             else None
         )
-        if integer_video:
+        if exclusive_video:
             native_source_range_matches = (
                 actual_start == expected_start and actual_end == expected_end
             )
@@ -4938,8 +5012,9 @@ def _require_studio_2121_build(
     qualified_route: object | None,
     bar_removal: bool,
     swish_only: bool,
+    quote_background: bool = False,
 ) -> None:
-    """Keep 21.2.1 admission at the profiles exercised in #2334."""
+    """Keep 21.2.1 admission at the profiles exercised in #2334 and #2550."""
     if existing_project is not None or (
         external_scripting != "Local" or qualified_route is not QUALIFIED_CLI_ROUTE
     ):
@@ -4961,6 +5036,16 @@ def _require_studio_2121_build(
         for source in manifest["sources"]
         if source.get("narrationAudio") is not None
     )
+    # #2550 measured pictures, narration and quote boxes. A separate picture
+    # overlay outside the effect intervals uses ordinary video placement.
+    if (
+        quote_background
+        and kinds <= {"primary_visual", "overlay_visual", "narration", "quote_box"}
+        and graphic_background_native.overlays_clear_of_graphics(view)
+        and mono_narration
+        and not applied
+    ):
+        return
     if (
         _plain_video_timeline(view, allow_row_audio=True)
         and mono_narration
@@ -5306,7 +5391,15 @@ def run_workflow_delivery_v2(
                 ),
             }
         )
-        if not result["nativeRateQualified"] and action == "build":
+        if (
+            not result["nativeRateQualified"]
+            and action == "build"
+            and not (
+                is_2997
+                and external_scripting == "Local"
+                and graphic_background_native.enabled_graphics(view)
+            )
+        ):
             if is_2997:
                 result["refusal"] = _UNVERIFIED_2997_REFUSAL
                 raise WorkflowV2Error(_UNVERIFIED_2997_REFUSAL)
@@ -5439,13 +5532,6 @@ def run_workflow_delivery_v2(
             )
         if resolve is None:
             raise RuntimeError("Resolve did not inject an API object")
-        settings = _project_settings(timeline)
-        # The decimal setting is only Resolve's API label. Keep the rational
-        # clock for all timing, and check the open project's label in preflight.
-        if not result["nativeRateQualified"] and not (
-            is_2997 and existing_project is not None
-        ):
-            settings.pop("timelineFrameRate", None)
         factory = adapter_factory or PublicResolveAdapter
         stage = "Resolve connection preflight"
         adapter = factory(resolve)
@@ -5459,6 +5545,33 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
+        graphic_background, skipped_backgrounds = graphic_background_native.select(
+            view, connected_identity, external_scripting
+        )
+        if skipped_backgrounds:
+            result["graphicBackgroundWarning"] = {
+                "code": "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
+                "count": skipped_backgrounds,
+                "message": (
+                    "The blurred and darkened background behind "
+                    f"{skipped_backgrounds} "
+                    f"{'graphic' if skipped_backgrounds == 1 else 'graphics'} "
+                    "is unavailable in this Resolve Build. "
+                    "The build leaves those backgrounds as they are."
+                ),
+            }
+        if graphic_background is not None and is_2997:
+            result["nativeRateQualified"] = True
+        if not result["nativeRateQualified"] and action == "build":
+            result["refusal"] = _UNVERIFIED_2997_REFUSAL
+            raise WorkflowV2Error(_UNVERIFIED_2997_REFUSAL)
+        settings = _project_settings(timeline)
+        # The decimal setting is only Resolve's API label. Keep the rational
+        # clock for all timing, and check the open project's label in preflight.
+        if not result["nativeRateQualified"] and not (
+            is_2997 and existing_project is not None
+        ):
+            settings.pop("timelineFrameRate", None)
         accepted_identities = (
             INTRO_OUTRO_IDENTITIES if package.intro_outro else BUILD_IDENTITIES
         )
@@ -5490,6 +5603,17 @@ def run_workflow_delivery_v2(
             and all(is_swish(plan) for plan in direct_transitions)
             and not any(event["kind"] == "row_audio" for event in view["events"])
         )
+        if (
+            graphic_background is None
+            and native_image_motion.quote_background_motion_format(
+                timeline["width"], timeline["height"], rate
+            )
+            and package.prepared_motion_sources
+        ):
+            raise WorkflowV2Error(
+                "native image motion at this format requires the measured "
+                "Studio 21.2.1 quote background profile"
+            )
         # Only an applied native effect needs the qualified route. Named Cuts
         # remain in transition_plans for reopened inventory verification.
         if applied_wipes and (
@@ -5517,7 +5641,8 @@ def run_workflow_delivery_v2(
             if native_otio:
                 bar_removal_runtime_reason = "native_otio_route_unproven"
             elif connected_identity not in BAR_REMOVAL_IDENTITIES or (
-                connected_identity == STUDIO_21_2_1 and swish_only
+                connected_identity == STUDIO_21_2_1
+                and (swish_only or graphic_background is not None)
             ):
                 bar_removal_runtime_reason = "resolve_build_unproven"
             elif existing_project is not None:
@@ -5632,13 +5757,15 @@ def run_workflow_delivery_v2(
             raise WorkflowV2Error(INTRO_OUTRO_REFUSAL)
         if package.intro_outro and (
             native_otio
+            or graphic_background is not None
             or has_bar_removal_candidate
             or any(not is_swish(plan) for plan in direct_transitions)
             or any(event["kind"] == "row_audio" for event in view["events"])
         ):
             result["refusal"] = (
                 "An Intro or Outro needs direct delivery with Swish or Cut and "
-                "cannot be combined with native OTIO, black-bar removal or row audio."
+                "cannot be combined with native OTIO, quote backgrounds, black-bar "
+                "removal or row audio."
             )
             raise WorkflowV2Error(result["refusal"])
         try:
@@ -5677,6 +5804,7 @@ def run_workflow_delivery_v2(
                     qualified_route=qualified_route,
                     bar_removal=has_bar_removal_candidate,
                     swish_only=swish_only,
+                    quote_background=graphic_background is not None,
                 )
             except WorkflowV2Error as error:
                 result["refusal"] = str(error)
@@ -5763,6 +5891,7 @@ def run_workflow_delivery_v2(
                 Any, adapter
             ).lower_third_badge_hashes = package.lower_third_badge_hashes
             cast(Any, adapter).lower_third_badges = package.lower_third_badges
+        cast(Any, adapter)._v2_graphic_background = graphic_background
         cast(Any, adapter)._v2_transition_plans = transition_plans
         cast(Any, adapter)._bubble = bubble
         cast(Any, adapter)._v2_view_events = tuple(view["events"])
@@ -5914,8 +6043,10 @@ def run_workflow_delivery_v2(
             )
             mutate(
                 adapter.configure_tracks,
-                # Music leaves empty tracks below it, named as the import names them.
-                _native_otio_transport_tracks(view) if has_music else view["tracks"],
+                # Direct music and blur copies both need the gap tracks.
+                _native_otio_transport_tracks(view)
+                if has_music or graphic_background is not None
+                else view["tracks"],
                 label="configure tracks",
             )
             for event in runtime_view["events"]:
@@ -5927,6 +6058,17 @@ def run_workflow_delivery_v2(
                 adapter.apply_v2_transition,
                 plan,
                 label="apply signed picture transition",
+            )
+        if graphic_background is not None:
+            mutate(
+                graphic_background_native.place,
+                graphic_background,
+                runtime_view,
+                adapter.timeline,
+                adapter.pool,
+                package.root.parent,
+                adapter.assert_current_target,
+                label="place linked graphic backgrounds",
             )
         observe_next("save/reopen")
         mutate(

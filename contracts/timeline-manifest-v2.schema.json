@@ -838,6 +838,9 @@
         "introBubble": {
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/IntroBubbleV2"
         },
+        "backgroundEffect": {
+          "$ref": "script-document-v2.schema.json#/$defs/GraphicBackgroundEffectV2"
+        },
         "lowerThird": {
           "$ref": "script-document-v2.schema.json#/$defs/LowerThirdV2"
         },
@@ -866,6 +869,13 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": { "backgroundEffect": {} },
+            "required": ["backgroundEffect"]
+          },
+          "then": { "properties": { "kind": { "const": "quote_box" } } }
+        },
         {
           "if": {
             "properties": { "kind": { "enum": ["music", "row_audio"] } },

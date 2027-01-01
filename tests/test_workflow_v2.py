@@ -25,6 +25,7 @@ from test_v2_package import _music_package_case, _overlapping_music_case
 from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
+    graphic_background_native,
     lower_third_native,
     native_image_motion,
     prep_media_inputs,
@@ -713,6 +714,141 @@ class _FakeAdapter:
                 for index, event in enumerate(self.verified_view["events"])
             ],
         }
+
+
+@pytest.mark.parametrize(
+    ("identity", "overlay", "rate", "size", "delivers"),
+    [
+        (("21.2.0", "6"), None, (25, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "occupied", (25, 1), (1920, 1080), False),
+        (("21.2.1", "7"), None, (24000, 1001), (1920, 1080), True),
+        (("21.2.1", "7"), None, (25, 1), (1920, 1080), True),
+        (("21.2.1", "7"), None, (30000, 1001), (1920, 1080), True),
+        (("21.2.1", "7"), None, (30, 1), (1920, 1080), True),
+        (("21.2.1", "7"), None, (24000, 1001), (3840, 2160), True),
+        (("21.2.1", "7"), "before", (24, 1), (1920, 1080), True),
+        (("21.2.1", "7"), "overlapping", (24, 1), (1920, 1080), False),
+    ],
+)
+def test_quote_background_build_uses_the_measured_profile_or_warns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    overlay: str | None,
+    rate: tuple[int, int],
+    size: tuple[int, int],
+    delivers: bool,
+) -> None:
+    attestation, digest, _ = _make_package(tmp_path, frame_rate=rate)
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    for timeline in (package.view["timeline"], package.manifest["timeline"]):
+        timeline.update(width=size[0], height=size[1])
+    if overlay is not None:
+        if overlay == "occupied":
+            # This Studio is independently admitted by its measured Swish route.
+            object.__setattr__(package, "swish_cut", True)
+        package.view["tracks"].append(
+            {
+                "id": "occupied",
+                "kind": "video",
+                "index": 2 if overlay == "overlapping" else 3,
+                "name": "Overlay",
+            }
+        )
+        event = deepcopy(package.view["events"][0])
+        event.update(id="overlay", kind="overlay_visual", trackId="occupied")
+        package.view["events"].append(event)
+        source_event = deepcopy(package.manifest["events"][0])
+        source_event.update(
+            eventId="overlay",
+            kind="overlay_visual",
+            trackId="occupied",
+            trackRole="overlay",
+        )
+        package.manifest["events"].append(source_event)
+        event["v2Event"] = source_event
+        if overlay == "before":
+            # Ends on the same cut where the quote starts, outside its blur.
+            overlay_start = event["recordRange"]["startFrame"]
+            event["recordRange"]["durationFrames"] = 8
+            source_event["recordRange"]["endFrame"] = overlay_start + 8
+            event["sourceRange"]["durationFrames"] = 8
+            source_event["sourceRange"]["endFrame"] = (
+                source_event["sourceRange"]["startFrame"] + 8
+            )
+    package.view["tracks"].append(
+        {"id": "quotes", "kind": "video", "index": 4, "name": "Quotes"}
+    )
+    graphic = deepcopy(package.view["events"][0])
+    graphic.update(id="quote", kind="quote_box", trackId="quotes")
+    package.view["events"].append(graphic)
+    quote = deepcopy(package.manifest["events"][0])
+    quote.update(
+        eventId="quote",
+        kind="quote_box",
+        trackId="quotes",
+        backgroundEffect={"enabled": True, "blur": 0.015, "darken": 0.4},
+    )
+    if overlay == "before":
+        graphic["recordRange"]["startFrame"] += 8
+        graphic["recordRange"]["durationFrames"] -= 8
+        quote["recordRange"]["startFrame"] += 8
+    graphic["v2Event"] = quote
+    package.manifest["events"].append(quote)
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+    monkeypatch.setattr(workflow_v2, "_admit_quote_templates", lambda *_: {})
+
+    placements: list[Any] = []
+    monkeypatch.setattr(
+        graphic_background_native,
+        "place",
+        lambda placement, *_: placements.append(placement),
+    )
+
+    class Adapter(_FakeAdapter):
+        timeline = object()
+        pool = object()
+        _v2_graphic_background: Any = None
+
+        def connected_facts(self) -> Any:
+            return _Connected(version=identity[0], build=identity[1])
+
+    adapter = Adapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+        allow_fractional_native=True,
+        adapter_factory=lambda _: adapter,
+    )
+    if overlay == "overlapping":
+        assert graphic_background_native.plan(package.view) is not None
+        assert result["status"] == "stopped_safely", result
+        assert "not qualified" in result["refusal"]
+        assert adapter.mutations == 0
+        assert not placements
+        return
+    assert result["status"] == "verified", result
+    assert adapter.calls.count("place_event") == len(package.view["events"])
+    if delivers:
+        (placement,) = placements
+        assert adapter._v2_graphic_background is placement
+        if overlay == "before":
+            assert {segment.picture["kind"] for segment in placement.segments} == {
+                "primary_visual"
+            }
+        assert "graphicBackgroundWarning" not in result
+    else:
+        assert not placements
+        assert adapter._v2_graphic_background is None
+        warning = result["graphicBackgroundWarning"]
+        assert warning["code"] == "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE"
+        assert warning["count"] == 1
+        assert "1 graphic" in warning["message"]
 
 
 @pytest.mark.slow
@@ -5124,6 +5260,62 @@ def test_studio_2121_still_and_music_requires_the_measured_profile(
             qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
             bar_removal=False,
             swish_only=False,
+        )
+
+
+@pytest.mark.parametrize(
+    ("background", "extra", "disposition", "channels", "qualified"),
+    [
+        (True, None, None, 1, True),
+        (True, None, "cut", 1, True),
+        (False, None, None, 1, False),
+        (True, "music", None, 1, False),
+        (True, "row_audio", None, 1, False),
+        (True, "source_audio", None, 1, False),
+        (True, "table", None, 1, False),
+        (True, "lower_third", None, 1, False),
+        (True, None, "apply", 1, False),
+        (True, None, None, 2, False),
+    ],
+)
+def test_studio_2121_admits_only_the_measured_quote_background_mix(
+    tmp_path: Path,
+    background: bool,
+    extra: str | None,
+    disposition: str | None,
+    channels: int,
+    qualified: bool,
+) -> None:
+    kinds = ["primary_visual", "narration", "quote_box", *([extra] if extra else [])]
+    package = workflow_v2.VerifiedPackageV2(
+        root=tmp_path,
+        manifest={"sources": [{"narrationAudio": {"channels": channels}}]},
+        view={
+            "timeline": {
+                "startFrame": 0,
+                "width": 1920,
+                "height": 1080,
+                "frameRate": {"numerator": 25, "denominator": 1},
+            },
+            "events": [{"kind": kind} for kind in kinds],
+            "sources": [{"kind": "video"}, {"kind": "audio"}],
+        },
+        attestation={},
+    )
+    with (
+        nullcontext()
+        if qualified
+        else pytest.raises(workflow_v2.WorkflowV2Error, match="not qualified")
+    ):
+        workflow_v2._require_studio_2121_build(
+            package,
+            [{"disposition": disposition}] if disposition else [],
+            existing_project=None,
+            external_scripting="Local",
+            qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+            bar_removal=False,
+            swish_only=False,
+            quote_background=background,
         )
 
 

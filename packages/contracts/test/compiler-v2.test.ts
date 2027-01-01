@@ -311,6 +311,17 @@ describe("EV24 Table compilation", () => {
     expect(compileTimelineV2(doc, deps)).toEqual(compiled);
   });
 
+  it.each([true, false])("reports a Table background as unavailable in Resolve only when it is on (%s)", (enabled) => {
+    const { doc, deps, overlay } = tableFixture();
+    overlay.backgroundEffect = { enabled, blur: .015, darken: .4 };
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.diagnostics).toEqual(enabled ? [expect.objectContaining({
+      code: "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
+      severity: "warning",
+    })] : []);
+  });
+
   it.each([undefined, null, digest("wrong Table setting")])("refuses a missing or wrong installed pin (%s)", (pin) => {
     const { doc, deps, overlay } = tableFixture();
     if (pin === undefined) delete deps.tableTemplateRevision;
@@ -5123,23 +5134,22 @@ describe("Quote box compiler bindings", () => {
     expect(compiled.manifest.sources.some((source) => source.id === quote!.provenance.sourceId)).toBe(false);
   });
 
-  it("builds without an enabled background effect and warns that Resolve cannot show it yet", () => {
+  it("carries enabled quote backgrounds to Resolve without changing placement", () => {
     const { doc, deps } = quoteBoxFixture();
     const plain = compileTimelineV2(doc, deps);
     if (!plain.ok) throw new Error("Expected the plain quote box to build");
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
     const box = row.overlayEvents[0]!;
     box.backgroundEffect = { enabled: true, blur: .015, darken: .4 };
-    const warned = compileTimelineV2(doc, deps);
-    if (!warned.ok) throw new Error("The effect must not stop the build");
-    expect(warned.report.readiness.release).toBe("ready");
-    expect(warned.report.diagnostics.filter(item => item.code === "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE")).toEqual([
-      expect.objectContaining({ severity: "warning", message: expect.stringContaining("behind 1 graphic is not available in Resolve yet") as string }),
-    ]);
-    expect(warned.manifest.events.map(event => event.recordRange)).toEqual(plain.manifest.events.map(event => event.recordRange));
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error("Expected the quote background to build");
+    expect(compiled.report.readiness.release).toBe("ready");
+    expect(compiled.report.diagnostics.some(item => item.code === "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE")).toBe(false);
+    expect(compiled.manifest.events.find(event => event.kind === "quote_box")?.backgroundEffect).toEqual(box.backgroundEffect);
+    expect(compiled.manifest.events.map(event => event.recordRange)).toEqual(plain.manifest.events.map(event => event.recordRange));
     box.backgroundEffect.enabled = false;
     const off = compileTimelineV2(doc, deps);
-    expect(off.ok && off.report.diagnostics.some(item => item.code === "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE")).toBe(false);
+    expect(off.ok && off.manifest.events.find(event => event.kind === "quote_box")?.backgroundEffect).toBeUndefined();
   });
 
   it("carries the edited publication span from Research through compilation", () => {

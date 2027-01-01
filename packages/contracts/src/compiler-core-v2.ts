@@ -2406,6 +2406,8 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           audio: null,
           pictureTreatment: null,
           ...(table ? { table: structuredClone(table) } : lowerThird ? { lowerThird: structuredClone(lowerThird) } : { quoteBox: structuredClone(overlay.quoteBox!) }),
+          ...(overlay.quoteBox && overlay.backgroundEffect?.enabled
+            ? { backgroundEffect: structuredClone(overlay.backgroundEffect) } : {}),
         });
         if (table?.values.highlightWord && requirePrepared && !wallCountdownPlanning) {
           diagnostics.push(diagnostic("TABLE_HIGHLIGHT_WORD_UNAPPLIED", "The Table highlight word is not applied yet. Highlighted rows remain lit for the whole clip.", entity("overlay_event", overlay.id, "table/values/highlightWord"), undefined, ["none"], "warning"));
@@ -3674,10 +3676,10 @@ export function planYouTubeNarrationShotsV2(documentInput: unknown, dependencies
   }
 }
 
-/** The Build goes ahead without the effect and says so, until #2550 delivers it. New quote boxes and tables start with it on. */
+/** Table backgrounds still need Resolve delivery (#2553). */
 function graphicBackgroundWarnings(document: ScriptDocumentV2): BuildDiagnosticV2[] {
   const count = document.activeDraft.blocks.reduce((total, block) => total + (block.type === "narration" && block.state === "active"
-    ? block.overlayEvents.filter(event => event.backgroundEffect?.enabled).length : 0), 0);
+    ? block.overlayEvents.filter(event => event.table && event.backgroundEffect?.enabled).length : 0), 0);
   return count ? [diagnostic("GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
     `The blurred and darkened background behind ${count === 1 ? "1 graphic" : `${count} graphics`} is not available in Resolve yet. The build leaves the background as it is.`,
     entity("document", document.id, "backgroundEffect"), undefined, ["none"], "warning")] : [];

@@ -640,6 +640,7 @@ export type TimelineEventV2 = {
   };
   quoteBox?: QuoteBoxV2;
   introBubble?: IntroBubbleV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   lowerThird?: LowerThirdV2;
   table?: TableV2;
   /**
