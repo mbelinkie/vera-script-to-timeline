@@ -4,7 +4,7 @@ import { presenterEdit } from "@vera/contracts/presenter-edit";
 import { ProjectCommentService } from "@vera/project-documents";
 import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { caret, narration, prose, savedTexts } from "./next-live-studio.js";
+import { caret, continueRecordedEdit, narration, prose, savedTexts } from "./next-live-studio.js";
 import { choose, narrationRow, takesFixture } from "./presenter-takes-fixture.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -760,6 +760,7 @@ it.each([[1024, 768], [1280, 800]])("reviews issues and keeps sentence pickups a
       const rewrite = row.text.indexOf("slowly");
       await caret(page, row.id, rewrite, rewrite + "slowly".length);
       await page.keyboard.insertText("quickly");
+      await continueRecordedEdit(page);
       await expect.poll(() => savedTexts(fixture)).toContain(row.text.replace("slowly", "quickly"));
       await opener(page).click();
       await clickKey("Next pickup");

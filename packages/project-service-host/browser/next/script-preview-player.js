@@ -12,6 +12,8 @@ const IMAGE_ELEMENTS = 4;
 const PREROLL = 0.5;
 /** How long Play waits for its picture and sound before it starts without them. */
 const START_WAIT_MS = 1200;
+/** Full clip sound must have decoded samples before the first clock advance. */
+const CLIP_START_WAIT_MS = 120_000;
 const AUDIO_START_WAIT_MS = 1000;
 /** A late picture leaves the previous one up this long before its card appears. */
 const LATE_MS = 200;
@@ -94,12 +96,31 @@ function clipInPoint(picture, rate) {
   return picture.clip.sourceInFrame / (own ? own.numerator / own.denominator : rate);
 }
 
+/** Cap sound at the selected source end, while retaining the plan's picture and row boundaries. */
+export function previewSoundEnd(sound, picture, rate, sourceRate = picture?.clip?.frameRate) {
+  const clip = picture?.clip;
+  const sourceEnd = clip && sourceRate && clip.sourceOutFrame !== null ?
+    sound.startFrame / rate + (clip.sourceOutFrame - clip.sourceInFrame) * sourceRate.denominator / sourceRate.numerator : Infinity;
+  return Math.min(Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate, sourceEnd);
+}
+
+/** A loaded clip's verified source clock supersedes the plan's estimate from rounded logged milliseconds. */
+function useVerifiedSoundClock(item, file, rate) {
+  if (item.sound.kind !== "clip" || !file?.sourceFrameRate) return;
+  const sourceRate = file.sourceFrameRate;
+  if (![sourceRate.numerator, sourceRate.denominator].every(value => Number.isSafeInteger(value) && value > 0))
+    throw new Error("Invalid verified clip sound clock");
+  item.end = previewSoundEnd(item.sound, item.picture, rate, sourceRate);
+}
+
 /** Narration and clip sound, in seconds. Music, ambience, effects and Resolve-only sound are left to Resolve. */
 export function previewSounds(plan, quietGainDb = -18) {
   const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
   return plan.sounds.filter(sound => (sound.kind === "narration" || sound.kind === "clip") && playable(sound)).map(sound => {
     const picture = sound.kind === "clip" ? pictures.get(sound.pictureId) ?? null : null;
-    const end = Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate;
+    // A picture can occupy the rounded-up final project frame; PCM cannot.
+    // Use the exact selected source range rather than demanding nonexistent tail samples.
+    const end = previewSoundEnd(sound, picture, rate);
     return { start: sound.startFrame / rate, end, sound, picture,
       key: JSON.stringify(picture ? [picture.source, picture.mediaReferenceId, clipInPoint(picture, rate)] : [sound.voice, sound.audioId, sound.sourceStartFrame ?? 0]),
       inPoint: picture ? clipInPoint(picture, rate) : (sound.sourceStartFrame ?? 0) / rate,
@@ -492,11 +513,16 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   }
   function loadVoice(voice) {
     voice.state = "loading";
+    // A retry is a new verified source request, not permission to reuse old decoded pieces.
+    voice.pieces.clear();
+    voice.wav = undefined;
     askFor(voice);
     const { item } = voice, { signal } = voice.controller;
     void (async () => {
       const file = await locate(voice, options => media.sound({ sound: item.sound, picture: item.picture, durationSeconds: item.end - item.start, attempt: voice.attempts, ...options }));
-      voice.zero = file.startSeconds ?? item.inPoint;
+      // The plan can have been replaced while the file was loading. Use the current entry.
+      useVerifiedSoundClock(voice.item, file, fps(plan));
+      voice.zero = file.startSeconds ?? voice.item.inPoint;
       const response = await fetchSound(file.url, { signal, headers: { Range: `bytes=0-${WAV_HEAD_BYTES - 1}` } });
       if (!response.ok) throw new Error(`Sound could not be read (${response.status})`);
       let bytes = await response.arrayBuffer();
@@ -724,6 +750,37 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     });
   }
 
+  function fullClipReadiness(now) {
+    const horizon = Math.min(now + AHEAD, limit());
+    let waiting = false;
+    for (const item of sounds) {
+      if (item.sound.kind !== "clip" || item.sound.level !== "full" || item.start >= horizon || item.end <= now + EPSILON) continue;
+      const voice = voices.get(item);
+      // A permanently unavailable source must not prevent the rest of the script playing.
+      if (voice?.state === "failed" && voice.attempts > RETRIES) continue;
+      if (voice?.state !== "ready") { waiting = true; continue; }
+      const from = Math.max(now, item.start), to = Math.min(horizon, item.end);
+      const numbers = pieceNumbers(voice, from, to);
+      if (!numbers.length) { abandonClipSound(voice); continue; }
+      if (!numbers.every(number => voice.pieces.get(number)?.buffer)) { waiting = true; continue; }
+      // A header or a truncated WAV does not prove the requested source samples exist.
+      const first = voice.pieces.get(numbers[0]), last = voice.pieces.get(numbers.at(-1));
+      if (first.at > voice.zero + from - item.start + EPSILON ||
+          last.at + last.buffer.duration < voice.zero + to - item.start - 1 / context.sampleRate) {
+        abandonClipSound(voice);
+      }
+    }
+    return waiting ? "waiting" : "ready";
+  }
+
+  function abandonClipSound(voice) {
+    // Do not schedule an incomplete clip late after giving up on its start.
+    fail(voice, new Error("Clip sound unavailable"));
+    voice.attempts = RETRIES + 1;
+    voice.pieces.clear();
+    silence(voice);
+  }
+
   async function play({ from, rowOnly = false } = {}) {
     if (destroyed || !plan || !plan.durationFrames) return "nothing_to_play";
     let start = from === undefined ? position() : secondsOf(from);
@@ -749,9 +806,24 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     await Promise.race([resumed, pause(AUDIO_START_WAIT_MS)]);
     if (mine !== run) return "replaced";
     if (context.state !== "running") { stop("blocked"); tick(); return "blocked"; }
-    while (!readyToStart(base) && win.performance.now() - asked < START_WAIT_MS) {
+    for (;;) {
+      const elapsed = win.performance.now() - asked, clip = fullClipReadiness(base);
+      if (clip === "waiting" && elapsed >= CLIP_START_WAIT_MS) {
+        // Bounded readiness wait. Abort only unresolved Full clips in this window,
+        // leaving pictures, already-ready sound and narration available.
+        for (const voice of voices.values()) {
+          if (voice.item.sound.kind !== "clip" || voice.item.sound.level !== "full" ||
+              voice.item.start >= Math.min(base + AHEAD, limit()) || voice.item.end <= base + EPSILON) continue;
+          const numbers = voice.state === "ready" ?
+            pieceNumbers(voice, Math.max(base, voice.item.start), Math.min(base + AHEAD, limit(), voice.item.end)) : [];
+          if (!numbers.length || !numbers.every(number => voice.pieces.get(number)?.buffer)) abandonClipSound(voice);
+        }
+        break;
+      }
+      if (clip === "ready" && (readyToStart(base) || elapsed >= START_WAIT_MS)) break;
       await pause(10);
       if (mine !== run) return "replaced";
+      if (context.state !== "running") { stop("blocked"); tick(); return "blocked"; }
     }
     origin = context.currentTime + SOUND_LEAD * 2;
     latest = base;
@@ -797,6 +869,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
       const same = sounds.find(item => !voices.has(item) && item.key === voice.item.key && item.end > base && covers(voice, item));
       voices.set(same ?? voice.item, voice);
       if (!same) continue;
+      useVerifiedSoundClock(same, voice.file, fps(next));
       const aligned = same.gain === voice.item.gain && [...voice.nodes].every(([number, entry]) => {
         const starts = same.start + number * PIECE_SECONDS - voice.zero, end = Math.min(starts + entry.node.buffer.duration, same.end, limit());
         return Math.abs(contextTimeAt(starts) - entry.zeroAt) < 0.002 && Math.abs(contextTimeAt(end) - entry.endsAt) < 0.002;

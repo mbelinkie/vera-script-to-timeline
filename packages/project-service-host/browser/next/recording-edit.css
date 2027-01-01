@@ -1,0 +1,22 @@
+/* The marks are siblings of the prose, not children of contenteditable. */
+.recording-marks { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+.recording-marks > span { position: absolute; pointer-events: none; }
+.recording-green-line { background: #4a9c6d; border-radius: 1px; }
+.recording-amber-line { background: #be8a32; border-radius: 1px; }
+.recording-held-tint { background: rgba(234, 181, 75, .19); border-radius: 2px; }
+.recording-marker { position: absolute; width: 24px; height: 24px; min-width: 24px; padding: 0; border: 0; background: transparent; color: #b17b23; font: 13px/24px Inter, sans-serif; text-align: center; pointer-events: auto; cursor: default; z-index: 2; }
+.recording-marker:focus-visible { outline: 2px solid #b8933f; outline-offset: -2px; border-radius: 4px; }
+.recording-marker-tip { display: none; position: absolute; bottom: 100%; left: 0; width: 230px; max-width: 45vw; padding: 8px 10px; background: #fff9e9; color: #503b1a; border: 1px solid #d6bc82; border-radius: 6px; box-shadow: 0 3px 9px #0002; text-align: left; font: 12px/1.4 Inter, sans-serif; pointer-events: none; }
+.recording-tip-below .recording-marker-tip { bottom: auto; top: 100%; }
+.recording-marker:hover .recording-marker-tip, .recording-marker:focus .recording-marker-tip { display: block; }
+.recording-confirmation { box-sizing: border-box; margin: 8px 0 10px; padding: 11px 12px; border: 1px solid #ddbd76; border-radius: 6px; background: #fffbef; color: #3d3020; font: 12.5px/1.45 Inter, sans-serif; position: relative; }
+.recording-confirmation-title { display: block; font-size: 13px; font-weight: 600; }
+.recording-confirmation-summary { color: #805619; font-weight: 500; margin: 4px 0; overflow-wrap: anywhere; }
+.recording-confirmation-detail { margin: 4px 0 10px; }
+.recording-confirmation-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+.recording-confirmation-preference, .recording-warning-setting { display: flex; align-items: center; gap: 6px; }
+.recording-confirmation-preference { margin-right: auto; }
+.recording-warning-setting { padding: 10px 0 2px; font: 12px/1.4 Inter, sans-serif; }
+.recording-confirmation-controls button { border: 1px solid #c7bdab; border-radius: 4px; background: white; color: #473824; padding: 6px 10px; font: inherit; cursor: pointer; }
+.recording-confirmation-controls .recording-continue { background: #b58c3d; border-color: #a57d2e; color: white; }
+.recording-continue[aria-disabled="true"] { opacity: .55; cursor: default; }

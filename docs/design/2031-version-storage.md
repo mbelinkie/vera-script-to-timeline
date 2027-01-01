@@ -116,7 +116,11 @@ merge did not check it, and an empty starting point there would delete live word
 2. **Writing release:** a second pull request that starts writing differences.
 
 Going back from 2 to 1 needs no data change: 1 can read everything. Going back to before 1 means restoring the
-backup taken before it, as with every migration. The two parts are separate commits on the branch.
+backup taken before it, as with every migration.
+
+The writing release adds no migration on purpose: a new one would make the reading release refuse to start, and going
+back to it would then need a backup. So the database cannot tell whether every VERA has the reading release. Whoever
+releases it must make sure of that.
 
 ## Merging with other branches
 

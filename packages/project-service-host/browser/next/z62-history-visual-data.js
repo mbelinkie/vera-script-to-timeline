@@ -23,7 +23,7 @@ export function sameSavedContent(a, b) {
 // The live service stamps these on each saved revision, and never on the shared script a page
 // holds (LIVE_FIELDS in project-collaboration/src/service.ts). The saved digest still covers them.
 const liveFields = new Set(["liveHeadSequence", "liveStateVector", "liveContentHash"]);
-const withoutLiveFields = document => record(document) ?
+export const withoutLiveFields = document => record(document) ?
   Object.fromEntries(Object.entries(document).filter(([key]) => !liveFields.has(key))) : document;
 export const sameSavedScript = (shown, saved) => sameSavedContent(withoutLiveFields(shown), withoutLiveFields(saved));
 

@@ -11,6 +11,7 @@ import { normalizeResearchStillPage } from "../research-still-panel.js";
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { createRecordingHold, sameBasis, sameRecordingTarget, recordingFingerprint, retainPreviewRemovals } from "./recording-edit-hold-model.js";
 import { captureStillCredit, stillCreditFor } from "./z32-still-credit.js";
 import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "./z44-research-capture.js";
 import { footageCatalogCards } from "./z41-library-data.js";
@@ -327,7 +328,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id),
   // #1979: a signed-in session's shared script (live-script.js). Commands, typing
   // groups and labels stay here; it owns the document, the saves and the history.
-  live = null }) {
+  live = null, recording = null, recordingWarnings = null, onRecordingResult = () => {} }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
@@ -419,9 +420,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       same(pendingGapRow(state.document, item.row.id), item.row)).map(item => ({
         rowId: item.row.id, payloadId: item.row.payload.payloadId, status: item.status,
       }));
-    return { ...state, gapPreparation };
+    return { ...state, gapPreparation, recordingHold: recordingHold.read() };
   };
   const changed = () => {
+    recordingHold.check();
     const state = read();
     for (const item of gapBindings.values()) {
       if (item.status !== "pending") {
@@ -598,6 +600,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return refuse(movedMessage);
   }
   const enqueue = (task, isEdit, besideScript = false) => {
+    if (recordingHold.read()) return Promise.resolve({ ok: false, message: "Finish the held recording edit first." });
     if (disposed || live && !besideScript && !live.state().writable) return Promise.resolve({ ok: false, message: read().message });
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
@@ -700,7 +703,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
 
   function captureQueuedTarget(target, capture) {
-    if (!target || sortingOwner || restoreLock || blocked()) return Promise.resolve(null);
+    if (!target || recordingHold.read() || sortingOwner || restoreLock || blocked()) return Promise.resolve(null);
     // Live typing is already in the shared script when its input event returns.
     if (live) return Promise.resolve(capture(latest(), { ...target, selection: { ...target.selection } }));
     const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
@@ -797,6 +800,100 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (live && !read().settled) await live.shownHead();
   }
   const headNow = () => ({ document, revision, digest });
+  const recordingBasis = () => {
+    const state = live ? readLive() : read();
+    if (!state.writable || state.unstorable || blocked() || restoreLock || sortingOwner) return null;
+    const head = live?.recordingHead?.() ?? (live ? state : headNow());
+    return { projectId, document: latest(), revision: head.revision, digest: head.digest, liveSequence: head.liveSequence,
+      accessEpoch: live?.accessEpoch?.() ?? 0 };
+  };
+  const recordingRequired = rowId => !!recording && (recordingHold.read() !== null ||
+    !recording()?.canSkip?.(rowId, read()));
+  async function prepareRecording(item, signal) {
+    // Previous commands belong to the writer, not this private edit. They
+    // must finish before we may name a saved basis. No command is queued here.
+    if (!live) await settled();
+    signal.throwIfAborted();
+    const saved = live ? await live.settledHead() : await acknowledged() ? headNow() : null;
+    const base = recordingBasis(), draft = item.draft;
+    if (!saved || !base || !sameRecordingTarget(item.base, base, draft) ||
+        !sameBasis(base, { ...base, ...saved }) || !savedDigest.test(saved.digest ?? ""))
+      throw new Error("The script changed before the recording edit could be checked.");
+    const exact = { ...base, revision: saved.revision, digest: saved.digest };
+    const prior = saved.document;
+    let next = prior, commands = [], focus = { rowId: draft.rowId, offset: draft.caret }, label = "Edit narration", draftEdit;
+    const step = async command => {
+      signal.throwIfAborted();
+      commands.push(command);
+      if (live) {
+        const result = live.applyRow(next, command);
+        if (!result.ok) throw new Error(result.diagnostics?.[0]?.message || "Edit could not be applied.");
+        next = result.document;
+      } else next = await apply(next, command);
+    };
+    if (draft.command) {
+      await step(draft.command);
+      label = draft.label;
+      focus = draft.focus;
+    } else {
+      const edit = textEditAt(draft.before, draft.after, draft.caret);
+      if (edit) {
+        await step({ kind: "edit_narration_text", rowId: draft.rowId, ...edit, editId: newId() });
+        if (next.activeDraft.blocks.find(row => row.id === draft.rowId)?.text === draft.after) draftEdit = { rowId: draft.rowId, ...edit };
+      }
+      if (draft.splitOffsets?.length && edit) {
+        let current = draft.rowId, removedTotal = 0, rows = 1;
+        let caret = draft.caret ?? draft.after.length;
+        for (const offset of draft.splitOffsets) {
+          const cut = offset - removedTotal;
+          const source = next.activeDraft.blocks.find(row => row.id === current);
+          const token = source?.tokens?.find(t => t.startOffset >= cut + 2);
+          if (!token || !source.tokens.some(t => t.endOffset <= cut)) continue;
+          const newRowId = newId();
+          await step({ kind: "split_row", rowId: current, newRowId, at: { beforeTokenId: token.id } });
+          const created = next.activeDraft.blocks.find(row => row.id === newRowId);
+          const removed = source.text.length - created.text.length;
+          if (caret >= removed && focus.rowId === current) {
+            caret -= removed; focus = { rowId: newRowId, offset: caret };
+          }
+          removedTotal += removed;
+          current = newRowId;
+          rows++;
+        }
+        if (rows > 1) { label = "Paste as " + rows + " rows"; draftEdit = undefined; }
+      }
+    }
+    if (!commands.length) return { base: exact, next, touched: [], focus, label };
+    signal.throwIfAborted();
+    const script = { documentId: prior.id, revision: saved.revision, digest: saved.digest };
+    const response = await send(`/authoring/projects/${projectId}/presenter-recordings/edit-preview`, "POST", { script, commands }, signal);
+    const answer = await response.json();
+    if (!response.ok || answer.projectId !== projectId || !same(answer.script, script) ||
+        !Array.isArray(answer.touched) || !Array.isArray(answer.retainedRemovals) ||
+        answer.proposalDigest !== await recordingFingerprint(next))
+      throw new Error("The exact recording edit could not be checked. Your draft has not been saved.");
+    next = retainPreviewRemovals(next, answer.retainedRemovals);
+    if (answer.retainedDigest !== await recordingFingerprint(next)) throw new Error("The recorded removal evidence changed.");
+    return { base: exact, next, touched: answer.touched, focus, label, draftEdit };
+  }
+  const recordingHold = createRecordingHold({ basis: recordingBasis, prepare: prepareRecording, changed, warningsEnabled: () => recordingWarnings?.enabled !== false,
+    commit(preview, item, automatic) {
+      if (!sameBasis(preview.base, recordingBasis())) return { ok: false, message: "The script or your access changed." };
+      const prior = latest(), focus = preview.focus;
+      if (prior !== preview.next) {
+        group = null;
+        document = prior;
+        commit({ document: prior, label: preview.label, focus: item.originalFocus, reverseFocus: focus }, preview.next,
+          live && !item.draft.command && !item.draft.splitOffsets?.length ? { rowId: item.draft.rowId, caret: focus.offset,
+            shown: true, draftEdit: preview.draftEdit } : undefined);
+        group = null;
+      }
+      const result = { ok: true, focus, document: latest(), redraw: !!item.draft.command || !!item.draft.splitOffsets?.length ||
+        preview.next.activeDraft.blocks.find(row => row.id === item.draft.rowId)?.text !== item.draft.after };
+      if (automatic) queueMicrotask(() => { if (!disposed) onRecordingResult(result); });
+      return result;
+    }
+  });
   const refuse = (message, conflict = false) => {
     refusal = message;
     // A shared script always shows what was really saved, so nothing has to stop here.
@@ -2128,6 +2225,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
 
   return {
     read,
+    recordingRequired,
+    recordingComposition(active) { recordingHold.composition(active); },
+    continueRecording(id, version) { return recordingHold.accept(id, version); },
+    cancelRecording() { group = null; return recordingHold.cancel(); },
     live: !!live,
     openPresence: live?.openPresence,
     request: live?.send,
@@ -2187,7 +2288,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     beginRestore(basis, token) {
       const at = live ? read() : { revision, digest };
       const head = at.recoveryHead ?? at;
-      if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
+      if (recordingHold.read() || !token || basis?.projectId !== projectId || basis.documentId !== document.id ||
           basis.revision !== head.revision || basis.digest !== head.digest || live && !at.writable && !restoreLock ||
           queued || saving || dirty || pending || failure || sortingOwner || placementPending) return false;
       if (restoreLock) return restoreLock === token;
@@ -2212,7 +2313,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // The trial owns the saved writer for the entire Sorting page, including
     // its read-only acceptance preview. Acquire only an idle, durable basis.
     acquireSorting(basis) {
-      if (sortingOwner || restoreLock || queued || saving || dirty || pending || failure ||
+      if (recordingHold.read() || sortingOwner || restoreLock || queued || saving || dirty || pending || failure ||
           !live && (basis.revision !== revision || basis.digest !== digest) ||
           basis.document?.id !== document.id || basis.document?.projectId !== projectId) return null;
       const token = {};
@@ -2571,7 +2672,26 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     /** Typed text replaces `before` with `after` in one narration row. */
-    edit(rowId, before, after, { typing = false, paint = false, caret } = {}) {
+    edit(rowId, before, after, { typing = false, paint = false, caret, originalFocus, splitOffsets = [] } = {}) {
+      // An unstorable live head has no saved basis for a preview. Refuse the
+      // edit so the ordinary typing recovery keeps the whole draft to copy.
+      const liveState = live?.state();
+      if (liveState?.unstorable) return Promise.resolve({ ok: false, message: liveState.message });
+      if (recordingRequired(rowId)) {
+        const row = latest().activeDraft.blocks.find(row => row.id === rowId);
+        if (!recordingHold.read() && !(row?.type === "narration" && row.state === "active" && !row.plainDirection && row.text === before ||
+          row?.type === "visual_only" && row.clearedNarration && before === ""))
+          return Promise.resolve({ ok: false, message: "This text changed before the edit was saved." });
+        const edit = textEditAt(before, after, caret);
+        if (!recordingHold.read() && !splitOffsets.length && edit && live?.sameSpoken) {
+          const trial = live.applyRow(latest(), { kind: "edit_narration_text", rowId, ...edit, editId: newId() });
+          const proposed = trial.ok && trial.document.activeDraft.blocks.find(row => row.id === rowId);
+          if (row?.type === "narration" && proposed?.type === "narration" && live.sameSpoken(row, proposed))
+            return Promise.resolve(liveEdit(rowId, before, after, typing, now(), paint, caret));
+        }
+        return Promise.resolve(recordingHold.edit({ rowId, before, after, caret: caret ?? after.length, splitOffsets, splice: edit },
+          originalFocus ?? { rowId, offset: edit?.startOffset ?? 0 }));
+      }
       const at = now();
       if (live) return Promise.resolve(liveEdit(rowId, before, after, typing, at, paint, caret));
       const result = run(async () => {
@@ -2632,6 +2752,18 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * paste of several blocks (`paste`). Resolves where the caret goes next.
      */
     structural(rowId, chosen) {
+      if (chosen.kind === "paste" && recordingRequired(rowId)) {
+        const row = latest().activeDraft.blocks.find(row => row.id === rowId);
+        const held = recordingHold.read();
+        const before = held?.draft.rowId === rowId ? held.draft.after : row?.text;
+        if (typeof before !== "string") return Promise.resolve({ ok: false });
+        const inserted = chosen.blocks.join("\n\n");
+        const after = before.slice(0, chosen.startOffset) + inserted + before.slice(chosen.endOffset);
+        return Promise.resolve(recordingHold.edit({ rowId, before, after, caret: chosen.startOffset + inserted.length,
+          splice: { startOffset: chosen.startOffset, endOffset: chosen.endOffset, insertedText: inserted },
+          splitOffsets: [...inserted.matchAll(/\n\n/gu)].map(match => chosen.startOffset + match.index) },
+          { rowId, offset: chosen.startOffset }));
+      }
       // The caret was chosen in the row as it reads now; follow those words.
       const words = live?.follow(rowId);
       return run(async () => {
@@ -2906,6 +3038,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (guarded) {
         command = structuredClone(command);
         rowIntent = structuredClone(rowIntent);
+      }
+      if (recording && command.kind === "delete_rows" && command.rowIds.some(recordingRequired)) {
+        if (!matchesRowAction(latest(), rowIntent, command)) return Promise.resolve(refuse(staleRangeMessage));
+        const rowId = command.rowIds[0];
+        const before = latest().activeDraft.blocks.filter(row => command.rowIds.includes(row.id)).map(row => row.text ?? "").join("\n");
+        return Promise.resolve(recordingHold.edit({ rowId, before, after: "", command, label, focus: reverseFocus }, focus));
       }
       return run(async () => {
         group = null;
@@ -3973,7 +4111,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return shot ? retry.then(() => ({ redraw: document === shot })) : retry;
     },
     cancelWallCopy,
-    dispose() { disposed = true; for (const item of gapBindings.values()) item.controller.abort(); gapBindings.clear(); pendingTrim = null; clearRetry(); live?.close(); },
+    dispose() {
+      recordingHold.dispose();
+      disposed = true;
+      for (const item of gapBindings.values()) item.controller.abort();
+      gapBindings.clear();
+      pendingTrim = null;
+      clearRetry();
+      live?.close();
+    },
     /** The shared script or its save state changed without a command here. */
     refresh() { if (!queued) document = latest(); changed(); },
     /** Resolves once every queued edit has run and no save is in flight. */

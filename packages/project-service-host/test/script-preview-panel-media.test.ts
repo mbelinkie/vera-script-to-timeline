@@ -35,6 +35,15 @@ it("asks for one file per picture, and for a new one after a save", async () => 
   await vi.waitFor(() => { expect(asked.map(body => [body.action, body.expectedRevision ?? body.handle])).toEqual([["prepare", 1], ["cancel", "h1"], ["prepare", 2]]); });
 });
 
+it("preserves the verified source frame rate for the clip sound clock", async () => {
+  const { media } = service((body, handle) => ({
+    ...ready(body, handle), sourceFrameRate: { numerator: 24, denominator: 1 },
+  }));
+  expect(await media.sound({ sound, picture: clip, signal })).toMatchObject({
+    url: "preview-clip-sound:clip-1", startSeconds: 1.5, sourceFrameRate: { numerator: 24, denominator: 1 },
+  });
+});
+
 it("keeps a clip's sound playing when its file has been renewed", async () => {
   const { media, read } = service(ready, url => url.startsWith("/h1/") ? 409 : 206);
   const file = await media.sound({ sound, picture: clip, signal });

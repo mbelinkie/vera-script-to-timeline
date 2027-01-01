@@ -116,6 +116,8 @@ export interface QaHostInfrastructure {
   researchMedia?: ResearchMediaConfig;
   accountResearchMedia?: (projectId: string) => ResearchMediaConfig;
   scriptPreview?: ScriptPreviewConfig;
+  /** Shared source-local Research preview, independently authorized for every account/project. */
+  accountScriptPreview?: ScriptPreviewConfig;
   /**
    * #1979: a signed-in person's own Research catalog, read with that person's own
    * credential, for quotes, trim, binding and presentation. Never the host catalog.
@@ -172,10 +174,11 @@ export function createProjectApiWiring(
     const projectId = /^\/v1\/projects\/([a-fA-F0-9-]{36})(?:\/|$)/u.exec(pathname)?.[1];
     // Comments use the accepted live head inside their own transaction. A
     // discussion request does not materialize or revalidate the script. The
-    // article raster reads an already pinned saved head, never pending edits.
+    // article raster and recording edit preview read pinned saved heads
+    // without materializing pending edits.
     if (!projectId || isResolveCheckApiPath(pathname) || PROJECT_COMMENTS_PATH.test(pathname) || PROJECT_CONTRIBUTIONS_PATH.test(pathname) ||
         isDictionaryBrowserRoute(pathname.slice("/v1".length), request.method) ||
-        (request.method === "POST" && /^\/v1\/projects\/[^/]+\/document\/page-authoring\/article-raster$/u.test(pathname))) return await route(request);
+        (request.method === "POST" && /^\/v1\/projects\/[^/]+\/(?:document\/page-authoring\/article-raster|presenter-recordings\/edit-preview)$/u.test(pathname))) return await route(request);
     // Guarded writes must observe pending state inside their transaction.
     // Document consumers retain flush-before-read. A route with no saved
     // document dependency (the browser's per-edit access check, its build poll)
@@ -269,7 +272,8 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
   // independently verified bearer credentials. Sign-in is front-door-owned.
   return await startServer(config, { ...rest, ...(contributionSigningKey && { contributionSigningKey }),
     historySize: infrastructure.historySize ?? historySizeOutput(process.env),
-    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile,
+    accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions,
+      previewUsesVerifiedFrontDoorSession: frontDoor !== undefined } }, infrastructure.admission, frontDoor, pendingFile,
     privateResearchOrigin !== undefined && researchSecret ? { url: privateResearchOrigin, secret: researchSecret,
       ...(retainedPicturesRoot !== undefined && { picturesRoot: retainedPicturesRoot }) } : undefined);
 }
@@ -296,6 +300,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let imports: PresenterImport | undefined;
   let buildRequests: ProjectBuildRequestService | undefined;
   let previewNarration: PreviewNarration | undefined;
+  let sharedPreviewVoiceRoot: string | undefined;
   let pageCapture: PageCaptureHost | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
@@ -352,6 +357,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         }
       } finally {
         await previewNarration?.close();
+        if (sharedPreviewVoiceRoot) await rm(sharedPreviewVoiceRoot, { recursive: true, force: true });
         await historyWatch?.settled();
         await pool?.close();
         const root = await pageBuildRoot?.catch(() => undefined);
@@ -404,14 +410,27 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret, privateResearch.picturesRoot);
     const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode, accountResearch?.readRoleChangedBy);
     const { researchMedia } = infrastructure;
-    // Beside the private identity too, and away from every folder a build uses. A shared host has no
-    // private identity file and is not the writer's own computer, so it never speaks.
+    // Local narration may read the enrolled project's prepared inputs. Shared
+    // narration uses a fresh host-private cache, never the enrolled build's paths.
+    // Both modes use the authenticated saved document and settings for their plan.
     if (config.deploymentMode === "development-qa") previewNarration = new PreviewNarration({
       voiceRoot: resolve(dirname(realpathSync(config.identityFile)), "preview-voice-" + config.databaseName),
       voice: infrastructure.previewVoice ?? null,
       ...(researchMedia?.preparedInputs ? { prepared: { projectId: researchMedia.projectId, directory: researchMedia.preparedInputs } } : {}),
       buildRoots: [...checkoutRoots, ...researchMedia ? [researchMedia.mediaRoot, ...researchMedia.exportRoot ? [researchMedia.exportRoot] : []] : []],
     });
+    if (shared) {
+      // A fresh 0700 directory also prevents audio from another database or a
+      // previous restored catalog being served under a reused project ID.
+      sharedPreviewVoiceRoot = await mkdtemp(resolve(await realpath(tmpdir()), "vera-shared-preview-voice-"));
+      previewNarration = new PreviewNarration({
+        voiceRoot: sharedPreviewVoiceRoot,
+        voice: infrastructure.previewVoice === undefined ? systemPreviewVoice() : infrastructure.previewVoice,
+        buildRoots: [...checkoutRoots, ...(infrastructure.accountScriptPreview ?
+          [infrastructure.accountScriptPreview.mediaRoot, ...infrastructure.accountScriptPreview.exportRoot ?
+            [infrastructure.accountScriptPreview.exportRoot] : []] : [])],
+      });
+    }
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
@@ -650,6 +669,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         await auth.authorizeRequest(projectId, principal, action);
       };
       const catalog = await accountResearchCatalog?.(principal);
+      const previewConfig = infrastructure.accountScriptPreview ?? infrastructure.scriptPreview;
       return { authorizeTimelineProject,
         prepareStashWordPlacements: (projectId, writeSessionId, placements) =>
           documents.prepareStashWordPlacements(projectId, principal, writeSessionId, placements),
@@ -658,6 +678,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
+        ...(catalog && previewConfig && { scriptPreview: (bearer: string) =>
+          createScriptPreviewPort(previewConfig, { catalog, authorizeTimelineProject }, authorizeTimelineProject,
+            readSavedHead, origin, bearer) }),
         ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input),
           ...presentationPortsFor(() => Promise.resolve(principal)) } };
@@ -676,13 +699,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         async (projectId, writeSessionId, placements) =>
           documents.prepareStashWordPlacements(projectId, await enrolledPrincipal(), writeSessionId, placements),
         recordings.prompterExports(enrolledPrincipal));
-    closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       Boolean(accountResearchCatalog), speech, readSavedHead,
       principal => requestService.listUnread(principal),
     );
+    closePreview = () => { authoring?.closePreview(); accountAuthoring?.closePreview(); };
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
     // publish itself checks the same permission again in its own transaction.

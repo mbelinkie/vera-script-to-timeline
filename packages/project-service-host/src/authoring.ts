@@ -183,6 +183,7 @@ export const isSettingsBrowserRead = (path: string, method: string): boolean =>
   method === "GET" && PROJECT.exec(path)?.[1] === "/settings";
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 // Read only: recordings are published by the local import, never by the page.
+const PRESENTER_EDIT_PREVIEW = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings\/edit-preview$/u;
 const PRESENTER_RECORDINGS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings(?:\/(?:status|pace-samples|export-sequence)|\/(?:analyses|readings)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?$/u;
 const PRESENTER_TAKES = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/presenter-recordings\/takes$/u;
 export const isPresenterTakesRead = (path: string, method: string): boolean =>
@@ -1526,6 +1527,7 @@ export function createAuthoringHandler(
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || localFileRoute || (musicWarnings && request.method === "GET") ||
       (PRESENTER_RECORDINGS.test(path) && request.method === "GET" && request.body === null) ||
+      (PRESENTER_EDIT_PREVIEW.test(path) && request.method === "POST") ||
       ((BUILD_DISPLAY.test(path) || RESOLVE_INVENTORY.test(path)) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
@@ -3817,7 +3819,7 @@ export function createAuthoringHandler(
       const value = request.headers.get(key);
       if (value !== null) headers.set(key, value);
     }
-    if (isPageAuthoring && trustedAccountBrowser) {
+    if ((isPageAuthoring || PRESENTER_EDIT_PREVIEW.test(path)) && trustedAccountBrowser) {
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);
     }

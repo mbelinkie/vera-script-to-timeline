@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { createServer } from "node:net";
-import { isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { readFrontDoorSecret } from "./front-door.js";
@@ -15,6 +15,7 @@ import { protectedCheckoutRoots, RELEASE_MANIFEST, startSharedCatalogServer, typ
 import { SharedAdmissionGate, type AdmissionIdentity } from "./shared-admission-fence.js";
 import { sharedResearchOrigin } from "./shared-research.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import type { ScriptPreviewConfig } from "./script-preview-port.js";
 
 /**
  * Research #287: Authoring's own start command in shared mode. Research's host runs it from a
@@ -35,11 +36,14 @@ const ALLOWED = new Set(["MODE", "SHARED_HOST", "SHARED_PORT", "SOURCE_SHA", "SH
   "SHARED_PASSWORD_FILE", "SHARED_FRONT_DOOR_SECRET_FILE", "SHARED_COUNTDOWN_ROOT", "SHARED_ADMISSION_ROOT",
   "SHARED_IDENTITY", "SHARED_PENDING_FILE", "SHARED_INTAKE_TOKEN_FILE", "SHARED_PAGE_CAPTURE_FILE", "SHARED_RESEARCH_ORIGIN",
   "SHARED_RESEARCH_MEDIA_ROOT", "SHARED_RESEARCH_EXPORT_ROOT", "SHARED_RESEARCH_PYTHON",
-  "SHARED_RESEARCH_PREPARED_ROOT"].map(name => "VERA_STT_" + name));
+  "SHARED_RESEARCH_PREPARED_ROOT", "SHARED_RESEARCH_PREVIEW_CACHE_ROOT"].map(name => "VERA_STT_" + name));
 
-export function sharedResearchSettings(env: NodeJS.ProcessEnv, cwd: string) {
+export function sharedResearchSettings(env: NodeJS.ProcessEnv, cwd: string, defaultPreviewCache?: string): Pick<SharedCatalogHostInfrastructure, "privateResearchOrigin" | "accountResearchMedia" | "accountScriptPreview"> {
   const origin = env.VERA_STT_SHARED_RESEARCH_ORIGIN;
-  if (origin === undefined) return {};
+  if (origin === undefined) {
+    if (env.VERA_STT_SHARED_RESEARCH_PREVIEW_CACHE_ROOT !== undefined) throw new Error("Preview needs shared Research.");
+    return {};
+  }
   const privateResearchOrigin = sharedResearchOrigin(origin);
   const { VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: mediaRoot, VERA_STT_SHARED_RESEARCH_PYTHON: python,
     VERA_STT_SHARED_RESEARCH_EXPORT_ROOT: exportRoot, VERA_STT_SHARED_RESEARCH_PREPARED_ROOT: preparedRoot } = env;
@@ -47,9 +51,13 @@ export function sharedResearchSettings(env: NodeJS.ProcessEnv, cwd: string) {
       (exportRoot !== undefined && !isAbsolute(exportRoot)) || (preparedRoot !== undefined && !isAbsolute(preparedRoot))) {
     throw new Error("Invalid shared Research media paths.");
   }
+  const cacheRoot = env.VERA_STT_SHARED_RESEARCH_PREVIEW_CACHE_ROOT ?? defaultPreviewCache;
+  if (cacheRoot !== undefined && !isAbsolute(cacheRoot)) throw new Error("Invalid shared Preview cache path.");
+  const accountScriptPreview: ScriptPreviewConfig | undefined = cacheRoot === undefined ? undefined :
+    { projectId: null, mediaRoot, python, cwd, cacheRoot, ...(exportRoot && { exportRoot }) };
   const media = new Map<string, ResearchMediaConfig>();
   return {
-    privateResearchOrigin,
+    privateResearchOrigin, ...(accountScriptPreview && { accountScriptPreview }),
     accountResearchMedia(this: void, projectId: string) {
       const existing = media.get(projectId);
       if (existing) return existing;
@@ -123,9 +131,9 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
     if (!info.isDirectory() || (info.mode & 0o077) !== 0) throw new Error();
   } catch { problems.push("the retained pictures folder must be an absolute, private directory"); }
   let research: ReturnType<typeof sharedResearchSettings> = {};
-  try { research = sharedResearchSettings(env, root); }
+  try { research = sharedResearchSettings(env, root, resolve(dirname(passwordFile), "preview-media")); }
   catch {
-    problems.push("shared Research needs a private HTTP origin on 127.0.0.1 and absolute media and Python paths");
+    problems.push("shared Research needs a private HTTP origin on 127.0.0.1 and absolute media, Python and Preview cache paths");
   }
 
   const expected = value("SOURCE_SHA"), contract = value("SHARED_CONTRACT");

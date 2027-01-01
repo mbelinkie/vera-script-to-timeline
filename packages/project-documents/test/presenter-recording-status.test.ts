@@ -41,6 +41,18 @@ async function setup(availability?: PresenterAvailabilityPort) {
   return { ...h, recordings, head, save, euros, dollars, states, submission: submissions[0] };
 }
 
+async function saveEditableNarration(h: Awaited<ReturnType<typeof setup>>) {
+  const { document } = await h.head();
+  const row = document.activeDraft.blocks.find((block) => block.type === "narration");
+  if (!row) throw new Error("missing narration");
+  // Match today's narration tokenizer while retaining the IDs of the words
+  // in the saved recording. The historical fixture leaves periods unbound.
+  row.tokens = row.tokens.map((token) => row.text[token.endOffset] === "."
+    ? { ...token, value: token.value + ".", endOffset: token.endOffset + 1 } : token);
+  await h.save(document);
+  return row;
+}
+
 describe("recording status of the saved script", () => {
   it("names the script it read, and follows edits both ways", async () => {
     const h = await setup();
@@ -59,6 +71,92 @@ describe("recording status of the saved script", () => {
     expect(after.script.revision).toBe(revision + 1);
     await h.dollars();
     expect(await h.states()).toEqual(["recorded", "recorded", "recorded", "recorded"]);
+  });
+
+  it("previews the exact saved row edit, retaining unchosen removal evidence without writing", async () => {
+    const h = await setup();
+    await h.recordings.publish(PROJECT, h.owner, h.submission);
+    const row = await saveEditableNarration(h);
+    const before = await h.head();
+    const status = await h.recordings.status(PROJECT, h.owner);
+    const at = row.text.indexOf("dollars");
+    expect(at).toBeGreaterThanOrEqual(0);
+    const command = { kind: "edit_narration_text", rowId: row.id, startOffset: at,
+      endOffset: at + "dollars".length, insertedText: "euros", editId: randomUUID() };
+    const request = { script: status.script, commands: [command] };
+    const preview = await h.recordings.previewEdit(PROJECT, h.owner, request);
+    expect(preview).toMatchObject({ script: status.script, touched: [{ effect: "changed" }], retainedRemovals: [] });
+    expect(preview.proposalDigest).toBe(preview.retainedDigest);
+    const punct = await h.recordings.previewEdit(PROJECT, h.owner, { ...request, commands: [{ ...command,
+      startOffset: row.text.length - 1, endOffset: row.text.length, insertedText: "!" }] });
+    expect(punct.touched).toEqual([]);
+    const removal = await h.recordings.previewEdit(PROJECT, h.owner, { ...request, commands: [{ ...command,
+      startOffset: 0, endOffset: row.text.indexOf("It cost"), insertedText: "" }] });
+    expect(removal.touched).toMatchObject([{ effect: "removed", sentence: { choice: "none" } }]);
+    expect(removal.retainedRemovals).toMatchObject([{ rowId: row.id, entry: { readings: [],
+      recordedEvidence: { readings: [{ readingId: status.sentences[0]!.readings[0]!.readingId }] } } }]);
+    expect(removal.retainedDigest).not.toBe(removal.proposalDigest);
+    await expect(h.recordings.previewEdit(PROJECT, h.viewer, request)).rejects.toMatchObject({ status: 403 });
+    for (const script of [{ ...status.script, revision: status.script.revision + 1 },
+      { ...status.script, documentId: randomUUID() }, { ...status.script, digest: `sha256:${"0".repeat(64)}` }]) {
+      await expect(h.recordings.previewEdit(PROJECT, h.owner, { ...request, script })).rejects.toMatchObject({ status: 409 });
+    }
+    for (const invalid of [{ ...request, document: before.document }, { ...request, commands: [] },
+      { ...request, commands: [{ ...command, availability: "available" }] },
+      { ...request, commands: [{ ...command, insertedText: "a".repeat(65537) }] }]) {
+      await expect(h.recordings.previewEdit(PROJECT, h.owner, invalid)).rejects.toMatchObject({ status: 400 });
+    }
+    expect(await h.head()).toEqual(before);
+    expect(await h.recordings.status(PROJECT, h.owner)).toEqual(status);
+  });
+
+  it.each(["saved head", "edit permission"] as const)("rechecks %s after suspended availability", async (change) => {
+    let entered!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => { entered = resolve; });
+    const suspended = new Promise<void>((resolve) => { release = resolve; });
+    const availability = vi.fn<PresenterAvailabilityPort>(async (_project, ids) => {
+      entered();
+      await suspended;
+      return new Map(ids.map((id) => [id, "available"]));
+    });
+    const h = await setup(availability);
+    await h.auth.changeMembership(PROJECT, h.owner, h.editor.principalId, "editor");
+    await h.recordings.publish(PROJECT, h.owner, h.submission);
+    const row = await saveEditableNarration(h);
+    const before = await h.head();
+    const at = row.text.indexOf("dollars");
+    expect(at).toBeGreaterThanOrEqual(0);
+    const preview = h.recordings.previewEdit(PROJECT, h.editor, {
+      script: { documentId: before.document.id, revision: before.revision, digest: before.digest },
+      commands: [{ kind: "edit_narration_text", rowId: row.id, startOffset: at,
+        endOffset: at + "dollars".length, insertedText: "euros", editId: randomUUID() }],
+    });
+    // Observe early completion as a failure rather than hanging at the barrier.
+    const outcome = preview.then((value) => ({ value }), (error: unknown) => ({ error }));
+    const saved = async () => ({
+      head: await h.head(),
+      revisions: (await h.db.query("SELECT * FROM stt_document_revisions ORDER BY revision")).rows,
+    });
+    try {
+      await Promise.race([started, outcome.then(() => { throw new Error("preview completed before availability"); })]);
+      expect(availability).toHaveBeenCalledTimes(1);
+      expect(await h.head()).toEqual(before);
+      if (change === "saved head") {
+        await h.save({ ...before.document, title: "Concurrent owner save" });
+        expect((await h.head()).revision).toBe(before.revision + 1);
+      } else {
+        await h.auth.changeMembership(PROJECT, h.owner, h.editor.principalId, "viewer");
+        expect(await h.head()).toEqual(before);
+      }
+      const afterConcurrentChange = await saved();
+      release();
+      expect(await outcome).toMatchObject({ error: { status: change === "saved head" ? 409 : 403 } });
+      expect(await saved()).toEqual(afterConcurrentChange);
+    } finally {
+      release();
+      await outcome;
+    }
   });
 
   it("asks for the files by recording ID, and an offline recording does not come back when its words are typed back", async () => {

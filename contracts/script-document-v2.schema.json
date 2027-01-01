@@ -3620,6 +3620,26 @@
         "id": { "$ref": "#/$defs/EntityId", "description": "The take's ID in the presenter recordings catalogue." }
       }
     },
+    "PresenterRemovedRecordingV2": {
+      "description": "Immutable catalogue provenance of a recorded sentence that was removed, not a take choice.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tokenIds", "readings"],
+      "properties": {
+        "tokenIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/EntityId" } },
+        "readings": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterRemovedReadingV2" } }
+      }
+    },
+    "PresenterRemovedReadingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["readingId", "from", "to"],
+      "properties": {
+        "readingId": { "$ref": "#/$defs/EntityId" },
+        "from": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+        "to": { "$ref": "#/$defs/NonNegativeSafeInteger" }
+      }
+    },
     "PresenterRemovedSentenceV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3639,6 +3659,7 @@
           }
         },
         "readings": { "type": "array", "items": { "$ref": "#/$defs/PresenterReadingChoiceV2" } },
+        "recordedEvidence": { "$ref": "#/$defs/PresenterRemovedRecordingV2" },
         "pickups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterPickupV2" } },
         "cuts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterCutV2" } }
       }

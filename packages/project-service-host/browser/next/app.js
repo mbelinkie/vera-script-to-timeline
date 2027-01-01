@@ -24,6 +24,8 @@ import { mountBuildMessages } from "./build-messages.js";
 import { keepRefusedInput, waitingEdits } from "./waiting-edits.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
+import { createRecordingWarnings } from "./recording-warning-preference.js";
+import { keepRecordingRead, startRecordingRead } from "./recording-read.js";
 import { createLibraryImportCapability } from "./library-import-target.js";
 import { veraLogo } from "./vera-logo.js";
 import { mountClipBreaker } from "../clip-breaker.js";
@@ -53,6 +55,7 @@ let pictures;
 // The verified read's request headers, for regions that call the host (Report a problem).
 let requestHeaders;
 let actorId;
+let recordingWarnings;
 let membershipVersion;
 let admissionGeneration;
 let commentAccount;
@@ -246,7 +249,7 @@ let mountedReceipt;
 let redrawing;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, youtubeCommentsSettings, sortTrial, commentAccount, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
+    projectSettings, youtubeCommentsSettings, sortTrial, commentAccount, recordingWarnings, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
     observeBuild: buildHandoff?.observe,
     // The page supplies current writer and navigation capabilities; regions own their choices.
     scriptActions: {
@@ -571,6 +574,10 @@ async function start() {
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions, youtubeComments: commentsSupported } = await sessionRead;
     sessionGet = badgeGet = get;
+    recordingWarnings?.dispose();
+    recordingWarnings = createRecordingWarnings(window, verifiedActor, projectId);
+    const recording = startRecordingRead(get, projectId);
+    keepRecordingRead(project, recording);
     sharedLibrary = sharedCatalog === true;
     async function refreshLibraryCatalog(scriptDocument) {
       const owner = scriptWriter, actor = actorId, admission = admissionGeneration;
@@ -584,6 +591,8 @@ async function start() {
     }
     const writeScript = live => scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
       libraryCatalog: () => (savedProject ?? project).libraryFootage, refreshLibraryCatalog, ...live,
+      recording: () => recording, recordingWarnings,
+      onRecordingResult: result => edits.recordingApplied(result),
       onChange: state => {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);
@@ -592,7 +601,7 @@ async function start() {
         syncMusicWarnings(state);
         edits.changed();
       } });
-    addEventListener("pagehide", event => { if (!event.persisted) scriptWriter?.dispose(); });
+    addEventListener("pagehide", event => { if (!event.persisted) { scriptWriter?.dispose(); recordingWarnings?.dispose(); } });
     if (accountAccess && verifiedMembershipVersion) {
       liveScript = await openLiveScript({ document, frame, edits, project, get, params, headers: { ...pictureHeaders },
         access: { projectId, ...accountAccess, csrfToken: pictureHeaders["X-VERA-CSRF"] },
@@ -803,6 +812,8 @@ function failProject(reason, memberCode) {
   pictures?.dispose();
   pictures = undefined;
   requestHeaders = undefined;
+  recordingWarnings?.dispose();
+  recordingWarnings = undefined;
   actorId = undefined;
   membershipVersion = undefined;
   admissionGeneration = undefined;

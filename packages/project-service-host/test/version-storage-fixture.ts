@@ -8,7 +8,7 @@ import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCollaborationMigration, ProjectCollaborationService, ContributionEvidenceReader } from "@vera/project-collaboration";
 import { applyProjectCommentsMigration, applyProjectHistoryMigration, applyProjectIdeasMigration, applyProjectPresenterRecordingsMigration,
   applyProjectSubtitleCopiesMigration, checkedDocument, packVersion, PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
-  ProjectDocumentService } from "@vera/project-documents";
+  ProjectDocumentService, SavedVersions, STORED_VERSION_COLUMNS, type StoredVersion } from "@vera/project-documents";
 import pg from "pg";
 
 import { applyQaMigrations } from "../src/migrate.js";
@@ -58,6 +58,16 @@ export function randomEdit(before: ScriptDocumentV2, random: () => number): Scri
     if (old?.type === "narration") blocks[at] = { ...row(`${old.text} ${sentence(random, 1 + Math.floor(random() * 5))}`), id: old.id };
     else blocks.push(row(sentence(random, 5)));
   }
+  return next;
+}
+
+/** One word typed at the end of a row: far smaller than the script, so it is always stored as a difference. */
+export function typeWord(before: ScriptDocumentV2, at: number, word: string): ScriptDocumentV2 {
+  const next = structuredClone(before), old = next.activeDraft.blocks[at];
+  if (old?.type !== "narration") throw new Error("expected narration");
+  const startOffset = old.text.length + 1;
+  next.activeDraft.blocks[at] = { ...old, text: `${old.text} ${word}`, version: old.version + 1,
+    tokens: [...old.tokens, { id: randomUUID(), value: word, startOffset, endOffset: startOffset + word.length }] };
   return next;
 }
 
@@ -129,15 +139,26 @@ export async function saveAsBefore(h: Versions, projectId: string, actor: Princi
   return text;
 }
 
-/** Test databases only: turn full copies into differences, so the same history can be read in both forms. */
+/** Test databases only: store a history again with a full copy every `every` versions, whichever forms it was saved in.
+ * Returns how many versions are then differences. */
 export async function packHistory(h: Versions, projectId: string, every: number): Promise<number> {
-  const { rows } = await h.operator.query<{ revision: string; document_json: string; content_digest: string }>(
-    "SELECT r.revision::text,r.document_json,r.content_digest FROM stt_document_revisions r WHERE r.project_id=$1 ORDER BY r.revision", [projectId]);
+  const rows = await h.inTransaction(async (db) => {
+    const stored = await db.query<StoredVersion & { revision: string }>("SELECT r.revision::text AS revision," + STORED_VERSION_COLUMNS +
+      " FROM stt_document_revisions r WHERE r.project_id=$1 ORDER BY r.revision", [projectId]);
+    const versions = new SavedVersions(db, projectId), opened = [];
+    for (const version of stored.rows) opened.push(await versions.open(version));
+    return opened;
+  });
   let base = rows[0]!, packed = 0;
   await h.operator.query("ALTER TABLE stt_document_revisions DISABLE TRIGGER USER");
   for (const [index, version] of rows.entries()) {
     const delta = index % every === 0 ? undefined : packVersion(version.document_json, base.document_json, version.content_digest);
-    if (!delta) { base = version; continue; }
+    if (!delta) {
+      if (version.base_revision !== null) await h.operator.query("UPDATE stt_document_revisions SET document_json=$3,document_delta=NULL," +
+        "base_revision=NULL WHERE project_id=$1 AND revision=$2", [projectId, version.revision, version.document_json]);
+      base = version;
+      continue;
+    }
     await h.operator.query("UPDATE stt_document_revisions SET document_json=NULL,document_delta=$3,base_revision=$4" +
       " WHERE project_id=$1 AND revision=$2", [projectId, version.revision, delta, base.revision]);
     packed++;
