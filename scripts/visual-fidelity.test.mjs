@@ -428,6 +428,8 @@ test("page-Y alignment is opt-in and requires paired selectors", async () => {
   const optedIn = inputs.regions.regions.filter((region) => region.alignPageY === true).map((region) => region.id).sort();
   assert.deepEqual(optedIn, ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default",
     "s03.dfz-z33-graphic.default", "s03.dfz-z33-graphic.role-viewer", "s03.dfz-z35-return.default",
+    // #2476: design and app Z41 footer origins differ in fractional page Y (E6).
+    "s03.dfz-z41-footer-used-multiple.default", "s03.dfz-z41-footer-used-single.default",
     "s17.dfz-z70-floating-base.trim-play", "s17.dfz-z70-floating-base.trim-secondary",
     // S17's review page draws its frame at a fractional height (#1176); the comparison is still exact.
     ...inputs.regions.regions.filter(region => region.id.startsWith("table-card.dfz-z73.")).map(region => region.id),
