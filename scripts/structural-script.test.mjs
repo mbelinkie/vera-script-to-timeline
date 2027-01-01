@@ -69,11 +69,15 @@ test("stash and restore oracles reject changed tokens and incorrect destination"
   assertStashed(before, stashed, id);
   const restored = structuredClone(stashed);
   const returned = restored.stash.pop().rows[0];
-  returned.stashOrigin = { kind: "row", returnEligible: true };
   restored.stashOutline.pop();
   restored.activeDraft.blocks.splice(index, 0, returned);
   assertRestored(stashed, restored, id, gap);
   assert.throws(() => assertRestored(stashed, restored, id, { ...gap, sectionId: "wrong" }));
+  returned.stashOrigin = { kind: "row", returnEligible: true };
+  assert.throws(() => assertRestored(stashed, restored, id, gap), /added provenance/);
+  delete returned.stashOrigin;
+  returned.tokens[0].value = "corrupt";
+  assert.throws(() => assertRestored(stashed, restored, id, gap), /changed the saved row/);
   row.tokens[0].value = "corrupt";
   assert.throws(() => assertStashed(before, stashed, id));
 });

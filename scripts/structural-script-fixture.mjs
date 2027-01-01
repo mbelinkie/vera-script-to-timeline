@@ -137,9 +137,12 @@ export function assertStashed(before, after, id) {
 export function assertRestored(before, after, id, gap) {
   const parked = parkedOf(before, id), restored = blockOf(after, id);
   assert.ok(parked && restored && !parkedOf(after, id));
-  assert.deepEqual(without(restored, "stashOrigin"), parked, "restored row lost authored content");
-  assert.equal(restored.stashOrigin?.kind, "row");
-  assert.equal(restored.stashOrigin?.returnEligible, true);
+  const outline = before.stashOutline.find(entry => entry.rowId === id);
+  assert.ok(outline?.kind === "row" && outline.parentRowId === null &&
+    !before.stashOutline.some(entry => entry.parentRowId === id), "expected a standalone saved row");
+  // Standalone rows use restore_stash_rows. That path moves the exact row;
+  // placement provenance is for compact/nested items, not an ordinary restore.
+  assert.deepEqual(restored, parked, "ordinary restore changed the saved row or added provenance");
   sameOtherBlocks(before, after, [id]);
   const blocks = after.activeDraft.blocks, at = blocks.findIndex(row => row.id === id);
   assert.equal(blocks.slice(0, at).findLast(row => row.type === "section")?.id ?? null, gap.sectionId);
