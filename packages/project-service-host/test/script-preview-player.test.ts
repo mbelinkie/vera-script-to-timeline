@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { buildPreviewPlanV2, type PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { effectiveSettings } from "@vera/project-documents";
 import { pictureZoomAt, previewSegments, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
+import { presentationPreviewPlan } from "../src/preview-authoring.js";
 import { generateScript } from "./preview-player-fixture.js";
 
 const script = generateScript(75), { plan } = script;
@@ -28,7 +30,17 @@ it("zooms a still evenly in Resolve's own scale from its first frame to its last
   expect(pictureZoomAt(picture, 200)).toEqual({ focusX: expect.closeTo(.6, 9) as number, focusY: expect.closeTo(.4, 9) as number, scale: expect.closeTo(1.2, 9) as number });
   expect(1 / pictureZoomAt(picture, 150)!.scale).toBeCloseTo((1 / 1.05 + 1 / 1.2) / 2, 9);
   expect(pictureZoomAt(picture, 90)!.scale).toBeCloseTo(1.05, 9);
+  expect(pictureZoomAt(picture, 250)!.scale).toBeCloseTo(1.2, 9);
+  expect(pictureZoomAt({ ...picture, endFrame: 101 }, 100)).toEqual(picture.zoom.start);
   expect(pictureZoomAt(still, 100)).toBeNull();
+});
+
+it("uses the saved project zoom in the presentation preview plan", async () => {
+  const motion = { mode: "native_dynamic_zoom" as const, start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .58, focusY: .56, scale: 1.2 }, easing: "linear" as const };
+  const photo = (result: PreviewPlanV2) => result.pictures.find(picture => picture.name === "Photo 0")!;
+  const effective = effectiveSettings(null);
+  expect(photo(await presentationPreviewPlan(script.document, { imageMotionDefault: motion }, effective)).zoom).toEqual({ start: motion.start, end: motion.end });
+  expect(photo(await presentationPreviewPlan(script.document, { imageMotionDefault: { mode: "none" } }, effective)).zoom).toBeUndefined();
 });
 
 it("keeps one picture up across a row boundary, and names a clip that has run out", () => {

@@ -358,18 +358,19 @@ function rangesOneByOne(input: PreviewPlanInputV2, row: NarrationBlockV2, map: T
 }
 
 /**
- * The build's slow zoom and the framing it needs, or null for a picture that holds still. A picture follows
+ * The build's slow zoom and the framing it needs, including a held photo with implicit cover framing. A picture follows
  * `mediaStillTreatment`; a page follows `resolve_page_motion` in prep_media_pages.py, which fills the frame to zoom.
  */
-function stillZoom(payload: Payload, projectDefault: PreviewPlanInputV2["imageMotionDefault"]): { zoom: NonNullable<PreviewPictureV2["zoom"]>; framingPolicy: PreviewPictureV2["framingPolicy"] } | null {
+function stillZoom(payload: Payload, projectDefault: PreviewPlanInputV2["imageMotionDefault"]): { zoom?: NonNullable<PreviewPictureV2["zoom"]>; framingPolicy: PreviewPictureV2["framingPolicy"] } | null {
   const page = payload.pictureKind === "capture";
   if (!page && payload.pictureKind !== "image" && payload.pictureKind !== "graphic") return null;
   // An article presentation moves its own camera.
   if (payload.articlePresentation) return null;
-  const filled = page || payload.pictureKind === "image" && payload.framingPolicy === undefined;
+  const implicitPhotoCover = payload.pictureKind === "image" && payload.framingPolicy === undefined;
+  const filled = page || implicitPhotoCover;
   const heldPage = page && !payload.imageMotion && payload.pageFraming?.endPercent === 0;
   const motion = heldPage ? undefined : payload.imageMotion ?? projectDefault ?? (filled ? omittedImageFramingMotion : undefined);
-  if (motion?.mode !== "native_dynamic_zoom") return null;
+  if (motion?.mode !== "native_dynamic_zoom") return implicitPhotoCover ? { framingPolicy: "cover" } : null;
   return { zoom: structuredClone({ start: motion.start, end: motion.end }), framingPolicy: filled ? "cover" : payload.framingPolicy };
 }
 
@@ -406,7 +407,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     const picture: PreviewPictureV2 = {
       ...entry, layer, payloadId: payload.payloadId, kind: payload.pictureKind, name, status,
       card: wanted ? `Need to find: ${name}` : status === "offline" ? `Media offline: ${name}` : status === "unsupported" ? `Page not captured yet: ${name}` : null,
-      source: payload.source, mediaReferenceId, ...(framingPolicy ? { framingPolicy } : {}), ...(still ? { zoom: still.zoom } : {}),
+      source: payload.source, mediaReferenceId, ...(framingPolicy ? { framingPolicy } : {}), ...(still?.zoom ? { zoom: still.zoom } : {}),
     };
     if (payload.pictureKind === "clip" && clip) {
       picture.clip = { sourceInFrame: clip.inFrame, sourceOutFrame: clip.outFrame, frameRate: clip.rate };

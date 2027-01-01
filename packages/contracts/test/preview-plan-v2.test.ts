@@ -487,13 +487,21 @@ describe("preview plan for an unfinished script", () => {
     expect(picture({ framingPolicy: "contain" })).toEqual({ framingPolicy: "contain", zoom: undefined });
     expect(picture({ framingPolicy: "contain", imageMotion: own }).zoom).toEqual({ start: own.start, end: own.end });
     expect(picture({ framingPolicy: "contain" }, { imageMotionDefault: own }).zoom).toEqual({ start: own.start, end: own.end });
-    expect(picture({ framingPolicy: undefined }, { imageMotionDefault: { mode: "none" } }).zoom).toBeUndefined();
+    expect(picture({ framingPolicy: undefined }, { imageMotionDefault: { mode: "none" } })).toEqual({ framingPolicy: "cover", zoom: undefined });
+    expect(picture({ framingPolicy: undefined, imageMotion: own }, { imageMotionDefault: { mode: "none" } })).toEqual({ framingPolicy: "cover", zoom: { start: own.start, end: own.end } });
+    expect(picture({ framingPolicy: "contain", imageMotion: { mode: "none" } }, { imageMotionDefault: own })).toEqual({ framingPolicy: "contain", zoom: undefined });
+    expect(picture({ pictureKind: "graphic", framingPolicy: "contain" }, { imageMotionDefault: own })).toEqual({ framingPolicy: "contain", zoom: { start: own.start, end: own.end } });
+    expect(picture({ pictureKind: "graphic", framingPolicy: "contain" })).toEqual({ framingPolicy: "contain", zoom: undefined });
     // A page fills the frame to zoom, unless its zoom is off or it is held.
     const page = { pictureKind: "capture", framingPolicy: "contain" };
     expect(picture(page)).toEqual({ framingPolicy: "cover", zoom: automatic });
     expect(picture({ ...page, imageMotion: { mode: "none" } })).toEqual({ framingPolicy: "contain", zoom: undefined });
-    expect(picture({ ...page, pageFraming: { target: { kind: "auto" }, startPercent: 0, endPercent: 0 } }).zoom).toBeUndefined();
+    expect(picture({ ...page, pageFraming: { target: { kind: "auto" }, startPercent: 0, endPercent: 0 } }, { imageMotionDefault: own }).zoom).toBeUndefined();
     expect(picture({ ...page, articlePresentation: {} }).zoom).toBeUndefined();
+    const { input } = unfinished();
+    const unchangedKinds = new Set(["clip", "on_camera"]);
+    const unchanged = (plan: PreviewPlanV2) => plan.pictures.filter(item => unchangedKinds.has(item.kind));
+    expect(unchanged(buildPreviewPlanV2({ ...input, imageMotionDefault: own }))).toEqual(unchanged(buildPreviewPlanV2(input)));
   });
 
   it("plays music across rows, past an empty one, and says when the file is missing", () => {
