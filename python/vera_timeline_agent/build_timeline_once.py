@@ -39,10 +39,15 @@ from .music_input import (
 from .package_cache import default_cache_root
 from .presenter_warning_validation import narration_trim_warnings
 from .production_notes import omitted_note_warnings
-from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
+from .quote_box_inputs import (
+    freeze_lower_third_inputs,
+    freeze_quote_box_inputs,
+    freeze_table_inputs,
+)
 from .quote_template_registry import QuoteTemplateRegistry
 from .row_timeline_map import make_row_timeline_map
 from .still_credit import freeze_still_credit_inputs
+from .table_native import highlight_word_warnings
 from .v2_package import V2PackageError, build_v2_package, verify_v2_package
 from .workflow_package import sha256
 from .workflow_v2 import (
@@ -105,6 +110,7 @@ class DeliveryResult:
     music_warnings: tuple[str, ...] = ()
     narration_trim_warnings: tuple[str, ...] = ()
     omitted_notes: tuple[str, ...] = ()
+    table_highlight_warnings: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
     graphic_background_warning: str | None = None
 
@@ -381,6 +387,7 @@ def compile_prepared(
         document, effective_deps, registry=options.quote_template_registry
     )
     has_lower_thirds = freeze_lower_third_inputs(document, effective_deps)
+    has_tables = freeze_table_inputs(document, effective_deps)
     has_still_credits = freeze_still_credit_inputs(document, effective_deps)
     cuts_swish = _cut_unmeasured_swish(document, effective_deps, resolve_identity)
     if (
@@ -391,6 +398,7 @@ def compile_prepared(
     if (
         has_quotes
         or has_lower_thirds
+        or has_tables
         or has_still_credits
         or cuts_swish
         or music is not None
@@ -990,6 +998,7 @@ def deliver_compiled(
         ),
         narration_trim_warnings=narration_trim_warnings(_read_json(compiled.report)),
         omitted_notes=omitted_note_warnings(_read_json(compiled.report)),
+        table_highlight_warnings=highlight_word_warnings(_read_json(compiled.report)),
         bar_removal_outcomes=tuple(
             (outcome["eventId"], outcome.get("reason", "applied"))
             for outcome in native.get("barRemovalOutcomes", ())

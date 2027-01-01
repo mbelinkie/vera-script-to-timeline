@@ -30,6 +30,7 @@ from . import (
     lower_third_native,
     native_image_motion,
     quote_box_native,
+    table_native,
 )
 from .build_problems import BuildProblemCode
 from .music_input import SOUND_LANES, highest_sound_lane
@@ -677,6 +678,12 @@ def load_verified_package_v2(
         check_pdf_events(manifest, dependencies)
     except (PdfPackageError, KeyError, TypeError) as error:
         raise WorkflowV2Error(f"ordinary PDF pictures refused: {error}") from error
+    if (
+        any(event.get("kind") == "table" for event in manifest["events"])
+        and dependencies.get("tableTemplateRevision")
+        != table_native.TABLE_TEMPLATE_REVISION
+    ):
+        raise WorkflowV2Error("Table has no exact frozen EV24 revision")
     _validate_view(view, manifest, root, inventory_by_path, bar_evidence)
     _validate_receipt(receipt, manifest, view, inventory_by_path, receipt_rel)
     badge_hashes = receipt.get("lowerThirdBadgeHashes", {})
@@ -890,6 +897,7 @@ def _validate_view(
             if isinstance(event, Mapping) and event.get("kind") in {
                 "quote_box",
                 "lower_third",
+                "table",
                 "still_credit",
                 "wall_of_text",
             }:
@@ -1282,8 +1290,12 @@ def _validate_view(
                     raise WorkflowV2Error(
                         "generated still carrier identity or values are invalid"
                     )
-            elif event_kind in {"quote_box", "lower_third"}:
-                field = "quoteBox" if event_kind == "quote_box" else "lowerThird"
+            elif event_kind in {"quote_box", "lower_third", "table"}:
+                field = {
+                    "quote_box": "quoteBox",
+                    "lower_third": "lowerThird",
+                    "table": "table",
+                }[event_kind]
                 title = original.get(field)
                 if (
                     source_id != event_id
@@ -1295,6 +1307,20 @@ def _validate_view(
                     raise WorkflowV2Error(
                         f"{event_kind} identity or values are invalid"
                     )
+                if event_kind == "table":
+                    if (
+                        track.get("index") != 4
+                        or track_id != original.get("trackId")
+                        or original.get("trackRole") != "overlay"
+                        or original.get("sourceRange") is not None
+                        or picture is not None
+                        or record_duration < table_native.TABLE_MINIMUM_FRAMES
+                    ):
+                        raise WorkflowV2Error("Table must be a source-free V4 title")
+                    try:
+                        table_native.validate_table_snapshot(title)
+                    except table_native.TableNativeError as error:
+                        raise WorkflowV2Error(str(error)) from error
             elif is_pdf_event(original):
                 if source_id != event_id or _frame_range(
                     event["sourceRange"], "PDF source range"
@@ -1360,7 +1386,7 @@ def _validate_view(
                     raise WorkflowV2Error(
                         "source audio range differs from safe timeline counters"
                     )
-            elif event_kind in {"still_credit", "wall_of_text"}:
+            elif event_kind in {"still_credit", "wall_of_text", "table"}:
                 if source_start != 0 or source_duration != record_duration:
                     raise WorkflowV2Error(
                         "generated still carrier hold differs from its record duration"
@@ -1380,6 +1406,7 @@ def _validate_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "music",
@@ -1492,7 +1519,7 @@ def _picture_supported(event_kind: object, picture: object, source_kind: str) ->
             source_kind in {"video", "audio"}
             or (
                 event_kind
-                in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
+                in {"quote_box", "lower_third", "table", "still_credit", "wall_of_text"}
                 and source_kind == "still"
             )
         )
@@ -1663,6 +1690,7 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
         ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
+        ("table", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -1701,7 +1729,8 @@ def _native_otio_has_unqualified_plain_stills(view: Mapping[str, Any]) -> bool:
     source_kinds = {source["id"]: source["kind"] for source in view["sources"]}
     return any(
         _uses_still_composition(event, source_kinds[event["sourceId"]])
-        and event.get("kind") not in {"quote_box", "lower_third", "still_credit"}
+        and event.get("kind")
+        not in {"quote_box", "lower_third", "table", "still_credit"}
         and not (
             isinstance(event.get("pictureTreatment"), Mapping)
             and "imageMotion" in event["pictureTreatment"]
@@ -2643,7 +2672,7 @@ def _native_otio_single_frame_hold(
     return (
         source.get("kind") == "still"
         and (
-            event.get("kind") in {"quote_box", "lower_third", "still_credit"}
+            event.get("kind") in {"quote_box", "lower_third", "table", "still_credit"}
             or (
                 isinstance(picture, Mapping)
                 and isinstance(picture.get("imageMotion"), Mapping)
@@ -2710,6 +2739,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             tuple[str | None, str], quote_box_native.InstalledQuoteTemplate
         ] = {}
         self.lower_third_setting_path: Path | None = None
+        self.table_setting_path: Path | None = None
         self.lower_third_badge_hashes: Mapping[str, str] = {}
         self.lower_third_badges: Mapping[str, BadgeBuildCopy] = {}
         self.expected_fades: dict[str, dict[str, int]] = {}
@@ -2897,6 +2927,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         track, event and gap checks are performed before the first marker edit.
         A partial import is retained rather than repaired in-place.
         """
+        _require_native_tables(view["events"])
         self.assert_current_target()
         if (
             self.expected_timeline_id is not None
@@ -2930,7 +2961,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         for event in view["events"]:
             if event["kind"] in _SOUND_KINDS:
                 self._configure_native_music(event)
-            elif event["kind"] in {"quote_box", "lower_third"}:
+            elif event["kind"] in {"quote_box", "lower_third", "table"}:
                 track = next(
                     track for track in view["tracks"] if track["id"] == event["trackId"]
                 )
@@ -2951,10 +2982,12 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     )
                 if event["kind"] == "quote_box":
                     self._configure_quote_box(event, matches[0])
-                else:
+                elif event["kind"] == "lower_third":
                     self._read_or_configure_lower_third(
                         event, matches[0], configure=True
                     )
+                else:
+                    self._read_or_configure_table(event, matches[0], configure=True)
 
         # Native OTIO can import raw timeline markers, but not VERA's custom
         # readback stamp. Replace *only* the expected marker positions on this
@@ -3049,6 +3082,24 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 badge_pin=(asset_id, digest) if digest is not None else None,
             )
         except lower_third_native.StudioGraphicError as error:
+            raise WorkflowV2Error(str(error)) from error
+
+    def _read_or_configure_table(
+        self, event: Mapping[str, Any], item: Any, *, configure: bool
+    ) -> None:
+        original = event.get("v2Event")
+        snapshot = original.get("table") if isinstance(original, Mapping) else None
+        if not isinstance(snapshot, Mapping):
+            raise WorkflowV2Error("EV24 Table is missing its verified values")
+        try:
+            if configure:
+                setting = self.table_setting_path
+                if setting is None:
+                    raise WorkflowV2Error("EV24 Table is missing its verified setting")
+                table_native.configure_table(item, setting, snapshot)
+            else:
+                table_native.verify_table(item, snapshot)
+        except table_native.TableNativeError as error:
             raise WorkflowV2Error(str(error)) from error
 
     def _configure_quote_box(self, event: Mapping[str, Any], item: Any) -> None:
@@ -3297,6 +3348,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         *,
         before_append: Callable[[], None] | None = None,
     ) -> None:
+        _require_native_tables((event,))
         self.assert_current_target()
         source_id = cast(str, event["sourceId"])
         media = self.media_by_source.get(source_id)
@@ -3396,6 +3448,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             self._configure_quote_box(event, item)
         elif event["kind"] == "lower_third":
             self._read_or_configure_lower_third(event, item, configure=True)
+        elif event["kind"] == "table":
+            self._read_or_configure_table(event, item, configure=True)
         expected_properties: dict[str, Any] = {}
         bar_properties: dict[str, Any] = {}
         if event["kind"] == "source_audio":
@@ -3977,6 +4031,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                 )
                             except WorkflowV2Error as error:
                                 discrepancies.append(f"lower-third: {error}")
+                        if event.get("kind") == "table":
+                            try:
+                                self._read_or_configure_table(
+                                    event, item, configure=False
+                                )
+                            except WorkflowV2Error as error:
+                                discrepancies.append(f"table: {error}")
             actual_markers = self.timeline.GetMarkers()
             expected_marker_frames = set(self.timeline_marker_stamps)
             if (
@@ -4336,8 +4397,12 @@ def _event_source_provenance_matches(
             and isinstance(manifest_event.get("provenance"), Mapping)
             and manifest_event["provenance"].get("sourceId") is None
         )
-    if event.get("kind") in {"quote_box", "lower_third"}:
-        field = "quoteBox" if event["kind"] == "quote_box" else "lowerThird"
+    if event.get("kind") in {"quote_box", "lower_third", "table"}:
+        field = {
+            "quote_box": "quoteBox",
+            "lower_third": "lowerThird",
+            "table": "table",
+        }[event["kind"]]
         return (
             source_id == event.get("id")
             and source.get("kind") == "still"
@@ -4422,6 +4487,7 @@ def _fractional_source_range_matches(
                     "placeholder",
                     "quote_box",
                     "lower_third",
+                    "table",
                     "still_credit",
                 }:
                     manifest_start = 0
@@ -4443,6 +4509,7 @@ def _fractional_source_range_matches(
                     "placeholder",
                     "quote_box",
                     "lower_third",
+                    "table",
                     "still_credit",
                 }
                 or source_start != 0
@@ -4860,6 +4927,43 @@ _FIXED_GUARD_REFUSALS = frozenset(
 )
 
 
+_GRAPHIC_NAMES = {
+    "quote_box": "quote box",
+    "lower_third": "lower third",
+    "table": "Table",
+}
+_SOUND_NAMES = {"music": "Music", "row_audio": "sounds added to a row"}
+
+
+def _music_graphics_refusal(events: Sequence[Mapping[str, Any]]) -> str | None:
+    """Say which graphics can't share a build with Music or a row's own sounds."""
+    kinds = {event.get("kind") for event in events}
+    names = [name for kind, name in _GRAPHIC_NAMES.items() if kind in kinds]
+    # Sounds added to a row take the same route as Music.
+    sounds = [name for kind, name in _SOUND_NAMES.items() if kind in kinds]
+    if not names or not sounds:
+        return None
+    graphics = " and ".join(f"a {name}" for name in names)
+    return (
+        f"This script has {graphics} and {' and '.join(sounds)}, which can't be "
+        "built together yet. Remove one or the other and build again."
+    )
+
+
+def _require_native_tables(events: Sequence[Mapping[str, Any]]) -> None:
+    for event in events:
+        if event.get("kind") != "table":
+            continue
+        original = event.get("v2Event")
+        snapshot = original.get("table") if isinstance(original, Mapping) else None
+        if not isinstance(snapshot, Mapping):
+            raise WorkflowV2Error("EV24 Table is missing its verified values")
+        try:
+            table_native.require_native_table(snapshot)
+        except table_native.TableNativeError as error:
+            raise WorkflowV2Error(str(error)) from error
+
+
 class DeliveryTargetKwargs(TypedDict, total=False):
     assembly_recovery: Mapping[str, Any]
     expected_project_id: str
@@ -4929,6 +5033,12 @@ def run_workflow_delivery_v2(
             package.view,
             package.attestation,
         )
+        try:
+            _require_native_tables(view["events"])
+        except WorkflowV2Error as error:
+            # Table errors are fixed messages from local validation, never SDK data.
+            result["refusal"] = str(error)
+            raise
         timeline = cast(Mapping[str, Any], manifest["timeline"])
         rate = _frame_rate(timeline)
         is_2997 = rate == _UNVERIFIED_2997_RATE
@@ -4966,6 +5076,8 @@ def run_workflow_delivery_v2(
         has_lower_thirds = any(
             event.get("kind") == "lower_third" for event in view["events"]
         )
+        has_tables = any(event.get("kind") == "table" for event in view["events"])
+        table_setting = table_native.table_setting_path() if has_tables else None
         lower_third_setting: Path | None = None
         if action == "build" and has_lower_thirds:
             try:
@@ -5277,6 +5389,18 @@ def run_workflow_delivery_v2(
             and connected_identity in IMAGE_MOTION_IDENTITIES
             and connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
         ):
+            if has_music and has_tables:
+                # Only the Table; quote boxes and lower thirds keep their route here.
+                result["refusal"] = _music_graphics_refusal(
+                    [
+                        event
+                        for event in view["events"]
+                        if event["kind"] == "table" or event["kind"] in _SOUND_KINDS
+                    ]
+                )
+                raise WorkflowV2Error(
+                    "native OTIO treatment lacks qualification on this Studio build"
+                )
             if package.prepared_motion_sources or (
                 _frame_rate(timeline) != (24, 1)
                 and any(
@@ -5324,6 +5448,7 @@ def run_workflow_delivery_v2(
                         )
                         or has_quote_boxes
                         or has_lower_thirds
+                        or has_tables
                         or not result["nativeMusicRateQualified"]
                     )
                 )
@@ -5334,6 +5459,9 @@ def run_workflow_delivery_v2(
                     for event in stills
                 )
             ):
+                refusal = _music_graphics_refusal(view["events"])
+                if refusal is not None:
+                    result["refusal"] = refusal
                 raise WorkflowV2Error(
                     "native OTIO treatment lacks qualification on this Studio build"
                 )
@@ -5427,6 +5555,7 @@ def run_workflow_delivery_v2(
         }
         cast(Any, adapter).quote_templates = quote_templates
         cast(Any, adapter).lower_third_setting_path = lower_third_setting
+        cast(Any, adapter).table_setting_path = table_setting
         if lower_third_setting is not None:
             cast(
                 Any, adapter

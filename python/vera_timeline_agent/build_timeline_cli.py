@@ -118,6 +118,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Narration trim not used: {warning}")
         for warning in completed.omitted_notes:
             print(warning)
+        for warning in completed.table_highlight_warnings:
+            print(warning)
         for event_id, outcome in completed.bar_removal_outcomes:
             print(f"Black bar removal for {event_id}: {outcome}")
         token_configured = bool(os.environ.get("VERA_STT_QA_AUTHORING_TOKEN"))

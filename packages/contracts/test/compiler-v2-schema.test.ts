@@ -8,6 +8,7 @@ import {
 } from "ajv/dist/2020.js";
 import * as formatsModule from "ajv-formats";
 import { describe, expect, it } from "vitest";
+import { TABLE_REVISION, singleTable } from "./table-fixtures.js";
 
 import type {
   BuildReportV2 as PackageBuildReportV2,
@@ -138,6 +139,37 @@ describe("v2 compiler, timeline, and build report contracts", () => {
     expectValid(validateDependencies, dependencies);
     expectValid(validateManifest, manifest);
     expectValid(validateReport, report);
+  });
+
+  it("accepts optional frozen Table pins and requires a source-free Table-only snapshot", () => {
+    const deps = readFixture<Record<string, unknown>>("compiler-dependencies-v2.json");
+    expectValid(validateDependencies, deps);
+    for (const pin of [null, TABLE_REVISION, "sha256:" + "b".repeat(64)]) {
+      expectValid(validateDependencies, { ...deps, tableTemplateRevision: pin });
+    }
+    expect(validateDependencies({ ...deps, tableTemplateRevision: "EV24 Table.setting" })).toBe(false);
+
+    const original = readFixture<PackageTimelineManifestV2>("timeline-manifest-v2.json").events[0]!;
+    const title = {
+      ...original, kind: "table", trackId: "graphics", trackRole: "overlay",
+      recordRange: { startFrame: 12, endFrame: 60 },
+      table: { templateRevision: TABLE_REVISION, values: singleTable() },
+      sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null, pictureTreatment: null,
+      provenance: { ...original.provenance, sequenceId: null, slotId: null, overlayEventId: ids.event,
+        payloadId: null, sourceId: null, originalSourceHash: null, deliveredSourceHash: null },
+    };
+    expectValid(validateTimelineEvent, title);
+    for (const invalid of [
+      { ...title, table: undefined },
+      { ...title, kind: "narration" },
+      { ...title, trackRole: "primary_root" },
+      { ...title, sourceRange: original.sourceRange },
+      { ...title, sourceTimeMapping: original.sourceTimeMapping },
+      { ...title, preparationBindingHash: original.preparationBindingHash },
+      { ...title, provenance: { ...title.provenance, sourceId: ids.payload } },
+      { ...title, provenance: { ...title.provenance, originalSourceHash: "sha256:" + "c".repeat(64) } },
+      { ...title, table: { ...title.table, templateRevision: "sha256:" + "b".repeat(64) } },
+    ]) expect(validateTimelineEvent(invalid), JSON.stringify(invalid)).toBe(false);
   });
 
   it("requires closed, SHA-bound quote template receipt metadata", () => {

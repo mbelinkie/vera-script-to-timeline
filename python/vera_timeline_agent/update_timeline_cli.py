@@ -46,6 +46,7 @@ from .resolve_studio_versions import (
     UPDATE_IN_PLACE_IDENTITIES,
     unsupported_resolve_message,
 )
+from .table_native import highlight_word_warnings
 from .three_way_compare import _document_rows, compare_three_way_rows
 from .timeline_baseline import (
     Baseline,
@@ -959,6 +960,8 @@ def _run_update(
                 emit(f"Narration trim not used: {warning}")
             for warning in omitted_note_warnings(build_report):
                 emit(f"Production note omitted: {warning}")
+            for warning in highlight_word_warnings(build_report):
+                emit(warning)
             for diagnostic in build_report.get("diagnostics", []):
                 if diagnostic.get("code") in {
                     "MUSIC_FILE_MISSING",

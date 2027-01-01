@@ -1,4 +1,6 @@
+from collections.abc import Mapping
 from fractions import Fraction
+from typing import Any
 
 import pytest
 from vera_timeline_agent.graphic_background_native import (
@@ -15,7 +17,7 @@ from vera_timeline_agent.native_image_motion import DEFAULT_IMAGE_MOTION
 from vera_timeline_agent.v2_package import V2PackageError, _compiler_hash
 
 
-def test_background_amounts_can_be_hashed_in_authored_and_compiled_events():
+def test_background_amounts_can_be_hashed_in_authored_and_compiled_events() -> None:
     enabled = {"backgroundEffect": {"enabled": True, "blur": 1e-7, "darken": 0.4}}
     assert _compiler_hash(enabled) == (
         "sha256:5c52033b67141edfbba19448fd3179341f0cfa45e3dce9516639128d6ca6a175"
@@ -24,8 +26,10 @@ def test_background_amounts_can_be_hashed_in_authored_and_compiled_events():
         _compiler_hash({"blur": 0.015})
 
 
-def event(name, track, start, end, *, graphic=False):
-    value = {
+def event(
+    name: str, track: str, start: int, end: int, *, graphic: bool = False
+) -> dict[str, Any]:
+    value: dict[str, Any] = {
         "id": name,
         "trackId": track,
         "recordRange": {"startFrame": start, "durationFrames": end - start},
@@ -37,7 +41,7 @@ def event(name, track, start, end, *, graphic=False):
     return value
 
 
-def view(*events):
+def view(*events: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "tracks": [
             {"id": name, "kind": "video", "index": index}
@@ -47,7 +51,7 @@ def view(*events):
     }
 
 
-def test_picture_cut_and_touching_boxes_share_outer_animation():
+def test_picture_cut_and_touching_boxes_share_outer_animation() -> None:
     picture = event("article", "picture", 0, 100)
     video = event("clip", "picture", 100, 200)
     first = event("quote-a", "graphic", 50, 104, graphic=True)
@@ -70,7 +74,7 @@ def test_picture_cut_and_touching_boxes_share_outer_animation():
     assert source_trim(touching, 12, Fraction(24), Fraction(24)) == (16, 57)
 
 
-def test_highest_picture_wins_and_gap_restarts_envelope():
+def test_highest_picture_wins_and_gap_restarts_envelope() -> None:
     base = event("article", "picture", 0, 200)
     overlay = event("clip", "overlay", 80, 100)
     first = event("quote-a", "graphic", 50, 99, graphic=True)
@@ -93,7 +97,7 @@ def test_highest_picture_wins_and_gap_restarts_envelope():
     assert plan(blocked) is not None
 
 
-def test_a_cut_under_a_visible_overlay_does_not_split_its_copy():
+def test_a_cut_under_a_visible_overlay_does_not_split_its_copy() -> None:
     before = event("article", "picture", 0, 100)
     after = event("video", "picture", 100, 200)
     overlay = event("overlay", "overlay", 75, 125)
@@ -105,7 +109,7 @@ def test_a_cut_under_a_visible_overlay_does_not_split_its_copy():
     ]
 
 
-def test_comp_keeps_source_binding_and_separates_zoom_from_trimmed_envelope():
+def test_comp_keeps_source_binding_and_separates_zoom_from_trimmed_envelope() -> None:
     picture = event("article", "picture", 10, 210)
     picture["pictureTreatment"] = {"imageMotion": DEFAULT_IMAGE_MOTION}
     quote = event("quote", "graphic", 60, 85, graphic=True)
@@ -143,7 +147,7 @@ def test_comp_keeps_source_binding_and_separates_zoom_from_trimmed_envelope():
         ((24000, 1001), (3840, 2160)),
     ],
 )
-def test_measured_formats(rate, size):
+def test_measured_formats(rate: tuple[int, int], size: tuple[int, int]) -> None:
     numerator, denominator = rate
     width, height = size
     timeline = dict(
@@ -155,7 +159,7 @@ def test_measured_formats(rate, size):
     assert not supports(timeline, ("21.2.0", "6"), "Local")
 
 
-def test_only_deliverable_boxes_are_counted_as_placed():
+def test_only_deliverable_boxes_are_counted_as_placed() -> None:
     base = event("clip", "picture", 0, 80)
     mixed_rate = event("mixed clip", "picture", 80, 200)
     mixed_rate["v2Event"] = {

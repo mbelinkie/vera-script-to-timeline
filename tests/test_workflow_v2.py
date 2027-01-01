@@ -25,6 +25,7 @@ from test_v2_package import _music_package_case, _overlapping_music_case
 from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
+    graphic_background_native,
     lower_third_native,
     prep_media_inputs,
     quote_box_inputs,
@@ -772,7 +773,7 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
 
     placements: list[Any] = []
     monkeypatch.setattr(
-        workflow_v2.graphic_background_native,
+        graphic_background_native,
         "place",
         lambda placement, *_: placements.append(placement),
     )
@@ -780,6 +781,7 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
     class Adapter(_FakeAdapter):
         timeline = object()
         pool = object()
+        _v2_graphic_background: Any = None
 
         def connected_facts(self) -> Any:
             return _Connected(version=identity[0], build=identity[1])
@@ -2497,6 +2499,70 @@ def test_music_at_25_fps_without_a_measured_picture_tells_the_user_why(
     assert adapter.calls == []
     with pytest.raises(NeedsAction, match="requires a measured Studio profile"):
         build_timeline_once._require_workflow_status(result, "verified")
+
+
+@pytest.mark.parametrize(
+    ("identity", "graphics", "sounds", "found"),
+    [
+        (("21.2.0", "6"), ["table"], ["music"], "a Table and Music"),
+        (("21.2.0", "6"), ["quote_box"], ["music"], "a quote box and Music"),
+        (("21.2.0", "6"), ["lower_third"], ["music"], "a lower third and Music"),
+        (
+            ("21.2.0", "6"),
+            ["table", "quote_box"],
+            ["music"],
+            "a quote box and a Table and Music",
+        ),
+        (
+            ("21.2.0", "6"),
+            ["table"],
+            ["row_audio"],
+            "a Table and sounds added to a row",
+        ),
+        # The older build takes another branch; there only the Table is refused.
+        (("21.1.1", "10"), ["table"], ["music"], "a Table and Music"),
+        (("21.1.1", "10"), ["table", "quote_box"], ["music"], "a Table and Music"),
+        (("21.1.0", "14"), ["table"], ["music"], "a Table and Music"),
+    ],
+)
+def test_music_with_a_graphic_says_they_cannot_be_built_together_yet(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    graphics: list[str],
+    sounds: list[str],
+    found: str,
+) -> None:
+    # The installed Table title has its own check, covered in test_table_native.
+    monkeypatch.setattr(workflow_v2, "_require_native_tables", lambda _events: None)
+
+    def configure(package: workflow_v2.VerifiedPackageV2) -> None:
+        events = package.view["events"]
+        audio = next(e for e in events if e["kind"] == "source_audio")
+        audio.update(kind=sounds[0], gainDb=None)
+        pictures = [e for e in events if e["kind"] == "primary_visual"]
+        for picture, kind in zip(pictures, graphics, strict=False):
+            picture["kind"] = kind
+
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [],
+        action="preflight",
+        source_audio=True,
+        configure_package=configure,
+    )
+    assert adapter.calls == ["connected_facts"]
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    # What the build command prints.
+    with pytest.raises(NeedsAction) as error:
+        build_timeline_once._require_workflow_status(result, "preflight_passed")
+    assert str(error.value) == (
+        f"This script has {found}, which can't be built together yet. "
+        "Remove one or the other and build again."
+    )
 
 
 @pytest.mark.parametrize(
