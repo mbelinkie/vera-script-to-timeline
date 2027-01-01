@@ -188,14 +188,13 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         signature()) void read();
   };
 
-  function note(id, kind, text) {
-    const use = savedRangeUse(script(), id);
-    if (use) notes.set(id, { kind, text, version: use.pin.clipVersion });
+  function note(id, kind, text, version = savedRangeUse(script(), id)?.pin.clipVersion) {
+    if (version !== undefined) notes.set(id, { kind, text, version });
     announce(text);
   }
-  function finish(id, kind, text) {
+  function finish(id, kind, text, version) {
     close(false);
-    note(id, kind, text);
+    note(id, kind, text, version);
     paint();
     focusCard(id);
   }
@@ -277,7 +276,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
           if (pin?.clipId === view.clipId && pin.researchProjectId === view.researchProjectId) timed.delete(timedKey(item));
         }
       }
-      finish(id, "ok", messages.updated);
+      // In a shared script, the save may have arrived before the card redraws.
+      finish(id, "ok", messages.updated, confirmation ? view.changed.clipVersion : undefined);
       if (confirmation) void takeUpTimed();
       else return prepare(id);
       return;

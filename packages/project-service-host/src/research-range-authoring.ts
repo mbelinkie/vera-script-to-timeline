@@ -312,7 +312,7 @@ export async function handleResearchRange(request: Request, path: string, ports:
     if (view instanceof Response) return view;
     const { assessment } = view;
     const { confirmation } = input;
-    if (confirmation && (confirmation.researchProjectId !== assessment.pinned.researchProjectId ||
+    if (assessment.kind === "inconsistent" || confirmation && (confirmation.researchProjectId !== assessment.pinned.researchProjectId ||
         confirmation.clipId !== assessment.pinned.clipId)) return reply(409, { error: "version_conflict" });
     // The answer to this very save was lost: the next revision already has it.
     if (assessment.kind === "current" && assessment.pinned.clipVersion === input.latestVersion &&
