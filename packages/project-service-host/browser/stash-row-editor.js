@@ -143,7 +143,7 @@ function restoreCaret(root, offset) {
 }
 
 /** Detached saved-row/group editor. No command writes the canonical document. */
-export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProjection, getProjectVisualHoldMs, onSave }) {
+export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProjection, getProjectVisualHoldMs, onSave, onRefusedText }) {
   if (!host?.ownerDocument || typeof getDocument !== "function" || typeof applyCommand !== "function") {
     throw new TypeError("The saved-row editor needs a host, document reader and command adapter.");
   }
@@ -217,6 +217,9 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
   const allStageRows = () => stagedRows(stageDocument);
   const currentMembers = () => allStageRows();
   const dirty = () => JSON.stringify(currentMembers()) !== JSON.stringify(baselineMembers);
+  // A stale stage refusal can leave the private document untouched, even
+  // when the writer has typed or cleared visible words.
+  const hasRefusedInput = () => !!session?.refusedInputs.size;
   const label = () => session?.groupId ? "this group" : "this row";
 
   function captureFocus() {
@@ -515,7 +518,7 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     await queued;
     if (session !== closing || pending) return;
     reopenAfterClose = reopen;
-    if (!dirty()) { closeNow(); return; }
+    if (!dirty() && !hasRefusedInput()) { closeNow(); return; }
     promptText.textContent = `Save your changes to ${label()}?`;
     prompt.hidden = false;
     footer.hidden = true;
@@ -532,7 +535,7 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     if (!saving || pending) return false;
     await queued;
     if (session !== saving || pending) return false;
-    if (!dirty()) {
+    if (!dirty() && !hasRefusedInput()) {
       closeNow();
       return true;
     }
@@ -548,8 +551,9 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       : members.length === 1 && currentStashRows.has(expectedRowIds[0]);
     if (current?.projectId !== session.projectId || current?.id !== session.documentId ||
         documentStashSnapshot(current) !== session.stashSnapshot || !membershipCurrent ||
-        [...expected].some((id) => !currentStashRows.has(id))) {
+        [...expected].some((id) => !currentStashRows.has(id)) || hasRefusedInput()) {
       status.textContent = "The saved rows changed while you were editing. Reopen them before saving.";
+      retainRefusedMembers(baselineMembers, members, saving.refusedVersions, onRefusedText, saving.refusedInputs);
       return false;
     }
     const saveHandler = session.onSave ?? onSave;

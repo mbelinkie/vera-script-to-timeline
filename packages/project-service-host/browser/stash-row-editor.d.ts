@@ -33,6 +33,7 @@ export interface StashRowEditorOptions {
     splitProof?: string, expectedSequenceVersion?: number) => Promise<StashRowEditorApplyResult>;
   fetchProjection?: (document: ScriptDocumentV2) => Promise<PrimarySequenceProjectionV2>;
   getProjectVisualHoldMs?: () => number | undefined;
+  onRefusedText?: (text: string) => boolean | void;
   onSave?: (members: StashRowEditorMember[], metadata: StashRowEditorSaveMetadata) => boolean | Promise<boolean>;
 }
 

@@ -86,6 +86,16 @@ function editBodyId(button) {
     !button.hasAttribute("data-z44-readonly-content") && button.closest("[data-sitem]")?.getAttribute("data-sitem") === id ? id : null;
 }
 const findEditBody = (host, id) => [...host.querySelectorAll(editBodySelector)].find(button => editBodyId(button) === id);
+// The edits controller is shared across mounts. Its session identity changes
+// when a writer is attached; recovery must stay with the originating writer.
+export function retainSavedRowText(edits, identity, projectId, documentId, current, text) {
+  const model = edits.state()?.document;
+  if (!current() || !identity || edits.sessionIdentity !== identity || !edits.writable ||
+      model?.projectId !== projectId || model?.id !== documentId || typeof edits.retain !== "function") return false;
+  edits.retain(text);
+  return true;
+}
+
 const directRestoreSelector = '[data-z68-extras] [data-xrestore]:not([data-z68-unwired]), [data-z68-extras] [data-z68-menu]';
 const findTrigger = (host, id) => [...host.querySelectorAll(selector)].find(el => el.getAttribute("data-more") === id);
 const html = (document, tag, text) => {
@@ -545,6 +555,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   // The classic row editor's modules load on first use: no other visitor needs them.
   async function editSaved(basis, actions, fromBody = false) {
     const id = basis.entry.rowId;
+    const identity = edits.sessionIdentity;
     const carryEditor = host.querySelector(savingEditor) ? () => ({ fromBody }) : undefined;
     const waiting = auxiliary = { id, fromBody, carryEditor, destroy() {} };
     let mountStashRowEditor;
@@ -556,6 +567,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       return;
     }
     if (auxiliary !== waiting || disposed) return;
+    if (edits.sessionIdentity !== identity) { closeAuxiliary(); return; }
     const current = edits.state()?.document;
     if (!edits.writable || current?.id !== basis.model.id || current?.projectId !== basis.model.projectId ||
         documentStashSnapshot(current) !== basis.snapshot) {
@@ -575,12 +587,15 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       document.head.append(css);
       return css;
     });
+    const scope = { projectId: basis.model.projectId, documentId: basis.model.id };
     const editor = mountStashRowEditor({ host: frame, getDocument: () => edits.state()?.document,
       applyCommand: (...args) => edits.stageStash(...args), fetchProjection: model => edits.stashProjection(model),
-      onSave: (members, meta) => actions.saveMembers(members, meta) });
+      onSave: (members, meta) => actions.saveMembers(members, meta),
+      onRefusedText: text => retainSavedRowText(edits, identity, scope.projectId, scope.documentId,
+        () => !disposed && auxiliary === openedEditor, text) });
     const dialog = frame.querySelector("dialog.stash-row-editor");
     dialog?.setAttribute("data-next-stash-editor", "");
-    auxiliary = { id, fromBody, carryEditor, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
+    const openedEditor = auxiliary = { id, fromBody, carryEditor, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
     dialog?.addEventListener("close", () => { if (auxiliary?.id === id) closeAuxiliary(); });
     const opened = editor.open({ row: basis.entry.row, members: basis.members, groupId: basis.groupId,
       expectedRevision: current.rowEditRevision ?? 0, expectedRowIds: basis.members.map(row => row.id) });

@@ -182,3 +182,16 @@ describe("detached saved-row editor document", () => {
     expect(doc).toEqual(original);
   });
 });
+
+it("#2581 does not consume a member's refusal version when the callback refuses scope", () => {
+  const { doc } = groupedDocument();
+  const baseline = doc.stash!.flatMap(bundle => bundle.rows);
+  const overlay = new Map([[baseline[0]!.id, "HARBOUR"]]);
+  const seen = new Map<string, Set<string>>();
+  const calls: string[] = [];
+  expect(retainRefusedMembers(baseline, baseline, seen, () => false, overlay)).toBe(false);
+  expect(seen.size).toBe(0);
+  expect(retainRefusedMembers(baseline, baseline, seen, text => { calls.push(text); }, overlay)).toBe(true);
+  expect(calls).toEqual(["HARBOUR"]);
+  expect(retainRefusedMembers(baseline, baseline, seen, text => { calls.push(text); }, overlay)).toBe(false);
+});

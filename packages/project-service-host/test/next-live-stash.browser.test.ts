@@ -1755,3 +1755,143 @@ it("#2269 standalone logged clip completion preserves the clip identity and sour
     await f.stop();
   }
 }, 90_000);
+
+// #2581: preserve only the refusing writer's changed members, without replay.
+it.each(["same row", "different row", "group", "stale before typing"] as const)("#2581 recovers refused Stash words after reload (%s)", async scenario => {
+  await studio(["Owner row", "Editor row", "Second member", "Unchanged member", "Script stays"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved();
+    const note = narration("Note with footage"), clip = researchStashFixture(false).clip;
+    const group = scenario === "group";
+    const same = scenario === "same row";
+    let model = start.document;
+    const commands: Parameters<typeof applyRowEditV2>[2][] = [
+      { kind: "stash_rows", rowIds: [rows[0]!], bundleId: randomUUID() },
+      group
+        ? { kind: "stash_group_rows", rowIds: rows.slice(1, 4), bundleId: randomUUID(), groupId: randomUUID(),
+          sectionId: null, parentRowId: null, afterRowId: rows[0]! }
+        : { kind: "stash_rows", rowIds: [rows[1]!], bundleId: randomUUID() },
+      { kind: "create_stash_note", row: { ...note, attachedFootage: { clip } }, bundleId: randomUUID(),
+        sectionId: null, parentRowId: null, afterRowId: null },
+    ];
+    for (const command of commands) {
+      const result = applyRowEditV2(model, model.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      model = result.document;
+    }
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: model });
+    const before = (await saved()).document;
+    let peerRevision = -1;
+    const a = await open("owner", "&panel=stash");
+    const b = await open("editor", "&panel=stash", async page => {
+      page.on("websocket", socket => {
+        if (new URL(socket.url()).pathname !== `/authoring/projects/${h.projectId}/collaboration`) return;
+        socket.on("framereceived", ({ payload }) => {
+          const message = typeof payload === "string" ? null : decodeMessage(payload);
+          if (message?.type === "status" && message.body.status.materialization === "current")
+            peerRevision = Math.max(peerRevision, message.body.status.documentRevision);
+        });
+      });
+    });
+    b.on("dialog", dialog => { void dialog.accept(); });
+    const editor = (page: Page) => page.locator("dialog.stash-row-editor");
+    const openRow = async (page: Page, id: string) => {
+      await page.locator(`[data-cmt-stash] [data-open="${id}"]`).click();
+      await editor(page).locator("[data-narration-editor]").first().waitFor();
+    };
+    const type = async (page: Page, index: number, suffix: string, staged = true) => {
+      const input = editor(page).locator("[data-narration-editor]").nth(index);
+      await input.press("End");
+      await page.keyboard.insertText(suffix);
+      await expect.poll(() => input.textContent()).toContain(suffix);
+      await expect.poll(() => editor(page).locator(".stash-row-editor__status").textContent())
+        .toContain(staged ? "staged. Save to keep the changes." : "Reopen them before continuing.");
+    };
+    const firstId = rows[0]!, secondId = same ? firstId : rows[1]!;
+    await openRow(a, firstId);
+    await openRow(b, secondId);
+    await type(a, 0, " LANTERN");
+    const stageLate = scenario === "stale before typing";
+    if (!stageLate) await type(b, 0, " HARBOUR");
+    if (group) await type(b, 1, " SECOND-HARBOUR");
+    await editor(a).locator(".stash-row-editor__save").click();
+    await editor(a).waitFor({ state: "detached" });
+    const savedRow = (doc: ScriptDocumentV2, id: string) => doc.stash?.flatMap(bundle => bundle.rows).find(row => row.id === id);
+    await expect.poll(async () => savedRow((await saved()).document, firstId)).toMatchObject({ id: firstId, text: "Owner row LANTERN" });
+    const winner = await saved();
+    expect(winner.document.stashGroups).toEqual(before.stashGroups);
+    expect(winner.document.stashOutline).toEqual(before.stashOutline);
+    expect(winner.document.stashSections).toEqual(before.stashSections);
+    expect(winner.document.activeDraft).toEqual(before.activeDraft);
+    expect(savedRow(winner.document, note.id)).toEqual(savedRow(before, note.id));
+    expect(winner.document.stash?.map(bundle => [bundle.id, bundle.rows.map(row => row.id)]))
+      .toEqual(before.stash?.map(bundle => [bundle.id, bundle.rows.map(row => row.id)]));
+    // Wait for the real peer status, not for the deferred Stash DOM redraw.
+    await expect.poll(() => peerRevision, { timeout: 10_000 }).toBeGreaterThanOrEqual(winner.revision);
+    if (stageLate) await type(b, 0, " HARBOUR", false);
+    const pending = (same ? "Owner row" : "Editor row") + " HARBOUR" + (group ? "\nSecond member SECOND-HARBOUR" : "");
+    expect(await editor(b).locator("[data-narration-editor]").first().textContent()).toContain("HARBOUR");
+    const refuse = async () => {
+      await editor(b).locator(".stash-row-editor__save").click();
+      await expect.poll(() => editor(b).locator(".stash-row-editor__status").textContent())
+        .toBe("The saved rows changed while you were editing. Reopen them before saving.");
+    };
+    await refuse();
+    if (group) await refuse(); // same open session must not duplicate a version
+    const reload = async () => {
+      await b.reload({ waitUntil: "commit" });
+      await b.locator('#next-frame[data-state="ready"]').waitFor();
+    };
+    const status = (page: Page) => page.locator("#next-status").textContent();
+    const offered = "Input not applied; copy your pending text here: ";
+    // No wait for IDB or for the status strip before the first reload.
+    await reload();
+    for (let visit = 0; visit < 2; visit++) {
+      await expect.poll(() => status(b)).toBe(offered + pending);
+      expect(await status(a)).not.toContain("HARBOUR");
+      const actual = (await saved()).document;
+      expect(actual.stash).toEqual(winner.document.stash);
+      expect(actual.stashGroups).toEqual(winner.document.stashGroups);
+      expect(actual.stashOutline).toEqual(winner.document.stashOutline);
+      expect(actual.stashSections).toEqual(winner.document.stashSections);
+      expect(actual.activeDraft).toEqual(winner.document.activeDraft);
+      if (visit === 0) await reload();
+    }
+    if (group) {
+      // Reuse the same browser storage, with a different real synthetic actor.
+      const signIn = async (who: string) => {
+        await b.context().addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
+          url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+        await reload();
+      };
+      await signIn("owner");
+      expect(await status(b)).not.toContain("HARBOUR");
+      await signIn("editor");
+      await expect.poll(() => status(b)).toBe(offered + pending);
+    }
+    await b.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.origin });
+    const copySuffix = async (words: string) => {
+      await b.locator("#next-status").evaluate((strip, words) => {
+        const text = strip.lastChild!, end = text.textContent!.length;
+        document.getSelection()!.setBaseAndExtent(text, end - words.length, text, end);
+      }, words);
+      await b.keyboard.press("Control+c");
+      await expect.poll(() => b.evaluate(() => navigator.clipboard.readText())).toBe(words);
+    };
+    await copySuffix("HARBOUR");
+    expect(await status(b)).toBe(offered + pending);
+    await copySuffix(pending);
+    await expect.poll(() => status(b)).not.toContain("HARBOUR");
+    await reload();
+    expect(await status(b)).not.toContain("HARBOUR");
+    // Explicit Cancel before Save must not create a refused record.
+    await openRow(b, secondId);
+    await type(b, 0, " CANCELLED-2581");
+    await editor(b).getByRole("button", { name: "Cancel", exact: true }).click();
+    await editor(b).waitFor({ state: "detached" });
+    await reload();
+    expect(await status(b)).not.toContain("CANCELLED-2581");
+    expect((await saved()).document.stash).toEqual(winner.document.stash);
+  });
+}, 90_000);
