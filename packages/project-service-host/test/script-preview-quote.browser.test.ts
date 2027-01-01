@@ -54,13 +54,12 @@ it("measures the four EV24 layouts, fitting and frame-driven animation in the re
       await route.fulfill({ status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) });
     });
     await page.goto(origin + "/fixture");
-    await page.evaluate(async () => {
-      const path = "/next/script-preview-graphics.js";
-      const { createPreviewGraphics } = await import(path) as { createPreviewGraphics(options: object): Controller };
-      // Explicitly load the bundled face before the first fit (also makes this deterministic on a Mac).
+    // A browser-side module import, not a dynamic import transformed by Vitest's SSR loader.
+    await page.evaluate(`(async () => {
+      const { createPreviewGraphics } = await import("/next/script-preview-graphics.js");
       await document.fonts.load('600 70px "EV24 Franklin"');
-      (window as PreviewWindow).quoteTest = createPreviewGraphics({ picture: document.querySelector(".preview-picture"), countdown: () => Promise.reject(new Error("no countdown")) });
-    });
+      window.quoteTest = createPreviewGraphics({ picture: document.querySelector(".preview-picture"), countdown: () => Promise.reject(new Error("no countdown")) });
+    })()`);
     const capture = async (name: string) => {
       const dir = process.env.VERA_PREVIEW_SHOTS;
       if (dir) {
