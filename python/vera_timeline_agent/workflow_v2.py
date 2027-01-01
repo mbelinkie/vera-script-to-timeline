@@ -5546,14 +5546,36 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
-        if direct_music:
-            # The Intro/Outro and Swish routes have no measured blur copy. Keep
-            # the quote itself and use the same warning as other skipped copies.
+        show_items = package.intro_outro.get("items", [])
+        show_bookends = {item["kind"] for item in show_items}
+        # Measured with the Intro's two Swishes, and separately with Outro alone.
+        combined_background_qualified = (
+            (
+                show_bookends == {"intro", "outro"}
+                or (show_bookends == {"outro"} and not direct_transitions)
+            )
+            and not native_otio
+            and existing_project is None
+            and qualified_route is QUALIFIED_CLI_ROUTE
+            and rate == (24, 1)
+            and (timeline["width"], timeline["height"]) == (1920, 1080)
+            and all(is_swish(plan) for plan in direct_transitions)
+        )
+        if direct_music and not combined_background_qualified:
             graphic_background = None
             skipped_backgrounds = len(graphic_background_native.enabled_graphics(view))
         else:
             graphic_background, skipped_backgrounds = graphic_background_native.select(
-                view, connected_identity, external_scripting
+                view,
+                connected_identity,
+                external_scripting,
+                accept_segments=(
+                    graphic_background_native.direct_music_background_filter(
+                        view, direct_transitions, {item["rowId"] for item in show_items}
+                    )
+                    if direct_music
+                    else None
+                ),
             )
         if skipped_backgrounds:
             result["graphicBackgroundWarning"] = {

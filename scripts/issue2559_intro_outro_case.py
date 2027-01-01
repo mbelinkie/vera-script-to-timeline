@@ -29,12 +29,14 @@ from issue326_prepare_music_probe import (
 )
 from issue600_native_prepare import ROOT, _id, _write
 from issue1034_edge_wipe_case import prepare
+from vera_timeline_agent import graphic_background_native
 from vera_timeline_agent.build_timeline_once import (
     _external_resolve,
     exclusive_resolve_build,
 )
 from vera_timeline_agent.placeholder_slate import render_placeholder_slate
 from vera_timeline_agent.prep_media import prepare_project
+from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
 from vera_timeline_agent.transition_delivery_v2 import SWISH_BLUR, SWISH_TOOL
 from vera_timeline_agent.workflow_package import sha256
 from vera_timeline_agent.workflow_v2 import (
@@ -302,12 +304,12 @@ def add_intro_outro(root: Path, assets: Path, picture: Path | None) -> None:
     _write(inputs / "media-paths.json", paths)
 
 
-def verify_reopened(root: Path, app: Path) -> None:
+def verify_reopened(root: Path, app: Path, quote_background: str | None = None) -> None:
     build = root / "built"
     saved = json.loads((build / "row-timeline-map.json").read_bytes())
     attestation = build / "v2-attestation.json"
     package = load_verified_package_v2(attestation, sha256(attestation))
-    plans = package.manifest["transitions"]
+    plans = package.manifest.get("transitions", [])
     with exclusive_resolve_build():
         resolve = _external_resolve(app)
         manager, timeline, project_uid, timeline_uid = _current_readback_target(
@@ -326,6 +328,37 @@ def verify_reopened(root: Path, app: Path) -> None:
             timeline_uid=timeline_uid,
             transition_plans=plans,
         )
+        if quote_background:
+            (quote,) = graphic_background_native.enabled_graphics(package.view)
+            start, end = graphic_background_native._bounds(quote)
+            overlaps = [
+                plan
+                for plan in plans
+                if plan["disposition"] == "apply"
+                and plan["startFrame"] < end
+                and start < plan["endFrame"]
+            ]
+            placement = graphic_background_native.observed_plan(package.view, timeline)
+            assert not overlaps and placement is not None
+            copies = graphic_background_native.verify(placement, package.view, timeline)
+            (segment,) = placement.segments
+            (uid,) = copies
+            copy = next(
+                item
+                for item in timeline.GetItemListInTrack("video", placement.lane)
+                if item.GetUniqueId() == uid
+            )
+            original = graphic_background_native._item(
+                package.view, timeline, segment.picture
+            )
+            for key in ("Pan", "Tilt", "ZoomX", "ZoomY", "RotationAngle", "Scaling"):
+                assert copy.GetProperty(key) == original.GetProperty(key)
+            comp = copy.GetFusionCompByIndex(1)
+            frame = comp.GetAttrs()["COMPN_RenderStart"] + 17
+            blur = comp.FindTool("VERABackgroundBlur").GetInput("XBlurSize", frame)
+            gain = comp.FindTool("VERABackgroundDarken").GetInput("Gain", frame)
+            assert abs(blur - 16.2) < 0.01 and abs(gain - 0.6) < 0.01
+            print(f"Linked quote background {start} to {end}, blur {blur}, gain {gain}")
         for kind in ("video", "audio"):
             for track in range(1, timeline.GetTrackCount(kind) + 1):
                 for item in timeline.GetItemListInTrack(kind, track):
@@ -345,6 +378,69 @@ def verify_reopened(root: Path, app: Path) -> None:
         _assert_readback_target(manager, project_uid, timeline_uid)
 
 
+def add_quote_background(root: Path, scenario: str) -> None:
+    inputs = root / "inputs"
+    script = inputs / "script-document.json"
+    dependencies = inputs / "compiler-dependencies.json"
+    document = json.loads(script.read_bytes())
+    deps = json.loads(dependencies.read_bytes())
+    _, intro, _, video, _ = _rows(document)
+    word = video["tokens"][0]
+    anchor = {
+        "blockId": video["id"],
+        "tokenId": word["id"],
+        "quotedWord": word["value"],
+        "anchorVersion": video["version"],
+        "affinity": "before",
+    }
+    video["overlayEvents"].append(
+        {
+            "id": _id(f"{root.name}:quote"),
+            "version": 1,
+            "payload": {
+                "kind": "visual",
+                "payloadId": _id(f"{root.name}:quote-payload"),
+                "pictureKind": "graphic",
+                "source": {
+                    "kind": "graphic_revision",
+                    "graphicId": _id("synthetic-quote"),
+                    "revisionId": _id("synthetic-quote:rev"),
+                },
+                "sourceUsage": None,
+                "audioPolicy": "mute",
+                "framingPolicy": "contain",
+            },
+            "timing": {
+                "kind": "timed",
+                "start": {"kind": "word", "anchor": anchor},
+                "durationMs": 1500,
+            },
+            "quoteBox": {
+                "researchQuoteId": _id(f"{root.name}:quotation"),
+                "displayText": "A generated sample quote.",
+                "speakerName": "Test speaker",
+                "speakerTitle": "Test title",
+                "citationText": "Generated fixture",
+                "italicSpan": None,
+                "templateRevision": QUOTE_BOX_TEMPLATE_REVISION,
+                "backgroundPayloadId": video["primaryVisualSequence"]["slots"][0][
+                    "payload"
+                ]["payloadId"],
+            },
+            "backgroundEffect": {"enabled": True, "blur": 0.015, "darken": 0.4},
+        }
+    )
+    if scenario == "outro-only":
+        document["activeDraft"]["blocks"].remove(intro)
+        document["introOutro"] = [
+            item for item in document["introOutro"] if item["kind"] == "outro"
+        ]
+        document["rowTransitions"] = []
+    _refresh_bindings(document, deps)
+    _write(script, document)
+    _write(dependencies, deps)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help=f"unused directory in {SCRATCH}")
@@ -352,6 +448,7 @@ def main() -> None:
         "--show", type=Path, help="a private asset folder already set up"
     )
     parser.add_argument("--picture", type=Path, help="a picture for the bubble")
+    parser.add_argument("--quote-background", choices=("away", "outro-only"))
     route = parser.add_mutually_exclusive_group(required=True)
     route.add_argument("--prepare-only", action="store_true")
     route.add_argument("--resolve-app", type=Path)
@@ -359,11 +456,15 @@ def main() -> None:
     root = args.directory.resolve()
     if root.parent != SCRATCH.resolve() or root.exists():
         parser.error(f"choose an unused child directory of {SCRATCH}")
+    if args.quote_background and (args.show or args.picture):
+        parser.error("the quote background replay uses synthetic assets")
     root.mkdir(parents=True)
     tempfile.tempdir = str(root)
     prepare(root, wipes=False, customize=customize)
     assets = args.show.resolve(strict=True) if args.show else make_show(root)
     add_intro_outro(root, assets, args.picture)
+    if args.quote_background:
+        add_quote_background(root, args.quote_background)
     prepared = prepare_project(
         root / "inputs/script-document.json",
         root / "inputs",
@@ -389,7 +490,7 @@ def main() -> None:
         cwd=ROOT,
         env={**os.environ, "TMPDIR": str(root)},
     )
-    verify_reopened(root, app)
+    verify_reopened(root, app, args.quote_background)
     print("Intro and Outro match after reopen. The disposable project is still open.")
 
 

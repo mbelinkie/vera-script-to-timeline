@@ -729,8 +729,12 @@ class _FakeAdapter:
         (("21.2.1", "7"), None, (24000, 1001), (3840, 2160), True),
         (("21.2.1", "7"), "before", (24, 1), (1920, 1080), True),
         (("21.2.1", "7"), "overlapping", (24, 1), (1920, 1080), False),
-        (("21.2.1", "7"), "intro-outro", (24, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "intro-only", (24, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "outro-only", (24, 1), (1920, 1080), True),
         (("21.2.1", "7"), "swish-music", (24, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "combined-away", (24, 1), (1920, 1080), True),
+        (("21.2.1", "7"), "combined-overlap", (24, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "combined-bookend-row", (24, 1), (1920, 1080), False),
     ],
 )
 def test_quote_background_build_uses_the_measured_profile_or_warns(
@@ -798,7 +802,8 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         quote["recordRange"]["startFrame"] += 8
     graphic["v2Event"] = quote
     package.manifest["events"].append(quote)
-    if scenario in {"intro-outro", "swish-music"}:
+    combined = scenario in {"combined-away", "combined-overlap", "combined-bookend-row"}
+    if combined or scenario in {"intro-only", "outro-only", "swish-music"}:
         assert graphic_background_native.plan(package.view) is not None
         music_source = {
             "id": "music-source",
@@ -832,18 +837,31 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         music["v2Event"] = music_event
         package.view["events"].append(music)
         package.manifest["events"].append(music_event)
-    if scenario == "intro-outro":
-        object.__setattr__(package, "intro_outro", {"items": [{"kind": "outro"}]})
-    elif scenario == "swish-music":
+    if combined or scenario in {"intro-only", "outro-only"}:
+        root_event = package.view["events"][0]["v2Event"]
+        root_event["provenance"].update(
+            blockId="video-row", sequenceId="video-sequence"
+        )
+        show_items = [
+            {"kind": kind, "rowId": kind + "-row"}
+            for kind in ("intro", "outro")
+            if combined or scenario == f"{kind}-only"
+        ]
+        if scenario == "combined-bookend-row":
+            show_items[1]["rowId"] = "video-row"
+        object.__setattr__(package, "intro_outro", {"items": show_items})
+    if combined or scenario == "swish-music":
+        # At the quote's exclusive end the intervals are disjoint.
+        swish_start = 10 if scenario in {"combined-away", "combined-bookend-row"} else 1
         package.manifest["transitions"] = [
             {
                 "id": "swish",
                 "effectIdentity": QUALIFIED_SWISH,
                 "disposition": "apply",
                 "trackId": "video-root",
-                "boundaryFrame": 4,
-                "startFrame": 1,
-                "endFrame": 7,
+                "boundaryFrame": swish_start + 3,
+                "startFrame": swish_start,
+                "endFrame": swish_start + 6,
                 "outgoingEventId": package.view["events"][0]["id"],
                 "incomingEventId": "quote",
             }
@@ -891,7 +909,7 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         return
     assert result["status"] == "verified", result
     assert adapter.calls.count("place_event") == len(package.view["events"])
-    if scenario == "swish-music":
+    if combined or scenario == "swish-music":
         assert adapter.calls.count("apply_v2_transition") == 1
     if delivers:
         (placement,) = placements

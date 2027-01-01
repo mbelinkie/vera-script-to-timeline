@@ -203,6 +203,16 @@ background route. On 21.2.1 the admitted mix is pictures, mono narration
 and quote boxes. Music, row sound, native transitions, Tables and lower
 thirds alongside a background remain unqualified there.
 
+**#2559 and #2550 together.** Studio 21.2.1 build 7 with Local scripting
+reopened a fresh 1080p24 Build with a timed quote over one ordinary video,
+an Intro with two earlier Swishes, and an Outro with both music clips
+intact. A separate Outro-only Build also retained the linked background
+and music. The quote copy kept the original source trim and static
+framing. Keep the effect off bookend rows and skip the copy with a warning
+if an applied transition overlaps the quote or the Build falls outside
+these measured profiles. The compiler currently refuses an explicit
+Swish into a row containing an overlay. [Synthetic replay](verification/issue-2559-intro-outro.md#quote-background-replays).
+
 **#630 citation spans.** Studio 21.2 build 6 with Local scripting reopened
 the pinned EV24 Quote Box graph for both a generated MLA citation and an edit
 to its preceding text. The V4 controls selected *Café Nord* at 32–40 and
