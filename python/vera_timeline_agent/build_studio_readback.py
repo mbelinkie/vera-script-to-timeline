@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import json
+import math
 import tempfile
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .build_jobs import NeedsAction
+from .build_jobs import BuildStageProblem, NeedsAction
+from .build_problems import BuildProblemCode
 from .build_stage_receipt import hash_file
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
+from .ordinary_pdf_package import NATIVE_REFUSAL, shows_pdf_pictures
 from .row_timeline_map import compare_reopened_row_map
 from .workflow_v2 import (
     _assert_readback_target,
@@ -126,7 +129,10 @@ def _exported_motion_matches(
             actual[name][0] == span and _same_value(actual[name][1], values)
             for name, (span, values) in expected.items()
         ):
-            raise NeedsAction("reopened native Dynamic Zoom endpoints differ")
+            raise BuildStageProblem(
+                BuildProblemCode.FINISHED_WITH_DIFFERENCES,
+                "reopened native Dynamic Zoom endpoints differ",
+            )
 
 
 class ConnectedStillReadback:
@@ -185,6 +191,8 @@ class ConnectedStillReadback:
         ):
             raise NeedsAction("reopened target identities are missing")
         view, manifest = package.view, package.manifest
+        if shows_pdf_pictures(view):
+            raise NeedsAction(NATIVE_REFUSAL)
         if _frame_rate(view["timeline"]) != (24000, 1001):
             raise NeedsAction("this still readback requires exact 24000/1001")
         with exclusive_resolve_build():
@@ -219,6 +227,13 @@ class ConnectedStillReadback:
                 project_uid=project_uid,
                 timeline_uid=timeline_uid,
             )
+
+            def differs(message: str) -> BuildStageProblem:
+                _assert_readback_target(manager, project_id, timeline_id)
+                return BuildStageProblem(
+                    BuildProblemCode.FINISHED_WITH_DIFFERENCES, message
+                )
+
             sources = {source["id"]: source for source in view["sources"]}
             manifest_sources = {source["id"]: source for source in manifest["sources"]}
             bindings = {
@@ -257,22 +272,33 @@ class ConnectedStillReadback:
                 )
                 if (
                     not isinstance(media_path, str)
-                    or Path(media_path).resolve() != expected_path
+                    or not Path(media_path).is_absolute()
                 ):
-                    raise NeedsAction(
-                        "native still source differs from attested package"
-                    )
+                    raise NeedsAction("native still source observation unavailable")
+                if Path(media_path).resolve() != expected_path:
+                    raise differs("native still source differs from attested package")
                 hash_file(expected_path)
                 properties = item.GetProperties()
-                if (
-                    not isinstance(properties, Mapping)
-                    or not _property_equal(properties.get("DynamicZoomEnabled"), True)
-                    or not _property_equal(
-                        properties.get("Scaling"),
-                        _native_otio_scaling(picture.get("framingPolicy")),
+                if not isinstance(properties, Mapping):
+                    raise NeedsAction("native still zoom or framing unavailable")
+                zoom, scaling = (
+                    properties.get("DynamicZoomEnabled"),
+                    properties.get("Scaling"),
+                )
+                scaling_available = (
+                    isinstance(scaling, (int, float))
+                    and not isinstance(scaling, bool)
+                    and math.isfinite(scaling)
+                )
+                if _property_equal(zoom, False) or (
+                    scaling_available
+                    and not _property_equal(
+                        scaling, _native_otio_scaling(picture.get("framingPolicy"))
                     )
                 ):
-                    raise NeedsAction("native still zoom or framing differs")
+                    raise differs("native still zoom or framing differs")
+                if not _property_equal(zoom, True) or not scaling_available:
+                    raise NeedsAction("native still zoom or framing unavailable")
                 times = {
                     name: getattr(item, name)()
                     for name in ("GetSourceStartTime", "GetSourceEndTime")
@@ -293,9 +319,13 @@ class ConnectedStillReadback:
                 ):
                     raise NeedsAction("native still source range differs")
                 _assert_readback_target(manager, project_id, timeline_id)
-                _exported_motion_matches(
-                    resolve, timeline, package, event["id"], expected_path
-                )
+                try:
+                    _exported_motion_matches(
+                        resolve, timeline, package, event["id"], expected_path
+                    )
+                except BuildStageProblem:
+                    _assert_readback_target(manager, project_id, timeline_id)
+                    raise
                 _assert_readback_target(manager, project_id, timeline_id)
             if still_count != 1:
                 raise NeedsAction("exactly one qualified moving still is required")

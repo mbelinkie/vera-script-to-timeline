@@ -1,3 +1,6 @@
+import { bindResearchCapture } from "./z44-research-capture.js";
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
+import { appendImportMark } from "./library-import-mark.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import * as article from "./z42-quote-article.generated.js";
 import * as sharedArticle from "./z42-quote-article-shared.generated.js";
@@ -7,6 +10,7 @@ import * as sharedArticleUsed from "./z42-quote-article-shared-used.generated.js
 import * as book from "./z42-quote-book.generated.js";
 import * as bookUnavailable from "./z42-quote-book-unavailable.generated.js";
 import * as interview from "./z42-quote-interview.generated.js";
+import { mountQuoteUses } from "./z42-quote-uses.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
 
 export const quoteTemplates = [article, sharedArticle, articleUnavailable, articleUsed,
@@ -24,6 +28,7 @@ export function quoteTemplate(card, picture = "unavailable", shared = false) {
 
 const sourceLabels = { article: "Web page", book: "Book", interview: "Interview", unknown: "Research quote" };
 function loggedMetadata(card) {
+  if (card.importMark) return ""; // r3: the import mark takes this line's place.
   const date = card.loggedAt ? new Intl.DateTimeFormat("en-GB", {
     day: "numeric", month: "short", timeZone: "UTC",
   }).format(new Date(card.loggedAt)) : "";
@@ -39,7 +44,10 @@ function pictureCaption(picture, shared, template) {
   return "Picture unavailable";
 }
 
-export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, current = () => false } = {}) {
+const cardOwners = new WeakMap();
+export const ownedQuoteCard = node => cardOwners.get(node);
+
+export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, uses, capture, readOnly = false, current = () => false } = {}) {
   const template = quoteTemplate(card, picture, shared);
   const usage = card.useCount === 1 ? "Used once" : "Used " + card.useCount + " times";
   const citation = card.citationParts ?? { before: card.citation, italic: "", after: "" };
@@ -74,20 +82,48 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
   root.setAttribute("draggable", "false");
   root.addEventListener("dragstart", suppress);
   for (const button of root.querySelectorAll("button")) {
+    if (readOnly && button.getAttribute("data-q30place") !== null) { button.remove(); continue; }
     if (placement && button.getAttribute("data-q30place") !== null) {
       button.removeAttribute("aria-disabled");
       button.setAttribute("draggable", "false");
       placement.bind(root, button, card, picture, current);
       continue;
     }
+    if (uses && button.getAttribute("data-q30used") !== null && card.useCount > 0) {
+      button.removeAttribute("aria-disabled");
+      button.setAttribute("draggable", "false");
+      button.setAttribute("aria-label", usage + (card.useCount === 1 ? ". Go to it in the script" : ". Show the script locations"));
+      if (card.useCount > 1) {
+        button.setAttribute("aria-haspopup", "menu");
+        button.setAttribute("aria-expanded", "false");
+      }
+      button.addEventListener("click", event => {
+        suppress(event);
+        uses.open(root, button, card);
+      });
+      continue;
+    }
+    if (button.getAttribute("data-q30used") !== null) button.setAttribute("data-audit-controller", String(!!uses));
     // Keep the other affordances inert.
     button.setAttribute("aria-disabled", "true");
-    button.setAttribute("data-z42-unwired", "");
+    markUnavailable(button, "data-z42-unwired", controlDescriptor(button, {
+      "data-q30place": condition("library.quote.place.no-capability"),
+      "data-q30used": condition("library.quote.uses.none")
+    }));
     button.setAttribute("draggable", "false");
     button.addEventListener("click", suppress);
     button.addEventListener("keydown", event => {
       if (event.key === "Enter" || event.key === " ") suppress(event);
     });
+  }
+  if (capture && !readOnly) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Add quote to Stash";
+    button.setAttribute("data-z44-capture-quote", "");
+    bindResearchCapture(button, capture, () => ({ kind: "quote", researchProjectId: card.projectId,
+      itemId: card.itemId, itemVersion: card.itemVersion, sourceId: card.sourceId }), current);
+    root.append(button);
   }
   if (picture === "available" && typeof pictureUrl === "string" && pictureUrl.startsWith("blob:")) {
     // CSSOM assignment of the locally created, decoded Blob URL; do not insert
@@ -100,6 +136,8 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
     "data-z42-text": card.text, "data-z42-use-count": card.useCount,
     "data-z42-picture": picture, "data-z42-kind": card.presentationKind,
   })) root.setAttribute(key, String(value));
+  appendImportMark(document, [...root.querySelectorAll("[data-df-node]")].find(node => node.getAttribute("data-df-node") === "0.2.0"), card.importMark);
+  cardOwners.set(root, card);
   return root;
 }
 
@@ -151,7 +189,7 @@ const mounted = new WeakSet();
 export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   const list = ctx.slots.get("libraryQuotes");
   const saved = ctx.savedProject;
-  if (!list || !saved) return;
+  if (!list || !saved || saved.libraryPending) return;
   if (owners.has(list) || list.querySelector("[data-z42-card]")) throw new Error("Duplicate Z42 card owner");
   owners.add(list);
   let disposed = false, nodes = [], drawn = null, handedOver = false;
@@ -164,7 +202,9 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   const controller = new AbortController();
   const current = () => !disposed && ctx.savedProject === saved &&
     ctx.slots.get("libraryQuotes") === list && ctx.params?.get("project") === saved.project.projectId;
+  const uses = mountQuoteUses(ctx, list, current);
   function clear() {
+    uses?.close();
     for (const node of nodes) node.remove();
     nodes = [];
     drawn = null;
@@ -173,18 +213,20 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   }
   function draw(entries) {
     drawn = entries;
-    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
+    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, uses, capture: ctx.edits, readOnly: !ctx.edits?.writable || !canEditAuthoring(saved.headerContext?.role), placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
       ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role) }));
     list.append(...nodes);
     list.setAttribute("data-z42-state", "available");
   }
   function render() {
     if (!current()) { controller.abort(); clear(); list.removeAttribute("data-z42-state"); return; }
+    uses?.close();
     // All eight lifted trees are identical across their two viewports.
     for (const node of nodes) node.setAttribute("data-df-variant", ctx.viewport());
   }
   ctx.defer(() => {
     disposed = true;
+    uses?.dispose();
     controller.abort();
     clear();
     list.removeAttribute("data-z42-state");
@@ -244,6 +286,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
     if (!current()) { clear(); return; }
     // Nothing new: leave the cards, and whatever has focus among them, alone.
     if (drawn && !loaded.size && JSON.stringify(drawn) === JSON.stringify(entries)) return;
+    uses?.close();
     for (const node of nodes) node.remove();
     draw(entries);
   }).catch(() => {
@@ -252,7 +295,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   });
   // Only the first load waits for the quotes. A script redraw must not: it restores scroll
   // and focus, and draws the next edit, only after every read it waits on has finished.
-  if (mounted.has(ctx)) return;
+  if (mounted.has(ctx)) { ctx.readyAfter?.(reads); return; }
   mounted.add(ctx);
   return reads;
 }

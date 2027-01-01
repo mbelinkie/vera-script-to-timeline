@@ -7,14 +7,19 @@ import { applyProjectDocumentsMigration, applyProjectCommentsMigration, applyPro
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, applyProjectPresenterRecordingsMigration, ProjectDocumentService,
   ProjectCommentService, ResearchChoiceReadService, createProjectApiHandler } from "@vera/project-documents";
 import { applyProjectBuildsMigration, ProjectAgentPairingService, ProjectAgentAuthenticationService,
-  AGENT_PROTOCOL_VERSION, createProjectBuildPairingApiHandler, agentResponseDelivery } from "@vera/project-builds";
+  AGENT_PROTOCOL_VERSION, createProjectBuildPairingApiHandler, agentResponseDelivery, createProjectBuildHttpHandler,
+  ProjectBuildStatusService, ProjectBuildSubmissionService, ProjectResolveInventoryService } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
+import { allRows } from "../../project-builds/test/all-rows.js";
 import { checkedDocument, sha256 } from "../../project-documents/src/model.js";
 import { extrasDocumentFor, initialProject } from "../../project-documents/test/helpers.js";
 import { catalogIdentity } from "../src/qa-identity.js";
 import { parseSharedCatalogConfig } from "../src/qa-config.js";
 import { createAccountAuthoringHandler } from "../src/account-session.js";
+import { listenQaHttp } from "../src/http.js";
 import { createResearchReaderPort } from "../src/research-readers.js";
+import { unusedLoopbackPort } from "./loopback-port.js";
+import { createSharedResearchAccess, RESEARCH_CREDENTIAL_PATH } from "../src/shared-research.js";
 
 /* eslint-disable @typescript-eslint/require-await -- isolated fixture implements async ports. */
 vi.setConfig({ testTimeout: 120_000 });
@@ -86,7 +91,8 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
   try {
     await db.exec(`
       CREATE TABLE public.users(id uuid PRIMARY KEY, display_name text NOT NULL DEFAULT '', admission_disabled boolean NOT NULL DEFAULT false, admission_generation bigint NOT NULL DEFAULT 0);
-      CREATE TABLE public.projects(id uuid PRIMARY KEY);
+      CREATE TABLE public.projects(id uuid PRIMARY KEY, state text NOT NULL DEFAULT 'active',
+        name text NOT NULL DEFAULT 'Synthetic', version integer NOT NULL DEFAULT 1);
       CREATE TABLE public.project_members(project_id uuid REFERENCES public.projects(id), user_id uuid REFERENCES public.users(id),
         role text NOT NULL, version integer NOT NULL, PRIMARY KEY(project_id,user_id));
       -- This is a synthetic catalog contract; restricted-role and lock-order
@@ -140,7 +146,8 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     await applySharedCatalogMigration(db);
     await applySharedCatalogMigration(db);
     await db.exec("SET search_path TO pg_catalog,stt_authoring,pg_temp");
-    const auth = new ProjectAuthorizationService(pool,undefined,"shared-catalog");
+    const researchAccess = createSharedResearchAccess(pool, "http://127.0.0.1:38429", "synthetic-secret");
+    const auth = new ProjectAuthorizationService(pool, undefined, "shared-catalog", researchAccess.readRoleChangedBy);
     const docs = new ProjectDocumentService(pool,auth);
     const comments = new ProjectCommentService(pool,auth);
     const ids = { owner: randomUUID(), admin: randomUUID(), editor: randomUUID(), researcher: randomUUID(),
@@ -198,7 +205,50 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
       method, headers:{authorization:"Bearer test-"+who,"content-type":"application/json"},
       ...(data === undefined ? {} : {body:JSON.stringify(data)}),
     }));
-    expect(await (await request("/access","researcher")).json()).toMatchObject({role:"researcher",admissionGeneration:"0"});
+    let roleChangedBy: unknown = "Mira Chen", researchStatus = 200;
+    const attribution = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, options) => {
+      const target = new URL(url instanceof Request ? url.url : url), headers = new Headers(options?.headers);
+      expect(target.origin).toBe("http://127.0.0.1:38429");
+      if (target.pathname === RESEARCH_CREDENTIAL_PATH) {
+        expect(options?.method).toBe("POST");
+        expect(headers.has("authorization")).toBe(false);
+        if (typeof options?.body !== "string") throw new Error("Missing Research credential request");
+        const { personId, admissionGeneration } = JSON.parse(options.body) as {
+          personId: string; admissionGeneration: string;
+        };
+        expect(admissionGeneration).toBe("0");
+        expect([ids.researcher, ids.viewer]).toContain(personId);
+        return new Response(null, { status: 204, headers: { "X-Vera-Research-Credential": "test-" + personId } });
+      }
+      expect(options?.method).toBe("GET");
+      expect(target.pathname).toBe(`/api/authoring/projects/${projectId}/my-role-changed-by`);
+      const affected = headers.get("authorization") === "Bearer test-" + ids.researcher;
+      if (!affected) expect(headers.get("authorization")).toBe("Bearer test-" + ids.viewer);
+      expect(target.search).toBe(affected ? "?membershipVersion=13" : "?membershipVersion=14");
+      return Response.json({ roleChangedBy: affected ? roleChangedBy : null }, { status: researchStatus });
+    });
+    try {
+      expect(await (await request("/access", "researcher")).json()).toMatchObject({
+        role: "researcher", admissionGeneration: "0", roleChangedBy: "Mira Chen",
+      });
+      expect(attribution).toHaveBeenCalledTimes(2);
+      roleChangedBy = "Rina Shah";
+      expect(await (await request("/access", "researcher")).json()).toMatchObject({ roleChangedBy: "Rina Shah" });
+      const viewerAccess: unknown = await (await request("/access", "viewer")).json();
+      expect(viewerAccess).toMatchObject({ actorId: ids.viewer, displayName: "Synthetic Viewer" });
+      expect(viewerAccess).not.toHaveProperty("roleChangedBy");
+      expect(attribution).toHaveBeenCalledTimes(6);
+      expect((await request("/access", "outsider")).status).toBe(403);
+      expect(attribution).toHaveBeenCalledTimes(6);
+      for (const [status, name] of [[200, null], [200, "  "], [200, ids.owner],
+        [200, "private@example.invalid"], [200, 42], [404, null], [500, null]] as const) {
+        researchStatus = status;
+        roleChangedBy = name;
+        const response = await request("/access", "researcher");
+        expect(response.status).toBe(200);
+        expect(await response.json()).not.toHaveProperty("roleChangedBy");
+      }
+    } finally { attribution.mockRestore(); }
     expect((await request("/members/"+ids.editor,"owner","PATCH",{role:null})).status).toBe(403);
     expect(await auth.listActiveProjectMembers(projectId,owner)).toEqual(expect.arrayContaining([
       // Names come from the catalog person; an address-shaped name is never shown.
@@ -238,6 +288,16 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     await expect(comments.applyOperation(projectId,researcher,{expectedCommentRevision:1,clientMutationId:randomUUID(),operation:{
       kind:"reply",threadId,messageId:randomUUID(),body:"Stale mention",mentionActorIds:[ids.viewer],
     }})).rejects.toMatchObject({status:403});
+    // An edit keeps a mention of someone who has since left, but adds only current catalog members.
+    // The saved title change above is comment revision 2.
+    const mentioned = async () => (await comments.getComments(projectId,researcher)).threads[0]!.messages[0]!;
+    const { id: messageId } = await mentioned();
+    const edit = async (expectedCommentRevision: number, body: string, mentionActorIds: string[]) => await comments.applyOperation(projectId,researcher,
+      {expectedCommentRevision,clientMutationId:randomUUID(),operation:{kind:"edit",threadId,messageId,body,mentionActorIds}});
+    await expect(edit(2,"Edited, viewer has left",[ids.viewer])).resolves.toMatchObject({commentRevision:3});
+    await expect(edit(3,"Adds a member",[ids.viewer,ids.editor])).resolves.toMatchObject({commentRevision:4});
+    await expect(edit(4,"Adds a stranger",[ids.viewer,randomUUID()])).rejects.toMatchObject({status:403});
+    expect(await mentioned()).toMatchObject({body:"Adds a member",mentionActorIds:[ids.viewer,ids.editor]});
     expect((await docs.getDocument(projectId,editor)).document.title).toBe(changed.title);
     await auth.closeWriteSession(oldLease);
     await expect(db.query("UPDATE stt_projects SET title='rewritten' WHERE id=$1",[archive.projectId])).rejects.toThrow();
@@ -291,6 +351,47 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     const oldOffer = await pairing.createOffer(projectId,owner,offerInput);
     const paired = await consume((await pairing.createOffer(projectId,owner,offerInput)).offerToken);
     await expect(agents.heartbeat(paired)).resolves.toMatchObject({authenticated:true});
+
+    // Hold a prepared Preview at the HTTP send boundary. The Producer's Mac
+    // still has access, but a new membership must not revive the Editor's build.
+    await docs.putSettings(projectId, owner, { expectedSettingsRevision: 0, clientMutationId: randomUUID(),
+      settings: { schemaVersion: "authoring-project-settings/v1", id: randomUUID(), projectId,
+        version: 1, settingsHash: sha256("synthetic settings") } });
+    const head = await docs.getDocument(projectId, owner);
+    const submissions = new ProjectBuildSubmissionService(pool, auth, async () => undefined);
+    const status = new ProjectBuildStatusService(pool, auth, agents);
+    const built = await submissions.submit(projectId, editor, { buildClass: "preview", mode: "free",
+      expectedRevision: head.revision, expectedDigest: head.digest, idempotencyKey: randomUUID(),
+      selectedSources: [], render: false, delivery: false });
+    const { leaseEpoch } = await status.claim(paired, built.jobId);
+    const buildApi = createProjectBuildHttpHandler({ authorization: auth, identity, submissions, status, agents,
+      resolveInventory: new ProjectResolveInventoryService(auth, agents) });
+    const port = await unusedLoopbackPort();
+    let replaceMembership = false;
+    let afterRevocation: Awaited<ReturnType<typeof allRows>> | undefined;
+    const server = await listenQaHttp("127.0.0.1", port, async request => {
+      const prepared = await buildApi(request);
+      if (replaceMembership) {
+        await db.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [projectId, ids.editor]);
+        await db.query("INSERT INTO public.project_members VALUES($1,$2,'editor',$3)", [projectId, ids.editor, generation++]);
+        afterRevocation = await allRows(db);
+      }
+      return prepared;
+    });
+    try {
+      const read = () => fetch(`http://127.0.0.1:${port}/v1/agent/projects/${projectId}/jobs/${built.jobId}/leases/${leaseEpoch}/frozen`, {
+        headers: { authorization: "Bearer " + paired.agentToken, "x-agent-credential-version": String(paired.credentialVersion) },
+      });
+      const allowed = await read();
+      expect(allowed.status).toBe(200);
+      expect(await allowed.json()).toMatchObject({ documentDigest: head.digest, source: { kind: "saved_head" } });
+      replaceMembership = true;
+      const withheld = await read();
+      expect(withheld.status).toBe(409);
+      expect(await withheld.json()).toEqual({ error: "submitter_access_changed" });
+      expect(await allRows(db)).toEqual(afterRevocation);
+    } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); }
+
     const pairingApi = createProjectBuildPairingApiHandler({authorization:auth,identity,pairing,agents});
     const responseBeforeRemoval = await pairingApi(new Request(browserOrigin+"/v1/agent/projects/"+projectId+"/heartbeat",
       {method:"POST",headers:{authorization:"Bearer "+paired.agentToken,"x-agent-credential-version":"1"}}));

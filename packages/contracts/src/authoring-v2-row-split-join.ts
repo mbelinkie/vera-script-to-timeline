@@ -9,6 +9,7 @@ import {
 } from "./authoring-v2-coverage.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { movePresenterChoicesV2 } from "./presenter-choices.js";
 import { preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
 
 /**
@@ -16,7 +17,8 @@ import { preserveStashOriginAfterEditV2 } from "./authoring-v2-stash-origin.js";
  *
  * Words move between rows with their token IDs, so everything anchored to a
  * word follows it: visuals (by the On Camera coverage rule), overlays,
- * pronunciation and performance notes, supporting items and word comments.
+ * pronunciation and performance notes, take choices, supporting items and word
+ * comments. A take choice that spans the boundary divides; nothing is refused.
  *
  * What moves
  * - Split at the cursor: the words from the cursor on go to a new row below.
@@ -331,6 +333,8 @@ function moveEntities(
   remaining: NarrationBlockV2 | null,
   destination: NarrationBlockV2,
   side: "append" | "prepend",
+  /** Whether a take shortlisted for the source row is also shortlisted where part of its words go. */
+  shortlist: "both" | "stay",
   recipient?: NarrationBlockV2,
 ): Problem | null {
   const source = move.source;
@@ -378,6 +382,7 @@ function moveEntities(
       ]),
       destination.unattachedVisuals !== undefined);
   }
+  movePresenterChoicesV2(source, move.movedTokenIds, remaining, destination, side, shortlist);
   return null;
 }
 
@@ -394,7 +399,7 @@ export function moveWordAnchoredEntitiesToStashV2(
     source, destinationId: saved.id,
     movedTokenIds: new Set(saved.tokens.map((token) => token.id)), removed: false,
   };
-  return moveEntities(move, remaining, saved, "append");
+  return moveEntities(move, remaining, saved, "append", "stay");
 }
 
 /**
@@ -646,7 +651,7 @@ function split(working: ScriptDocumentV2, command: SplitRowCommandV2): Problem |
   kept.text = remainder.text;
   kept.tokens = remainder.tokens;
   const move: Move = { source: stored, destinationId: made.id, movedTokenIds: new Set(made.tokens.map((token) => token.id)), removed: false };
-  const entities = moveEntities(move, kept, made, "append");
+  const entities = moveEntities(move, kept, made, "append", "both");
   if (entities) return entities;
   const spoken = made.tokens.some((token) => token.spoken !== false);
   const pictures = recover([stored], above ? [made, kept] : [kept, made], spoken);
@@ -714,7 +719,7 @@ function join(working: ScriptDocumentV2, command: JoinRowsCommandV2): Problem | 
     remaining.tokens = remainder.tokens;
   }
   const move: Move = { source: stored, destinationId: target.id, movedTokenIds: new Set(moving.tokens.map((token) => token.id)), removed };
-  const entities = moveEntities(move, remaining, grown, previous ? "append" : "prepend", target);
+  const entities = moveEntities(move, remaining, grown, previous ? "append" : "prepend", "stay", target);
   if (entities) return entities;
   const edges: EdgeChanges = !removed
     ? { trailing: new Map(), leading: new Map() }

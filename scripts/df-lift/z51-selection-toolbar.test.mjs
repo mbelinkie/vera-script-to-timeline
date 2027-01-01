@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { renderSelectionToolbar, selectionActions, selectionPosition, readSelection, snapSelection, mountSelectionToolbar } from "../../packages/project-service-host/browser/next/z51-selection-toolbar.js";
 
-import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { captureRowTransform, captureSelection, resolveRowTransform, rowTransformRange, captureStashSelection, resolveStashSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 
 const row = { id: "r", type: "narration", state: "active", text: "one two one",
   tokens: [{ value: "one", startOffset: 0, endOffset: 3 }, { value: "two", startOffset: 4, endOffset: 7 },
@@ -137,7 +137,7 @@ test("verified account comment action is independent of local visual writer", ()
 
 // A mounted toolbar with native-like focus transfer, including synchronous
 // focusout while removing a focused descendant (the lifecycle under test).
-function mountedToolbar({ pendingCapture } = {}) {
+function mountedToolbar({ pendingCapture, reselectOwns, onTransform, onStash } = {}) {
   const listeners = new Map();
   const dispatch = (name, event) => listeners.get(name)?.(event);
   let removals = 0, leaves = 0, selections = 0;
@@ -231,7 +231,7 @@ function mountedToolbar({ pendingCapture } = {}) {
     writable: true, viewer: false, capture: async target => {
       if (pendingCapture) await pendingCapture;
       return captureSelection(model, target);
-    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; } });
+    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; }, reselectOwns, onTransform, onStash });
   const key = value => {
     const event = { key: value, target: doc.activeElement, preventDefault() { this.prevented = true; },
       stopPropagation() { this.stopped = true; } };
@@ -239,7 +239,7 @@ function mountedToolbar({ pendingCapture } = {}) {
     return event;
   };
   const bar = () => scroller.querySelector("[data-cmt-selbar]");
-  return { doc, owner, prose, outside, selection, scroller, bar, key, dispatch,
+  return { doc, owner, prose, outside, selection, scroller, bar, key, dispatch, range, model,
     counts: () => ({ removals, leaves }), selectionCount: () => selections, menu, menuItem };
 }
 
@@ -349,5 +349,177 @@ test("ordinary Z51 menu mouseup does not refresh a surviving prose selection", a
     assert.equal(f.selectionCount(), before + 1, "unrelated popup is not excluded");
     f.dispatch("mouseup", { target: f.outside });
     assert.equal(f.selectionCount(), before + 2, "ordinary outside selection refresh remains enabled");
+  } finally { f.owner.dispose(); }
+});
+
+test("Reselect ownership suppresses pending and new ordinary selection toolbars", async () => {
+  let release, owns = false;
+  const pendingCapture = new Promise(resolve => { release = resolve; });
+  const f = mountedToolbar({ pendingCapture, reselectOwns: () => owns });
+  try {
+    const refreshing = f.owner.refresh(false);
+    owns = true;
+    release();
+    await refreshing;
+    assert.equal(f.bar(), null);
+    await f.owner.refresh(false);
+    assert.equal(f.bar(), null);
+    owns = false;
+    await f.owner.refresh(false);
+    assert.ok(f.bar(), "ordinary selection resumes after ownership ends");
+  } finally { f.owner.dispose(); }
+});
+
+test("explicit reattachment selection never advertises Add comment or Add visual", () => {
+  const picks = actions(4,7,{writable:true,reattaching:true,commentable:true});
+  assert.deepEqual(picks.map(({key,label,available})=>({key,label,available})),
+    [{key:"comment",label:"Attach discussion here",available:true}]);
+  assert.equal(actions(4,7,{writable:true,reattaching:true,commentable:false})[0].available,false);
+});
+
+test("#2251 a leading selection invokes the exact split intent, not a caret split", async () => {
+  const calls = [];
+  const f = mountedToolbar({ onTransform: intent => { calls.push(intent); return true; } });
+  try {
+    f.range.startOffset = 0;
+    await f.owner.refresh(false);
+    const bar = f.bar(), button = bar.nodes[0].nodes.find(item => item.attrs["data-cmt-selbtn"] === "split");
+    assert.equal(button.attrs["data-z51-unwired"], undefined);
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].kind, "split");
+    assert.equal(calls[0].selection.startTokenId, "t0");
+    assert.equal(calls[0].selection.endTokenId, "t1");
+    assert.equal(f.bar(), null);
+  } finally { f.owner.dispose(); }
+});
+
+test("#2251 split and join use exact edge IDs and pin the adjacent destination", () => {
+  const make = id => ({ ...row, id, version: 1, primaryVisualSequence: { id: id + "-seq", version: 1, slots: [] },
+    tokens: row.tokens.map((token, i) => ({ ...token, id: id + i })) });
+  const model = { projectId: "p", id: "doc", activeDraft: { id: "draft", blocks: [make("prev"), make("r"), make("next")] } };
+  const snapshot = (start, end) => captureSelection(model, { rowId: "r", text: row.text, selection: { start, end } });
+  const intent = (key, start, end) => captureRowTransform(model, snapshot(start, end), key);
+  const plan = i => resolveRowTransform(model, i, () => "new");
+  assert.deepEqual(plan(intent("split", 0, 7)).command, { kind: "split_row", rowId: "r", newRowId: "new",
+    at: { startTokenId: "r0", endTokenId: "r1" } });
+  assert.deepEqual(plan(intent("split", 8, 11)).command.at, { startTokenId: "r2", endTokenId: "r2" });
+  assert.equal(intent("split", 0, 11), null);
+  assert.equal(intent("split", 4, 7), null);
+  assert.equal(intent("joinprev", 8, 11), null);
+  assert.equal(intent("joinnext", 0, 7), null);
+  const previous = intent("joinprev", 0, 3), next = intent("joinnext", 8, 11);
+  assert.deepEqual(plan(previous).command, { kind: "join_rows", rowId: "r", direction: "previous",
+    destinationRowId: "prev", words: { startTokenId: "r0", endTokenId: "r0" } });
+  assert.deepEqual(plan(next).command, { kind: "join_rows", rowId: "r", direction: "next",
+    destinationRowId: "next", words: { startTokenId: "r2", endTokenId: "r2" } });
+  assert.deepEqual(plan(intent("joinnext", 0, 11)).command.words, { startTokenId: "r0", endTokenId: "r2" },
+    "whole selection is not the paragraph-inserting Backspace command");
+  model.activeDraft.blocks.splice(1, 0, { id: "s", type: "section" });
+  assert.equal(plan(previous), null);
+  assert.equal(intent("joinprev", 0, 3), null);
+  const section = selectionActions(model.activeDraft.blocks, "r", { startOffset: 0, endOffset: 3 },
+    { writable: true, rowTransform: key => intent(key, 0, 3) }).find(item => item.key === "joinprev");
+  assert.equal(section.disabled, true);
+  assert.equal(section.available, false);
+  assert.equal(section.label, "Join to previous row · section break");
+  model.activeDraft.blocks.at(-1).version++;
+  assert.equal(plan(next), null, "a changed neighbour is not silently retargeted");
+  model.activeDraft.blocks.at(-1).version--;
+  model.activeDraft.id = "replacement-draft";
+  assert.equal(plan(next), null);
+  model.activeDraft.id = "draft";
+  const source = model.activeDraft.blocks.find(item => item.id === "r");
+  source.primaryVisualSequence.id = "replacement-sequence";
+  assert.equal(plan(next), null, "a replacement sequence cannot reuse a stale selection");
+  source.primaryVisualSequence.id = "r-seq";
+  const alternate = make("alternate");
+  model.activeDraft.blocks.splice(model.activeDraft.blocks.length - 1, 0, alternate);
+  assert.equal(plan(next), null, "the original destination must still be adjacent");
+  model.activeDraft.blocks.splice(model.activeDraft.blocks.indexOf(alternate), 1);
+  model.activeDraft.blocks.find(item => item.id === "r").version++;
+  assert.equal(plan(next), null, "even identical text cannot reuse a stale selection");
+});
+
+test("#2251 mixed stage directions stay with their first word at structural selection edges", () => {
+  const text = "[pause here] one two [look up]";
+  const source = { ...row, text, version: 1, primaryVisualSequence: { id: "seq", version: 1, slots: [] },
+    tokens: [...text.matchAll(/\w+/gu)].map((match, i) => ({ id: "t" + i, value: match[0],
+      startOffset: match.index, endOffset: match.index + match[0].length,
+      ...(i < 2 || i > 3 ? { spoken: false } : {}) })) };
+  const model = { id: "doc", projectId: "p", activeDraft: { id: "d", blocks: [source] } };
+  const selection = (start, end) => captureSelection(model, { rowId: source.id, text, selection: { start, end } });
+  const plan = (start, end) => resolveRowTransform(model, captureRowTransform(model, selection(start, end), "split"), () => "new");
+  const leading = plan(0, 16);
+  assert.deepEqual(leading.command.at, { startTokenId: "t0", endTokenId: "t2" });
+  assert.equal(leading.undoFocus.offset, 0);
+  const captured = captureRowTransform(model, selection(0, 16), "split");
+  source.tokens[0].id = "changed-direction-token";
+  assert.equal(resolveRowTransform(model, captured, () => "new"), null,
+    "a changed nonspoken identity cannot be mistaken for the same selection");
+  source.tokens[0].id = "t0";
+  assert.deepEqual(plan(17, 29).command.at, { startTokenId: "t3", endTokenId: "t5" });
+  // Starting inside the first direction excludes that direction entirely.
+  assert.equal(plan(7, 16), null);
+  const endingInside = rowTransformRange(source, { start: 17, end: 26 });
+  assert.deepEqual(endingInside, { first: false, last: true, startTokenId: "t3", endTokenId: "t5",
+    startOffset: 17, endOffset: 30 });
+  const middle = rowTransformRange(source, { start: 13, end: 20 });
+  assert.deepEqual(selectionActions([source], source.id, { startOffset: 13, endOffset: 20 },
+    { writable: true, structuralRange: middle, rowTransform: () => null }).map(item => item.key),
+    ["visual", "comment", "stash"]);
+});
+
+test("#2251 changed selection cannot trigger the original mounted transform", async () => {
+  const calls = [];
+  const f = mountedToolbar({ onTransform: intent => { calls.push(intent); return true; } });
+  try {
+    f.range.startOffset = 0;
+    await f.owner.refresh(false);
+    const bar = f.bar(), button = bar.nodes[0].nodes.find(item => item.attrs["data-cmt-selbtn"] === "split");
+    f.range.startOffset = 4;
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.deepEqual(calls, []);
+    f.model.activeDraft.blocks.length = 0;
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.deepEqual(calls, []);
+  } finally { f.owner.dispose(); }
+});
+
+test("#2252 Stash captures the exact repeated word and whole-row Stash uses the existing row command", () => {
+  const source = { ...row, version: 1, primaryVisualSequence: { id: "seq", version: 1, slots: [] },
+    tokens: row.tokens.map((token, i) => ({ ...token, id: "t" + i })) };
+  const model = { projectId: "p", id: "doc", activeDraft: { id: "draft", blocks: [source] } };
+  const select = (start, end) => captureStashSelection(model,
+    captureSelection(model, { rowId: "r", text: source.text, selection: { start, end } }));
+  const partial = select(8, 11), whole = select(0, 11);
+  let i = 0;
+  const plan = intent => resolveStashSelection(model, intent, () => "id" + (++i));
+  assert.deepEqual(plan(partial).command, { kind: "stash_selected_words", rowId: "r",
+    words: { startTokenId: "t2", endTokenId: "t2" }, bundleId: "id1", stashRowId: "id2" });
+  assert.deepEqual(plan(whole).command, { kind: "stash_rows", rowIds: ["r"], bundleId: "id3" });
+  source.notes = ["changed"];
+  assert.equal(plan(partial), null);
+  assert.equal(plan(whole), null);
+  delete source.notes;
+  model.activeDraft.id = "other";
+  assert.equal(plan(partial), null);
+});
+
+test("#2252 mounted Stash click acts on the frozen words, not a later native selection", async () => {
+  const calls = [];
+  const f = mountedToolbar({ onStash: intent => { calls.push(intent); return true; } });
+  try {
+    await f.owner.refresh(false);
+    const bar = f.bar(), button = bar.nodes[0].nodes.find(item => item.attrs["data-cmt-selbtn"] === "stash");
+    assert.equal(button.attrs["data-z51-unwired"], undefined);
+    f.range.startOffset = 8; f.range.endOffset = 11;
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.deepEqual(calls, []);
+    f.range.startOffset = 4; f.range.endOffset = 7;
+    bar.events.get("click")({ target: button, stopPropagation() {} });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].source.words, { startTokenId: "t1", endTokenId: "t1" });
+    assert.equal(f.bar(), null);
   } finally { f.owner.dispose(); }
 });

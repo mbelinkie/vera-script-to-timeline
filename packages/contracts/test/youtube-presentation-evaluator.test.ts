@@ -134,14 +134,21 @@ describe("YouTube source-clock camera evaluation", () => {
   });
 
   it.each([
-    { x: 0, y: 0, width: 159 }, { x: 0, y: 0, width: 1281 },
-    { x: -1, y: 0, width: 160 }, { x: 0, y: -1, width: 160 },
-    { x: 1121, y: 0, width: 160 }, { x: 0, y: 2791, width: 160 },
+    { x: 0, y: 0, width: 159 }, { x: 0, y: 0, width: 2561 },
+    { x: -160, y: 0, width: 160 }, { x: 0, y: -90, width: 160 },
+    { x: 1280, y: 0, width: 160 }, { x: 0, y: 2880, width: 160 },
     { x: NaN, y: 0, width: 160 }, { x: 0, y: Infinity, width: 160 },
     { x: 0, y: 0, width: NaN },
   ])("rejects invalid camera geometry %j", (badCrop) => {
     const input = { use: range(0, 3), frames: [{ ...frame("A", 1, 2, 0, 0, 640, "cut"), crop: badCrop }] };
     expect(() => sample(input, 1)).toThrow(/invalid camera crop/);
+  });
+
+  it.each([
+    { x: -579.05, y: 0, width: 2438.1 }, { x: 0, y: -89, width: 160 }, { x: 1279, y: 2879, width: 2560 },
+  ])("samples a framing that reaches past the page %j", (crop) => {
+    const input = { use: range(0, 3), frames: [{ ...frame("A", 1, 2, 0, 0, 640, "cut"), crop }] };
+    expect(sample(input, 1).crop).toEqual(crop);
   });
 
   it("rejects overlapping holds, duplicate/blank IDs and unknown outgoing type", () => {

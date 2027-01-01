@@ -139,6 +139,9 @@ test("DF-50: a writable session's narration is r36's editable textbox; direction
   assert.equal(prose.getAttribute("aria-multiline"), "true");
   assert.equal(prose.getAttribute("aria-label"), "Narration, editable: One two");
   assert.equal(prose.hasAttribute("aria-readonly"), false);
+  assert.equal(prose.getAttribute("data-vera-spelling"), "narration");
+  assert.equal(prose.spellcheck, false);
+  assert.equal(direction.hasAttribute("data-vera-spelling"), false);
   // Stage-direction rows are not typed into here yet (edit_narration_text is narration only).
   assert.equal(direction.hasAttribute("contenteditable"), false);
   assert.equal(direction.getAttribute("aria-readonly"), "true");
@@ -146,9 +149,11 @@ test("DF-50: a writable session's narration is r36's editable textbox; direction
   mount(plain);
   assert.equal(plain.first.left.children[0].hasAttribute("contenteditable"), false);
   assert.equal(plain.first.left.children[0].getAttribute("aria-readonly"), "true");
+  assert.equal(plain.first.left.children[0].hasAttribute("data-vera-spelling"), false);
   const viewer = fixture();
   mountNarration(viewer.root, viewer.saved, "1280x800", narrationTemplate(new URLSearchParams()), { viewer: true, editable: true });
   assert.equal(viewer.first.left.children[0].hasAttribute("contenteditable"), false);
+  assert.equal(viewer.first.left.children[0].hasAttribute("data-vera-spelling"), false);
 });
 
 test("DF-50: only active ordinary narration is editable (edit_narration_text refuses the rest)", () => {
@@ -161,6 +166,7 @@ test("DF-50: only active ordinary narration is editable (edit_narration_text ref
     mountNarration(f.root, f.saved, "1280x800", narrationTemplate(new URLSearchParams()), { editable: true });
     const prose = f.first.left.children[0];
     assert.equal(prose.hasAttribute("contenteditable"), false);
+    assert.equal(prose.hasAttribute("data-vera-spelling"), false);
     assert.equal(prose.getAttribute("aria-readonly"), "true");
     assert.match(prose.getAttribute("aria-label"), label);
   }

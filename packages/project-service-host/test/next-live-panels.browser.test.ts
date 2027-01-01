@@ -167,7 +167,7 @@ it("shows the other person's row and visual edits while a discussion is open, an
     await caret(b, rows[2]!, 0, 5);
     await prose(b, rows[2]!).dispatchEvent("mouseup");
     await b.locator('[data-cmt-selbtn="visual"]').click();
-    await b.locator('[data-z51-selection-menu] [data-z51-action]:not([aria-disabled="true"])').first().click();
+    await b.locator('[data-z51-selection-menu] [data-z51-action="select:placeholder"]').click();
     await expect.poll(() => visuals(b)).toBeGreaterThan(before);
     await expect.poll(() => visuals(viewer), { timeout: 5_000 }).toBeGreaterThan(before);
 
@@ -295,6 +295,64 @@ it("keeps the place and the section filter in Stash", async () => {
       expect(await page.locator(selector).evaluate(node => node === document.activeElement)).toBe(true);
   });
 }, 120_000);
+
+it("keeps a long saved row to one line without losing its text or crowding Stash actions", async () => {
+  const long = "W".repeat(200);
+  const shared = "Environmental commissioners investigating the harbor ";
+  await studio(["alpha one", long, "short row", shared + "collapse", shared + "closure",
+    "The neighborhood transportation committee approved it", "The neighborhood transportation committee rejected it"], async ({ h, rows, open }) => {
+    const editor = await open("editor");
+    for (const id of rows.slice(1)) {
+      await prose(editor, id).hover();
+      await editor.locator(`[data-rowmenu="${id}"]`).click();
+      await editor.locator('[data-cmt-rm-item="stash"]').click();
+      await undoFocused(editor);
+    }
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one"]);
+    const page = await open("owner", "&panel=stash");
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await page.setViewportSize(viewport);
+      const region = page.locator(`[data-df-family="z44-stash"][data-df-variant="${viewport.width}x${viewport.height}"]`);
+      const row = region.locator(`[data-sitem="${rows[1]!}"]`);
+      const name = row.locator("[data-z44-saved-row] > [data-open]");
+      const more = row.locator("[data-more]");
+      await name.waitFor();
+      expect(await name.textContent()).toBe("Saved row · " + "W".repeat(79) + "…");
+      const geometry = await name.evaluate(node => {
+        const style = getComputedStyle(node);
+        const box = node.getBoundingClientRect();
+        const line = parseFloat(style.lineHeight);
+        const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom);
+        const menu = node.closest("[data-sitem]")!.querySelector("[data-more]")!.getBoundingClientRect();
+        const panel = node.closest("#next-side-panel")!.getBoundingClientRect();
+        return { whiteSpace: style.whiteSpace, overflow: style.overflowX, ellipsis: style.textOverflow,
+          oneLine: box.height <= line + padding + 1, clipped: node.scrollWidth > node.clientWidth,
+          actionsFit: box.right <= menu.left + 1 && menu.right <= panel.right + 1 };
+      });
+      expect(geometry).toEqual({ whiteSpace: "nowrap", overflow: "hidden", ellipsis: "ellipsis",
+        oneLine: true, clipped: true, actionsFit: true });
+      expect(await region.locator(`[data-sitem="${rows[2]!}"] [data-open]`).textContent()).toBe("Saved row · short row");
+      // Similar rows still show the words that tell them apart, however many they share.
+      for (const [at, name] of [[3, "Environmental commissioners investigating… collapse"], [4, "Environmental commissioners investigating… closure"],
+        [5, "The neighborhood transportation committee approved…"], [6, "The neighborhood transportation committee rejected…"]] as const) {
+        const similar = region.locator(`[data-sitem="${rows[at]!}"] [data-open]`);
+        expect(await similar.textContent()).toBe("Saved row · " + name);
+        expect(await similar.evaluate(node => node.clientWidth > 0 && node.scrollWidth <= node.clientWidth &&
+          node.scrollHeight <= node.clientHeight), name + " is shown whole").toBe(true);
+      }
+      await more.click();
+      await page.locator('[data-smenu] [data-sact="place"]').waitFor();
+      await page.keyboard.press("Escape");
+      await page.locator("[data-smenu]").waitFor({ state: "detached" });
+    }
+    await page.locator(`[data-more="${rows[1]!}"]`).click();
+    await page.locator('[data-smenu] [data-sact="place"]').click();
+    await page.locator("[data-place] [data-gap]").filter({ hasText: /^After .alpha/u }).first().click();
+    await page.locator("[data-placego]").click();
+    await page.locator("[data-place]").first().waitFor({ state: "detached" });
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["alpha one", long]);
+  });
+}, 90_000);
 
 it("keeps History open where the reader is, and shows edits behind it", async () => {
   await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {

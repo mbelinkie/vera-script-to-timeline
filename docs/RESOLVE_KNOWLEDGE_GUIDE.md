@@ -183,6 +183,26 @@ an emoji and accented text. At width 1600, the measured sample fit 7, 9 and
 11 quote lines at sizes 70, 58 and 50. Evaluate `Controls.PanelH` for the
 actual text and attribution. [Studio result and test conditions](https://github.com/mbelinkie/vera-script-to-timeline/issues/629#issuecomment-6985290208).
 
+**#2550 quote backgrounds.** Studio 21.2.1 build 7 retained video-only
+copies on V3 linked to the V4 quote boxes. Tested at 1920×1080 at 23.976,
+24, 25, 29.97 and 30 fps, and at 3840×2160 at 23.976 fps. Exporting a
+clip's seed composition writes the timeline output as a Saver. Importing the
+generated graph replaces the active seed and restores the timeline MediaOut.
+Use the comp render bounds for the panel envelope and the picture's full
+duration for linear Dynamic Zoom. At a touching quote or picture cut, the
+copies continue the same envelope. Fusion scales the Gaussian Blur control
+with resolution. Use the same blur value in its 1080p reference units for
+both output sizes to preserve the normalized radius. Readback verifies the
+copies and their links before counting the authored clips. A 24 fps source
+conformed during Prep rendered on time in the 23.976 Build. A raw 25 fps clip
+on a 30 fps timeline delayed the first blur frame even with aligned cuts.
+Preflight skips copies that still use a different delivered clock and reports
+a counted warning. For the extra 29.97 HD and 23.976
+UHD still-motion profiles, native delivery requires the qualified quote
+background route. On 21.2.1 the admitted mix is pictures, mono narration
+and quote boxes. Music, row sound, native transitions, Tables and lower
+thirds alongside a background remain unqualified there.
+
 **#630 citation spans.** Studio 21.2 build 6 with Local scripting reopened
 the pinned EV24 Quote Box graph for both a generated MLA citation and an edit
 to its preceding text. The V4 controls selected *Café Nord* at 32–40 and
@@ -1053,6 +1073,24 @@ only on that route. The Build still checks the adjacent cut and handles at
 delivery. The [structural replay](verification/issue-1034-edge-wipe.md) generates
 the controlled input and checks the reopened disposable project.
 
+**#2557 Swish.** Measured December 31, 2026, Studio **21.2.1 build 7**, 24 fps,
+throwaway project. Swish is the bundled Fusion transition **Pan Left**
+(`category: "fusion"`). `AddTransition` placed exactly 6 and exactly 16 centered
+frames. Motion blur is off by default: in the comp's `GroupOperator` named
+`PanLeft`, set `Input1` (Motion Blur) to 1, `Input2` (Quality) to 24 and `Input3`
+(Shutter Angle) to 360. Quality 8 shows stepping. Name, range and all three values
+survived save, close and reopen. With no spare frames Resolve returned nothing and
+did not shorten it. VERA offers even lengths from 6 to 16 frames. Untested: other
+versions, rates and directions, and a recorded On Camera take.
+
+**#2557 read-back on 21.2.1 build 7, 24 fps.** VERA's own Build passed. Source end
+frames are exclusive: a clip using frames 24-95 reports 24 and 96, and its source
+times include the Swish's borrowed frames. A 72-frame narration WAV reports 0 and 72
+with end time 3.0. Earlier versions gave the last frame or one short at 24 fps, so the
+verifier takes the exclusive narration end only on this version, with that exact end
+time. An On Camera still beside a Swish reports the same start and end frame (226),
+times 0 and 1/24, and speed 0.
+
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 
 **Proved domain mechanisms and six bounded native music probes.** The #100
@@ -1132,6 +1170,15 @@ matched the figures above at every rate: V1 and A5 `[0.0,96.0)` below frame
 precision, source frames 24 to 120, exact source seconds, −12 dB and 6/6
 fades. Resolve had to be on the Edit page first: a freshly started Resolve
 opens on the Media page, where the Build stops before creating anything.
+
+**#646 ambience, effects and speech on A6–A8: code only, not proven in
+Resolve.** The A5 import, gain, fade and reopened-readback route also serves A6
+ambience, A7 effects and A8 speech, only for a new 24 fps project on Studio
+21.2.0 build 6. Unproven until check A runs: any clip on A6–A8, 24-frame fades,
+12-frame fades on A6, `SetFades` with 0, and A1 with A8 sounding together. Run
+`scripts/issue646_sound_tracks_case.py --resolve-app <app>` and record the
+readings here. Every other rate, build, existing project and in-place update is
+refused before any write.
 
 [#307 / PR #308](https://github.com/mbelinkie/vera-script-to-timeline/pull/308)
 and [#310 / PR #315](https://github.com/mbelinkie/vera-script-to-timeline/pull/315)
@@ -1605,6 +1652,32 @@ source times at normal speed prove both edges to within one sample: the
 verified file's end for whole-file narration, and the expected frame
 boundary for a zero-start, record-matched standalone placement.
 
+**#2334 Studio 21.2.1 build 7.** Local CLI, Intel Mac, December 31,
+2026, at `e7b8b0cf` with process-local version admissions. Generated
+disposable projects passed Build, save, close, reopen and structural readback:
+
+| Profile | Measured scope |
+| --- | --- |
+| 24 fps direct Build | Plain picture and mono narration, and centered letterbox and pillarbox removal on a separate video-only fixture |
+| 24 fps transitions | Centered 24-frame Cross Dissolve, a 24-frame opening fade, and centered 24-frame Edge Wipe at 90° and 180°. The short-handle cut was retained |
+| 24 fps row audio | Picture and narration with music on A5, ambience on A6, effects on A7 and dialogue on A8 |
+| 24000/1001 still and music | One 1920×1080 default-zoom still with a trimmed A5 bed, 96 frames |
+
+The 24 fps Update check extended one row by 24 frames on 21.2.1. Reopen
+verified the archive, new baseline, later clip identities, and the scripted
+trim, Inspector zoom, clip color, narration level, marker and color node count.
+The same plain 288-frame Build passed on 21.2.0 build 6 with the shipping
+admission and matching track positions and durations for all eight items.
+On 21.2.1, Update admits lengthening one existing row at a time on a plain
+24 fps picture-and-narration timeline.
+
+Carry forward the measured Local CLI profiles only. Existing-project Build,
+injected Build, standalone source audio, quote templates and other combinations
+remain unqualified on 21.2.1. The Swish-specific result is in RK-41. The
+separate #593 reorder run on 21.2.0 found an incorrect section-marker position
+and leaves structural row changes gated. [Native results](https://github.com/mbelinkie/vera-script-to-timeline/issues/2334#issuecomment-8266199817)
+· [Reorder result](https://github.com/mbelinkie/vera-script-to-timeline/issues/593#issuecomment-8266352431)
+
 ### RK-50 — In-place row update on the original timeline, and two readback traps
 
 **Measured on Studio 21.1.1 build 10, Local scripting, November 14, 2026.**
@@ -1658,6 +1731,49 @@ effect and level. A Cross Dissolve added outside the script on the cut that
 had to open made the command refuse in its plan, before any write. A placed
 audio clip arrived with a Green clip colour that the command clears.
 
+**#593 slice 1 delta: one changed row at a time.** Measured on Studio **21.2.0
+build 6**, Local scripting (`--resolve-app`), Intel Mac, December 2, 2026, two
+disposable projects built by the normal CLI from generated 24 fps media (three
+rows of 48 frames; the script makes row A 72 frames and row C 24). Hand work
+was set by script, not in the GUI: an Orange clip colour and 1.3 zoom on row
+B's picture and one clip on V2. The update command now plans each changed row
+against the live timeline and shows which can be chosen alone.
+
+- **Choose A only.** Row A grew to `[0,72)`, its new narration replaced the old
+  clip, and rows B and C only moved (to 72 and 120) with their clip IDs, B's
+  colour and zoom, and the V2 clip (moved to 72 with B) unchanged. C kept its
+  old 48 frames. The archive read back at its original `[0,144)` geometry
+  with the original colour and zoom, and the reopened original read back
+  at 168 frames.
+- **Chain.** The folder of that update is a `mixed` baseline (`timeline-update.json`
+  with `mode: "mixed"` and the chosen rows). Running the same script from it
+  showed only row C as pending; applying it shrank C to 24 frames (the last
+  row: the timeline end followed the last clip, reopened at 144) and the
+  folder was then a normal `full` baseline.
+- **Refusal before any write.** A V2 clip over the A|B cut (frames 40-56)
+  made row A, whose growth would move B but not A, refuse in the plan ("a clip
+  you added ... sits over rows that move by different amounts"); `--rows 1`
+  exited 2 with the timeline unchanged and no archive, while `--all-safe-rows`
+  applied row C alone, left A out of sync and read back `[0,120)`.
+- Not covered by this slice: added, removed or reordered rows, clips moved or
+  trimmed by hand in Resolve, and the transition and music-bed run through
+  the production build on 21.2. Hand changes here were made by script.
+
+**December 31 #593 reorder check.** Studio **21.2.0 build 6**, Local
+scripting, generated 24 fps media, one new disposable project at `40c822045`.
+The reorder A,B,C,D,E → A,D,E,B,C saved, closed and reopened with a complete
+baseline. The Middle section marker matched the independently compiled frame
+192 and the personal marker followed row D to frame 55. The archive held the
+original Middle and personal markers at 96 and 151. All original picture and
+narration IDs, the scripted trim, zoom, narration level, exact CDL and enabled
+Box Blur survived.
+
+The earlier `e7b8b0cf` run put Middle at frame 48 because the mixed script
+left the heading behind when it moved C. An existing heading now travels with
+a chosen moved row when that row opens it in both scripts. The test enabled
+row-structure changes only in its own process. The production restriction and
+the remaining #593 checks stay in place. [Native reorder result](https://github.com/mbelinkie/vera-script-to-timeline/issues/593#issuecomment-8267801851)
+
 ### RK-52 — Presenter takes cut into a normal build from a graded compound
 
 **Measured on Studio 21.1.1 build 10, Local scripting, November 16, 2026**
@@ -1703,6 +1819,19 @@ timeline that is not open read as disabled, as they do in the scripting API.
 Looking up such a timeline by ID failed, though its name worked. Uncut audio
 ended one frame short. All three were right with **21.2.1 build 7**. Calling
 it from `run_script` with `mcp_tool()` failed on both versions.
+
+### RK-54 — Only saved render presets export, and the export path is a folder
+
+Measured 2026-12-27 on Studio 21.2.1 build 7 through external scripting (#1317;
+[verification note](verification/issue-1317.md)).
+
+- `ExportRenderPreset` returned `False` for all 37 of Resolve's own presets.
+- For a saved preset it returns `True`, treats the path as a folder and writes
+  `<preset name>.xml` inside, even when the path ends in `.xml`. Two exports of
+  an unchanged preset in one session were byte-identical.
+- A render test (`LoadRenderPreset`, render job, render) left Resolve on the
+  Deliver page. Restore the page before a step that needs Edit, Cut or Fusion.
+- After `CloseProject`, Resolve showed an empty, unsaved "Untitled Project".
 
 ## #318 action crosswalk
 

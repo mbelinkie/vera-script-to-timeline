@@ -1,10 +1,13 @@
+import { commentCardOwner } from "./comment-model.js";
+
 const recentEditMs = 5000;
 
 /** One browser collaboration client for one project and account access epoch. */
-export async function openLiveAuthoring(access, generation, { signal, onAccessEnded }) {
+export async function openLiveAuthoring(access, generation, { signal, onAccessEnded, beforeLock }) {
   const module = await import("/collaboration-client.js");
   signal.throwIfAborted();
-  const client = new module.CollaborationClient({ restoreDraftStore: module.browserRestoreDraftStore(access) });
+  const client = new module.CollaborationClient({ restoreDraftStore: module.browserRestoreDraftStore(access),
+    ...(beforeLock && { beforeLock }) });
   const lifetime = new AbortController();
   const socketSignal = AbortSignal.any([signal, lifetime.signal]);
   // Set while the page needs no connection. The client keeps its edits and Undo.
@@ -13,7 +16,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const subscribers = new Set();
   let reconnect;
   let connectionClosed = Promise.resolve();
-  let sharedDocument = client.doc;
+  let sharedDocument = client.doc, documentsReplaced = 0;
   let retryWindow = 1000;
   let connectionRefused = false;
   let connecting = false;
@@ -30,6 +33,28 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   const actionKey = Symbol("authoring action");
   // The document projection, kept until the shared document changes.
   let projected, projectedFrom, watched;
+  // #2046: the script as it was before the edits the host has not stored yet, and the
+  // words of this person's that a lock refused. They are offered to copy, never sent again.
+  let settledBasis = null, lockRefusals = 0, updateRefusals = 0;
+  const refusedWords = [];
+  const updateRefusedWords = [];
+  const beforeOwnEdit = () => { if (!client.hasUnsyncedChanges) settledBasis = readDocument(); };
+  const wordsIn = document => new Map([...(document?.activeDraft.blocks ?? []),
+    ...(document?.extras ?? []).flatMap(bundle => bundle.rows ?? [])].map(row => [row.id, row.text ?? row.title ?? ""]));
+  function keepRefusedWords() {
+    const byLock = client.lockRefusals > lockRefusals;
+    const byUpdate = client.updateRefusals > updateRefusals;
+    if (!byLock && !byUpdate) return;
+    lockRefusals = client.lockRefusals;
+    if (byUpdate) updateRefusals = client.updateRefusals;
+    const was = wordsIn(settledBasis);
+    for (const [rowId, text] of wordsIn(client.retainedRestoreDrafts.at(-1).root.document))
+      if (text && was.get(rowId) !== text) (byLock ? refusedWords : updateRefusedWords).push({ rowId, text });
+  }
+  function keepWords(texts) {
+    refusedWords.push(...texts.map(text => ({ text })));
+    notify();
+  }
   const forget = () => { projected = undefined; };
   function readDocument() {
     if (watched !== client.doc) {
@@ -51,9 +76,11 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     recentEdits.clear();
   };
   const notify = () => {
+    keepRefusedWords();
     if (client.hasCompletedHandshake) retryWindow = 1000;
     if (sharedDocument !== client.doc) {
       sharedDocument = client.doc;
+      documentsReplaced++;
       // Draft retention replaced the document. Wait for the old socket to
       // release its binding, then request the new head without backoff.
       void connectionClosed.then(() => {
@@ -111,7 +138,19 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     }
     return [...activities.values()];
   }
+  // A read retry is scoped to this active account/project binding. It never
+  // calls the write retry or opens a socket, including for read-only members.
+  const canRetryRestoreDraftLoad = () => !socketSignal.aborted && !held && !paused &&
+    !(connectionRefused && client.state === "offline") && !client.lockedOut && client.failure === undefined &&
+    !(client.hasUnsyncedChanges && client.state === "offline") &&
+    client.status?.materialization !== "unstorable" &&
+    client.restoreDraftReadState === "failed";
+  const draftReadState = () => ({
+    restoreDraftReadState: client.restoreDraftReadState,
+    canRetryRestoreDraftLoad: canRetryRestoreDraftLoad(),
+  });
   const read = () => ({
+    ...draftReadState(),
     document: client.read().document,
     documentReady: client.isDocumentReady,
     state: connectionRefused && client.state === "offline" ? "sync failed" : client.state, status: client.status,
@@ -123,6 +162,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     connectionRefused: connectionRefused && client.state === "offline",
     recoverableFailure: client.failure === "service_unavailable" || client.failure === "restore_draft_storage_failed",
     acknowledged: client.hasAcknowledgedDocument,
+    scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
+    updateRefusals, updateRefusedWords,
     canUndo: client.undoManager.canUndo() || extrasUndo.length > 0,
     canRedo: client.undoManager.canRedo() || extrasRedo.length > 0,
   });
@@ -185,7 +226,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     }
   }
   const editable = () => !socketSignal.aborted && !held && ["editor", "producer"].includes(access.role);
-  const canChange = () => editable() && client.isDocumentReady;
+  const canChange = () => editable() && client.isDocumentReady && !client.lockedOut;
   const close = () => {
     if (closed) return;
     closed = true;
@@ -206,7 +247,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     extrasUndo.push({ label, order: ++actionOrder, extras });
     notify();
   }
-  function replayLive(direction) {
+  function replayLive(direction, joined) {
     if (!canChange()) return false;
     const action = history(direction).at(-1);
     if (!action || action.extras) return false;
@@ -217,10 +258,11 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     // Yjs skips inapplicable stack items. Limit it to this action so it
     // cannot silently cross an intervening server-committed Extras action.
     const older = stack.splice(0, stack.length - 1);
+    beforeOwnEdit();
     replaying = true;
     try {
       manager.stopCapturing();
-      if (!manager[direction]()) return false;
+      if (!(joined ? client.undoJoin(joined.id) : manager[direction]())) return false;
       opposite.at(-1).meta.set(actionKey, action);
       return true;
     } finally {
@@ -235,18 +277,36 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
   void connect();
   return {
     projectId: access.projectId, generation, read, readDocument,
+    /** Words a lock came before that were never in the script. They are offered to copy with the refused ones. */
+    keepWords,
     // The save state alone, without projecting the document.
     readState: () => ({
+      ...draftReadState(),
       ready: client.isDocumentReady, held, status: client.status, failure: client.failure,
       state: connectionRefused && client.state === "offline" ? "sync failed" : client.state,
       hasUnsyncedChanges: client.hasUnsyncedChanges, acknowledged: client.hasAcknowledgedDocument,
+      changeCount: client.changeCount, storedChangeCount: client.storedChangeCount,
+      // A lock or a Restore refused what was unsent and began a new document: nothing unsent is not "stored" then.
+      documentsReplaced,
       keptOfflineRestoreDraft: client.hasKeptOfflineRestoreDraft,
+      scriptLock: client.status?.scriptLock, lockedOut: client.lockedOut, lockRefusals, refusedWords,
+      updateRefusals, updateRefusedWords,
     }),
     // Presence-only consumers need neither a document projection nor undo history.
     readPresence: () => ({ actorId: access.actorId, roster: held ? [] : client.roster, presence: presence() }),
+    /** What the host has not stored, to keep in this browser (#1184), and the script as it was before it. */
+    unsentUpdate: () => client.unsentUpdate(),
+    unsentBasis: () => client.hasUnsyncedChanges ? settledBasis : null,
+    /** Take back edits this person made on an earlier visit. False: they have no place in this script. */
+    adopt(kept) {
+      if (!canChange()) return false;
+      beforeOwnEdit();
+      return client.adopt(kept);
+    },
     editRow: module.applyRowEditV2,
     sameCommentRow: module.sameJson,
-    watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
+    watchRowText: (rowId, text, field) => module.watchDraftRowText(client, rowId, text, field),
+    watchStoredChange: () => client.watchStoredChange(),
     async captureCommentAnchor(basis, anchor) {
       const status = client.status;
       const synchronized = () => !socketSignal.aborted && !held && client.hasAcknowledgedDocument &&
@@ -262,6 +322,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       const manager = client.undoManager;
       if (!continueUndo) manager.stopCapturing();
       const previous = manager.undoStack.at(-1);
+      beforeOwnEdit();
       replaying = true;
       try {
         client.change((root) => {
@@ -306,12 +367,15 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       subscribers.add(listener);
       return () => subscribers.delete(listener);
     },
+    retryRestoreDraftLoad() {
+      if (canRetryRestoreDraftLoad()) client.retryRestoreDraftLoad();
+    },
     retry() {
       if (!editable()) return;
       client.retry();
       reconnectNow();
     },
-    undo() { return replayLive("undo"); },
+    undo(joined) { return replayLive("undo", joined); },
     redo() { return replayLive("redo"); },
     /** Close the connection but keep the client; `resume` opens it again with a new ticket. */
     pause() {
@@ -358,6 +422,10 @@ export async function captureSavedCommentAnchor(access, head, anchor, signal) {
     const row = head.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
     const liveRow = client.read().document?.activeDraft.blocks.find(block => block.id === anchor.blockId);
     if (!row || !liveRow || !module.sameJson(row, liveRow)) return null;
+    if (anchor.kind === "card") {
+      if (head.document.activeDraft.blocks.filter(block => block.id === row.id).length !== 1 ||
+          !commentCardOwner(row, anchor.cardId)) return null;
+    }
     const result = await module.captureLiveCommentAnchor(client.doc, status, anchor);
     return exact() ? result : null;
   } finally {

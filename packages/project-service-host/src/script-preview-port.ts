@@ -2,7 +2,9 @@ import { spawn } from "node:child_process";
 import { extname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { ResearchReadError } from "@vera/contracts/research-clip-client";
+import { isSavedOrTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarratedVisualPayloadV2, ResearchClipSnapshotV2, ResearchFrameBindingV2,
   ScriptDocumentV2, StandaloneVisualPayloadV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
@@ -106,12 +108,12 @@ function placedOwner(document: ScriptDocumentV2, payloadId: string): Owner {
     if (payload.payloadId === payloadId) found.push({ payload, pin, binding, sourceIn });
   };
   const visual = (row: VisualOnlyBlockV2) => {
-    add(row.payload, row.researchClip, row.frameBinding, row.visualOnlyTiming.selectedSourceRange?.startFrame);
-    for (const item of row.additionalVisuals ?? []) add(item.payload, item.researchClip, item.frameBinding,
+    add(row.payload, transcriptResearchClipV2(row.researchClip), row.frameBinding, row.visualOnlyTiming.selectedSourceRange?.startFrame);
+    for (const item of row.additionalVisuals ?? []) add(item.payload, transcriptResearchClipV2(item.researchClip), item.frameBinding,
       item.visualOnlyTiming.selectedSourceRange?.startFrame);
   };
   const narrated = (p: NarratedVisualPayloadV2) =>
-    add(p, p.researchClip, p.frameBinding, p.selectedSourceRange?.startFrame ?? p.sourceUsage?.sourceInFrame);
+    add(p, transcriptResearchClipV2(p.researchClip), p.frameBinding, p.selectedSourceRange?.startFrame ?? p.sourceUsage?.sourceInFrame);
   for (const row of document.activeDraft.blocks) {
     if (document.stashGroups?.some(g => g.rowIds.includes(row.id))) continue;
     if (row.type === "visual_only") visual(row);
@@ -179,7 +181,7 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
             payload.source.mediaReferenceId !== binding.mediaReferenceId)
           throw new PreviewRefusal(409, "preview_source_unbound");
         const current = snapshotResearchCandidateV2(await research.catalog.clip(projectId, pin.clipId));
-        if (!isDeepStrictEqual(pin, current)) throw new PreviewRefusal(409, "preview_source_changed");
+        if (!isSavedOrTimedVersionV2(pin, current)) throw new PreviewRefusal(409, "preview_source_changed");
         return { kind: "research", pin, binding };
       }
       if (!still || !research.catalog.still || payload.pictureKind !== "image")

@@ -19,9 +19,10 @@
         "selector": "[data-frame]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": null
+        "selector": "#next-frame"
       },
       "routes": [
         {
@@ -34,7 +35,7 @@
                 "name": "History"
               },
               "app": {
-                "selector": "#open-history"
+                "selector": "button[data-r32hist-btn]"
               }
             }
           ]
@@ -60,9 +61,10 @@
         "selector": "[data-topline1]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": "header.app-bar"
+        "selector": "#next-z10-header [data-topline1]"
       }
     },
     {
@@ -83,9 +85,10 @@
         "selector": "[data-topline2]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": ".toolbar-controls"
+        "selector": "#next-z11-row2 > [data-topline2]"
       }
     },
     {
@@ -106,9 +109,10 @@
         "selector": "[data-scroller]"
       },
       "app": {
-        "state": "new-project",
+        "state": "next-project",
+        "entryPath": "/",
         "title": "Harbor Lights Explainer",
-        "selector": ".script-stage"
+        "selector": "#next-page-scroller"
       }
     },
     {
@@ -665,7 +669,8 @@
       "design": {
         "selector": "[data-scroller]"
       },
-      "app": null
+      "app": null,
+      "note": "Its selector is the whole script page, which is still pending on its own (see s03.dfz-page-scroller.default), and the seeded gate app runs with catch-up off, so the gate has no app side here. The bar alone was measured for #1186 with r36's names and counts, at 1280x800 and 1024x768: 634x48 in the app, 640x49 in the design, 162 structure differences (20 design elements, 13 app elements). Pending; no exception."
     },
     {
       "id": "s03.script-page.contributions-a",
@@ -684,7 +689,8 @@
       "design": {
         "selector": "[data-scroller]"
       },
-      "app": null
+      "app": null,
+      "note": "Option A is reference only and is not built (S03 decision 108)."
     },
     {
       "id": "s03.script-page.contributions-later",
@@ -703,7 +709,8 @@
       "design": {
         "selector": "[data-scroller]"
       },
-      "app": null
+      "app": null,
+      "note": "Same bar and same reasons as s03.script-page.contributions. Pending; no exception."
     },
     {
       "id": "s03.script-page.music-open",
@@ -1376,7 +1383,7 @@
         "entry": "default"
       },
       "state": "s16-youtube.default",
-      "note": "Capture extent and End framing. Whole screen for the reference book; S16 YouTube composite is measured only on its own feature.",
+      "note": "The r2 reference documents capture extent and End framing. The app comparison opens the live editor with overlapping synthetic highlights and a box mid-draw.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -1384,7 +1391,77 @@
       "design": {
         "selector": null
       },
-      "app": null
+      "app": {
+        "state": "youtube-presentation",
+        "selector": ".yt-editor",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-z31-row][data-z31-placement][data-z31-payload]" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Edit presentation" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": ".youtube-timeline__toolbar button:has-text(\"Add highlight\")" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Today" }
+          },
+          {
+            "action": "pointer-preview",
+            "target": { "selector": ".yt-viewport__canvas[data-mode=\"draw\"]" },
+            "x": 0.46,
+            "y": 0.46,
+            "dx": 30,
+            "dy": 34
+          }
+        ]
+      }
+    },
+    {
+      "id": "s16-youtube.highlight-fades",
+      "kind": "overview",
+      "status": "pending",
+      "authority": "s16-youtube-r2",
+      "reference": {
+        "design": "s16-youtube-r2",
+        "entry": "default"
+      },
+      "state": "s16-youtube.default",
+      "note": "Companion app capture with highlight A selected and its saved fade controls in view.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": null
+      },
+      "app": {
+        "state": "youtube-presentation",
+        "selector": ".yt-editor",
+        "setup": [
+          {
+            "action": "click",
+            "target": { "selector": "[data-z31-row][data-z31-placement][data-z31-payload]" }
+          },
+          {
+            "action": "click",
+            "target": { "role": "button", "name": "Edit presentation" }
+          },
+          {
+            "action": "click",
+            "target": { "selector": "[aria-label=\"Highlight lane\"] [data-item-id]:text-is(\"A\")" }
+          },
+          {
+            "action": "focus",
+            "target": { "role": "button", "name": "Increase fade out" }
+          }
+        ]
+      }
     },
     {
       "id": "s17.1a",
@@ -1704,7 +1781,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.1b",
@@ -1724,7 +1801,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.2a",
@@ -1744,7 +1821,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.2b",
@@ -1764,7 +1841,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.3a",
@@ -1784,7 +1861,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.3b",
@@ -1804,7 +1881,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame", "unreachable": "The app has no opening fade or section-break divider: both are planned in #590, and the design marks them Planned." }
     },
     {
       "id": "s18.4a",
@@ -1824,7 +1901,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "s18.builds-today",
@@ -1844,7 +1921,7 @@
       "design": {
         "selector": "[data-screen-label]"
       },
-      "app": null
+      "app": { "state": "next-project", "selector": "#next-frame" }
     },
     {
       "id": "f19.flag",
@@ -3198,10 +3275,10 @@
       "status": "locked",
       "authority": "s03-r36",
       "reference": {
-        "design": "s03-r36",
+        "design": "s03-r36-1921-preview-button",
         "entry": "default"
       },
-      "state": "s03.default",
+      "state": "s03.1921-preview-button",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -3333,7 +3410,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose in the signed-in Viewer account (#1684). The primary clip cutaway keeps its start anchor and displays only the closing number. Pending because saved whitespace is preserved and the app uses inert spans with generated glyphs and saved word labels where r36 uses buttons with child spans and an estimated start label."
+      "note": "Full representative saved prose in the signed-in Viewer account (#1684). The primary clip cutaway keeps its start anchor and displays only the closing number. All 61 words and both bracket boxes sit exactly where r36 puts them at both sizes; the pixels that differ from line four on come only from the page position (0 px at both sizes when both sides are drawn at the same vertical pixel phase, 2026-12-26). Pending for structure only: saved whitespace is preserved and the app uses inert spans with generated glyphs and saved word labels where r36 uses buttons with child spans and an estimated start label."
     },
     {
       "id": "s03.dfz-z35-return.default",
@@ -3387,7 +3464,7 @@
     {
       "id": "s03.dfz-z35-return.role-viewer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
@@ -3406,7 +3483,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-return][data-z35-slot=\"956467ec-6f14-5788-bd31-fa183e71a7be\"]"
       },
-      "note": "Whole compact return wrapper including its insertion gap; saved base-slot occurrence. Read-only viewer presentation; no editing controls (addzone is spacer only). Pixel lock deferred to #1559 pending Producer approval."
+      "note": "Whole compact return wrapper including its insertion gap; saved base-slot occurrence. Read-only viewer presentation; no editing controls (addzone is spacer only). Producer-approved subpixel masks in #1559."
     },
     {
       "id": "s03.dfz-z35-addzone.role-viewer",
@@ -3454,7 +3531,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-addzone=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Whole add zone including its trailing spacer, with the real + Visual trigger focused and the Add a visual menu open. The menu is mounted in a separate portal outside this region's crop; the seeded measurement hook verifies it opens and closes."
+      "note": "Whole add zone including its trailing spacer, with the real + Visual trigger focused and the Add a visual menu open. The menu is mounted in a separate portal outside this region's crop; the seeded measurement hook verifies it opens and closes. #2144: 0 structure differences at both 1280x800 and 1024x768; respectively 7127 and 4949 changed pixels in the pinned Linux comparison at 93c667a7d. Keep pending; residual open-menu compositing/pixel differences belong to #1591 (cause not yet proven). No exception."
     },
     {
       "id": "s03.dfz-z33-graphic.default",
@@ -3508,12 +3585,13 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]",
         "setup": [
-          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
+          { "action": "click", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } },
           { "action": "hover", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"left\"]" } },
+          { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-z33-card=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"]" } },
           { "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }
         ]
       },
-      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: the still gets the same focus, but after a mouse click and with the pointer moved off the cards. Keyboard focus shows the still's \"Not available yet\" note, which hangs over this card; the design has no such note."
+      "note": "Full graphic card in s03.default: standalone setup repeats the state book viewport/role controls, then focuses the preceding still to scroll the unmodified graphic into view. Named states cannot add region setup. No reference content or crop changes. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes. App: a mouse click, then the pointer moves off the cards, then the graphic and the still are focused in turn; focusing the still last opens its Reselect button, as in the design. Keyboard focus would show the still's \"Not available yet\" note, which hangs over this card; the design has no such note. The graphic card itself is not clicked: that opens its Lower Third panel (#1176), whose shadow falls on the card."
     },
     {
       "id": "s03.dfz-z33-graphic.role-viewer",
@@ -3729,9 +3807,9 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script [data-prose=\"5f3effa5-d8d8-5842-9810-252582cf134b\"]" } }]
       },
-      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus c3's paragraph, to scroll the row into view without r36's hover wash."
     },
     {
       "id": "s03.dfz-z34-overlay-close.default",
@@ -3774,9 +3852,9 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script [data-prose=\"5f3effa5-d8d8-5842-9810-252582cf134b\"]" } }]
       },
-      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus c3's paragraph, to scroll the row into view without r36's hover wash."
     },
     {
       "id": "s03.dfz-z34-overlay-open.text-small",
@@ -3840,9 +3918,9 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script [data-prose=\"5f3effa5-d8d8-5842-9810-252582cf134b\"]" } }]
       },
-      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash. Exact-size comparison with the zoomed script (&text=small), 1280x800 and 1024x768: 0 px changed of 165 (15x11) at both sizes, design vs itself 0 px. Two structure differences remain at both sizes, the same two the Producer accepted at default size (z34-overlay-cap-inert-mark): the cap is a span where r36 draws a button, and its label text is empty where r36 has '│2'. Left pending until the Producer approves those two for Text small (#1149)."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus c3's paragraph, to scroll the row into view without r36's hover wash. Exact-size comparison with the zoomed script (&text=small), 1280x800 and 1024x768: 0 px changed of 165 (15x11) at both sizes, design vs itself 0 px. Two structure differences remain at both sizes, the same two the Producer accepted at default size (z34-overlay-cap-inert-mark): the cap is a span where r36 draws a button, and its label text is empty where r36 has '│2'. Left pending until the Producer approves those two for Text small (#1149)."
     },
     {
       "id": "s03.dfz-z34-overlay-close.text-small",
@@ -3906,9 +3984,9 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script [data-prose=\"5f3effa5-d8d8-5842-9810-252582cf134b\"]" } }]
       },
-      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash. Exact-size comparison with the zoomed script (&text=small), 1280x800 and 1024x768: 0 px changed of 165 (15x11) at both sizes, design vs itself 0 px. Two structure differences remain at both sizes, the same two the Producer accepted at default size (z34-overlay-cap-inert-mark): the cap is a span where r36 draws a button, and its label text is empty where r36 has '2│'. Left pending until the Producer approves those two for Text small (#1149)."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus c3's paragraph, to scroll the row into view without r36's hover wash. Exact-size comparison with the zoomed script (&text=small), 1280x800 and 1024x768: 0 px changed of 165 (15x11) at both sizes, design vs itself 0 px. Two structure differences remain at both sizes, the same two the Producer accepted at default size (z34-overlay-cap-inert-mark): the cap is a span where r36 draws a button, and its label text is empty where r36 has '2│'. Left pending until the Producer approves those two for Text small (#1149)."
     },
     {
       "id": "s03.dfz-z34-overlay-open.thumbs-off",
@@ -3972,9 +4050,9 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script [data-prose=\"5f3effa5-d8d8-5842-9810-252582cf134b\"]" } }]
       },
-      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus c3's paragraph, to scroll the row into view without r36's hover wash."
     },
     {
       "id": "s03.dfz-z34-overlay-close.thumbs-off",
@@ -4038,9 +4116,9 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]",
-        "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
+        "setup": [{ "action": "focus", "target": { "selector": "#z20-script [data-prose=\"5f3effa5-d8d8-5842-9810-252582cf134b\"]" } }]
       },
-      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). Both sides focus c3's paragraph, to scroll the row into view without r36's hover wash."
     },
     {
       "id": "s03.dfz-z30-oc-wide.default",
@@ -4256,7 +4334,8 @@
         },
         "setup": [
           {
-            "action": "click",
+            "action": "press",
+            "key": "Enter",
             "target": {
               "role": "button",
               "name": "1024 × 768",
@@ -4269,15 +4348,6 @@
             "target": {
               "selector": "[data-slot=\"PILOT-newer-11-s10-s10v1\"]"
             }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
           }
         ]
       },
@@ -4287,7 +4357,7 @@
         "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])",
         "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"9cfeab1b-e11f-5bf8-9b27-044b9843cab0\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])" } }]
       },
-      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 focus then returns to the viewport button: a full-page capture resizes the window, and the parked pointer drops the card's Reselect button only sometimes."
+      "note": "Same logical Blank slate sign: reference unpicked still, saved seed is a Still Image with no picture chosen (#1131). Measure the saved card as it is, never recategorize it. At 1024x768 the design's own size button is pressed from the keyboard, so the pointer never parks over the page and both sizes compare the same focused card, with its ring and Reselect range button. Pending: the Reselect label says still image where r36 says footage, and at 1024x768 r36 leaves the connector dot at its 1280 position after the switch (left 44px at both sizes), 8 px from where its own rule puts it (#1529)."
     },
     {
       "id": "s03.dfz-z32-hold.default",
@@ -5134,7 +5204,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "1 · Add a Table on selected words — design-only until #1177.",
+      "note": "1 · Add a Table on selected words — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5142,7 +5212,10 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.main"
     },
     {
@@ -5154,7 +5227,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "2 · Paste from Google Sheets, set title and highlights — design-only until #1177.",
+      "note": "2 · Paste from Google Sheets, set title and highlights — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5162,7 +5235,10 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.paste"
     },
     {
@@ -5174,7 +5250,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "3 · Saved Table card in the script — design-only until #1177.",
+      "note": "3 · Saved Table card in the script — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5182,7 +5258,10 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.saved"
     },
     {
@@ -5194,7 +5273,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "4 · Edit an existing Table, with Undo — design-only until #1177.",
+      "note": "4 · Edit an existing Table, with Undo — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5202,7 +5281,10 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.edit"
     },
     {
@@ -5214,7 +5296,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "5 · Long list: Two Groups and a fit warning — design-only until #1177.",
+      "note": "5 · Long list: Two Groups and a fit warning — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5222,7 +5304,10 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.groups"
     },
     {
@@ -5234,7 +5319,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "6 · Too big: refused before saving — design-only until #1177.",
+      "note": "6 · Too big: refused before saving — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5242,7 +5327,10 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.refuse"
     },
     {
@@ -5254,7 +5342,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "7 · Expand the preview to read the table — design-only until #1177.",
+      "note": "7 · Expand the preview to read the table — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5262,7 +5350,10 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.expanded"
     },
     {
@@ -5274,7 +5365,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "8 · Set highlight word: pick a word in the range — design-only until #1177.",
+      "note": "8 · Set highlight word: pick a word in the range — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5282,7 +5373,10 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.pick"
     },
     {
@@ -5294,7 +5388,7 @@
         "design": "table-card-r3",
         "entry": "default"
       },
-      "note": "9 · All rows unticked: button off, word kept, marker gone — design-only until #1177.",
+      "note": "9 · All rows unticked: button off, word kept, marker gone — real-app capture pending acceptance.",
       "viewports": [
         "1280x800",
         "1024x768"
@@ -5302,8 +5396,35 @@
       "design": {
         "selector": null
       },
-      "app": null,
+      "app": {
+        "state": "next-project",
+        "selector": null
+      },
       "state": "table-card.r3.unticked"
+    },
+    {
+      "id": "s03.header-row1.logo-848",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3-research-848",
+      "reference": {
+        "design": "tl1104-shell-r3-research-848",
+        "entry": "default"
+      },
+      "state": "tl1104-848.authoring-producer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "Research #848: header row 1 with the VERA logo and the two-color switch. The other header row 1 regions keep r3 as their authority (composition.json holds it), so their old badge and switch now differ from the app; judge those parts here."
     }
   ]
 }

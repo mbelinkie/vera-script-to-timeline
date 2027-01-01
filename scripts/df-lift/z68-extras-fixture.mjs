@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 
 const entity = n => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 const heading = (n, title) => ({ type: "section", id: entity(n), orderKey: `section-${n}`, title, version: 1 });
-function narration(n, text) {
+export function narration(n, text) {
   return { type: "narration", id: entity(n), orderKey: `row-${n}`, text, version: 1,
     tokens: [...text.matchAll(/\S+/gu)].map((match, i) => ({ id: entity(n * 100 + i + 1),
       value: match[0], startOffset: match.index, endOffset: match.index + match[0].length })),
@@ -121,7 +121,7 @@ export function polishedFewFixture() {
 
 // The enrolled seed page is the existing authorized fixture creation seam.
 // Do not navigate or write from the capture page; reject any failed receipt.
-async function provision(page, { baseProjectId } = {}, document) {
+export async function provision(page, { baseProjectId } = {}, document) {
   assert.notEqual(document.projectId, baseProjectId);
   const request = async (pathname, method = "GET", body) => {
     const result = await page.evaluate(async ({ pathname, method, body }) => {

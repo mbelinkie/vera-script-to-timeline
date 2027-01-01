@@ -1,3 +1,4 @@
+import { PNG } from "pngjs";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { serveNextAsset } from "../src/next-assets.js";
@@ -112,7 +113,7 @@ async function mount(page: Page, mutateModule?: (source: string) => string) {
   return { methods, unexpected, errors, imageReads: () => imageReads };
 }
 async function fitAndCheck(page: Page) {
-  await page.getByRole("button", { name: "Fit all frames" }).click();
+  await page.getByRole("button", { name: "Show all frames" }).click();
   await settle(page);
   const root = await rect(page, shell);
   for (const selector of [overlay("outline", "early"), overlay("outline", "late"),
@@ -173,7 +174,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(await selected.isVisible()).toBe(true);
       expect(await page.locator(overlay("badge", "box")).isVisible()).toBe(true);
       await page.getByRole("button", { name: "Hide inactive overlays" }).click();
-      await page.getByRole("button", { name: "Reveal selection" }).click();
+      await page.evaluate(() => window.viewportFixture.controller.revealSelection());
       await page.getByRole("button", { name: "Zoom in" }).click();
       await settle(page);
       const centered = await screenPoint(page, 680, 1942.5);
@@ -216,15 +217,29 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
         await page.mouse.move(expected.x, expected.y);
         await page.mouse.down();
         await page.mouse.move(expected.x + scale * 8, expected.y + scale * 5);
+        // Modifiers must update a stationary, already captured camera drag.
+        const moved = (await intents(page)).at(-1)!;
+        await page.keyboard.down("Alt");
+        const option = (await intents(page)).at(-1)!;
+        expect(option.phase).toBe("move");
+        expect(option.altKey).toBe(true);
+        expect(option.point).toEqual(moved.point);
+        expect(option.pointerId).toBe(moved.pointerId);
+        await page.keyboard.down("Meta");
+        expect((await intents(page)).at(-1)).toMatchObject({ phase: "move", altKey: true, metaKey: true, point: moved.point });
+        await page.keyboard.up("Meta");
+        expect((await intents(page)).at(-1)).toMatchObject({ phase: "move", altKey: true, metaKey: false, point: moved.point });
+        await page.keyboard.up("Alt");
+        expect((await intents(page)).at(-1)).toMatchObject({ phase: "move", altKey: false, metaKey: false, point: moved.point });
         await page.mouse.up();
         const samples = await intents(page);
-        expect(samples.map(s => s.phase)).toEqual(["start", "move", "end"]);
+        expect(samples.map(s => s.phase)).toEqual(["start", "move", "move", "move", "move", "move", "end"]);
         expect(samples[0]!.hit).toEqual({ id: "late", kind: "frame", role: "nw" });
         near(samples[0]!.start, 640, 1920);
-        near(samples[2]!.point, 648, 1925);
+        near(samples.at(-1)!.point, 648, 1925);
         await page.evaluate(() => { window.viewportFixture.intents.length = 0; });
         // Recenter for next zoom; button-based reveal leaves authored state intact.
-        await page.getByRole("button", { name: "Reveal selection" }).click();
+        await page.evaluate(() => window.viewportFixture.controller.revealSelection());
         await settle(page);
       }
       const p = await screenPoint(page, 680, 1942.5);
@@ -258,7 +273,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(root.x + root.width - 14 - edge.x).toBeCloseTo(80, 0);
       expect(edge.y + edge.height - root.y - 8).toBeCloseTo(80, 0);
       await update(page, { frames: [], highlights: [], selectedFrameId: null, liveRect: null });
-      await page.getByRole("button", { name: "Fit all frames" }).click();
+      await page.getByRole("button", { name: "Show all frames" }).click();
       await settle(page);
       const whole = await rect(page, image);
       expect(whole.y).toBeGreaterThanOrEqual(root.y + 8);
@@ -273,12 +288,71 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     } finally { await browser.close(); }
   }, 60_000);
 
+it("Chromium: draws the center guide only while a camera frame drag is caught", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await mount(page);
+    await fitAndCheck(page);
+    const guide = page.locator('.yt-viewport__camera-guide[data-axis="x"]');
+    const across = page.locator('.yt-viewport__camera-guide[data-axis="y"]');
+    await update(page, { cameraGuideX: 640 });
+    expect(await guide.isVisible()).toBe(false);
+    const start = await screenPoint(page, 700, 1935);
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 5, start.y);
+    // The editor answers each move with new props; the guide is drawn from those.
+    await update(page, { cameraGuideX: 640 });
+    expect(await guide.isVisible()).toBe(true);
+    const line = await rect(page, '.yt-viewport__camera-guide[data-axis="x"]');
+    expect(Math.abs(line.x + line.width / 2 - (await screenPoint(page, 640, 0)).x)).toBeLessThanOrEqual(1);
+    expect(await across.isVisible()).toBe(false);
+    await update(page, { cameraGuideX: null, cameraGuideY: 1935 });
+    expect([await guide.isVisible(), await across.isVisible()]).toEqual([false, true]);
+    const level = await rect(page, '.yt-viewport__camera-guide[data-axis="y"]');
+    expect(Math.abs(level.y + level.height / 2 - (await screenPoint(page, 0, 1935)).y)).toBeLessThanOrEqual(1);
+    await update(page, { cameraGuideX: null });
+    expect(await guide.isVisible()).toBe(false);
+    await update(page, { cameraGuideX: 640 });
+    expect(await guide.isVisible()).toBe(true);
+    await page.mouse.up();
+    await update(page, { cameraGuideX: 640 });
+    expect(await guide.isVisible()).toBe(false);
+  } finally { await browser.close(); }
+});
+
+it("Chromium: draws a frame past the page over white, without hiding the page", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await mount(page);
+    const past = { x: -300, y: -100, width: 1880, height: 1057.5 };
+    await update(page, { frames: [{ id: "past", rect: past, label: "A", trimStatus: "active" }], selectedFrameId: "past", liveRect: past });
+    await page.getByRole("button", { name: "Show all frames" }).click();
+    await settle(page);
+    const outline = await rect(page, overlay("outline", "past"));
+    const mats = page.locator(".yt-viewport__mat");
+    expect(await mats.count()).toBe(2); // the frame, and the live view that is the same frame
+    expect(await mats.first().evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(255, 255, 255)");
+    expect(await mats.first().boundingBox()).toEqual(outline);
+    // Beside the page the white shows; on the page its own picture does (the capture is #ddd).
+    const picture = await rect(page, image);
+    expect(picture.x).toBeGreaterThan(outline.x + 20);
+    const colorAt = async (x: number, y: number) => [...PNG.sync.read(await page.screenshot({ clip: { x, y, width: 1, height: 1 } })).data.subarray(0, 3)];
+    expect(await colorAt(outline.x + 10, outline.y + outline.height / 2)).toEqual([255, 255, 255]);
+    expect(await colorAt(picture.x + 10, picture.y + 10)).toEqual([221, 221, 221]);
+    await update(page, { frames: [], liveRect: null, selectedFrameId: null });
+    expect(await mats.count()).toBe(0);
+  } finally { await browser.close(); }
+});
+
 it("Chromium: draw, pan, resume, cancel, read-only, source swap and dispose", async () => {
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const evidence = await mount(page);
-    await page.getByRole("button", { name: "Reveal selection" }).click();
+    await page.evaluate(() => window.viewportFixture.controller.revealSelection());
     await page.getByRole("button", { name: "Zoom in" }).click();
     await settle(page);
     await update(page, { mode: "draw" });
@@ -371,7 +445,7 @@ it("Chromium: real two-finger pinch cancels draw and anchors the moving centroid
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, hasTouch: true });
     const evidence = await mount(page);
-    await page.getByRole("button", { name: "Reveal selection" }).click();
+    await page.evaluate(() => window.viewportFixture.controller.revealSelection());
     await page.getByRole("button", { name: "Zoom in" }).click();
     await settle(page);
     await update(page, { mode: "draw" });

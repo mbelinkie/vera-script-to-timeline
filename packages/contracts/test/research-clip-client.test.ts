@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   createResearchClient, researchOrigin, resolveProjectName, matchingResearchClipCues, matchingResearchCutTranscript, publicResearchQuote,
   type ResearchProject,
@@ -32,6 +33,33 @@ function client(request: typeof fetch) {
 const serviceError = (status: number) => new Response(JSON.stringify({
   error: { code: "upstream", message: SECRET },
 }), { status, headers: { "content-type": "application/json" } });
+
+const importedFrom = {
+  originProjectId: researchId(720010), originItemId: researchId(720011), originVersion: 7,
+  originProjectName: "Stored project", importedBy: researchId(720012),
+  importedAt: "2026-08-09T23:30:00Z", operationId: researchId(720013),
+};
+
+describe("target catalog import metadata", () => {
+  it("preserves optional transcript metadata without changing the immutable snapshot or making origin reads", async () => {
+    const native = researchCandidate();
+    const imported = { ...native, importProvenance: { ...importedFrom, hidden: SECRET } };
+    const fake = fakeService(url => Response.json(url.pathname.endsWith("/clip-catalog") ? catalogPage([imported]) : imported));
+    const api = client(fake.request);
+    const [listed] = await api.clips(PROJECT);
+    expect(listed).toEqual({ ...native, importProvenance: importedFrom });
+    expect(await api.clip(PROJECT, CLIP)).toEqual(listed);
+    expect(snapshotResearchCandidateV2(listed!)).toEqual(snapshotResearchCandidateV2(native));
+    expect(fake.calls.map(({ url }) => url.pathname)).toEqual([
+      "/api/authoring/projects/" + PROJECT + "/clip-catalog", "/api/projects/" + PROJECT + "/clips/" + CLIP,
+    ]);
+    const bad = { ...native, importProvenance: { ...importedFrom, originProjectId: PROJECT } };
+    const invalid = client(fakeService(() => Response.json(catalogPage([bad]))).request);
+    expect(await invalid.clips(PROJECT)).toEqual([native]);
+    const foreign = client(fakeService(() => Response.json(catalogPage([{ ...imported, projectId: importedFrom.originProjectId }]))).request);
+    await expect(foreign.clips(PROJECT)).rejects.toThrow("another project");
+  });
+});
 
 describe("Research project member names", () => {
   const owner = "abcdef12-0000-0000-0000-000000000001";
@@ -170,6 +198,51 @@ describe("authorized Research quote records", () => {
     await expect(wrongSource.quote(PROJECT, quoteId)).rejects.toThrow("different Library source");
     const wrongProject = client(fakeService(() => Response.json([{ ...quote, projectId: sourceId }])).request);
     await expect(wrongProject.quotes(PROJECT, 0)).rejects.toThrow("different Library item");
+  });
+
+  it.each(["extension", "strip", "pdf"])("reads the exact saved %s passage for this quote", async kind => {
+    const captureId = researchId(730003), revisionId = researchId(730004);
+    const savedPage = JSON.parse(readFileSync(new URL("./fixtures/research-saved-page-v1.json", import.meta.url), "utf8")) as {
+      strips: [string, string]; details: { strips: [{ width: number; height: number }] };
+    };
+    const bytes = kind === "strip" ? Buffer.from(savedPage.strips[0], "base64") : Buffer.from("synthetic passage bytes");
+    const { width, height } = kind === "strip" ? savedPage.details.strips[0] : { width: 80, height: 50 };
+    const original = { versionId: "kept-passage-version", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: kind === "strip" ? "image/jpeg" : "image/png", width, height };
+    const rectangles = [{ x: 1, y: 6, width: 19, height: 23 }, { x: 1, y: 30, width: 12, height: 5 }];
+    const project = `/api/projects/${PROJECT}`;
+    const query = new URLSearchParams({ quoteId, versionId: original.versionId, sha256: original.sha256 });
+    const path = kind === "extension" ? `${project}/extension-captures/${captureId}/assets/passage?revisionId=${revisionId}`
+      : kind === "strip" ? `${project}/saved-pages/${captureId}/strips/1?${query}`
+        : `${project}/pdfs/${sourceId}/pages/2/picture?${query}`;
+    const asset = { ...original, state: "available", path, pixelRectangles: rectangles,
+      normalizedRectangles: rectangles.map(rect => ({ x: rect.x / width, y: rect.y / height, width: rect.width / width, height: rect.height / height })),
+      ...(kind === "extension" ? { revisionId } : {}) };
+    const record = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null, sourceKind: "web_page" as const };
+    const fake = fakeService(url => {
+      if (url.pathname.endsWith("/extension-captures")) {
+        expect(url.pathname + url.search).toBe(`${project}/sources/${sourceId}/extension-captures?role=top`);
+        return Response.json({ captures: [], passagePicture: asset });
+      }
+      expect(url.pathname + url.search).toBe(path);
+      return new Response(bytes, { headers: { "Content-Type": original.mimeType } });
+    });
+    const kept = await client(fake.request).readQuotePassage(PROJECT, record);
+    expect(new Headers(fake.calls[0]?.init?.headers).get("x-vera-quote-id")).toBe(quoteId);
+    expect(kept).toMatchObject({ passage: { picture: { ownerId: quoteId, ownerKind: "quote",
+      researchProjectId: PROJECT, original }, rectangles }, bytes: new Uint8Array(bytes) });
+    if (kind === "extension") expect(kept?.passage.picture.revisionId).toBe(revisionId);
+    expect(fake.calls).toHaveLength(2);
+
+    for (const discovery of [[], { captures: [], passagePicture: { state: "none" } },
+      { captures: [], passagePicture: { ...asset, pixelRectangles: [] } },
+      { captures: [], passagePicture: { ...asset, pixelRectangles: [{ x: width - 1, y: 0, width: 2, height: 1 }] } },
+      { captures: [], passagePicture: { ...asset, path: path.replace(project, project + "/other") } }]) {
+      const unavailable = fakeService(() => Response.json(discovery));
+      expect(await client(unavailable.request).readQuotePassage(PROJECT, record)).toBeNull();
+      expect(unavailable.calls).toHaveLength(1);
+    }
   });
 
   it("reads only the exact article top revision from the quote's authorized source", async () => {
@@ -852,6 +925,29 @@ describe("digest-bound Research cut transcript", () => {
       .rejects.toMatchObject({ status });
   });
 
+  it("reads the transcript version the cut was made from, not only the video's current one", async () => {
+    const service = fakeService(url => Response.json(url.searchParams.get("transcriptVersionId") === clock.transcriptVersionId
+      ? workspace() : { ...workspace(), transcriptVersionId: researchId(998) }));
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toMatchObject({ precision: "word" });
+    expect(service.calls.map(call => call.url.search))
+      .toEqual([`?preferredLanguage=en&transcriptVersionId=${clock.transcriptVersionId}`]);
+  });
+
+  it.each([400, 404])("asks an older Research again without the version after %s, and never uses another version's words", async status => {
+    let current: object = workspace();
+    const service = fakeService(url => url.searchParams.has("transcriptVersionId") ? serviceError(status) : Response.json(current));
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toMatchObject({ precision: "word" });
+    expect(service.calls.map(call => call.url.searchParams.has("transcriptVersionId"))).toEqual([true, false]);
+    current = { ...workspace(), transcriptVersionId: researchId(998) };
+    expect(await client(service.request).matchedCutTranscript(pin, clock)).toBeNull();
+  });
+
+  it("does not repeat the read when Research is failing", async () => {
+    const service = fakeService(() => serviceError(503));
+    await expect(client(service.request).matchedCutTranscript(pin, clock)).rejects.toThrow("could not complete");
+    expect(service.calls).toHaveLength(1);
+  });
+
   it("falls back to verified cues for unaligned words or full text for a mismatched identity", () => {
     const partial = workspace();
     partial.english.tokens[0]!.alignmentStatus = "unaligned";
@@ -977,6 +1073,18 @@ describe("kept still catalog metadata", () => {
       original: asset, provenance: manifest.provenance });
   });
 
+  it("keeps import metadata on the still choice but not its kept asset pin", async () => {
+    const imported = { ...still, importProvenance: importedFrom };
+    const fake = fakeService(url => Response.json(url.pathname.endsWith("/items") ? [imported] :
+      url.pathname.endsWith("/assets") ? manifest : url.pathname.includes("/sources/") ? source : imported));
+    const api = client(fake.request);
+    expect((await api.stills(PROJECT, 0)).stills[0]).toMatchObject({
+      researchProjectId: PROJECT, itemId: still.id, itemVersion: still.version, importProvenance: importedFrom,
+    });
+    expect(await api.still(PROJECT, still.id, still.version)).not.toHaveProperty("importProvenance");
+    expect(fake.calls.every(({ url }) => url.pathname.startsWith("/api/projects/" + PROJECT + "/"))).toBe(true);
+  });
+
   it("keeps valid stills on a page with malformed records and refuses authorization failures", async () => {
     const badAssets = { ...still, id: researchId(752000) };
     const entries = [
@@ -1044,6 +1152,19 @@ describe("verified Research #83 Audio selections", () => {
       return Response.json(options.asset ?? manifest);
     });
   }
+
+  it("keeps import metadata on the audio choice, never on its placement selection", async () => {
+    const native = { ...item, content: { ...content, role: "speech" } };
+    const imported = { ...native, importProvenance: importedFrom };
+    const original = await client(fixture({ entry: native }).request).audioSelection(PROJECT, itemId);
+    const fake = fixture({ entry: imported });
+    const api = client(fake.request);
+    const choice = await api.audioSelection(PROJECT, itemId);
+    expect(choice).toEqual({ ...original, importProvenance: importedFrom });
+    expect(choice.selection).toEqual(original.selection);
+    expect((await api.audioSelections(PROJECT, 0)).audio).toEqual([choice]);
+    expect(fake.calls.every(({ url }) => url.pathname.startsWith("/api/projects/" + PROJECT + "/"))).toBe(true);
+  });
 
   it("refuses audio playback above the byte limit in headers or in a streamed body", async () => {
     const entry = { ...item, content: { ...content, role: "music" } };
@@ -1149,5 +1270,60 @@ describe("verified Research #83 Audio selections", () => {
       { headers: { "Content-Type": "audio/wav" } }) });
     expect((await client(pageFake.request).audioSelections(PROJECT, 0)).audio.map(({ status }) => status)).toEqual(["unavailable", "candidate"]);
     await expect(client(fixture({ entries: [entry], denied: "/playback" }).request).audioSelections(PROJECT, 0)).rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe("versioned Research clip labels (#2227)", () => {
+  it("round trips full canonical notes and tags and verifies one exact inverse", async () => {
+    const notes = "Long canonical note ".repeat(80).trim();
+    const tags = Array.from({ length: 45 }, (_, i) => "Tag " + i);
+    let saved = { ...researchCandidate(), notes, tags };
+    const calls: { method: string | undefined; body: unknown }[] = [];
+    const research = client((_input, init) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) as unknown : undefined;
+      calls.push({ method: init?.method, body });
+      if (init?.method === "PATCH") {
+        if (typeof init.body !== "string") throw new Error("Expected a JSON request body");
+        const edit = body as { expectedVersion: number; notes: string; tags: string[] };
+        if (edit.expectedVersion !== saved.version) return Promise.resolve(serviceError(409));
+        saved = { ...saved, version: saved.version + 1, notes: edit.notes,
+          tags: edit.tags.map(tag => tag === "harbor" ? "Harbor" : tag).sort() };
+      }
+      return Promise.resolve(Response.json(saved));
+    });
+    const before = saved.version;
+    expect(await research.setClipLabel(PROJECT, CLIP, before, "add", "harbor")).toEqual({ version: before + 1, label: "Harbor" });
+    expect(calls.map(call => call.method)).toEqual(["GET", "PATCH", "GET"]);
+    expect(calls[1]?.body).toEqual({ expectedVersion: before, notes, tags: [...tags, "harbor"] });
+    await expect(research.setClipLabel(PROJECT, CLIP, before, "remove", "Harbor")).rejects.toMatchObject({ status: 409 });
+    await expect(research.setClipLabel(PROJECT, CLIP, before + 1, "remove", "harbor")).rejects.toMatchObject({ status: 409 });
+    expect(await research.setClipLabel(PROJECT, CLIP, before + 1, "remove", "Harbor")).toEqual({ version: before + 2, label: "Harbor" });
+    expect(saved.notes).toBe(notes);
+    expect([...saved.tags].sort()).toEqual([...tags].sort());
+    expect(calls.filter(call => call.method === "PATCH")).toHaveLength(2);
+  });
+
+  it("refuses malformed or missing metadata, duplicate normalized labels and changed readback without retry", async () => {
+    const candidate = { ...researchCandidate(), notes: "Keep this", tags: ["Ｈarbor"] };
+    const fake = fakeService(() => Response.json(candidate));
+    await expect(client(fake.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "Harbor")).rejects.toMatchObject({ status: 409 });
+    await expect(client(fake.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "\u0000")).rejects.toMatchObject({ status: 400 });
+    expect(fake.calls).toHaveLength(1);
+    const missing = fakeService(() => Response.json(researchCandidate()));
+    await expect(client(missing.request).setClipLabel(PROJECT, CLIP, candidate.version, "add", "New")).rejects.toMatchObject({ status: 422 });
+    expect(missing.calls).toHaveLength(1);
+    let reads = 0, writes = 0;
+    const raced = client((_input, init) => {
+      if (init?.method === "PATCH") {
+        writes++;
+        return Promise.resolve(Response.json({ ...candidate, version: candidate.version + 1, tags: [...candidate.tags, "New"] }));
+      }
+      return Promise.resolve(Response.json(reads++ ? { ...candidate, version: candidate.version + 2, tags: ["Other"] } : candidate));
+    });
+    // Written, then changed again before the readback: unconfirmed, not "nothing changed".
+    const unconfirmed = await raced.setClipLabel(PROJECT, CLIP, candidate.version, "add", "New").catch((error: unknown) => error);
+    expect(unconfirmed).toBeInstanceOf(Error);
+    expect(unconfirmed).not.toHaveProperty("status");
+    expect(writes).toBe(1);
   });
 });

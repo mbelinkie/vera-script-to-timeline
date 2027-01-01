@@ -15,7 +15,7 @@
   box-sizing: border-box;
 }
 [data-z53-ghost] * { pointer-events: none !important; }
-[data-z53-line], [data-z53-words] {
+[data-z53-line], [data-z53-words], [data-z53-replace] {
   position: fixed;
   z-index: 9999;
   pointer-events: none;
@@ -41,3 +41,13 @@
   cursor: pointer;
 }
 [data-z53-attach]:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
+
+[data-z53-replace] {
+  border: 2px solid #c49b50;
+  border-radius: 3px;
+  background: rgb(196 155 80 / 24%);
+  color: #231b0f;
+  display: grid;
+  place-items: center;
+  font-weight: 600;
+}

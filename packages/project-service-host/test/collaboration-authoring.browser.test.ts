@@ -9,6 +9,10 @@ import { chromium, type Browser, type BrowserContext, type Page, type Request } 
 import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
 
+import { shareChromium, type ContextBrowser } from "./shared-chromium.js";
+
+const launchShared = shareChromium();
+
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const syncText = (page: Page) => page.locator(".collaboration-panel__sync")
   .evaluateAll(([label]) => label?.textContent);
@@ -46,7 +50,7 @@ async function insertAt(page: Page, offset: number, text: string, row = 0) {
   }, { offset, text });
 }
 
-async function actorContext(browser: Browser, h: Fixture, who: string) {
+async function actorContext(browser: ContextBrowser, h: Fixture, who: string) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin,
     httpOnly: true, sameSite: "Strict" }]);
@@ -72,10 +76,10 @@ async function trackedPage(context: BrowserContext) {
   return { page, errors, sockets, peak: () => peak, opened: () => opened, tickets: () => tickets };
 }
 
-async function actorPage(browser: Browser, h: Fixture, who: string, projectId = h.projectId) {
+async function actorPage(browser: ContextBrowser, h: Fixture, who: string, projectId = h.projectId) {
   const context = await actorContext(browser, h, who);
   const tab = await trackedPage(context);
-  await tab.page.goto(`${h.origin}/?project=${projectId}`);
+  await tab.page.goto(`${h.origin}/classic?project=${projectId}`);
   await status(tab.page, "Synced");
   await saved(tab.page);
   return { ...tab, context };
@@ -126,7 +130,7 @@ async function addProject(h: Fixture, title: string, twoRows = false) {
 
 it("keeps the access-ended screen when removal aborts the first projection", async () => {
   const h = await accountFixture();
-  const browser = await chromium.launch();
+  const browser = await launchShared();
   const projectionGate = gate();
   try {
     const { page, errors, sockets } = await trackedPage(await actorContext(browser, h, "viewer"));
@@ -135,7 +139,7 @@ it("keeps the access-ended screen when removal aborts the first projection", asy
       await route.abort();
     });
     const projection = page.waitForRequest("**/authoring/projection");
-    await page.goto(`${h.origin}/?project=${h.projectId}`);
+    await page.goto(`${h.origin}/classic?project=${h.projectId}`);
     const request = await projection;
     await expect.poll(() => sockets.size).toBe(1);
     const failed = page.waitForEvent("requestfailed", candidate => candidate === request);
@@ -159,7 +163,7 @@ it("keeps the access-ended screen when removal aborts the first projection", asy
 
 it("drops old presence and late projections when project opens overlap", async () => {
   const h = await accountFixture();
-  const browser = await chromium.launch();
+  const browser = await launchShared();
   const projectionGate = gate();
   try {
     const title = "Another synthetic live script";
@@ -309,7 +313,7 @@ it("#782 mounts verified presence, retries a refused edit, and recovers two tabs
     expect(editor.opened()).toBe(1);
 
     const second = await trackedPage(editor.context);
-    await second.page.goto(`${h.origin}/?project=${h.projectId}`);
+    await second.page.goto(`${h.origin}/classic?project=${h.projectId}`);
     await status(second.page, "Synced");
     // Playwright normally emulates document focus on every page. Use Chromium's
     // actual window focus so both tabs cannot report a foreground selection.
@@ -1042,7 +1046,7 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
 
 it.each(["access", "role CSS"] as const)("cancels a deferred /next/ presence refresh on pagehide and resumes with only the current epoch (%s)", async stage => {
   const h = await accountFixture();
-  const browser = await chromium.launch();
+  const browser = await launchShared();
   const held = gate();
   const released = gate();
   const settled = gate();

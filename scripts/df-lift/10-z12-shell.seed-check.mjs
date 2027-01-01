@@ -43,13 +43,17 @@ async function assertRegions(next, saved, viewport, projectId) {
   assert.equal(await footer.locator("[data-r34rt-sub]").innerText(), sub);
   assert.equal(await footer.locator("button[data-r34rt]").getAttribute("aria-label"),
     main + ". " + sub + ". Opens Project settings, Narration pace.");
-  assert.equal(await footer.locator("button").count(), 1);
+  // The runtime estimate, and #1921's Preview button to its right.
+  assert.equal(await footer.locator("button").count(), 2);
+  assert.equal(await footer.locator('[data-zone="5"] > button[data-preview-toggle][aria-expanded="false"]').innerText(), "▶ Preview");
   assert.equal(await scroller.locator("#next-script-change").getAttribute("data-change"), projectId);
   assert.equal(await scroller.locator("#next-script-change").getAttribute("aria-label"), saved.document.title + " — Draft");
   assert.equal(await scroller.locator("#next-script-panel").getAttribute("aria-labelledby"), "next-script-change");
   assert.equal(await scroller.locator("#next-doc-body").count(), 1);
-  // Rows belong to separate drafts; this shell clones no prototype rows. Only the saved-project Z20 mount lives here.
-  assert.deepEqual(await scroller.locator("#next-doc-body").evaluate((el) => [...el.children].map((child) => child.id)), ["z20-script"]);
+  // Rows belong to separate drafts; this shell clones no prototype rows. Only the saved-project Z20 mount lives here,
+  // with + Add row below it while a script has no rows at all (#2034).
+  assert.deepEqual(await scroller.locator("#next-doc-body").evaluate((el) => [...el.children].map((child) => child.id)),
+    rows.length ? ["z20-script"] : ["z20-script", "z20-first-row"]);
   assert.equal(await next.locator("#next-status").innerText(), "");
   // The locked default: the scroller, a splitter and an empty side panel shell share one flex row.
   const row = next.locator("#next-body-row");
@@ -83,8 +87,10 @@ export default {
       const entry = inputs.regions.regions.find((item) => item.id === id);
       assert.ok(entry, id);
       assert.equal(entry.status, status, id);
-      assert.equal(entry.state, region.state);
-      assert.deepEqual(entry.reference, region.reference);
+      // The footer is r36 with the approved Preview button (#1921); the scroller is r36 itself.
+      const footer = id === "s03.dfz-footer.default";
+      assert.equal(entry.state, footer ? "s03.1921-preview-button" : region.state);
+      assert.deepEqual(entry.reference, footer ? { ...region.reference, design: "s03-r36-1921-preview-button" } : region.reference);
       return entry;
     });
     return { draftRegions };

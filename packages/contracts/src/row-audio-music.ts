@@ -104,6 +104,16 @@ export function resolveMusicFadeOutFrames(fadeOutMs: number, cueFrames: number, 
   return Number((requested + units - 1n) / units);
 }
 
+/**
+ * Resolve keeps at most cue length - 1 frames of fade-in plus fade-out, and
+ * silently shortens the rest (measured on Studio 21.2.0 build 6, #1194). Ask
+ * for no more than it will hold, taking the frame from the fade-out.
+ * `fit_fade_out_frames` in v2_package.py recomputes this for the package check.
+ */
+export function fitRowAudioFadeOutFrames(fadeInFrames: number, fadeOutFrames: number, cueFrames: number): number {
+  return Math.max(0, Math.min(fadeOutFrames, cueFrames - 1 - fadeInFrames));
+}
+
 /** A default fade rounds up to whole frames, then shortens to the room the cue has. */
 export function defaultRowAudioFadeFrames(milliseconds: number, roomFrames: number, rate: RationalRate): number {
   const units = 1000n * BigInt(rate.denominator);
@@ -208,13 +218,40 @@ export function planMusicSpanFrames(
   };
 }
 
-/** Provisional lane reservations; only Music is natively qualified. */
+/** Each saved role's first-choice track. A sound that overlaps takes another of these four (#1194). */
 export const ROW_AUDIO_LANES = {
   music: { key: "musicTrackId", index: 5 },
   ambience: { key: "ambienceTrackId", index: 6 },
   effects: { key: "effectsTrackId", index: 7 },
   dialogue: { key: "dialogueTrackId", index: 8 },
 } as const;
+
+/** The track added when an overlapping sound needs one that no saved role uses in this build. */
+export const spareSoundTrack = (index: number) => ({ id: `sound-a${index}`, kind: "audio" as const, index, name: `A${index} Sound` });
+
+/**
+ * Pick a track for every sound, in start order (saved order on a tie). A sound
+ * keeps its role's own track when that is free, otherwise takes the lowest free
+ * one. Half-open ranges may touch. Null means every track is busy at its start,
+ * which only happens when more sounds play at once than there are tracks.
+ * `assign_sound_lanes` in music_input.py recomputes this for the package check.
+ */
+export function assignSoundLanes(
+  sounds: readonly { home: number; startFrame: number; endFrame: number }[], lanes: readonly number[],
+): (number | null)[] {
+  const busyUntil = new Map(lanes.map((lane) => [lane, 0]));
+  const picked: (number | null)[] = sounds.map(() => null);
+  const order = sounds.map((_, index) => index).sort((a, b) => sounds[a]!.startFrame - sounds[b]!.startFrame || a - b);
+  for (const index of order) {
+    const { home, startFrame, endFrame } = sounds[index]!;
+    const free = lanes.filter((lane) => busyUntil.get(lane)! <= startFrame);
+    const lane = free.includes(home) ? home : free[0];
+    if (lane === undefined) continue;
+    busyUntil.set(lane, endFrame);
+    picked[index] = lane;
+  }
+  return picked;
+}
 
 /** A fixed one-shot source window starts at the measured word, never extends the program. */
 export function planPointAudioFrames(

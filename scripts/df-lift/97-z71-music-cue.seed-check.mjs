@@ -30,8 +30,14 @@ export function expectedSavedRange(document, cueId) {
       text.slice(0, 3).join(" ").replace(/[,;:.]+$/u, "") + "… " + text.slice(-5).join(" ");
     return ((pin?.edge ?? edge) === "start" ? "Start of " : "End of ") + (label || row.id);
   };
-  return endpoint(cue.timing?.timelineIn, cue.startRowId, "start") + " → " +
-    endpoint(cue.timing?.timelineOut, cue.endRowId, "end");
+  const timing = cue.timing ?? {};
+  const exactThree = ["timelineIn", "timelineOut", "sourceInFrame", "sourceOutFrame"]
+    .filter(key => timing[key] !== undefined).length === 3;
+  const start = exactThree && timing.timelineIn === undefined ? "Calculated"
+    : endpoint(timing.timelineIn, cue.startRowId, "start");
+  const end = exactThree && timing.timelineOut === undefined ? "Calculated"
+    : endpoint(timing.timelineOut, cue.endRowId, "end");
+  return start + " → " + end;
 }
 
 export async function assertSavedRange(next, document, cueId) {
@@ -102,12 +108,13 @@ async function assertPanel(next, viewport, saved, cueId) {
   assert.equal(await panel.getAttribute("data-df-lift"), "z70-floating-shell");
   assert.equal(await panel.getAttribute("data-df-variant"), viewport);
   assert.equal(await panel.locator("h3").count(), 1);
-  assert.equal(await panel.locator("h3").innerText(), cue.source.researchSelection.title);
+  assert.equal(await panel.locator("h3").innerText(), "Trim and timing · ♪ " + cue.source.researchSelection.title);
   assert.equal(await panel.getAttribute("aria-labelledby"), await panel.locator("h3").getAttribute("id"));
   await assertSavedRange(next, saved.document, cueId);
   assert.equal(await root.getAttribute("data-z71-music-body"), cueId);
   assert.equal(await root.getAttribute("data-df-variant"), viewport);
-  assert.equal(await panel.evaluate(el => el.children.length), 2);
+  assert.equal(await panel.evaluate(el => el.children.length), 3);
+  assert.equal(await panel.locator(':scope > [data-f="tfoot"]').count(), 1);
   assert.equal(await panel.locator('button[data-f="fclose"]').count(), 1);
   assert.equal(await next.locator("#next-frame > " + shell).count(), 1);
   const actual = await root.evaluate(el => {

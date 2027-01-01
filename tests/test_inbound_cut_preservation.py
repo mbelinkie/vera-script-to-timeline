@@ -12,13 +12,20 @@ from typing import Any
 
 import pytest
 from test_inbound_decisions import example
-from test_inbound_write import ROOT, bind, digest, expand, uid
-from vera_timeline_agent.inbound_write import reconcile_script
+from test_inbound_review import drag_c13
+from test_inbound_write import ROOT, bind, digest, expand, prepare, quiet_edges, uid
+from vera_timeline_agent.inbound_write import (
+    _persist_wordless_boundary,
+    _shortened_wordless_frames,
+    _wordless_duration_ms,
+    reconcile_script,
+)
 from vera_timeline_agent.presenter_warning_validation import (
     OutputConsistencyError,
     narration_trim_warnings,
     validate_temporary_presenter_report,
 )
+from vera_timeline_agent.review_gap_row import _clip
 from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.v2_package import _compiler_hash
 
@@ -152,6 +159,348 @@ def unchanged(items: list[Json]) -> list[Json]:
     ]
 
 
+def repeat_build_case(script: bytes, manifest: Json) -> Json:
+    """A new observation of a build produced by the real compiler."""
+    rows: dict[str, list[Json]] = {}
+    owner = {e["eventId"]: e["provenance"].get("blockId") for e in manifest["events"]}
+    for item in native_items(manifest):
+        rows.setdefault(owner[item["eventId"]], []).append(item)
+    document = json.loads(script)
+    return {
+        "baselineDocument": document,
+        "currentDocument": document,
+        "baselineManifest": manifest,
+        "currentManifest": manifest,
+        "baselineMap": {
+            "rows": [
+                {
+                    "rowId": key,
+                    "startFrame": min(i["startFrame"] for i in items),
+                    "items": items,
+                }
+                for key, items in rows.items()
+            ]
+        },
+        "observation": {
+            "rows": [
+                {"rowId": key, "items": unchanged(items)} for key, items in rows.items()
+            ]
+        },
+    }
+
+
+def row_event(manifest: Json, row: str, kind: str) -> Json:
+    matches: list[Json] = [
+        e
+        for e in manifest["events"]
+        if e["kind"] == kind and e["provenance"].get("blockId") == row
+    ]
+    (found,) = matches
+    return found
+
+
+@pytest.mark.parametrize(
+    "ripple",
+    [pytest.param(True, id="ripple"), pytest.param(False, id="deliberate-gap")],
+)
+@pytest.mark.slow
+def test_repeat_wordless_tail_trim(tmp_path: Path, ripple: bool) -> None:
+    case, history = example("C04")
+    sources = expand(case, history)
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["kinds"] == ["new-row"] and "Accept Resolve" in card["choices"]
+    first = save_and_reload(
+        reconcile_script(original, case, {card["rows"][0]: "Accept Resolve"}, history),
+        tmp_path,
+    )
+    (wordless,) = [
+        b
+        for b in json.loads(first)["activeDraft"]["blocks"]
+        if b["type"] == "visual_only"
+    ]
+    row = wordless["id"]
+    built = compile_inputs(bind(first, sources))
+    assert built["timeline"]["frameRate"] == {"numerator": 24, "denominator": 1}
+    before_clip = row_event(built, row, "resolve_clip")
+    before_voice = row_event(built, uid("r5"), "narration")
+    boundary = before_voice["recordRange"]["startFrame"]
+    assert before_clip["recordRange"]["endFrame"] == boundary
+    assert wordless["visualOnlyTiming"]["durationOverrideMs"] == 11500
+
+    again = repeat_build_case(first, built)
+    assert inbound_review(again)["cards"] == []
+    trim = 24
+    clip = saved_item(again, before_clip["eventId"])
+    assert clip["durationFrames"] == 276
+    seen_item(again, clip["eventId"]).update(
+        status=["trimmed"],
+        changes={
+            field: {"before": clip[field], "after": clip[field] - trim}
+            for field in ("durationFrames", "sourceEndFrame")
+        },
+    )
+    if ripple:
+        for saved_row in again["baselineMap"]["rows"]:
+            if saved_row["startFrame"] < boundary:
+                continue
+            for item in saved_row["items"]:
+                seen_item(again, item["eventId"]).update(
+                    status=["moved"],
+                    changes={
+                        "startFrame": {
+                            "before": item["startFrame"],
+                            "after": item["startFrame"] - trim,
+                        }
+                    },
+                )
+    review = inbound_review(again)
+    assert review["cannotTell"] == []
+    (card,) = review["cards"]
+    assert card["rows"] == [row] and not card["blocked"], card
+    assert "Accept Resolve" in card["choices"]
+    for choice in ("Keep current script", "Defer"):
+        assert reconcile_script(first, again, {row: choice}) == first
+
+    second = save_and_reload(
+        reconcile_script(first, again, {row: "Accept Resolve"}), tmp_path
+    )
+    manifest = compile_inputs(bind(second, sources))
+    after_clip = row_event(manifest, row, "resolve_clip")
+    after_voice = row_event(manifest, uid("r5"), "narration")
+    assert (
+        after_clip["recordRange"]["startFrame"]
+        == before_clip["recordRange"]["startFrame"]
+    )
+    assert after_clip["recordRange"]["endFrame"] == boundary - trim
+    assert after_clip["sourceRange"] == {
+        "startFrame": before_clip["sourceRange"]["startFrame"],
+        "endFrame": before_clip["sourceRange"]["endFrame"] - trim,
+    }
+    assert inbound_review(repeat_build_case(second, manifest))["cards"] == []
+    # All other native items retain their source, length and placement relative
+    # to the unchanged prefix or the first following narration, respectively.
+    after_boundary = after_voice["recordRange"]["startFrame"]
+    after_items = {i["eventId"]: i for i in native_items(manifest)}
+    for saved_row in again["baselineMap"]["rows"]:
+        if saved_row["rowId"] == row:
+            continue
+        for before in saved_row["items"]:
+            delta = (
+                after_boundary - boundary if saved_row["startFrame"] >= boundary else 0
+            )
+            assert after_items[before["eventId"]] == dict(
+                before, startFrame=before["startFrame"] + delta
+            )
+    after_block = next(
+        b for b in json.loads(second)["activeDraft"]["blocks"] if b["id"] == row
+    )
+    gap = after_boundary - after_clip["recordRange"]["endFrame"]
+    hold = after_block["visualOnlyTiming"]["durationOverrideMs"]
+    assert after_boundary == boundary - (trim if ripple else 0)
+    assert gap == (0 if ripple else trim)
+    assert hold == (10500 if ripple else 11500)
+
+
+@pytest.mark.parametrize(
+    ("shift", "advance", "linked", "problem", "want"),
+    [
+        (0, 24, False, "", 4000),
+        (-30, 24, False, "", 4000),
+        (-30, 0, False, "", 5000),
+        (10, 12, False, "", 4500),
+        (0, 24, True, "", 4000),
+        (0, 24, True, "untrimmed-audio", 5000),
+        (0, 24, False, "different-successor", 5000),
+        (0, 24, False, "unreadable-anchor", 5000),
+        (0, 24, False, "missing-anchor", 5000),
+        (0, 24, False, "stale-anchor", 5000),
+        (0, 24, False, "inserted-row", 5000),
+        (0, 24, False, "changed-hold", 6000),
+        (0, 24, False, "changed-hold-same-frame", 4999),
+        (0, 24, False, "different-final-cut", 5000),
+        (0, 24, False, "head-slip", 5000),
+        (0, 24, False, "stale-baseline-hold", 6000),
+    ],
+)
+def test_wordless_boundary_evidence(
+    shift: int, advance: int, linked: bool, problem: str, want: int
+) -> None:
+    origin = 100
+    video: Json = {
+        "eventId": "v",
+        "resolveItemId": "v",
+        "mediaId": "clip",
+        "trackKind": "video",
+        "trackIndex": 1,
+        "startFrame": origin,
+        "durationFrames": 120,
+        "sourceStartFrame": 0,
+        "sourceEndFrame": 120,
+    }
+    items = [video]
+    if linked:
+        items.append(dict(video, eventId="a", resolveItemId="a", trackKind="audio"))
+    voice = dict(
+        video,
+        eventId="n",
+        resolveItemId="n",
+        mediaId="voice",
+        trackKind="audio",
+        startFrame=origin + 120,
+    )
+    base: Json = {
+        "id": "w",
+        "type": "visual_only",
+        "payload": {"pictureKind": "intentional_placeholder"},
+        "visualOnlyTiming": {"kind": "visual_only", "durationOverrideMs": 5000},
+        "resolveCut": {"clips": [_clip(item, origin) for item in items]},
+    }
+    if problem == "stale-baseline-hold":
+        base["visualOnlyTiming"]["durationOverrideMs"] = 6000
+    narration = {"id": "n", "type": "narration"}
+    baseline = {"w": base, "n": narration}
+    prior = deepcopy(base)
+    if problem == "changed-hold":
+        prior["visualOnlyTiming"]["durationOverrideMs"] = 6000
+    if problem == "changed-hold-same-frame":
+        prior["visualOnlyTiming"]["durationOverrideMs"] = 4999
+    block = deepcopy(prior)
+    saved = {
+        "w": {"startFrame": origin, "items": items},
+        "n": {"startFrame": origin + 120, "items": [voice]},
+    }
+    seen: Json = {}
+    final: list[Json] = []
+    for item in items:
+        length = 120 if item["eventId"] == "a" and problem == "untrimmed-audio" else 96
+        after = dict(
+            item,
+            startFrame=origin + shift,
+            durationFrames=length,
+            sourceEndFrame=length,
+        )
+        if problem == "head-slip":
+            after.update(sourceStartFrame=24, sourceEndFrame=120)
+        seen[item["eventId"]] = {
+            "eventId": item["eventId"],
+            "status": ["trimmed"],
+            "changes": {
+                field: {"before": item[field], "after": value}
+                for field, value in after.items()
+                if item[field] != value
+            },
+        }
+        final.append(_clip(after, origin + shift))
+    block["resolveCut"]["clips"] = final
+    if problem == "different-final-cut":
+        final[0]["durationFrames"] -= 1
+    next_start = origin + 120 + shift - advance
+    seen["n"] = {
+        "eventId": "n",
+        "status": ["moved"],
+        "changes": {"startFrame": {"before": voice["startFrame"], "after": next_start}},
+    }
+    if problem == "unreadable-anchor":
+        seen["n"]["cannotRead"] = ["startFrame"]
+    if problem == "missing-anchor":
+        del seen["n"]
+    if problem == "stale-anchor":
+        seen["n"]["changes"]["startFrame"]["before"] -= 1
+    changes: Json = {
+        "order": ["w", "n"],
+        "nowOrder": ["w", "n"],
+        "edited": {"w": {"v"}},
+        "moved": [],
+        "starts": {"w": origin + shift, "n": next_start},
+        "added": [],
+    }
+    if problem == "different-successor":
+        changes["nowOrder"] = ["w", "other", "n"]
+    if problem == "inserted-row":
+        changes["added"] = [{"kind": "new-row", "after": "w"}]
+    blocks = [block, deepcopy(narration)]
+    case = {
+        "baselineManifest": {
+            "timeline": {"frameRate": {"numerator": 24, "denominator": 1}}
+        },
+        "currentDocument": {"activeDraft": {"blocks": [deepcopy(prior), narration]}},
+    }
+    kinds = {item["eventId"]: "resolve_clip" for item in items} | {"n": "narration"}
+    untouched = deepcopy(block)
+    _persist_wordless_boundary(
+        case, block, prior, blocks, baseline, saved, seen, kinds, changes
+    )
+    untouched["visualOnlyTiming"]["durationOverrideMs"] = want
+    assert block == untouched
+
+
+@pytest.mark.parametrize(
+    ("old_boundary", "new_boundary", "old_tail", "new_tail", "want"),
+    [
+        (120, 96, 120, 96, 96),
+        (120, 120, 120, 96, None),
+        (120, 108, 120, 96, 108),
+        (120, 90, 120, 96, None),
+        (120, 90, 110, 96, None),
+        (120, 96, 120, 120, None),
+        (120, 0, 120, 0, None),
+        (144, 120, 120, 96, 120),
+        (144, 110, 120, 96, None),  # More than the trim, without overlap.
+        (120, 96, 130, 96, None),
+        (120, 130, 120, 96, None),
+    ],
+)
+def test_shortened_wordless_frames(
+    old_boundary: int, new_boundary: int, old_tail: int, new_tail: int, want: int | None
+) -> None:
+    assert (
+        _shortened_wordless_frames(
+            old_boundary=old_boundary,
+            new_boundary=new_boundary,
+            old_tail=old_tail,
+            new_tail=new_tail,
+        )
+        == want
+    )
+
+
+@pytest.mark.parametrize(
+    "rate",
+    [
+        {"numerator": 24, "denominator": 1},
+        {"numerator": 25, "denominator": 1},
+        {"numerator": 30000, "denominator": 1001},
+        {"numerator": 60, "denominator": 1},
+    ],
+)
+@pytest.mark.parametrize("frames", [1, 23, 24, 95, 96, 119])
+def test_wordless_duration_ms_exact(frames: int, rate: Json) -> None:
+    ms = _wordless_duration_ms(frames, rate)
+    den = 1000 * rate["denominator"]
+    assert ms > 0
+    assert (ms * rate["numerator"] + den - 1) // den == frames
+
+
+@pytest.mark.parametrize(
+    ("frames", "rate"),
+    [
+        (0, {"numerator": 24, "denominator": 1}),
+        (-1, {"numerator": 24, "denominator": 1}),
+        (1, {"numerator": 0, "denominator": 1}),
+        (1, {"numerator": 24, "denominator": 0}),
+        (1, {"numerator": 24}),
+        (1, {"numerator": 2000, "denominator": 1}),
+        (2**53 - 1, {"numerator": 24, "denominator": 1}),
+    ],
+)
+def test_wordless_duration_ms_refuses_inexact_or_invalid(
+    frames: int, rate: Json
+) -> None:
+    with pytest.raises(ValueError):
+        _wordless_duration_ms(frames, rate)
+
+
 def script_shortens_graphic_2(case: Json) -> None:
     graphic = event(case, "currentManifest", GRAPHIC_2)
     graphic["recordRange"]["endFrame"] -= 20
@@ -250,6 +599,7 @@ def test_c03a_repeat_trim_on_the_next_build(tmp_path: Path) -> None:
         },
     )
     sources = expand(case, history)
+    quiet_edges(case)
     row = uid("r6")
     original = json.dumps(case["currentDocument"]).encode()
     first = save_and_reload(
@@ -308,6 +658,7 @@ def test_c03a_repeat_trim_on_the_next_build(tmp_path: Path) -> None:
 
 def test_narration_tail_trim_keeps_the_accepted_in_point() -> None:
     case, history = example("C03a")
+    quiet_edges(case)
     narration_cut_already_built(case)
     seen_item(case, "r6-a1-vo-r6").update(
         status=["trimmed"],
@@ -404,6 +755,7 @@ def test_combine_drops_a_clip_the_script_removed() -> None:
         ("added", "added a clip"),
         ("restyled", "look, sound or media"),
         ("on its page", "look, sound or media"),
+        ("highlight moved", "look, sound or media"),
         ("resounded", "look, sound or media"),
         ("sound in point", "look, sound or media"),
         ("earlier", "more source than"),
@@ -423,6 +775,11 @@ def test_combine_refuses_what_it_cannot_identify(problem: str, message: str) -> 
     elif problem == "on its page":
         # #165: a native cut has only the bare clip, not its YouTube page.
         graphic["youtubePageComposite"] = {"version": 1}
+    elif problem == "highlight moved":
+        event(case, "baselineManifest", GRAPHIC_2)["pageSpotlight"] = {
+            "cues": [{"frame": 1}]
+        }
+        graphic["pageSpotlight"] = {"cues": [{"frame": 2}]}
     elif problem == "resounded":
         graphic["audio"] = {"audioPolicy": "full", "gainDb": 0}
     elif problem == "sound in point":
@@ -494,6 +851,159 @@ def test_combine_keeps_a_music_span_the_script_changed(change: str) -> None:
     # The authored bed plays once, as the script now has it.
     assert json.loads(script)["rowAudioSpans"] == [span]
     assert "bed" not in {c["name"] for c in cut_of(script, "r15")["clips"]}
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("change", ["unchanged", "trimmed", "removed"])
+def test_joined_rows_compile_one_music_representation(
+    change: str, tmp_path: Path
+) -> None:
+    """A real authored bed must not also become a native cut on a row join."""
+    fixture, _ = example("C12")
+    fixture["baselineDocument"]["activeDraft"]["blocks"] = [
+        b
+        for b in fixture["baselineDocument"]["activeDraft"]["blocks"]
+        if b["id"] in {"r8", "r9", "r10"}
+    ]
+    frozen = prepare(fixture, "baselineDocument")
+    document, deps = frozen["document"], frozen["dependencies"]
+    first, second, third = document["activeDraft"]["blocks"]
+    row, absorbed, later = first["id"], second["id"], third["id"]
+    # The abbreviated C12 fixture imports M1 as native media. In this real
+    # baseline it is an authored cue only, with a ready WAV binding.
+    first["resolveCut"]["clips"] = [
+        c
+        for c in first["resolveCut"]["clips"]
+        if c["mediaId"] != "media-harbor-tide-bed"
+    ]
+    source = {
+        "mediaReferenceId": uid("c12-media"),
+        "artifactId": uid("c12-wav"),
+        "artifactVersion": 1,
+        "contentHash": digest("c12 synthetic WAV"),
+    }
+    span = {
+        "id": uid("c12-m1"),
+        "startRowId": row,
+        "endRowId": absorbed,
+        "source": source,
+        "settings": {"gainDb": -14, "fadeInMs": 250, "fadeOutMs": 500},
+    }
+    # An independent occurrence of the same source must survive the join.
+    other = dict(deepcopy(span), id=uid("c12-other"), startRowId=later, endRowId=later)
+    document["rowAudioSpans"] = [span, other]
+    deps["roles"]["musicTrackId"] = "music"
+    deps["musicBindings"] = [
+        {
+            "spanId": s["id"],
+            "source": deepcopy(source),
+            "displayFilename": "bed.wav",
+            "status": "ready",
+            "sampleRate": 48000,
+            "channels": 1,
+            "durationSamples": 48000 * 30,
+        }
+        for s in (span, other)
+    ]
+    baseline = compile_inputs(frozen)
+    (bed,) = [
+        e for e in baseline["events"] if e.get("music", {}).get("spanId") == span["id"]
+    ]
+    assert bed["recordRange"] == {"startFrame": 0, "endFrame": 600}
+    assert bed["sourceRange"] == {"startFrame": 0, "endFrame": 600}
+    assert bed["music"]["gainDb"] == -14
+    assert (bed["music"]["fadeInFrames"], bed["music"]["fadeOutFrames"]) == (6, 12)
+    (other_event,) = [
+        e for e in baseline["events"] if e.get("music", {}).get("spanId") == other["id"]
+    ]
+    assert len([e for e in baseline["events"] if e["trackRole"] == "music"]) == 2
+
+    items = native_items(baseline)
+    owners = {e["eventId"]: e["provenance"]["blockId"] for e in baseline["events"]}
+    rows = [
+        {
+            "rowId": key,
+            "startFrame": start,
+            "items": [i for i in items if owners[i["eventId"]] == key],
+        }
+        for key, start in ((row, 0), (absorbed, 300), (later, 600))
+    ]
+    case = {
+        "baselineDocument": document,
+        "currentDocument": deepcopy(document),
+        "baselineManifest": baseline,
+        "currentManifest": deepcopy(baseline),
+        "baselineMap": {"rows": rows},
+        "observation": {
+            "rows": [
+                {"rowId": r["rowId"], "items": unchanged(r["items"])} for r in rows
+            ]
+        },
+    }
+    case["observation"]["rows"].append(
+        {
+            "rowId": None,
+            "items": [
+                {
+                    "resolveItemId": "new-bridging-graphic",
+                    "mediaId": "graphic-media",
+                    "name": "bridging Graphic",
+                    "trackKind": "video",
+                    "trackIndex": 3,
+                    "startFrame": 150,
+                    "durationFrames": 300,
+                    "sourceStartFrame": 0,
+                    "sourceEndFrame": 300,
+                    "status": ["added"],
+                }
+            ],
+        }
+    )
+    native = saved_item(case, bed["eventId"])
+    seen = seen_item(case, bed["eventId"])
+    if change == "trimmed":
+        seen.update(
+            status=["trimmed"],
+            changes={
+                "durationFrames": {"before": 600, "after": 480},
+                "sourceStartFrame": {"before": 0, "after": 24},
+                "sourceEndFrame": {"before": 600, "after": 504},
+            },
+        )
+    elif change == "removed":
+        seen["status"] = ["removed"]
+    (card,) = inbound_review(case)["cards"]
+    assert card["coveredRows"] == [row, absorbed]
+    assert "Accept Resolve" in card["choices"]
+    saved = save_and_reload(
+        reconcile_script(json.dumps(document).encode(), case, {row: "Accept Resolve"}),
+        tmp_path,
+    )
+    rebuilt = bind(saved, (deps, deps))
+    result_doc = rebuilt["document"]
+    assert [b["id"] for b in result_doc["activeDraft"]["blocks"]] == [row, later]
+    live_ids = {s["id"] for s in result_doc["rowAudioSpans"]}
+    rebuilt["dependencies"]["musicBindings"] = [
+        binding for binding in deps["musicBindings"] if binding["spanId"] in live_ids
+    ]
+    manifest = compile_inputs(rebuilt)
+    sounds = [e for e in manifest["events"] if e["trackRole"] == "music"]
+    assert other_event in sounds
+    sounds.remove(other_event)
+    if change == "removed":
+        assert sounds == []
+        assert live_ids == {other["id"]}
+    else:
+        (cue,) = sounds
+        if change == "unchanged":
+            assert live_ids == {span["id"], other["id"]}
+            assert cue == {**bed, "music": {**bed["music"], "endRowId": row}}
+        else:
+            assert live_ids == {other["id"]}
+            assert cue["kind"] == "resolve_clip"
+            assert cue["resolveClip"]["mediaId"] == native["mediaId"]
+            assert cue["recordRange"] == {"startFrame": 0, "endFrame": 480}
+            assert cue["sourceRange"] == {"startFrame": 24, "endFrame": 504}
 
 
 def test_combine_with_compiler_made_event_ids(tmp_path: Path) -> None:
@@ -706,7 +1216,7 @@ def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
     """A finished build of ``baseline``, untouched in Resolve so far."""
     row = baseline["document"]["activeDraft"]["blocks"][0]["id"]
     items = native_items(built)
-    return {
+    case = {
         "baselineDocument": baseline["document"],
         "currentDocument": current["document"],
         "baselineManifest": built,
@@ -714,6 +1224,8 @@ def review_of(baseline: Json, built: Json, current: Json, after: Json) -> Json:
         "baselineMap": {"rows": [{"rowId": row, "startFrame": 0, "items": items}]},
         "observation": {"rows": [{"rowId": row, "items": unchanged(items)}]},
     }
+    quiet_edges(case)
+    return case
 
 
 def spoken(manifest: Json) -> tuple[int, int]:
@@ -1038,3 +1550,45 @@ def test_packaging_admits_only_the_true_trim_warning(
     # The trim does fit this recording, so the same warning would be false.
     with pytest.raises(OutputConsistencyError, match="narration trim warning"):
         validate_temporary_presenter_report(accepted["document"], built, report)
+
+
+def test_a_dragged_trade_keeps_its_pictures_when_a_row_moves_later() -> None:
+    """C13 made by dragging: the next build and a later row move both follow it."""
+    case, history = example("C13")
+    drag_c13(case)
+    sources = expand(case, history)
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    answers = {card["rows"][0]: "Accept Resolve"}
+    script = reconcile_script(original, case, answers, history)
+
+    def pictures(source: bytes) -> dict[str, list[tuple[str, int]]]:
+        manifest = compile_inputs(bind(source, sources))
+        starts = {
+            e["provenance"]["blockId"]: e["recordRange"]["startFrame"]
+            for e in manifest["events"]
+            if e["kind"] == "narration"
+        }
+        return {
+            key: sorted(
+                (e["resolveClip"]["name"], e["recordRange"]["startFrame"] - starts[row])
+                for e in manifest["events"]
+                if e.get("resolveClip") and e["provenance"]["blockId"] == row
+            )
+            for key, row in (("r6", uid("r6")), ("r7", uid("r7")))
+        }
+
+    want = {
+        "r6": [("channel-light_0818", 0), ("oc-dock", 0)],
+        "r7": [("oc-dock-2", 0), ("sensor-opening_0817", 0)],
+    }
+    assert pictures(script) == want
+    document = json.loads(script)
+    blocks = document["activeDraft"]["blocks"]
+    at = next(i for i, b in enumerate(blocks) if b["id"] == uid("r7"))
+    blocks.insert(at + 1, blocks.pop(at))
+    for index, block in enumerate(blocks):
+        block["orderKey"] = f"a{index:08d}"
+    del document["liveContentHash"]
+    document["liveContentHash"] = _compiler_hash(document)
+    assert pictures(json.dumps(document).encode()) == want

@@ -11,6 +11,20 @@ class HighlightAppearance(TypedDict):
     featherPageUnits: int
 
 
+class GraphicBackgroundAppearance(TypedDict):
+    blur: float
+    darken: float
+
+
+type ProjectRenderPresetId = str
+
+
+type ProjectTransitionId = str
+
+
+type ProjectTransitionDefault = ProjectTransitionId | None
+
+
 type EntityId = str
 
 
@@ -121,6 +135,28 @@ class WallOfTextCountdownV2(TypedDict):
     thumbnailFrame: NotRequired[PositiveSafeInteger]
 
 
+class ProjectRenderPresetV2(TypedDict):
+    id: ProjectRenderPresetId
+    name: str
+    fingerprint: ContentHash
+
+
+class Entry(TypedDict):
+    id: ProjectTransitionId
+    startingDurationFrames: int
+
+
+class Defaults(TypedDict):
+    presenterToBroll: ProjectTransitionDefault
+    brollToPresenter: ProjectTransitionDefault
+    brollToBroll: ProjectTransitionDefault
+
+
+class ProjectTransitionsV2(TypedDict):
+    entries: list[Entry]
+    defaults: Defaults
+
+
 class PresenterStillReference(TypedDict):
     mediaReferenceId: EntityId
     artifactId: EntityId
@@ -130,6 +166,11 @@ class PresenterStillReference(TypedDict):
     width: PositiveSafeInteger
     height: PositiveSafeInteger
     provenance: LocalImportProvenance | CapturedFrameProvenance
+
+
+class ProjectRenderPresetsV2(TypedDict):
+    entries: list[ProjectRenderPresetV2]
+    defaultId: ProjectRenderPresetId | None
 
 
 class AuthoringProjectSettingsV2(TypedDict):
@@ -142,6 +183,8 @@ class AuthoringProjectSettingsV2(TypedDict):
     visualOnlyStillDurationMs: NotRequired[PositiveSafeInteger]
     imageMotionDefault: NotRequired[SettingsImageMotionV2]
     hideEncodedBars: NotRequired[bool]
+    allowJumpCuts: NotRequired[bool]
+    rowAudioLowAttenuationDb: NotRequired[float]
     narrationPace: NotRequired[SettingsNarrationPaceV2]
     narratorVoice: NotRequired[SettingsNarratorVoiceV2]
     videoFormat: NotRequired[SettingsVideoFormatV2]
@@ -149,4 +192,7 @@ class AuthoringProjectSettingsV2(TypedDict):
     quoteTemplateProjectRevisionId: NotRequired[str]
     framingProfile: NotRequired[SettingsStillFramingProfileV2]
     highlightAppearance: NotRequired[HighlightAppearance]
+    graphicBackgroundAppearance: NotRequired[GraphicBackgroundAppearance]
+    transitions: NotRequired[ProjectTransitionsV2]
+    renderPresets: NotRequired[ProjectRenderPresetsV2]
     wallOfTextCountdown: NotRequired[WallOfTextCountdownV2]

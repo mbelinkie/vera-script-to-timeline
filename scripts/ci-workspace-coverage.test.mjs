@@ -5,10 +5,12 @@ import test from "node:test";
 import { URL, fileURLToPath } from "node:url";
 
 import { testWorkspaces } from "./ci-workspace-tests.mjs";
+import { TIMEZONES } from "./test-timezones.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const workflow = readFileSync(new URL("../.github/workflows/validate.yml", import.meta.url), "utf8");
 const HOST = "@vera/project-service-host";
+const CAPTURE = "@vera/public-page-capture";
 
 function job(id) {
   const match = workflow.match(new RegExp(`^  ${id}:\\n([\\s\\S]*?)(?=^  \\S|(?![\\s\\S]))`, "m"));
@@ -22,7 +24,11 @@ test("every workspace with a test script is covered by exactly one CI job group"
   const others = job("checks");
   // The first job runs every workspace except the excluded ones, by exclusion.
   const root_script = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts;
-  assert.match(others, /npm run test:typescript:others/);
+  // Its two shares are page capture alone, and everything but page capture.
+  assert.ok(workspaces.includes(CAPTURE));
+  assert.deepEqual([...others.matchAll(/^ {12}run: (.+)$/gm)].map((m) => m[1]),
+    [`npm run test -w ${CAPTURE}`, `npm run test:typescript:others -- --except ${CAPTURE}`]);
+  assert.match(others, /run: VITEST_MAX_WORKERS=1 \$\{\{ matrix\.run \}\}$/m);
   const excluded = [...root_script["test:typescript:others"].matchAll(/--except (\S+)/g)].map((m) => m[1]);
   assert.equal(root_script["test:typescript"],
     `npm run test --workspaces --if-present && ${root_script["test:typescript:root"]}`,
@@ -30,8 +36,9 @@ test("every workspace with a test script is covered by exactly one CI job group"
   assert.deepEqual(excluded, [HOST], "only service-host may be excluded from the catch-all job");
   // service-host is covered by the sharded job, once per shard, and not by the catch-all.
   const sharded = job("service-host");
-  assert.match(sharded, /shard: \[1, 2\]/);
-  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/2`));
+  assert.match(sharded, /^ {4}name: Service host tests \(\$\{\{ matrix\.shard \}\}\/6\)$/m);
+  assert.match(sharded, /^ {8}shard: \[1, 2, 3, 4, 5, 6\]$/m);
+  assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/6$`, "m"));
   assert.doesNotMatch(others, /project-service-host/);
 });
 
@@ -41,8 +48,8 @@ test("the service-host shards together run every test file exactly once", async 
   const files = readdirSync(`${host}/test`, { recursive: true }).filter((name) => name.endsWith(".test.ts"))
     .map((name) => ({ moduleId: `${host}/test/${name}` }));
   assert.ok(files.length > 50);
-  const shards = await Promise.all([1, 2].map((index) =>
-    new BalancedSequencer({ config: { root: host, shard: { index, count: 2 } } }).shard(files)));
+  const shards = await Promise.all([1, 2, 3, 4, 5, 6].map((index) =>
+    new BalancedSequencer({ config: { root: host, shard: { index, count: 6 } } }).shard(files)));
   assert.ok(shards.every((shard) => shard.length));
   assert.deepEqual(shards.flat().map((file) => file.moduleId).sort(), files.map((file) => file.moduleId).sort());
 });
@@ -54,7 +61,7 @@ test("the required result job needs every test job", () => {
   assert.match(job("result"), /\[ "\$MEDIA_QUALIFICATION" = success \] &&/);
   assert.match(job("media-qualification"), /run: uv run --frozen python scripts\/check_media_qualification\.py\n/);
   assert.match(job("media-qualification"), /if: \$\{\{ needs\.classify\.outputs\.route == 'full' \}\}/);
-  for (const [flag, result] of [["SERVICE_HOST", "SERVICE_HOST"], ["PYTHON", "PYTHON"], ["DESIGN", "FIDELITY"],
+  for (const [flag, result] of [["SERVICE_HOST", "SERVICE_HOST"], ["PYTHON", "PYTHON"], ["FIDELITY", "FIDELITY"],
     ["LIFT", "LIFT"], ["DESIGN", "SEED"]]) {
     assert.match(job("result"), new RegExp(`expect "\\$RUN_${flag}" "\\$${result}"`), `${result} is checked against ${flag}`);
   }
@@ -82,12 +89,12 @@ test("the required job's script fails whenever the gate did not succeed", () => 
   assert.match(job("result"), /GATE: \$\{\{ needs\.gate\.result \}\}/);
   const shell = job("result").match(/^ {8}run: \|\n((?:^ {10}.*\n?)+)/m)[1].replace(/^ {10}/gm, "");
   const passed = { GITHUB_EVENT_NAME: "pull_request", ROUTE: "full", RUN_PYTHON: "true", RUN_SERVICE_HOST: "true",
-    RUN_DESIGN: "true", RUN_LIFT: "true", CLASSIFY: "success", GATE: "success", DOCS: "skipped", CHECKS: "success",
+    RUN_DESIGN: "true", RUN_LIFT: "true", RUN_FIDELITY: "true", CLASSIFY: "success", GATE: "success", DOCS: "skipped", CHECKS: "success",
     MEDIA_QUALIFICATION: "success",
     SERVICE_HOST: "success", PYTHON: "success", FIDELITY: "success", REVISIONS: "skipped", C0: "skipped",
     DF_GUARD: "success", LIFT: "success", SEED: "success" };
   const behind = Object.fromEntries(["CHECKS", "MEDIA_QUALIFICATION", "SERVICE_HOST", "PYTHON", "FIDELITY", "LIFT", "SEED"].map((name) => [name, "skipped"]));
-  const deselected = { RUN_PYTHON: "false", RUN_SERVICE_HOST: "false", RUN_DESIGN: "false", RUN_LIFT: "false" };
+  const deselected = { RUN_PYTHON: "false", RUN_SERVICE_HOST: "false", RUN_DESIGN: "false", RUN_LIFT: "false", RUN_FIDELITY: "false" };
   const docs = { ...behind, ...deselected, ROUTE: "docs", DOCS: "success" };
   const main = { GITHUB_EVENT_NAME: "push", DF_GUARD: "skipped", REVISIONS: "success", C0: "success" };
   const status = (env) => spawnSync("bash", ["--noprofile", "--norc", "-e", "-o", "pipefail", "-c", shell],
@@ -98,13 +105,22 @@ test("the required job's script fails whenever the gate did not succeed", () => 
   }
   assert.equal(status({ ...behind, GATE: "failure" }), 1);
   assert.equal(status(behind), 1, "skipped test jobs never pass while selected");
+  // Design fidelity alone skipped on purpose passes; any other way of not succeeding fails.
+  const pictures = { RUN_FIDELITY: "false", FIDELITY: "skipped" };
+  assert.equal(status(pictures), 0, "an intended skip passes");
+  for (const FIDELITY of ["skipped", "failure", "cancelled", ""]) assert.equal(status({ FIDELITY }), 1, `selected but ${FIDELITY}`);
+  for (const FIDELITY of ["failure", "cancelled", ""]) assert.equal(status({ ...pictures, FIDELITY }), 1, `deselected but ${FIDELITY}`);
+  for (const SEED of ["skipped", "failure", "cancelled"]) assert.equal(status({ ...pictures, SEED }), 1, `the design seed still counts: ${SEED}`);
+  // GitHub reports the service-host matrix as one result: success only when every share succeeded.
+  for (const SERVICE_HOST of ["skipped", "failure", "cancelled", ""]) assert.equal(status({ SERVICE_HOST }), 1, `a service-host share: ${SERVICE_HOST}`);
+  assert.equal(status({ ...main, ...pictures }), 1, "main may not skip design fidelity");
   assert.equal(status({ ...main, ...behind, ...deselected, CHECKS: "success", MEDIA_QUALIFICATION: "success" }), 1, "main may not deselect an area");
 });
 
 test("each gated job runs exactly when its area is selected (scripts/ci-areas.mjs)", () => {
   const full = "needs.classify.outputs.route == 'full'";
   assert.match(job("checks"), new RegExp(`if: \\$\\{\\{ ${full} \\}\\}`), "the other workspaces' tests always run");
-  for (const [id, area] of [["service-host", "service_host"], ["python", "python"], ["fidelity", "design"],
+  for (const [id, area] of [["service-host", "service_host"], ["python", "python"],
     ["seed", "design"]]) {
     assert.ok(job(id).includes(`if: \${{ ${full} && needs.classify.outputs.${area} == 'true' }}`), `${id} is gated on ${area}`);
   }
@@ -113,7 +129,16 @@ test("each gated job runs exactly when its area is selected (scripts/ci-areas.mj
   assert.ok(job("c0").includes(`if: \${{ always() && needs.gate.result == 'success' && ${reports}`));
   // Areas come from the base branch's classifier; without it, everything runs.
   assert.match(job("classify"), /\[ -f trusted\/scripts\/ci-areas\.mjs \]; then\n\s+cd candidate && node \.\.\/trusted\/scripts\/ci-areas\.mjs/);
-  assert.match(job("classify"), /printf 'python=true\\nservice_host=true\\ndesign=true\\nlift=true\\n'/);
+  assert.match(job("classify"), /printf 'python=true\\nservice_host=true\\ndesign=true\\nlift=true\\nfidelity=true\\n'/);
+});
+
+test("design fidelity is skipped only when the classifier says so", () => {
+  // `!= 'false'`: a base branch whose classifier has no such output runs it.
+  const selected = "needs.classify.outputs.design == 'true' && needs.classify.outputs.fidelity != 'false' }}";
+  assert.ok(job("fidelity").includes(`if: \${{ needs.classify.outputs.route == 'full' && ${selected}`));
+  assert.ok(job("result").includes(`RUN_FIDELITY: \${{ ${selected}`));
+  assert.ok(job("classify").includes("fidelity: ${{ steps.areas.outputs.fidelity }}"));
+  assert.doesNotMatch(job("seed"), /outputs\.fidelity/);
 });
 
 test("the lift drift check regenerates every recipe with the bundled Inter (DF-05)", () => {
@@ -140,6 +165,7 @@ test("timezone checkpoint is independent of Validate and runs only by schedule o
   const starter = readFileSync(new URL("../.github/workflows/main-validate.yml", import.meta.url), "utf8");
   assert.match(starter, /^ {4}- cron: '23 \*\/3 \* \* \*'$/m);
   assert.match(starter, /^ {2}push:\n {4}branches:\n {6}- main$/m);
+  assert.match(starter, /^ {10}decision=\$\(node scripts\/main-run-due\.mjs "\$GITHUB_EVENT_NAME" "\$head" <<<"\$runs"\)$/m);
   assert.match(starter, /^ {10}gh workflow run validate\.yml --ref main$/m);
   assert.match(job("cover-new-head"), /gh workflow run main-validate\.yml --ref main/);
   assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
@@ -162,13 +188,22 @@ test("timezone checkpoint is independent of Validate and runs only by schedule o
   assert.match(checkpoint, /^permissions:\n {2}contents: read\n\njobs:\n {2}timezones:\n/m);
   const jobs = checkpoint.split("\njobs:\n")[1];
   assert.deepEqual([...jobs.matchAll(/^ {2}([\w-]+):/gm)].map(m => m[1]), ["timezones"]);
-  assert.match(jobs, /^ {4}name: Browser-free TypeScript tests \(three time zones\)$/m);
+  assert.match(jobs, /^ {4}name: Browser-free TypeScript tests \(\$\{\{ matrix\.zone \}\}\)$/m);
+  // One job per zone, none cancelled by another's failure, and no zone missing.
+  const strategy = jobs.match(/^ {4}strategy:\n((?: {6,}.*\n)+)/m);
+  assert.ok(strategy);
+  assert.equal(strategy[1].trimEnd(), [
+    "      fail-fast: false",
+    "      matrix:",
+    "        zone:",
+    ...TIMEZONES.map(zone => "          - " + zone),
+  ].join("\n"));
   assert.match(jobs, /^ {4}runs-on: ubuntu-24\.04$/m);
   assert.match(jobs, /^ {4}timeout-minutes: 90$/m);
   assert.match(jobs, /^ {6}- uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n {8}with:\n {10}ref: \$\{\{ github\.sha \}\}\n {10}persist-credentials: false$/m);
   assert.match(jobs, /^ {6}- name: Verify checkpoint revision\n {8}shell: bash\n {8}env:$/m);
   assert.match(jobs, /^ {10}EVENT_NAME: \$\{\{ github\.event_name \}\}\n {10}EVENT_REF: \$\{\{ github\.ref \}\}\n {10}EVENT_SHA: \$\{\{ github\.sha \}\}\n {10}EXPECTED_SHA: \$\{\{ inputs\.expected_sha \}\}$/m);
-  assert.match(jobs, /^ {6}- uses: \.\/\.github\/actions\/setup\n {6}- name: Run browser-free suites in three time zones\n {8}env:\n {10}VITEST_MAX_WORKERS: 1\n {8}run: npm run test:timezones\s*$/m);
+  assert.match(jobs, /^ {6}- uses: \.\/\.github\/actions\/setup\n {6}- name: Run browser-free suites in \$\{\{ matrix\.zone \}\}\n {8}env:\n {10}VERA_TIMEZONE: \$\{\{ matrix\.zone \}\}\n {10}VITEST_MAX_WORKERS: 1\n {8}run: npm run test:timezones\s*$/m);
   assert.equal([...jobs.matchAll(/^ {6}- /gm)].length, 4);
   assert.ok(jobs.indexOf("- name: Verify checkpoint revision") > jobs.indexOf("actions/checkout@"));
   assert.ok(jobs.indexOf("- name: Verify checkpoint revision") < jobs.indexOf("./.github/actions/setup"));

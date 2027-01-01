@@ -10,7 +10,8 @@ import type { DisposablePostgres } from "./disposable-postgres.js";
 const CATALOG = `
 CREATE TABLE public.users(id uuid PRIMARY KEY,handle text NOT NULL,display_name text NOT NULL DEFAULT '',
   external_subject text,admission_disabled boolean NOT NULL DEFAULT false,admission_generation bigint NOT NULL DEFAULT 0);
-CREATE TABLE public.projects(id uuid PRIMARY KEY,name text NOT NULL);
+CREATE TABLE public.projects(id uuid PRIMARY KEY,name text NOT NULL,version integer NOT NULL DEFAULT 1,
+  state text NOT NULL DEFAULT 'active');
 CREATE TABLE public.project_members(project_id uuid NOT NULL REFERENCES public.projects(id) ON DELETE CASCADE,
   user_id uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,role text NOT NULL,version integer NOT NULL,PRIMARY KEY(project_id,user_id));
 CREATE TABLE public.verified_member_emails(user_id uuid PRIMARY KEY,email text NOT NULL);
@@ -76,7 +77,7 @@ export async function provisionCatalog(admin: pg.Client, database: string): Prom
     REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
     GRANT USAGE ON SCHEMA public TO vera_authoring_runtime,vera_catalog_lock_owner;
     GRANT SELECT(id,admission_disabled,admission_generation,handle,display_name) ON public.users TO vera_authoring_runtime;
-    GRANT SELECT(id) ON public.projects TO vera_authoring_runtime;
+    GRANT SELECT(id,name,version,state) ON public.projects TO vera_authoring_runtime;
     GRANT SELECT(project_id,user_id,role,version) ON public.project_members TO vera_authoring_runtime;
     GRANT SELECT(id,admission_disabled,admission_generation),UPDATE(id) ON public.users TO vera_catalog_lock_owner;
     GRANT SELECT(id) ON public.projects TO vera_catalog_lock_owner;

@@ -106,16 +106,27 @@ describe("runPrompterExportCli", () => {
     expect(test.stdout()).toMatch(
       /^PASS Prompter export written\ntext=out\/prompter\.txt sha256:[a-f0-9]{64}\nsidecar=out\/prompter\.json sha256:[a-f0-9]{64}\n$/u,
     );
-    expect(test.writes.get("out/prompter.txt")).toContain("(OC)\n");
+    expect(test.writes.get("out/prompter.txt")).toContain("[OC] ");
     expect(test.writes.get("out/prompter.json")).toContain('"schemaVersion": "prompter-export/v1"');
+  });
+
+  it("writes both files and names the passage when a camera choice is missing", () => {
+    const parsed = JSON.parse(readFileSync(inputPath, "utf8")) as {
+      activeDraft: { blocks: Array<{ type: string; hostVisibilitySpans?: unknown[] }> };
+    };
+    parsed.activeDraft.blocks.find((block) => block.type === "narration")!.hostVisibilitySpans = [];
+    const test = harness({ "open.json": JSON.stringify(parsed) });
+    expect(runPrompterExportCli(["open.json", "--text", "out.txt", "--sidecar", "out.json"], test.io))
+      .toBe(PROMPTER_EXPORT_EXIT.ok);
+    expect(test.stdout()).toMatch(/^PASS [^]*\nWARN PROMPTER_HOST_VISIBILITY_UNRESOLVED \| .*Watch the beacon/u);
+    expect([...test.writes.keys()]).toEqual(["out.txt", "out.json"]);
   });
 
   it("reports stable diagnostics and performs no writes on invalid input", () => {
     const parsed = JSON.parse(readFileSync(inputPath, "utf8")) as {
-      activeDraft: { blocks: Array<{ type: string; hostVisibilitySpans?: unknown[] }> };
+      activeDraft: { blocks: Array<{ type: string; text?: unknown }> };
     };
-    const narration = parsed.activeDraft.blocks.find((block) => block.type === "narration")!;
-    narration.hostVisibilitySpans = [];
+    parsed.activeDraft.blocks.find((block) => block.type === "narration")!.text = 7;
     const test = harness({ "broken.json": JSON.stringify(parsed) });
     const exit = runPrompterExportCli([
       "broken.json",
@@ -126,7 +137,7 @@ describe("runPrompterExportCli", () => {
     ], test.io);
 
     expect(exit).toBe(PROMPTER_EXPORT_EXIT.validation);
-    expect(test.stdout()).toContain("HOST_VISIBILITY_GAP");
+    expect(test.stdout()).toContain("SCHEMA_INVALID");
     expect(test.stderr()).toBe("");
     expect(test.writes.size).toBe(0);
   });

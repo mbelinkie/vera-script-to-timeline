@@ -1,7 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 
-import type { CaptureProfileV1 } from "@vera/contracts";
+import type { CaptureProfileV1, LeaseAssignment } from "@vera/contracts";
 
 import {
   CaptureDenied,
@@ -42,6 +42,7 @@ export async function captureViewport(
   resolver: DnsResolver,
   transport: PinnedTransport,
   adapter?: CapturePageAdapter,
+  regionIntent?: LeaseAssignment["regionIntent"],
 ) {
   const started = performance.now();
   const deadline = attemptDeadline(profile, adapter);
@@ -58,7 +59,7 @@ export async function captureViewport(
     // DNS can remain pending after abort. Refuse the attempt at the deadline,
     // and let the guard discard any late DNS answer before opening a socket.
     return await Promise.race([
-      captureWithinDeadline(url, profile, resolver, transport, controller.signal, started, adapter),
+      captureWithinDeadline(url, profile, resolver, transport, controller.signal, started, adapter, regionIntent),
       timedOut,
     ]);
   } finally {
@@ -82,6 +83,7 @@ async function captureWithinDeadline(
   signal: AbortSignal,
   started: number,
   adapter?: CapturePageAdapter,
+  regionIntent?: LeaseAssignment["regionIntent"],
 ) {
   const deadline = attemptDeadline(profile, adapter);
   const elapsed = () => Math.round(performance.now() - started);
@@ -114,13 +116,14 @@ async function captureWithinDeadline(
       (milliseconds) => delay(milliseconds, undefined, { signal }),
       signal,
       adapter,
-    ).capture(context, guard, topLevel, undefined, () => Promise.resolve());
+    ).capture(context, guard, topLevel, regionIntent, () => Promise.resolve());
     const output = Object.freeze(verifyViewportRaster(observation.raster, profile));
     if (performance.now() - started >= deadline) {
       throw attemptDeadlineExceeded();
     }
     return {
       raster: observation.raster,
+      highlightRects: observation.highlightRects,
       ...(observation.pdfObservation && { pdfObservation: observation.pdfObservation }),
       receipt: Object.freeze({
         schemaVersion: "capture-viewport-qualification/v1",

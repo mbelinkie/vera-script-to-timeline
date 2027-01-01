@@ -1,3 +1,5 @@
+import { introOutroRoute } from "./intro-outro-authoring.js";
+import { MAX_PRESENTER_IMAGE_BYTES, presenterImageRoute } from "./presenter-image-authoring.js";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
@@ -5,7 +7,8 @@ import type { AdmissionLease } from "./shared-admission-fence.js";
 import { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
 export { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
 
-import { agentResponseDelivery, AgentAuthenticationError } from "@vera/project-builds";
+import { ProjectAuthError } from "@vera/project-authorization";
+import { agentResponseDelivery, AgentAuthenticationError, BuildServiceError } from "@vera/project-builds";
 import { MAX_PRESENTER_ANALYSIS_BODY_BYTES, MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
 
 const SAFE_HEADERS = {
@@ -46,12 +49,15 @@ export function presenterAnalysisProject(method: string | undefined, target: str
     undefined;
 }
 
-/** Only the two exact raw authoring save targets and a presenter analysis exceed the default. */
+/** Only exact authoring save and upload targets can exceed the default. */
 function requestBodyLimit(method: string | undefined, target: string): number {
   if ((method === "POST" && target === "/authoring/command") ||
       (method === "PUT" && /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document$/u.test(target))) {
     return MAX_SCRIPT_SAVE_BODY_BYTES;
   }
+  if (method === "POST" && target.startsWith("/authoring/") &&
+      (presenterImageRoute(target.slice("/authoring".length), method) ??
+        introOutroRoute(target.slice("/authoring".length), method))) return MAX_PRESENTER_IMAGE_BYTES;
   if (presenterAnalysisProject(method, target)) return MAX_PRESENTER_ANALYSIS_BODY_BYTES;
   return MAX_PROJECT_API_BODY_BYTES;
 }
@@ -106,7 +112,10 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
       });
     } catch (error) {
       if (out.headersSent) { out.destroy(); return; }
-      if (error instanceof AgentAuthenticationError) { fail(out, 401, error.code); return; }
+      if (error instanceof AgentAuthenticationError || error instanceof BuildServiceError || error instanceof ProjectAuthError) {
+        fail(out, error.status, error.code);
+        return;
+      }
       throw error;
     }
     return;
@@ -127,18 +136,29 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
   if (!out.destroyed) out.end();
 }
 
+/** Who may use this listener at all, from the request line and headers alone. An
+ * admitted request's answer carries the returned headers, whatever the answer is. */
+export type ConnectionGuard = (incoming: IncomingMessage, kind: "http" | "upgrade") => Record<string, string> | undefined;
+
 /** No proxy/forwarded URL interpretation, cookies, CORS or client identity headers. */
 export function createQaHttpListener(
   expectedPort: number,
   handler: (request: Request) => Promise<Response>,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
   drain?: HttpMaintenanceDrain,
+  /** Refuses before a lease or a body; absent, the handler alone decides. */
+  admits?: ConnectionGuard,
 ): (incoming: IncomingMessage, outgoing: ServerResponse) => void {
   // An enrolled browser can still be a viewer without a write lease. Bound
   // simultaneous enlarged buffers across sessions, through handler completion.
   const maxLargeBodies = 2;
   let largeBodies = 0;
   return (incoming, outgoing) => {
+    if (admits) {
+      const answer = admits(incoming, "http");
+      if (!answer) { fail(outgoing, 403, "front_door_required"); return; }
+      for (const [name, value] of Object.entries(answer)) outgoing.setHeader(name, value);
+    }
     if (drain && !drain.isAccepting) { fail(outgoing, 503, "service_unavailable"); return; }
     const work = (async () => {
       const controller = new AbortController();
@@ -258,20 +278,32 @@ export async function listenQaHttp(
   onUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
   drain?: HttpMaintenanceDrain,
+  admits?: ConnectionGuard,
 ): Promise<Server> {
   if (bindHost !== "127.0.0.1" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) {
     throw new QaHttpRefusal();
   }
-  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody, drain));
+  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody, drain, admits));
   server.headersTimeout = 10_000;
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;
   server.maxHeadersCount = 48;
-  server.on("clientError", (_error, socket) => {
+  server.on("clientError", (error, socket) => {
+    if ("code" in error && error.code === "ERR_HTTP_REQUEST_TIMEOUT") {
+      // A late request can arrive while the timeout response is being flushed.
+      socket.pause();
+      if (socket.writable) {
+        socket.end("HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => { socket.destroy(); });
+      } else socket.destroy();
+      return;
+    }
     if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   });
   server.on("upgrade", (request, socket, head) => {
-    if (drain && !drain.isAccepting) socket.destroy();
+    if (admits && !admits(request, "upgrade")) {
+      socket.on("error", () => { socket.destroy(); });
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => { socket.destroy(); });
+    } else if (drain && !drain.isAccepting) socket.destroy();
     else if (onUpgrade) onUpgrade(request, socket, head);
     else socket.destroy();
   });

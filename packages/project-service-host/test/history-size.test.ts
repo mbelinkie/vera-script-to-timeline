@@ -77,7 +77,7 @@ describe("reading the size of saved history", () => {
 
   it("counts every append-only table the migrations create", async () => {
     const guarded = await db.query<{ name: string }>("SELECT DISTINCT c.relname AS name FROM pg_trigger t" +
-      " JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid WHERE p.proname='stt_revision_immutable'");
+      " JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_proc p ON p.oid=t.tgfoid WHERE p.proname IN ('stt_revision_immutable','stt_comment_event_guard')");
     // Builds and recording analyses are records of work done, not edits to a script. The whole-database figure has them.
     const presenter = guarded.rows.map(({ name }) => name).filter((name) => name.startsWith("stt_presenter_"));
     expect(presenter).toHaveLength(5);

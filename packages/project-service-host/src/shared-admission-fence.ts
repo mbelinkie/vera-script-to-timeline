@@ -502,7 +502,6 @@ export class SharedAdmissionGate {
       if (state.mode !== "open" || !sameIdentity(state, expectedOpen))
         throw refuse();
       await durable(async () => {
-        await this.replace(next);
         const dir = this.drainPath(next);
         await mkdir(dir, { mode: 0o700 });
         const startup: LeaseRecord[] = [];
@@ -534,7 +533,8 @@ export class SharedAdmissionGate {
         }
         await exclusiveJson(join(dir, "startup.json"), startup);
         await syncDirectory(dir);
-        await syncDirectory(this.root);
+        // Last, so a crash never leaves the gate closed without its inventory.
+        await this.replace(next);
       });
       return next;
     });
@@ -607,6 +607,18 @@ export class SharedAdmissionGate {
       }
       return retired.length;
     });
+  }
+
+  /** The gate as it is on disk. Absent only if it was never opened here. */
+  async current(): Promise<AdmissionFence | undefined> {
+    await privateDirectory(this.root);
+    try {
+      await lstat(this.stateFile);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    return this.read();
   }
 
   async assertDrained(closed: AdmissionFence): Promise<void> {

@@ -15,7 +15,8 @@ function fixture(options: CollaborationOptions, proven = true) {
   const query = vi.fn((sql: string) => Promise.resolve({ rows: sql.includes("AS proven") ? [{ proven }] : [] }));
   const pool = { connect: () => Promise.resolve({ query }) } as unknown as SqlPool;
   const service = new ProjectCollaborationService(pool, { sharedCatalog: true } as ProjectAuthorizationService,
-    {} as ProjectDocumentService, { materializeDelayMs: 50, ...options });
+    { setStashReturnSynchronizer: vi.fn() } as unknown as ProjectDocumentService,
+    { materializeDelayMs: 50, ...options });
   const schedule = () => (service as unknown as { schedule(id: string): void }).schedule(projectId);
   const flush = vi.spyOn(service, "flush").mockResolvedValue(status);
   return { service, schedule, flush, query };

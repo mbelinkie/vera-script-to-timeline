@@ -2,14 +2,15 @@ export type SettingPhase = "idle" | "loading" | "ready" | "saving" | "unavailabl
 export type SettingCurrent<T> = { revision: number; digest: string | null; value: T; stored: T | null };
 export type SettingState<T> = {
   phase: SettingPhase; current: SettingCurrent<T> | null; draft: T | null; intended: T | null;
-  open: boolean; message: string; writable: boolean;
+  open: boolean; message: string; writable: boolean; conflictName?: string;
 };
 export type SettingPatch<T> = { baseSettingsRevision: number; setting: string; value: T | null; clientMutationId: string };
 export type SettingKind<T, P = SettingPatch<T>> = {
-  defaultValue: T; note: string;
+  defaultValue: T; note: string; readFailure?: string;
   valid(value: unknown): boolean;
   label(value: T | null): string;
   same(a: T | null, b: T | null): boolean;
+  conflictRefusal?(body: unknown): string | undefined;
   path(projectId: string): string;
   read(view: unknown, projectId: string): SettingCurrent<T>;
   patch(baseRevision: number, value: unknown, clientMutationId: string): P;
@@ -34,5 +35,5 @@ export type SettingController<T> = {
 };
 export function sameJson(a: unknown, b: unknown): boolean;
 export function uuid(value: unknown): value is string;
-export function createSettingController<T, P>(kind: SettingKind<T, P>, access: SettingOptions, limits?: { readOnly?: boolean }): SettingController<T>;
+export function createSettingController<T, P>(kind: SettingKind<T, P>, access: SettingOptions, how?: { request?: (path: string, init: RequestInit) => Promise<Response> }): SettingController<T>;
 export function displayedValue<T>(state: SettingState<T>): T | null;

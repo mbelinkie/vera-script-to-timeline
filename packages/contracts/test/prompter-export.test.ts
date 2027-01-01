@@ -114,7 +114,7 @@ describe("exportPrompter", () => {
     const result = exportPrompter(document, { includeBeatNumbers: false, includeSectionNavigation: false });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.text).toBe('(OC)\n“Hello!” She waved.\n');
+    expect(result.text).toBe('[OC] “Hello!” She waved.\n');
     expect(result.sidecar.beats.map(({ expectedText }) => expectedText)).toEqual(['“Hello!”', 'She waved.']);
   });
 
@@ -123,7 +123,7 @@ describe("exportPrompter", () => {
     const result = exportPrompter(document, { includeBeatNumbers: false, includeSectionNavigation: false });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.text).toBe("(OC)\nOne.  Two!\nThree?\n");
+    expect(result.text).toBe("[OC] One.  Two!\nThree?\n");
   });
 
   it("allows shared annotation ranges and retains a spanning note on each intersected beat", () => {
@@ -209,7 +209,7 @@ describe("exportPrompter", () => {
         hostVisibility: "on_camera",
       }),
     );
-    expect(result.text).toContain("beacon\n(VO)\nas the fog rolls in.");
+    expect(result.text).toContain("beacon [VO] as the fog rolls in.");
   });
 
   it("derives one stable beat for a legacy mixed-state sentence", () => {
@@ -348,18 +348,44 @@ describe("exportPrompter", () => {
     expect(excluded.sidecarSha256).not.toBe(included.sidecarSha256);
   });
 
+  // TL#2009: these blocked the export under #37. The spoken words must survive each one.
   it.each([
     ["missing host visibility", (document: ScriptDocumentV1) => {
       activeNarration(document).hostVisibilitySpans.pop();
-    }, "HOST_VISIBILITY_GAP"],
-    ["overlapping host visibility", (document: ScriptDocumentV1) => {
+    }, ["PROMPTER_HOST_VISIBILITY_UNRESOLVED"]],
+    ["overlapping host visibility that disagrees", (document: ScriptDocumentV1) => {
       const block = activeNarration(document);
       block.hostVisibilitySpans.push(structuredClone(block.hostVisibilitySpans[0]!));
       block.hostVisibilitySpans.at(-1)!.id = "37000000-0000-4000-8000-000000000099";
-    }, "HOST_VISIBILITY_OVERLAP"],
+      block.hostVisibilitySpans.at(-1)!.state = "voiceover";
+    }, ["PROMPTER_HOST_VISIBILITY_UNRESOLVED"]],
     ["invalid annotation anchor", (document: ScriptDocumentV1) => {
       activeNarration(document).annotations![0]!.range.quotedText = "wrong";
-    }, "ANCHOR_QUOTE_MISMATCH"],
+    }, ["PROMPTER_NOTE_SKIPPED"]],
+    ["out-of-order performance beats", (document: ScriptDocumentV1) => {
+      activeNarration(document).performanceBeats!.reverse();
+    }, ["PROMPTER_BEATS_REBUILT"]],
+    ["uncovered performance beat", (document: ScriptDocumentV1) => {
+      activeNarration(document).performanceBeats!.shift();
+    }, ["PROMPTER_BEATS_REBUILT"]],
+    ["overlapping performance beats", (document: ScriptDocumentV1) => {
+      const block = activeNarration(document);
+      block.performanceBeats![1]!.range.startTokenId = block.tokens[7]!.id;
+      block.performanceBeats![1]!.range.quotedText = "in. Keep your eyes here";
+    }, ["PROMPTER_BEATS_REBUILT"]],
+  ] as const)("exports with a warning for %s", (_name, mutate, codes) => {
+    const document = load();
+    const clean = exportPrompter(document, allCues);
+    mutate(document);
+    const result = exportPrompter(document, allCues);
+    if (!clean.ok || !result.ok) throw new Error("A script issue blocked the export.");
+    expect(clean.warnings).toEqual([]);
+    expect(result.warnings.map(({ code }) => code)).toEqual(codes);
+    expect(result.sidecar.beats.map(({ expectedText }) => expectedText))
+      .toEqual(clean.sidecar.beats.map(({ expectedText }) => expectedText));
+  });
+
+  it.each([
     ["duplicate annotation identity", (document: ScriptDocumentV1) => {
       const block = activeNarration(document);
       block.annotations![1]!.id = block.annotations![0]!.id;
@@ -368,17 +394,6 @@ describe("exportPrompter", () => {
       const beats = activeNarration(document).performanceBeats!;
       beats[1]!.id = beats[0]!.id;
     }, "PERFORMANCE_BEAT_ID_DUPLICATE"],
-    ["out-of-order performance beats", (document: ScriptDocumentV1) => {
-      activeNarration(document).performanceBeats!.reverse();
-    }, "PERFORMANCE_BEAT_ORDER_INVALID"],
-    ["uncovered performance beat", (document: ScriptDocumentV1) => {
-      activeNarration(document).performanceBeats!.shift();
-    }, "PERFORMANCE_BEAT_COVERAGE_GAP"],
-    ["overlapping performance beats", (document: ScriptDocumentV1) => {
-      const block = activeNarration(document);
-      block.performanceBeats![1]!.range.startTokenId = block.tokens[7]!.id;
-      block.performanceBeats![1]!.range.quotedText = "in. Keep your eyes here";
-    }, "PERFORMANCE_BEAT_OVERLAP"],
   ] as const)("blocks export for %s", (_name, mutate, code) => {
     const document = load();
     mutate(document);

@@ -12,7 +12,7 @@ import { createReadStream } from "node:fs";
 import { access, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 
 const execFile = promisify(execFileCallback);
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -23,6 +23,17 @@ export const VIEWPORTS = {
   "1024x768": { width: 1024, height: 768, label: "1024 × 768" },
 };
 const UNZIP_BUFFER = 64 * 1024 * 1024;
+
+// Production-entry evidence opts in explicitly; existing locked compatibility
+// captures keep their original /next/ entry.
+export function nextProjectUrl(app, query = {}, entryPath = "/next/") {
+  if (entryPath !== "/" && entryPath !== "/next/") throw Error("unsupported rebuilt entry path");
+  if (Object.hasOwn(query, "project")) throw Error("state query cannot select a project");
+  const url = new URL(entryPath, app.origin);
+  url.searchParams.set("project", app.projectId);
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+  return url.href;
+}
 
 function invariant(condition, message) {
   if (!condition) throw new Error(message);
@@ -317,18 +328,18 @@ export function compareStructure(design, app, { ignoreProperties = [], exactWidt
 // Locked references
 
 /**
- * A supplement is a committed file a zipped design loads at run time but its
- * handoff zip left out (r36 imports `S03 Comment Discussion r32`, #1165). It is
- * hash-locked like a member and staged at `stageAs`, beside the design, so the
+ * A supplement is a committed file a design loads at run time but its own files
+ * leave out (r36 imports `S03 Comment Discussion r32`, #1165; S04 links the
+ * shared system's stylesheet, #1181). It is hash-locked like a member and staged at `stageAs`, beside the design, so the
  * design's own import finds it. It never replaces a locked member.
  */
 export function validateSupplements(design) {
   const supplements = design.supplements;
   if (supplements === undefined) return;
-  invariant(design.source?.kind === "repo-zip", `${design.id}: only a zipped design can carry supplements`);
+  invariant(["repo-zip", "repo-files"].includes(design.source?.kind), `${design.id}: only a committed design can carry supplements`);
   invariant(supplements.kind === "repo-files" && isSafeArchivePath(supplements.root ?? ""), `${design.id}: supplements need a safe repo-files root`);
   invariant(Object.keys(supplements.files ?? {}).length > 0, `${design.id}: supplements list no files`);
-  const members = design.source.members ?? {};
+  const members = design.source.members ?? design.source.files ?? {};
   for (const [name, entry] of Object.entries(supplements.files)) {
     invariant(isSafeArchivePath(name), `${design.id}: unsafe supplement ${name}`);
     validateHashEntry(`${design.id} supplement ${name}`, entry);
@@ -379,6 +390,20 @@ export function validateReferences(references) {
           validateHashEntry(`${design.id} ${name}`, entry);
         }
         break;
+      case "metadata-only":
+        invariant(design.role === "feature" && design.carries.length === 0,
+          `${design.id}: metadata-only references cannot carry design authority`);
+        invariant(typeof design.revision === "string" && /^r[0-9]+(?:\.[0-9]+)?[A-Za-z]?$/.test(design.revision),
+          `${design.id}: metadata-only reference needs an exact approved revision`);
+        invariant(/^https:\/\/github\.com\/mbelinkie\/vera-(?:script-to-timeline|research-video-clips)\/issues\/[1-9][0-9]*(?:#issuecomment-[1-9][0-9]*)?$/.test(design.accepted.link),
+          `${design.id}: metadata-only acceptance needs an exact VERA issue link`);
+        invariant(typeof source.note === "string" && source.note.trim().length > 0 &&
+          Object.keys(source).every((key) => ["kind", "note"].includes(key)),
+          `${design.id}: metadata-only source must contain only kind and a non-renderability note`);
+        for (const field of ["entries", "companions", "supplements", "viewports"]) {
+          invariant(!Object.hasOwn(design, field), `${design.id}: metadata-only reference cannot have ${field}`);
+        }
+        break;
       case "covered-by":
       case "unlocated":
         break;
@@ -392,7 +417,11 @@ export function validateReferences(references) {
     }
   }
   for (const design of references.designs) {
-    for (const carried of design.carries) invariant(ids.has(carried), `${design.id} carries unknown design ${carried}`);
+    for (const carried of design.carries) {
+      invariant(ids.has(carried), `${design.id} carries unknown design ${carried}`);
+      invariant(references.designs.find((candidate) => candidate.id === carried).source.kind !== "metadata-only",
+        `${design.id} cannot carry metadata-only design ${carried}`);
+    }
     if (design.source.kind === "covered-by") {
       for (const id of design.source.designs) invariant(ids.has(id), `${design.id} is covered by unknown design ${id}`);
     }
@@ -514,17 +543,17 @@ async function writeLockedFile(destination, bytes) {
 
 /**
  * Give a renderable copy of a design: committed files are served where they
- * are; zipped ones are unpacked byte for byte (hash-checked) under `stagingRoot`.
+ * are, unless a supplement has to sit beside them; zipped ones are unpacked byte for byte (hash-checked) under `stagingRoot`.
  * Returns the directory that holds the design's paths.
  */
 export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot }) {
   const { source } = design;
-  if (source.kind === "repo-files") return path.join(root, source.root);
-  invariant(source.kind === "repo-zip", `${design.id}: only committed designs can be rendered (${source.kind})`);
+  if (source.kind === "repo-files" && !design.supplements) return path.join(root, source.root);
+  invariant(["repo-files", "repo-zip"].includes(source.kind), `${design.id}: only committed designs can be rendered (${source.kind})`);
   const target = path.join(stagingRoot, design.id);
-  const zipPath = path.join(root, source.path);
-  for (const [name, expected] of Object.entries(source.members)) {
-    const bytes = await readZipMember(zipPath, name, expected.size);
+  for (const [name, expected] of Object.entries(source.members ?? source.files)) {
+    const bytes = source.kind === "repo-zip" ? await readZipMember(path.join(root, source.path), name, expected.size) :
+      await readFile(path.join(root, source.root, name));
     invariant(sha256Buffer(bytes) === expected.sha256, `${design.id} ${name}: SHA-256 drift while staging`);
     await writeLockedFile(path.join(target, name), bytes);
   }
@@ -576,6 +605,8 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     invariant(authority && authority.role !== "inherited", `${label}: authority ${region.authority} is not an accepted design`);
     const reference = designs.get(region.reference?.design);
     invariant(reference, `${label}: unknown reference design ${region.reference?.design}`);
+    invariant(authority.source.kind !== "metadata-only" && reference.source.kind !== "metadata-only",
+      `${label}: metadata-only design is not a renderable authority or reference`);
     invariant(reference.id === authority.id || reference.carries.includes(authority.id),
       `${label}: scope of authority: ${reference.id} does not own or carry ${authority.id}`);
     invariant(Object.hasOwn(reference.entries ?? {}, region.reference.entry),
@@ -606,6 +637,8 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     }
     if (region.app !== null) {
       invariant(region.app && typeof region.app.state === "string", `${label}: app side needs a state (or null)`);
+      if (region.app.entryPath !== undefined) invariant(region.app.state === "next-project"
+        && ["/", "/next/"].includes(region.app.entryPath), `${label}: invalid rebuilt entry path`);
       for (const step of region.app.setup ?? []) {
         if (step.action === "reveal") validateStep(`${label} app setup`, step, region.app.selector);
       }
@@ -686,7 +719,7 @@ export function validateExceptions(list, map) {
     invariant(regions.has(exception.region), `${label}: unknown region ${exception.region}`);
     // An exception with no viewport applies at every size; a mistyped one would silently apply nowhere.
     if (exception.viewport !== undefined) {
-      invariant(Object.hasOwn(VIEWPORTS, exception.viewport),
+      invariant(typeof exception.viewport === "string" && Object.hasOwn(VIEWPORTS, exception.viewport),
         `${label} (region ${exception.region}): viewport ${JSON.stringify(exception.viewport)} is not an allowed size (${Object.keys(VIEWPORTS).join(", ")})`);
     }
     invariant(typeof exception.difference === "string" && exception.difference.length > 0, `${label}: say exactly what differs`);
@@ -852,9 +885,11 @@ export function validateStateBook(book, references) {
     ids.add(state.id);
     const design = designs.get(state.design);
     invariant(design && design.role !== "inherited", `${label}: ${state.design} is not an accepted design`);
+    invariant(design.source.kind !== "metadata-only", `${label}: metadata-only design is not renderable`);
     invariant(Object.hasOwn(design.entries ?? {}, state.entry), `${label}: ${design.id} has no renderable entry ${state.entry}`);
     const governing = designs.get(state.governing);
     invariant(governing && governing.role !== "inherited", `${label}: governing design ${state.governing} is not an accepted design`);
+    invariant(governing.source.kind !== "metadata-only", `${label}: metadata-only design cannot govern a rendered state`);
     invariant(governing.id === design.id || design.carries.includes(governing.id),
       `${label}: scope of authority: ${design.id} does not own or carry ${governing.id}`);
     invariant(state.frame === null || (typeof state.frame === "string" && state.frame.length > 0),

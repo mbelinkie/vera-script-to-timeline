@@ -1,0 +1,162 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-23T15:12:31Z"
+ },
+ "title": "Ask someone to build: the Resolve handoff",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1464,
+   "h": 808,
+   "title": "Try it: both people, one handoff",
+   "is_interactive": true
+  },
+  "P1Start.dc.html": {
+   "x": 0,
+   "y": 1208,
+   "w": 700,
+   "h": 720,
+   "title": "Producer: start"
+  },
+  "P2Ask.dc.html": {
+   "x": 780,
+   "y": 1208,
+   "w": 700,
+   "h": 720,
+   "title": "Producer: ask"
+  },
+  "P3Status.dc.html": {
+   "x": 1560,
+   "y": 1208,
+   "w": 700,
+   "h": 720,
+   "title": "Producer: status"
+  },
+  "P4Popup.dc.html": {
+   "x": 2340,
+   "y": 1208,
+   "w": 700,
+   "h": 720,
+   "title": "Producer: edits a locked script"
+  },
+  "P5Watch.dc.html": {
+   "x": 3120,
+   "y": 1208,
+   "w": 700,
+   "h": 720,
+   "title": "Producer: ready to watch"
+  },
+  "P5Watched.dc.html": {
+   "x": 3900,
+   "y": 1208,
+   "w": 700,
+   "h": 720,
+   "title": "Producer: after watching"
+  },
+  "P6Changes.dc.html": {
+   "x": 4680,
+   "y": 1208,
+   "w": 700,
+   "h": 720,
+   "title": "Producer: needs changes"
+  },
+  "A1Nothing.dc.html": {
+   "x": 0,
+   "y": 2308,
+   "w": 700,
+   "h": 720,
+   "title": "Editor: no request"
+  },
+  "A2Finished.dc.html": {
+   "x": 780,
+   "y": 2308,
+   "w": 700,
+   "h": 720,
+   "title": "Editor: finished video, file missing"
+  },
+  "A3Rough.dc.html": {
+   "x": 1560,
+   "y": 2308,
+   "w": 700,
+   "h": 720,
+   "title": "Editor: rough cut"
+  },
+  "A4Update.dc.html": {
+   "x": 2340,
+   "y": 2308,
+   "w": 700,
+   "h": 720,
+   "title": "Editor: Update is the main button"
+  },
+  "A4Warn.dc.html": {
+   "x": 3120,
+   "y": 2308,
+   "w": 700,
+   "h": 720,
+   "title": "Editor: new timeline warning"
+  },
+  "A5Plan.dc.html": {
+   "x": 3900,
+   "y": 2308,
+   "w": 700,
+   "h": 720,
+   "title": "Editor: check the update"
+  },
+  "A6ByHand.dc.html": {
+   "x": 4680,
+   "y": 2308,
+   "w": 700,
+   "h": 720,
+   "title": "Editor: updated, one choice left"
+  },
+  "A7Partway.dc.html": {
+   "x": 5460,
+   "y": 2308,
+   "w": 700,
+   "h": 720,
+   "title": "Editor: update stopped partway"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "P1Start.dc.html",
+  "P2Ask.dc.html",
+  "P3Status.dc.html",
+  "P4Popup.dc.html",
+  "P5Watch.dc.html",
+  "P5Watched.dc.html",
+  "P6Changes.dc.html",
+  "A1Nothing.dc.html",
+  "A2Finished.dc.html",
+  "A3Rough.dc.html",
+  "A4Update.dc.html",
+  "A4Warn.dc.html",
+  "A5Plan.dc.html",
+  "A6ByHand.dc.html",
+  "A7Partway.dc.html"
+ ],
+ "notes": {
+  "t1": {
+   "x": 0,
+   "y": 950,
+   "text": "What the Producer sees",
+   "kind": "title1",
+   "maxW": 5380
+  },
+  "t2": {
+   "x": 0,
+   "y": 2050,
+   "text": "What the person with Resolve sees",
+   "kind": "title1",
+   "maxW": 6160
+  }
+ },
+ "designSystems": []
+}

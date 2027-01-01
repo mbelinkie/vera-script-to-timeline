@@ -14,6 +14,25 @@
 .review-words { margin-inline: 3px; outline: 2px solid var(--new); outline-offset: 2px; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .review-cut { color: #6b2a24; text-decoration: line-through 1.5px var(--gone); }
 
+/* History's checkpoint side: what it had that has since been removed (struck or crossed out) or
+   changed (outlined only). It never uses green, which means new. */
+#review-stage [data-review-mark="gone-card"] { outline: 3px solid var(--gone); outline-offset: 3px; position: relative; }
+#review-stage [data-review-mark="gone-clear-card"] { outline: 3px dashed var(--gone); outline-offset: 3px; position: relative; }
+#review-stage [data-review-gone] > .review-new { background: var(--gone); }
+#review-stage [data-review-gone="removed"]::before { content: ""; position: absolute; inset: 0; z-index: 3; border-radius: inherit; pointer-events: none; --x: rgb(163 38 29 / 45%); background-image:
+  linear-gradient(to top right, transparent calc(50% - .5px), var(--x) calc(50% - .5px) calc(50% + .5px), transparent calc(50% + .5px)),
+  linear-gradient(to bottom right, transparent calc(50% - .5px), var(--x) calc(50% - .5px) calc(50% + .5px), transparent calc(50% + .5px)); }
+#review-stage :is([data-review-mark="gone-edge"], [data-review-mark="gone-time"], [data-review-mark="gone-frame"], [data-review-mark="gone-overlay-edge"]) { outline: 2px solid var(--gone); outline-offset: 1px; border-radius: 3px; }
+#review-stage [data-review-mark="gone-edge"] { margin-inline: 5px; }
+#review-stage [data-review-mark="gone-time"] { justify-self: start; padding: 0 3px; }
+#review-stage [data-review-mark="gone-chip"] { outline: 3px solid var(--gone); outline-offset: 3px; position: relative; }
+/* Each History column is half as wide as a script row, so a badge on the card's right would be cut off. */
+#review-stage.review-half-width [data-slot] > .review-new { right: auto; left: 10px; }
+.review-gone-words { color: #6b2a24; text-decoration: line-through 1.5px var(--gone); }
+.review-changed-words { margin-inline: 3px; outline: 2px solid var(--gone); outline-offset: 2px; border-radius: 3px; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+#review-stage [data-review-moved][data-review-tone="removed"] { background: rgb(163 38 29 / 7%) !important; }
+#review-stage [data-review-moved][data-review-tone="removed"]::after { border-color: var(--gone); }
+
 /* Section headings */
 #review-stage h2:has(> .review-new), .review-old-body h2:has(> .review-new) { position: relative; }
 #review-stage h2 > .review-new, .review-old-body h2 > .review-new { position: static; display: inline-block; margin-left: 14px; padding: 1px 6px; vertical-align: 3px; font-size: 10px; }
@@ -122,3 +141,29 @@
   .review-now strong { font-size: 12.5px; }
   .review-all { width: 380px; }
 }
+
+/* Transitions, at the divider between two rows. The label is S18's; it sits on the column line and moves no row.
+   Only where rows moved or went does it take a line of its own, because those places already have headers. */
+.review-divider { position: relative; z-index: 6; height: 0; display: flex; align-items: center; justify-content: center; gap: 8px; pointer-events: none; }
+.review-divider[data-review-flow] { height: auto; padding: 7px 0; border-top: 1px solid #edeff1; background: #f7f8f9; }
+.review-transition { position: relative; flex: none; display: inline-flex; align-items: center; height: 22px; padding: 0 9px; border: 1px solid #c49b50; border-radius: 999px; background: #fff7e6; color: #5a4313; font: 600 11.5px/1 Inter, sans-serif; white-space: pre; }
+.review-transition[data-review-transition="cut"] { border-color: #c9cdd3; background: #fff; color: #3f4650; }
+.review-transition[data-review-transition="new"] { outline: 2px solid #2d6a45; outline-offset: 0; }
+.review-transition[data-review-transition="removed"] { outline: 2px solid #a3261d; outline-offset: 0; color: #6b2a24; }
+.review-transition[data-review-transition="removed"] > .review-transition-label { text-decoration: line-through 1.5px #a3261d; }
+.review-transition[data-review-long] { border-color: #c98a82; background: #fbf1f0; color: #8a2f28; }
+.review-transition-value { margin-inline: 1px; padding: 1px 3px; outline: 2px solid #2d6a45; outline-offset: 0; border-radius: 3px; background: #fff7e6; }
+.review-transition-tag { display: inline-block; margin-left: 8px; padding: 2px 5px; border-radius: 3px; background: #2d6a45; color: #fff; font: 700 9.5px/1 Inter, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
+.review-transition[data-review-transition="removed"] > .review-transition-tag { background: #a3261d; }
+/* The compact rows end closer to their last line of words than they start, so the label sits a little lower. */
+@media (max-width: 1024px) { .review-divider:not([data-review-flow]) { top: 3px; } }
+
+/* The words a visual covers, lit only while it is pointed at or has focus (review-inspect). r14's colors. */
+::highlight(review-clip), ::highlight(review-clip-new) { background-color: #eef7fc; }
+::highlight(review-still), ::highlight(review-still-new) { background-color: #ebf7f8; }
+::highlight(review-plain), ::highlight(review-plain-new) { background-color: #f5f6f7; }
+::highlight(review-dashed) { text-decoration: underline dashed 2px #5f3f73; }
+::highlight(review-solid) { text-decoration: underline solid 2px #5f3f73; }
+::highlight(review-dashed-new) { text-decoration: underline dashed 2px #2d6a45; }
+::highlight(review-solid-new) { text-decoration: underline solid 2px #2d6a45; }
+::highlight(review-dotted) { text-decoration: underline dotted 1.5px #6e4b8f; }

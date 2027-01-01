@@ -3,7 +3,8 @@ import { isCommentTypeV2, validateCommentAnchorCaptureV2, type CommentAnchorCapt
 import { ProjectDocumentInputError, requireObject, requireUuid } from "./model.js";
 
 /** Internal document operations are never client-writable. */
-export type PublicCommentOperation = Exclude<CommentOperationV2, { kind: "replace_document" | "undo_document" }>;
+export type PublicCommentOperation = Exclude<CommentOperationV2, { kind: "replace_document" | "undo_document" | "complete_stash_return" | "reattach" }> |
+  Omit<Extract<CommentOperationV2, { kind: "reattach" }>, "reattachHistory" | "targetLabel">;
 
 export const MAX_COMMENT_BODY_BYTES = 20_000;
 export const MAX_COMMENT_MENTIONS = 25;
@@ -11,9 +12,12 @@ export const MAX_COMMENT_MENTIONS = 25;
 const SHAPES = {
   create: ["kind", "threadId", "messageId", "body", "mentionActorIds", "anchor"],
   reply: ["kind", "threadId", "messageId", "body", "mentionActorIds"],
+  edit: ["kind", "threadId", "messageId", "body", "mentionActorIds"],
+  delete: ["kind", "threadId", "messageId"],
   resolve: ["kind", "threadId"],
   reopen: ["kind", "threadId"],
   reattach: ["kind", "threadId", "anchor"],
+  reattach_history: ["kind", "threadId", "originalOperationId", "direction"],
 } as const;
 
 function exactKeys(value: Record<string, unknown>, keys: readonly string[]): void {
@@ -82,7 +86,10 @@ export function trustedCommentOperation(
   const shape = SHAPES[kind as keyof typeof SHAPES];
   const hasCapture = (kind === "create" || kind === "reattach") && Object.hasOwn(input, "anchorCapture");
   const hasType = kind === "create" && Object.hasOwn(input, "type");
-  exactKeys(input, [...shape, ...(hasCapture ? ["anchorCapture"] : []), ...(hasType ? ["type"] : [])]);
+  // Even if a client supplies a display label, only the saved script can supply its value.
+  const hasLabel = kind === "reattach" && Object.hasOwn(input, "targetLabel");
+  exactKeys(input, [...shape, ...(hasCapture ? ["anchorCapture"] : []), ...(hasType ? ["type"] : []),
+    ...(hasLabel ? ["targetLabel"] : [])]);
   const threadId = requireUuid(input.threadId);
 
   if (kind === "resolve") return { kind, id, actorId, threadId };
@@ -91,8 +98,15 @@ export function trustedCommentOperation(
     return { kind, id, actorId, threadId, ...trustedSelection(input) };
   }
 
+  if (kind === "reattach_history") {
+    if (input.direction !== "undo" && input.direction !== "redo") throw new ProjectDocumentInputError("Invalid history direction.");
+    return { kind, id, actorId, threadId, originalOperationId: requireUuid(input.originalOperationId), direction: input.direction };
+  }
+
   const messageId = requireUuid(input.messageId);
-  if (typeof input.body !== "string" || !input.body.trim() ||
+  if (kind === "delete") return { kind, id, actorId, threadId, messageId };
+  // PostgreSQL cannot process these characters, so such a comment could never be deleted (#1351).
+  if (typeof input.body !== "string" || !input.body.trim() || /[\0\p{Surrogate}]/u.test(input.body) ||
       Buffer.byteLength(input.body, "utf8") > MAX_COMMENT_BODY_BYTES) {
     throw new ProjectDocumentInputError("Invalid comment message body.");
   }
@@ -105,7 +119,7 @@ export function trustedCommentOperation(
     throw new ProjectDocumentInputError("Duplicate comment mentions.");
   }
   const message = { id, actorId, threadId, messageId, body: input.body, mentionActorIds };
-  if (kind === "reply") return { ...message, kind };
+  if (kind === "reply" || kind === "edit") return { ...message, kind };
   if (kind === "create") {
     if (hasType && !isCommentTypeV2(input.type)) throw new ProjectDocumentInputError("Unsupported comment type.");
     // Ordinary is stored untyped, so it is one request with, and saves the same bytes as, a client that sends no type.

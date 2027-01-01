@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 // DF-43: independent authorized read variants; the populated default is unchanged.
 import { fixtureRoutes, ready, receiptOf } from "./z43-library-fixtures.mjs";
+import { assertShown, proveShownNegativeControl } from "./shown-control.mjs";
 const card = "[data-z43-status]";
 const copy = {
   empty: ["Nothing in the Library yet",
@@ -45,6 +46,7 @@ async function assertCard(next, viewport, status) {
   const box = await root.boundingBox();
   assert.ok(box && box.width > 0 && box.height > 0, "card is laid out");
   assert.equal(await root.locator("button").count(), status === "empty" ? 1 : 0);
+  if (status === "empty") await assertShown(root.locator("button"), "Open in VERA Research");
   assert.equal(await root.locator("a, input, form, img, [onclick], [href]").count(), 0);
   return root;
 }
@@ -141,7 +143,10 @@ export default {
           if (scenario.expect === "media") {
             await next.waitForFunction(() => /^Library, \d+ quotes and \d+ clips\./u.test(document.querySelector("[data-foot-btn]")?.getAttribute("aria-label") ?? ""));
           }
-          if (scenario.expect === "empty") await inertButton(next, root, requests, saved);
+          if (scenario.expect === "empty") {
+            await proveShownNegativeControl(root.locator("button"), "Open in VERA Research");
+            await inertButton(next, root, requests, saved);
+          }
           // The shell rebuilds the side panel at the breakpoint; the card follows with the right variant.
           const reads = requests.length;
           await next.setViewportSize({ width: alternate.width, height: alternate.height });

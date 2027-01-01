@@ -4,25 +4,16 @@ import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { defaultWordlessHoldV2, snapshotResearchCandidateV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { resolveAuthoringRecordGeometryV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import { findFootageReplacementTargetV2, replaceResearchClipV2,
-  type FootageReplacementTargetV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+  type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import type { CompilerDependenciesV2, RationalTime, ScriptDocumentV2 } from "@vera/contracts/v2";
 
+import type { FootageReplacementRequest } from "@vera/project-documents";
 import type { AuthoringResearchAccess } from "./authoring.js";
 import { resolveResearchMedia, type ResearchMediaConfig } from "./research-media-authoring.js";
-
-export interface ResearchReplacementRequest {
-  timelineProjectId: string;
-  expectedRevision: number;
-  expectedDigest: string;
-  expectedRowEditRevision: number;
-  researchProjectId: string;
-  clipId: string;
-  clipVersion: number;
-  target: FootageReplacementTargetV2;
-}
 
 const reply = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -48,7 +39,7 @@ async function verifyNarrationAudio(directory: string, dependencies: CompilerDep
 }
 
 export async function prepareResearchReplacement(
-  request: ResearchReplacementRequest, media: ResearchMediaConfig, research: AuthoringResearchAccess,
+  request: FootageReplacementRequest, media: ResearchMediaConfig, research: AuthoringResearchAccess,
   read: () => Promise<Response>, projectHoldMs: () => Promise<number>,
 ): Promise<Response | VerifiedFootageReplacementV2> {
   const saved = await read();
@@ -90,7 +81,8 @@ export async function prepareResearchReplacement(
     const timing = target.visual.visualOnlyTiming;
     if (timing.placementDuration) duration = timing.placementDuration;
     else if (timing.selectedSourceRange) {
-      const oldPin = target.visual.researchClip!;
+      const oldPin = transcriptResearchClipV2(target.visual.researchClip);
+      if (!oldPin) return refuse("The original Footage card's exact duration is unavailable.");
       const old = await authorizedResearchClip(research, oldPin.researchProjectId, oldPin.clipId);
       if (!old || !isDeepStrictEqual(snapshotResearchCandidateV2(old), oldPin)) {
         return refuse("The original Footage card's exact duration is unavailable.");

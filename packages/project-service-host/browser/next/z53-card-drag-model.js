@@ -1,6 +1,9 @@
 // DF-53: exact saved identities, not DOM order or catalog clip IDs as placement IDs.
 // Both shared pure modules are already served at the root by authoring.ts's
 // explicit asset allowlist; these relative imports work in Node and /next/.
+import { scriptUsesFor } from "./saved-research-uses.js";
+import { projectReturnCards } from "./z35-data.js";
+import { rowGaps } from "../row-model.js";
 import { visualOnlyIds, planVisualOnlyReorder } from "../visual-only-actions.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
 
@@ -46,6 +49,24 @@ export function captureMoveRow(doc, rowId) {
 
 export function resolveMoveRow(doc, snapshot) {
   return snapshot && same(captureMoveRow(doc, snapshot.rowId), snapshot) ? rowOf(doc, snapshot.rowId) : null;
+}
+
+/** The card under the pointer must be a placed Research clip the host can replace. */
+export function captureReplacement(doc, rowId, placementId, payloadId) {
+  const row = rowOf(doc, rowId);
+  if (!row || !version(row.version) || row.version === Number.MAX_SAFE_INTEGER ||
+      doc.stashGroups?.some(group => group.rowIds.includes(row.id))) return null;
+  let payload;
+  if (row.type === "visual_only") {
+    const item = row.id === placementId ? row : row.additionalVisuals?.find(item => item.payload.payloadId === placementId);
+    if (item?.researchClip && !item.visualOnlyTiming.matchAudioDuration) payload = item.payload;
+  } else if (row.type === "narration" && row.state === "active" && !row.attachedFootage) {
+    const slot = row.primaryVisualSequence?.slots.find(slot => slot.id === placementId);
+    if (slot?.kind === "content" && slot.playoutPolicy === "match_structural_interval" &&
+        slot.payload.kind === "visual" && slot.payload.researchClip) payload = slot.payload;
+  }
+  return payload && payload.payloadId === payloadId && !payload.youtubePresentation
+    ? { rowId, rowVersion: row.version, placementId, payloadId } : null;
 }
 
 /** Capture only a real primary content or waiting occurrence; never a return or overlay. */
@@ -146,10 +167,107 @@ export function captureLibraryCard(doc, catalog, identity) {
   if (matching.length !== 1 || matching[0].projectId !== catalog.projectId ||
       matching[0].clipVersion !== identity.clipVersion) return null;
   return Object.freeze({ timelineProjectId: doc.projectId, documentId: doc.id,
-    projectId: identity.projectId, clipId: identity.clipId, clipVersion: identity.clipVersion });
+    projectId: identity.projectId, clipId: identity.clipId, clipVersion: identity.clipVersion,
+    ...(matching[0].form ? { form: matching[0].form } : {}) });
 }
 
 export function resolveLibraryCard(doc, catalog, snapshot) {
   return same(captureLibraryCard(doc, catalog, snapshot), snapshot)
-    ? { researchProjectId: snapshot.projectId, clipId: snapshot.clipId, clipVersion: snapshot.clipVersion } : null;
+    ? { researchProjectId: snapshot.projectId, clipId: snapshot.clipId, clipVersion: snapshot.clipVersion,
+      ...(snapshot.form ? { form: snapshot.form } : {}) } : null;
+}
+
+// The picker captures the exact structural gap, including empty sections and
+// the terminal gap. A later insert/move cannot silently select a neighbor.
+export function captureLibraryGap(doc, destination) {
+  if (!id(doc?.projectId) || !id(doc?.id) || !destination ||
+      ![destination.sectionId, destination.afterRowId, destination.beforeRowId].every(value => value === null || uuid(value))) return null;
+  const gap = rowGaps(doc.activeDraft?.blocks).find(candidate => same(candidate, destination));
+  return gap ? Object.freeze({ projectId: doc.projectId, documentId: doc.id,
+    destination: Object.freeze({ ...gap }) }) : null;
+}
+
+export function resolveLibraryGap(doc, snapshot) {
+  if (!snapshot || doc?.projectId !== snapshot.projectId || doc?.id !== snapshot.documentId) return null;
+  const captured = captureLibraryGap(doc, snapshot.destination);
+  return captured ? { kind: "gap", destination: captured.destination } : null;
+}
+
+export function resolveLibraryPlacement(doc, intent) {
+  if (intent?.kind === "library-selected") return resolveWordDrop(doc, intent.target);
+  if (intent?.kind === "library-unattached") return resolveUnattachedDrop(doc, intent.target);
+  if (intent?.kind === "library-gap") return resolveLibraryGap(doc, intent.target);
+  return null;
+}
+
+// Preparation must return precisely one new saved use in the requested row or
+// gap, not an unrelated clip or another occurrence of the same source.
+export function preparedLibraryUse(before, next, identity, placement) {
+  if (next?.id !== before.id || next?.projectId !== before.projectId ||
+      next.rowEditRevision !== (before.rowEditRevision ?? 0) + 1 ||
+      !Array.isArray(next.activeDraft?.blocks)) return null;
+  const source = { projectId: identity.researchProjectId, clipId: identity.clipId };
+  const old = scriptUsesFor(before, source), uses = scriptUsesFor(next, source);
+  const equal = (a, b) => a.rowId === b.rowId && a.placementId === b.placementId && a.version === b.version;
+  const added = uses.filter(use => !old.some(prior => equal(use, prior)));
+  if (uses.length !== old.length + 1 || !old.every(prior => uses.some(use => equal(use, prior))) ||
+      added.length !== 1 || added[0].version !== identity.clipVersion) return null;
+  const use = added[0];
+  const row = rowOf(next, use.rowId);
+  if (placement.kind !== "gap") {
+    if (use.rowId !== placement.rowId || row?.type !== "narration") return null;
+    if (placement.kind === "unattached") {
+      return (row.unattachedVisuals ?? []).filter(slot => slot.slotId === use.placementId && slot.payload?.kind === "visual").length === 1 ? use : null;
+    }
+    if (placement.kind !== "selected_words" || !Array.isArray(row.tokens)) return null;
+    const spoken = row.tokens.filter(token => token.spoken !== false);
+    const start = spoken.findIndex(token => token.id === placement.startTokenId);
+    const end = spoken.findIndex(token => token.id === placement.endTokenId);
+    if (start < 0 || end < start) return null;
+    const projection = projectReturnCards(row, next.activeDraft.blocks);
+    const appearances = projection.cards.filter(card => card.slotId === use.placementId);
+    return projection.renderable && appearances.length === 1 && appearances[0].kind === "visual" &&
+      !appearances[0].compact && appearances[0].startTokenIndex === start && appearances[0].endTokenIndexExclusive === end + 1 ? use : null;
+  }
+  const { sectionId, afterRowId, beforeRowId } = placement.destination;
+  const gaps = rowGaps(next.activeDraft.blocks);
+  return row?.type === "visual_only" && !rowOf(before, row.id) && use.placementId === row.id &&
+    gaps.some(gap => same(gap, { sectionId, afterRowId, beforeRowId: row.id })) &&
+    gaps.some(gap => same(gap, { sectionId, afterRowId: row.id, beforeRowId })) ? use : null;
+}
+
+/** Selected menu uses the same frozen target shape as a physical Library drop. */
+export function capturePickerTarget(doc, rowId, selection = null) {
+  const row = captureMoveRow(doc, rowId);
+  if (row?.type !== "narration") return null;
+  if (!selection) return resolveUnattachedDrop(doc, row) ? { mode: "unattached", target: row } : null;
+  const target = { row, range: selection };
+  return resolveWordDrop(doc, target) ? { mode: "selected", target } : null;
+}
+
+/** A visuals-only row of its own between two rows. */
+export function captureGapTarget(doc, gap) {
+  const target = captureLibraryGap(doc, gap);
+  return target ? { mode: "gap", target } : null;
+}
+
+export function resolvePickerTarget(doc, target) {
+  return target?.mode === "selected" ? resolveWordDrop(doc, target.target)
+    : target?.mode === "unattached" ? resolveUnattachedDrop(doc, target.target)
+      : target?.mode === "gap" ? resolveLibraryGap(doc, target.target) : null;
+}
+
+export function captureStillCard(doc, catalog, identity) {
+  if (!id(doc?.projectId) || !id(doc?.id) || catalog?.status !== "available" ||
+      !uuid(catalog.projectId) || catalog.projectId !== identity?.researchProjectId ||
+      !uuid(identity.itemId) || !version(identity.itemVersion) || !Array.isArray(catalog.stills)) return null;
+  const found = catalog.stills.filter(item => item.itemId === identity.itemId);
+  if (found.length !== 1 || found[0].itemVersion !== identity.itemVersion) return null;
+  return Object.freeze({ timelineProjectId: doc.projectId, documentId: doc.id,
+    researchProjectId: identity.researchProjectId, itemId: identity.itemId, itemVersion: identity.itemVersion });
+}
+
+export function resolveStillCard(doc, catalog, snapshot) {
+  return same(captureStillCard(doc, catalog, snapshot), snapshot)
+    ? { researchProjectId: snapshot.researchProjectId, itemId: snapshot.itemId, itemVersion: snapshot.itemVersion } : null;
 }

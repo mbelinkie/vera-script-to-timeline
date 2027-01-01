@@ -4,6 +4,7 @@ export default {
   id: "z40-library",
   // The search, its caret and the filters are the reader's own; Z41 and Z42 redraw the cards.
   persistOnScriptRemount: true,
+  view: "panel",
   styleOrder: 140,
   shouldLoadStyles: shouldMountLibrary,
   styles: [

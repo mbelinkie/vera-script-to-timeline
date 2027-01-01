@@ -16,7 +16,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, cast
 
-from PIL import Image, ImageCms, ImageOps
+from PIL import Image, ImageCms, ImageFilter, ImageOps
 from PIL import __version__ as PILLOW_VERSION
 
 from .build_compiler_bridge import invoke_bridge
@@ -24,7 +24,9 @@ from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .generated.contracts.compiler_dependencies_v2_schema import (
     OccurrenceMediaResolutionV2,
+    PreparedBlurredCopyStillBackgroundV1,
     PreparedMediaBindingV1,
+    PreparedSolidStillBackgroundV1,
     PreparedStillBackgroundV1,
     RationalRate,
     RequestedPreparationRangeV1,
@@ -63,40 +65,121 @@ Json = dict[str, Any]
 _LEGACY_STILL_INTERPRETATION = "one_png_frame_held_at_timeline_rate/v1"
 _NORMALIZED_STILL_INTERPRETATION = "one_normalized_png_frame_held_at_timeline_rate/v1"
 _SOLID_STILL_INTERPRETATION = "one_solid_contain_png_frame_held_at_timeline_rate/v1"
+_BLURRED_STILL_INTERPRETATION = "one_blurred_contain_png_frame_held_at_timeline_rate/v1"
+
+
+# The blurred copy's look, a VERA choice shown on #1380. Changing either value
+# or the recipe below needs a new interpretation version.
+_BLUR_SIGMA_PERCENT = 3  # Gaussian sigma, as a share of the frame's short side.
+_BLUR_BRIGHTNESS_PERCENT = 60
 
 
 def _validate_still_background(background: PreparedStillBackgroundV1) -> None:
+    mode = background.get("mode") if isinstance(background, dict) else None
+    blurred = mode == "blurred_copy"
     if (
         not isinstance(background, dict)
-        or set(background) != {"mode", "color", "width", "height"}
-        or background.get("mode") != "solid"
-        or not isinstance(background.get("color"), str)
-        or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+        or mode not in ("solid", "blurred_copy")
+        or set(background) - {"color"} != {"mode", "width", "height"}
+        or ("color" in background) == blurred
+        or (
+            background["mode"] == "solid"
+            and (
+                not isinstance(background["color"], str)
+                or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+            )
+        )
         or type(background.get("width")) is not int
         or type(background.get("height")) is not int
         or not 1 <= background["width"] <= MAX_STILL_EDGE
         or not 1 <= background["height"] <= MAX_STILL_EDGE
         or background["width"] * background["height"] > MAX_STILL_PIXELS
     ):
-        raise MediaPreparationError("invalid_still_background", "invalid solid canvas")
+        raise MediaPreparationError(
+            "invalid_still_background",
+            "invalid blurred canvas" if blurred else "invalid solid canvas",
+        )
+
+
+def _contain_size(source: tuple[int, int], canvas: tuple[int, int]) -> tuple[int, int]:
+    """Largest whole-image size inside the canvas, rounding half up."""
+    (sw, sh), (width, height) = source, canvas
+    if sw * height >= sh * width:
+        return width, max(1, (2 * sh * width + sw) // (2 * sw))
+    return max(1, (2 * sw * height + sh) // (2 * sh)), height
+
+
+def _paste_centered(canvas: Image.Image, image: Image.Image) -> None:
+    """Center the image, with odd padding at the end."""
+    canvas.paste(
+        image,
+        ((canvas.width - image.width) // 2, (canvas.height - image.height) // 2),
+    )
 
 
 def _solid_contain(
-    image: Image.Image, background: PreparedStillBackgroundV1
+    image: Image.Image, background: PreparedSolidStillBackgroundV1
 ) -> Image.Image:
     """Fit normalized RGB pixels, rounding half up, with odd padding at end."""
     _validate_still_background(background)
-    width, height = background["width"], background["height"]
-    sw, sh = image.size
-    if sw * height >= sh * width:
-        size = (width, max(1, (2 * sh * width + sw) // (2 * sw)))
-    else:
-        size = (max(1, (2 * sw * height + sh) // (2 * sh)), height)
+    canvas = Image.new(
+        "RGB", (background["width"], background["height"]), background["color"]
+    )
+    size = _contain_size(image.size, canvas.size)
     if image.size != size:
         image = image.resize(size, Image.Resampling.LANCZOS)
-    canvas = Image.new("RGB", (width, height), background["color"])
-    canvas.paste(image, ((width - size[0]) // 2, (height - size[1]) // 2))
+    _paste_centered(canvas, image)
     return canvas
+
+
+def _blurred_cover(image: Image.Image, width: int, height: int) -> Image.Image:
+    """Fill the canvas with a blurred, darkened copy of the image.
+
+    The copy is drawn wider than the canvas by the blur's reach and trimmed
+    afterwards, so no canvas pixel is blurred from beyond the picture's edge.
+    """
+    sigma = max(1, (_BLUR_SIGMA_PERCENT * min(width, height) + 50) // 100)
+    margin = 3 * sigma
+    wide, high = width + 2 * margin, height + 2 * margin
+    sw, sh = image.size
+    # Crop in source pixels first: enlarging a whole 8000x10 strip to cover the
+    # frame would need an enormous intermediate picture.
+    crop_width, crop_height = min(sw, sh * wide / high), min(sh, sw * high / wide)
+    left, top = (sw - crop_width) / 2, (sh - crop_height) / 2
+    copy = image.resize(
+        (wide, high),
+        Image.Resampling.BICUBIC,
+        box=(left, top, min(sw, left + crop_width), min(sh, top + crop_height)),
+    )
+    copy = copy.filter(ImageFilter.GaussianBlur(sigma))
+    copy = copy.crop((margin, margin, margin + width, margin + height))
+    levels = [(value * _BLUR_BRIGHTNESS_PERCENT + 50) // 100 for value in range(256)]
+    return copy.point(levels * 3)
+
+
+def _blurred_contain(
+    image: Image.Image, background: PreparedBlurredCopyStillBackgroundV1
+) -> Image.Image:
+    """Show the image whole over a blurred copy of itself, never enlarging it."""
+    _validate_still_background(background)
+    canvas_size = background["width"], background["height"]
+    size = _contain_size(image.size, canvas_size)
+    sharp = image
+    if size[0] < image.width or size[1] < image.height:
+        sharp = image.resize(size, Image.Resampling.LANCZOS)
+    if sharp.size == canvas_size:
+        return sharp.copy()
+    canvas = _blurred_cover(image, *canvas_size)
+    _paste_centered(canvas, sharp)
+    return canvas
+
+
+def _still_on_background(
+    image: Image.Image, background: PreparedStillBackgroundV1
+) -> Image.Image:
+    if background["mode"] == "blurred_copy":
+        return _blurred_contain(image, background)
+    return _solid_contain(image, background)
 
 
 def _still_preparation_key(
@@ -121,7 +204,13 @@ def _still_probe(codec: str, width: int, height: int) -> Json:
     }
 
 
-def _image_orientation(raw: bytes, facts: DecodedMediaFacts, source_probe: Json) -> int:
+def _image_orientation(
+    raw: bytes,
+    facts: DecodedMediaFacts,
+    source_probe: Json,
+    *,
+    allow_opaque_alpha: bool = False,
+) -> int:
     if (
         max(facts.width, facts.height) > MAX_STILL_EDGE
         or facts.width * facts.height > MAX_STILL_PIXELS
@@ -153,7 +242,14 @@ def _image_orientation(raw: bytes, facts: DecodedMediaFacts, source_probe: Json)
                 raise MediaPreparationError(
                     "unsupported_profile", "animated stills are unsupported"
                 )
-            if image.mode != "RGB" or "transparency" in image.info:
+            opaque_capture = (
+                allow_opaque_alpha
+                and image.mode == "RGBA"
+                and image.getchannel("A").getextrema() == (255, 255)
+            )
+            if (
+                image.mode != "RGB" and not opaque_capture
+            ) or "transparency" in image.info:
                 raise MediaPreparationError(
                     "unsupported_profile",
                     "still must be opaque RGB (alpha, grayscale, indexed and CMYK)",
@@ -191,7 +287,7 @@ def _normalize_still(
     try:
         with Image.open(BytesIO(raw), formats=["PNG", "JPEG"]) as image:
             ImageOps.exif_transpose(image, in_place=True)
-            output: Image.Image = image
+            output = image.convert("RGB") if image.mode == "RGBA" else image
             if "icc_profile" in image.info:
                 icc = image.info["icc_profile"]
                 if not isinstance(icc, bytes) or not icc:
@@ -205,7 +301,10 @@ def _normalize_still(
                             "unsupported_profile", "still ICC profile must be RGB"
                         )
                     converted = ImageCms.profileToProfile(
-                        image, profile, ImageCms.createProfile("sRGB"), outputMode="RGB"
+                        output,
+                        profile,
+                        ImageCms.createProfile("sRGB"),
+                        outputMode="RGB",
                     )
                     if converted is None:
                         raise MediaPreparationError(
@@ -218,7 +317,7 @@ def _normalize_still(
                         "unsupported_profile", "still ICC profile conversion failed"
                     ) from error
             if background is not None:
-                output = _solid_contain(output, background)
+                output = _still_on_background(output, background)
             output.info.clear()
             output.save(destination, format="PNG")
     except (OSError, ValueError) as error:
@@ -314,6 +413,7 @@ def prepare_still_media(
     tools: MediaTools | None = None,
     verify_only: bool = False,
     still_background: PreparedStillBackgroundV1 | None = None,
+    preserve_coordinates: bool = False,
 ) -> PreparedMedia:
     """Prepare one imported still while keeping the delivered asset strict RGB PNG."""
     tools = tools or MediaTools()
@@ -435,7 +535,11 @@ def prepare_still_media(
             "source_hash_mismatch", "image import facts do not match PNG/JPEG source"
         )
     probe_hash = identity_hash(source_probe)
-    orientation = _image_orientation(raw, facts, source_probe)
+    orientation = _image_orientation(
+        raw, facts, source_probe, allow_opaque_alpha=preserve_coordinates
+    )
+    if preserve_coordinates and orientation != 1:
+        raise NeedsAction("The saved spotlight picture has rotated pixel coordinates.")
     dimensions_from_probe = (facts.width, facts.height)
     displayed_size = (
         dimensions_from_probe[::-1] if orientation >= 5 else dimensions_from_probe
@@ -481,7 +585,11 @@ def prepare_still_media(
         else _NORMALIZED_STILL_INTERPRETATION
     )
     if still_background is not None:
-        interpretation = _SOLID_STILL_INTERPRETATION
+        interpretation = (
+            _BLURRED_STILL_INTERPRETATION
+            if still_background["mode"] == "blurred_copy"
+            else _SOLID_STILL_INTERPRETATION
+        )
         displayed_size = (still_background["width"], still_background["height"])
     inputs: Json = {
         "mediaReferenceId": descriptor["mediaReferenceId"],
@@ -603,8 +711,18 @@ def prepare_still_media(
             binding["stillBackground"] = still_background
             commands[0].extend(
                 [
-                    "solid contain LANCZOS centered/v1",
-                    still_background["color"],
+                    *(
+                        [
+                            "blurred contain LANCZOS centered never enlarged/v1",
+                            f"sigma {_BLUR_SIGMA_PERCENT}% of short side",
+                            f"brightness {_BLUR_BRIGHTNESS_PERCENT}%",
+                        ]
+                        if still_background["mode"] == "blurred_copy"
+                        else [
+                            "solid contain LANCZOS centered/v1",
+                            still_background["color"],
+                        ]
+                    ),
                     str(still_background["width"]),
                     str(still_background["height"]),
                 ]
@@ -761,14 +879,10 @@ def compiler_media_needs(script: Path, dependencies: Json, media_root: Path) -> 
         return invoke_bridge("needs", script, plan_input).needs
 
 
-def refuse_blurred_background(dependencies: Json) -> None:
-    if (
-        dependencies.get("authoringDefaults", {}).get("imageBackground", {}).get("mode")
-        == "blurred_copy"
-    ):
-        raise NeedsAction(
-            "blurred background is not available yet; choose black or a solid color"
-        )
+def frozen_still_background(dependencies: Json) -> Json | None:
+    """The frozen background VERA bakes into whole images; black needs none."""
+    frozen = dependencies.get("authoringDefaults", {}).get("imageBackground", {})
+    return frozen if frozen.get("mode") in ("solid", "blurred_copy") else None
 
 
 def planned_still_backgrounds(
@@ -781,20 +895,19 @@ def planned_still_backgrounds(
     Local still preparation replaces incoming keys, including null keys, so
     compare both the incoming key and the actual base preparation identity.
     """
-    refuse_blurred_background(dependencies)
-    frozen = dependencies.get("authoringDefaults", {}).get("imageBackground", {})
-    if frozen.get("mode") != "solid":
+    frozen = frozen_still_background(dependencies)
+    if frozen is None:
         return {}
     supported = {id(item) for item, _ in rows}
     backgrounds: dict[str, PreparedStillBackgroundV1] = {}
     groups: dict[tuple[str, str], bool] = {}
 
-    def check(group: tuple[str, str], solid: bool) -> None:
-        if group in groups and groups[group] != solid:
+    def check(group: tuple[str, str], whole: bool) -> None:
+        if group in groups and groups[group] != whole:
             raise NeedsAction(
                 "an image is used both whole and filled; give it one framing"
             )
-        groups[group] = solid
+        groups[group] = whole
 
     for item in needs["requirements"]:
         intent = item.get("stillIntent", {})
@@ -804,8 +917,8 @@ def planned_still_backgrounds(
         ):
             raise BuildJobError("missing or invalid compiler still intent")
         background = intent.get("background")
-        solid = intent.get("framingPolicy") == "contain"
-        if solid:
+        whole = intent.get("framingPolicy") == "contain"
+        if whole:
             if set(intent) != {"framingPolicy", "background"} or background != frozen:
                 raise BuildJobError(
                     "compiler still intent differs from frozen background"
@@ -831,7 +944,7 @@ def planned_still_backgrounds(
             raise BuildJobError("unexpected background on non-contained still")
         key = item.get("requirementKey")
         if key is not None:
-            check(("incoming", key), solid)
+            check(("incoming", key), whole)
 
     for item, descriptor in rows:
         base = identity_hash(
@@ -857,7 +970,6 @@ def prepare_still_inputs(
     report: Callable[[str], None] | None = None,
 ) -> dict[str, tuple[Path, PreparedMedia]]:
     """Bind selected project-local PNG stills using the compiler's exact ranges."""
-    refuse_blurred_background(dependencies)
     descriptors: dict[str, list[Json]] = {}
     for descriptor in dependencies["occurrenceResolutions"]:
         descriptors.setdefault(descriptor["payloadId"], []).append(descriptor)
@@ -902,6 +1014,9 @@ def prepare_still_inputs(
         sources[payload_id] = source
 
     backgrounds = planned_still_backgrounds(needs, dependencies, rows)
+    spotlight_ids = {
+        item["payloadId"] for item in dependencies.get("pageSpotlights", [])
+    }
     for need, descriptor in rows:
         payload_id = need["payloadId"]
         source = sources[payload_id]
@@ -921,6 +1036,7 @@ def prepare_still_inputs(
             authorization=authorization,
             tools=tools,
             still_background=backgrounds.get(payload_id),
+            preserve_coordinates=payload_id in spotlight_ids,
         )
         binding = result.binding
         if binding != read_json_object(result.receipt_path)["binding"]:

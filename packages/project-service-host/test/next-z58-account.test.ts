@@ -5,12 +5,75 @@ import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import { accountFixture, isPresenceTicket } from "./account-fixture.js";
+import { accountFixture, holdCommentRefresh, isPresenceTicket } from "./account-fixture.js";
+import { opened } from "./next-live-studio.js";
 
-// Everything here is posted within the minute, so each message's time reads "Just now" (r2).
-// The times have their own checks in next-comment-types.test.ts.
+// The reply-loop fixtures are posted within the minute. Attribution and actions are checked separately.
 const lines = async (locator: { innerText(): Promise<string> }) =>
-  (await locator.innerText()).split("\n").filter(line => line && line !== "Just now");
+  (await locator.innerText()).split("\n").filter(line => line && !["Unknown author", "Just now", "Edit", "Delete"].includes(line));
+
+it("shows attribution during another person's reply and status changes, then on reload at both sizes", async () => {
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined,
+    { owner: "Mira Lane", editor: "Jonah Reed" });
+  await opened(h, async ({ rows, open }) => {
+    const comments = new ProjectCommentService(h.pool, h.auth);
+    const threadId = randomUUID();
+    const at = (minute: number) => new Date(2026, 11, 15, 9, minute);
+    // Give real saved events distinct times without waiting between browser actions.
+    const nextEventAt = (minute: number) => h.db.exec(
+      `ALTER TABLE stt_comment_events ALTER COLUMN created_at SET DEFAULT '${at(minute).toISOString()}'::timestamptz`);
+    await nextEventAt(2);
+    await comments.applyOperation(h.projectId, h.actors.owner!, { expectedCommentRevision: 0,
+      clientMutationId: randomUUID(), operation: { kind: "create", threadId, messageId: randomUUID(), body: "Question",
+        mentionActorIds: [], anchor: { kind: "block", blockId: rows[0] } } });
+    const [reader, writer] = await Promise.all([
+      open("viewer", "&panel=comments", page => page.clock.setFixedTime(at(20))), open("editor", "&panel=comments"),
+    ]);
+    const openThread = async (page: Page) => await page.locator(`[data-cmt-item="${threadId}"]`).click();
+    const discussion = reader.locator(`[data-cmt-panel="${threadId}"]`);
+    const chip = discussion.locator('[data-cmt-status="res"]');
+    const messages = discussion.locator("[data-cmt-msgs] > div");
+    const labels = () => messages.all().then(items => Promise.all(items.map(item =>
+      item.locator(':scope > [data-df-node="0.0"] > [data-df-node]').evaluateAll(slots => slots.map(slot => slot.textContent)))));
+    const reloadResolved = async () => {
+      await reader.reload();
+      await reader.locator('[data-cmt-grp="res"]').click();
+      await openThread(reader);
+    };
+    await openThread(reader);
+    await openThread(writer);
+    const people = [["@Mira Lane", "Tue 09:02"], ["@Jonah Reed", "Tue 09:05"]];
+    await expect.poll(labels).toEqual(people.slice(0, 1));
+    await nextEventAt(5);
+    await writer.locator("[data-cmt-composer]").fill("Answer");
+    await writer.locator("[data-cmt-post]").click();
+    await expect.poll(labels, { timeout: 10_000 }).toEqual(people);
+    const statusButton = writer.locator("[data-cmt-resolve]");
+    const eventLabels: string[][] = [];
+    for (const [action, minute, time] of [["Resolve", 10, "Tue 09:10"], ["Reopen", 15, "Tue 09:15"],
+      ["Resolve", 20, "Just now"]] as const) {
+      await expect.poll(() => statusButton.innerText()).toBe(action);
+      await nextEventAt(minute);
+      await statusButton.click();
+      eventLabels.push(["@Jonah Reed", time]);
+      await expect.poll(labels, { timeout: 10_000 }).toEqual([...people, ...eventLabels]);
+      expect(await chip.allInnerTexts()).toEqual(action === "Resolve" ? [`Resolved by @Jonah Reed · ${time}`] : []);
+    }
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await reader.setViewportSize(viewport);
+      await reloadResolved();
+      expect(await discussion.getAttribute("data-df-variant")).toBe(`${viewport.width}x${viewport.height}`);
+      expect(await chip.innerText()).toBe("Resolved by @Jonah Reed · Just now");
+      expect(await labels()).toEqual([...people, ...eventLabels]);
+      expect(await messages.locator("p").allInnerTexts()).toEqual(["Question", "Answer", "Resolved.", "Reopened.", "Resolved."]);
+      expect(await discussion.innerText()).not.toContain(h.actors.editor!.principalId);
+    }
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, null);
+    await reloadResolved();
+    expect(await chip.innerText()).toBe("Resolved by Unknown author · Just now");
+    expect(await labels()).toEqual([people[0], ...[people[1]!, ...eventLabels].map(([, time]) => ["Unknown author", time])]);
+  });
+}, 90_000);
 
 // #1562: a request-start event alone cannot distinguish a rejected mutation,
 // a failed/stale readback, or a saved reply that never reaches the discussion.
@@ -69,6 +132,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(context);
       await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();
@@ -216,7 +280,8 @@ async function replyLoop(fault?: "failed" | "rejected") {
             expect(response.status).toBe(200);
             const view = await response.json() as CommentPayload;
             expect(view).toMatchObject({ commentRevision: 7, documentRevision: before.revision });
-            await route.fulfill({ status: 200, json: { ...view, documentRevision: before.revision + 1 } });
+            // A read from before the reply cannot confirm it.
+            await route.fulfill({ status: 200, json: { ...view, commentRevision: 6 } });
           }, { times: 1 });
         }
         await composer.fill(sent);
@@ -294,7 +359,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
       await panel.locator(`[data-cmt-item="${done}"]`).click();
       const resolved = panel.locator(`[data-z58-discussion][data-cmt-panel="${done}"]`);
       await resolved.waitFor();
-      expect(await resolved.locator("[data-cmt-status]").innerText()).toBe("Resolved");
+      expect(await resolved.locator("[data-cmt-status]").innerText()).toMatch(/^Resolved by Unknown author · /u);
       expect(await lines(resolved.locator("[data-cmt-msgs]"))).toEqual(["Settled note", "Resolved."]);
       const reopen = resolved.locator("[data-cmt-resolve]");
       expect(await reopen.innerText()).toBe("Reopen");
@@ -332,6 +397,7 @@ async function withDiscussion(run: (page: Page,
     const browser = await chromium.launch();
     try {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(page.context());
       await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
@@ -483,6 +549,8 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
       expect(await composer.inputValue()).toBe("Keep this unsent draft");
       expect(await composer.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       expect(writes).toHaveLength(2);
+      // This test deliberately discards the unsent draft on reload.
+      page.once("dialog", async dialog => { expect(dialog.type()).toBe("beforeunload"); await dialog.accept(); });
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       expect(await badge.getAttribute("aria-label")).toContain("0 active");
@@ -635,14 +703,15 @@ it("creates selected-word discussions as owner, Researcher and Viewer, reopens t
         response.ok() && new URL(response.url()).pathname === path + "/collaboration-ticket";
       await Promise.all([page.waitForResponse(isTicket), page.goto(address)]);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
-      // Capture opens one connection. Remounting from Library to Comments
-      // must also reconnect the page's presence subscription.
+      // Capture opens one connection of its own. #1982: going from Library to Comments
+      // keeps the page's, with its presence, so nothing connects a second time.
       let tickets = 0;
+      page.on("response", response => { if (isTicket(response)) tickets++; });
       expect(commentStyles).toEqual([]);
-      await Promise.all([
-        page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
-        open(page,token,who!=="owner"),
-      ]);
+      await open(page,token,who!=="owner");
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.waitForTimeout(1_000);
+      expect(tickets).toBe(1);
       // Library loaded no Comments CSS; opening Comments in this same page loads
       // each file once, and the panel, its header and the read-only note are painted.
       expect([...commentStyles].sort()).toEqual(["/next/z45-comments-header.generated.css",

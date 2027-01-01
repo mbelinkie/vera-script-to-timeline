@@ -12,3 +12,9 @@ export function canEditAuthoring(role) {
 export function isAuthoringReadOnly(role) {
   return !canEditAuthoring(role);
 }
+
+/** The role the script's own page is drawn for. A locked script (#2046) reads as it does
+ * for a Viewer; the header and the side panel keep the person's real role. */
+export function scriptPageRole(receipt) {
+  return receipt?.scriptLocked ? "viewer" : receipt?.headerContext?.role;
+}

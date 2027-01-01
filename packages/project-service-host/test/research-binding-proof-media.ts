@@ -172,3 +172,17 @@ export async function makeResearchBindingProofMedia(
   }
   return { path, folder, digest: proof.digest, binding: proof.binding, python: proof.python, rebind };
 }
+
+/** A trusted worker stand-in for routing and saving tests. It never reads media. */
+export function writeReplacementWorker(path: string) {
+  return writeFile(path, `#!/usr/bin/env node
+const fs = require("node:fs");
+const { action, pin } = JSON.parse(fs.readFileSync(0, "utf8"));
+if (action !== "resolve") process.exit(4);
+console.log(JSON.stringify({
+  binding: { clipId: pin.clipId, clipVersion: pin.clipVersion, mediaReferenceId: pin.clipId,
+    loggedStartFrame: 12, loggedEndFrame: 108 },
+  descriptor: { logicalSourceBounds: { frameRate: { numerator: 24, denominator: 1 } } },
+}));
+`, { mode: 0o700 });
+}

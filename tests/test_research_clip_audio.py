@@ -6,6 +6,9 @@ import copy
 import hashlib
 import io
 import json
+import struct
+import subprocess
+import sys
 import wave
 from pathlib import Path
 from typing import Any
@@ -14,6 +17,7 @@ import pytest
 from issue177_package_fixture import make_package_case
 from test_prep_media_research import (
     CLIP_ID,
+    PROJECT_ID,
     VIDEO_ID,
     _catalog_record,
     _cut_response,
@@ -30,13 +34,109 @@ from vera_timeline_agent.build_timeline_once import (
     compile_prepared,
     package_compiled,
 )
+from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT
 from vera_timeline_agent.prep_media import prepare_project
+from vera_timeline_agent.research_authoring_media import (
+    saved_audio_peaks,
+    saved_audio_range_preview,
+    saved_clip_audio_duration,
+)
 from vera_timeline_agent.research_music import (
+    _artifact_path,
+    _logged_clip_source_pin,
     locate_research_music,
     prepare_clip_audio,
     prepare_selection,
 )
 from vera_timeline_agent.v2_package import _compiler_hash
+
+
+def test_saved_clip_audio_duration_without_frozen_binding(tmp_path: Path) -> None:
+    project_id = "20000000-0000-4000-8000-000000000001"
+    cue_id = "20000000-0000-4000-8000-000000000002"
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportStartMs"] = 1000
+    snapshot["loggedSelection"]["exportEndMs"] = 2000
+    evidence = {"snapshot": snapshot, "firstSample": 48000, "endSample": 96000}
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(b"\0\0" * 48000)
+    data = stream.getvalue()
+    source = _logged_clip_source_pin(
+        project_id, evidence, "sha256:" + hashlib.sha256(data).hexdigest()
+    )
+    path = _artifact_path(tmp_path, project_id, source["artifactId"])
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    cue = {"id": cue_id, "role": "dialogue", "source": source, "settings": {}}
+    document = {"id": project_id, "projectId": project_id, "rowAudioSpans": [cue]}
+    request = {"document": document, "cueId": cue_id}
+    assert saved_clip_audio_duration(tmp_path, request) == {"durationSamples": 48000}
+    assert document["rowAudioSpans"] == [cue]
+    path.unlink()
+    with pytest.raises(BuildJobError, match="missing"):
+        saved_clip_audio_duration(tmp_path, request)
+
+
+def test_saved_audio_preview_uses_delivered_range_gain_and_fades(
+    tmp_path: Path,
+) -> None:
+    project_id = "20000000-0000-4000-8000-000000000001"
+    cue_id = "20000000-0000-4000-8000-000000000002"
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportStartMs"] = 1000
+    snapshot["loggedSelection"]["exportEndMs"] = 2000
+    evidence = {"snapshot": snapshot, "firstSample": 48000, "endSample": 96000}
+    stream = io.BytesIO()
+    with wave.open(stream, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(
+            struct.pack("<h", 1000) * 12000 + struct.pack("<h", 10000) * 36000
+        )
+    data = stream.getvalue()
+    source = _logged_clip_source_pin(
+        project_id, evidence, "sha256:" + hashlib.sha256(data).hexdigest()
+    )
+    path = _artifact_path(tmp_path, project_id, source["artifactId"])
+    path.parent.mkdir(parents=True)
+    path.write_bytes(data)
+    (tmp_path / "media-paths.json").write_text("{}")
+    cue = {"id": cue_id, "role": "dialogue", "source": source, "settings": {}}
+    document = {"id": project_id, "projectId": project_id, "rowAudioSpans": [cue]}
+    request = {
+        "document": document,
+        "cueId": cue_id,
+        "preparedInputs": str(tmp_path),
+        "geometry": {
+            "frameRate": {"numerator": 24, "denominator": 1},
+            "sourceRange": {"startFrame": 6, "endFrame": 18},
+            "fadeInFrames": 2,
+            "fadeOutFrames": 2,
+            "gainDb": -20,
+        },
+    }
+    output = saved_audio_range_preview(tmp_path, request)
+    with wave.open(io.BytesIO(output), "rb") as wav:
+        assert wav.getnframes() == 24000
+        samples = struct.unpack("<24000h", wav.readframes(24000))
+    assert samples[0] == samples[-1] == 0
+    assert samples[2000] == 500
+    assert samples[12000] == 1000
+    assert samples[21999] == 500
+    # The waveform is the file itself, without this cue's gain and fades.
+    peaks = struct.unpack("<960b", saved_audio_peaks(tmp_path, request))
+    assert set(peaks[:240]) == {4}
+    assert set(peaks[240:]) == {39}
+    path.write_bytes(data[:-2] + b"\x00\x00")
+    with pytest.raises(BuildJobError, match="bytes changed"):
+        saved_audio_range_preview(tmp_path, request)
+    with pytest.raises(BuildJobError, match="bytes changed"):
+        saved_audio_peaks(tmp_path, request)
 
 
 @pytest.mark.slow
@@ -218,9 +318,8 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
                 timing["timelineOut"] = anchor(end // 24 - 1, "after")
             if role != "ambience":
                 timing["sourceOutFrame"] = end - start
+            # Speech saves no acknowledgment: Prep Media and the Build both warn.
             settings = {"gainDb": gain}
-            if role == "dialogue":
-                settings["narrationOverlapAcknowledged"] = True
             span = {
                 "id": occurrence_id,
                 "startRowId": row["id"],
@@ -264,6 +363,8 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
     frozen = json.loads((handoff / "compiler-dependencies.json").read_bytes())
     prepared_paths = json.loads((handoff / "media-paths.json").read_bytes())
     assert frozen["musicBindings"][0]["source"] == source
+    # Prep Media freezes the sound defaults; Build uses what it was handed.
+    assert frozen["rowAudioTreatment"] == DEFAULT_ROW_AUDIO_TREATMENT
     assert prepared_paths[locator] == paths[locator]
     compiled = compile_prepared(
         BuildOptions(handoff / "script.json", tmp_path / "build", handoff)
@@ -350,14 +451,20 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         )
         for event in audio
     }
+    lengths = {
+        event["music"]["spanId"]: event["recordRange"]["endFrame"]
+        - event["recordRange"]["startFrame"]
+        for event in audio
+    }
     defaults = {"music": 24, "ambience": 12, "effects": 0, "dialogue": 0}
     for span in document["rowAudioSpans"]:
         default = defaults[span.get("role", "music")]
         by_hand = span["settings"]
-        assert fades[span["id"]] == (
-            by_hand.get("fadeInMs", default * 1000 // 24) * 24 // 1000,
-            by_hand.get("fadeOutMs", default * 1000 // 24) * 24 // 1000,
-        )
+        fade_in = by_hand.get("fadeInMs", default * 1000 // 24) * 24 // 1000
+        fade_out = by_hand.get("fadeOutMs", default * 1000 // 24) * 24 // 1000
+        # Resolve holds both fades only up to one frame less than the sound.
+        room = lengths[span["id"]] - 1 - fade_in
+        assert fades[span["id"]] == (fade_in, max(0, min(fade_out, room)))
 
     if mixed:
         # The attested package above admits Ambience on A6. Exercise the
@@ -405,7 +512,7 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         wrong_provenance_delivery["v2Event"] = copy.deepcopy(wrong_provenance_event)
         with pytest.raises(
             workflow_v2.WorkflowV2Error,
-            match="row audio must be bound exclusively to its signed role lane",
+            match="a sound must be bound exclusively to signed audio A5-A8",
         ):
             workflow_v2._validate_view(
                 wrong_provenance_view,
@@ -462,8 +569,81 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
             event["trackId"] = track_id
             with pytest.raises(
                 workflow_v2.WorkflowV2Error,
-                match="row audio must be bound exclusively to its signed role lane",
+                match="a sound must be bound exclusively to signed audio A5-A8",
             ):
                 workflow_v2._validate_view(
                     changed, package.manifest, package.root, inventory
                 )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("removed", [False, True], ids=["expiry", "removal"])
+def test_clip_audio_worker_requests_fresh_credentials_during_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportEndMs"] = 14000
+    export = tmp_path / "exports"
+    export.mkdir()
+    media = tmp_path / "Media"
+    media.mkdir()
+    state = _ServerState(
+        [_catalog_record(snapshot)],
+        cut_body=_cut_response(export),
+        package_path=export / f"{CLIP_ID}-v7",
+        package_source=_generated_audio_cut(tmp_path / "generated", snapshot),
+    )
+    # The cut expires its incoming credential before returning the package.
+    state.authorize = lambda bearer: bearer == f"Bearer person-{len(state.requests)}"
+    monkeypatch.setenv("VERA_RESEARCH_BEARER", "ambient-host-bearer")
+    with (
+        _serve(state) as origin,
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "vera_timeline_agent.research_authoring_media",
+                str(media),
+                str(export),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as worker,
+    ):
+        assert worker.stdin and worker.stderr
+        try:
+            worker.stdin.write(
+                json.dumps(
+                    {
+                        "action": "prepare_clip_audio",
+                        "projectId": PROJECT_ID,
+                        "pin": snapshot,
+                        "privateResearchOrigin": origin,
+                    }
+                )
+                + "\n"
+            )
+            worker.stdin.flush()
+            for ordinal in range(1, 4):
+                assert worker.stderr.readline() == "request-research-credential\n"
+                credential = (
+                    {"denied": True}
+                    if removed and ordinal == 3
+                    else {"bearer": f"person-{ordinal}"}
+                )
+                worker.stdin.write(json.dumps(credential) + "\n")
+                worker.stdin.flush()
+            output, _ = worker.communicate(timeout=15)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+    assert state.package_path and state.package_path.is_dir()
+    assert [(r["method"], r["authorization"]) for r in state.requests] == (
+        [("GET", "Bearer person-1"), ("POST", "Bearer person-2")]
+        + ([] if removed else [("GET", "Bearer person-3")])
+    )
+    assert worker.returncode == (5 if removed else 0)
+    if not removed:
+        assert json.loads(output)["durationSamples"] == 96_000

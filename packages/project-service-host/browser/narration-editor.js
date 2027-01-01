@@ -1,5 +1,6 @@
-import { createBlankNarrationRow, rowGaps } from "./rows-editor.js";
+import { createBlankNarrationRow, rowGaps } from "./row-model.js";
 import { moveVisualBracket, proposeVisualRange, stepVisualBracket } from "./range-proposal.js";
+import { soundCrowdMessage, soundCrowds } from "./next/z23-music-model.js";
 import { ADD_VISUAL_TYPES, selectedSpokenWords } from "./visual-selection.js";
 
 const FOCUS_HINT = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -776,7 +777,6 @@ export function mountMusicBrackets(root, model, command) {
     }
     return best;
   }
-  const audioRoleName = role => ({ effects: "Sound effect", ambience: "Ambience", dialogue: "Speech" })[role];
   // Sort a copy by the same document-order targets used by the markers, not
   // by the order in which the writer happened to place the sounds.
   const pointOrder = (point, rowId) => {
@@ -802,8 +802,39 @@ export function mountMusicBrackets(root, model, command) {
   const audioNames = new Map();
   const labelCounts = new Map();
   const controls = element(doc, "div", "row-audio-controls");
+  const levelControl = (span, panel) => {
+    const group = element(doc, "fieldset", "row-audio-level");
+    group.append(element(doc, "legend", "", "Audio level"));
+    const saved = span.settings.level ?? "full";
+    for (const [level, text] of [["full", "Full"], ["low", "Low"]]) {
+      const label = element(doc, "label", "");
+      const input = element(doc, "input", "");
+      input.type = "radio"; input.name = `audio-level-${span.id}`; input.value = level;
+      input.checked = saved === level;
+      input.addEventListener("change", async () => {
+        group.disabled = true;
+        const accepted = await command({ kind: "edit_saved_row_audio", cueId: span.id,
+          expectedRevision: model.rowEditRevision ?? 0, edit: { kind: "level", level } }, "Audio level " + text);
+        // An accepted edit redraws this panel; a refused one shows the saved level again.
+        if (accepted) return;
+        group.disabled = false;
+        for (const other of group.querySelectorAll("input")) other.checked = other.value === saved;
+      });
+      label.append(input, ` ${text}`);
+      group.append(label);
+    }
+    panel.append(group);
+  };
+  const musicName = span => musicSpans.length === 1 ? "Sound" : `Sound ${musicSpans.indexOf(span) + 1}`;
+  for (const span of musicSpans) {
+    const panel = element(doc, "section", "row-audio-control");
+    panel.dataset.audioOccurrence = span.id;
+    panel.append(element(doc, "strong", "", `${musicName(span)}: ${span.source.researchSelection?.title ?? "Saved sound"}`));
+    levelControl(span, panel);
+    controls.append(panel);
+  }
   for (const span of placedAudio) {
-    const role = audioRoleName(span.role);
+    const role = "Sound";
     const source = span.source.researchSelection?.title || span.source.researchClipAudio?.snapshot.video.title;
     const start = anchorLabel(span.timing?.timelineIn);
     const end = anchorLabel(span.timing?.timelineOut);
@@ -843,8 +874,7 @@ export function mountMusicBrackets(root, model, command) {
       });
       panel.append(form);
     }
-    editForm(role + " gain", [{ name: "Gain (dB)", value: span.settings.gainDb ?? (span.role === "ambience" ? -18 : span.role === "dialogue" ? -6 : -12), min: -60, max: 0, step: "any" }],
-      ([gainDb]) => ({ kind: "gain", gainDb }));
+    levelControl(span, panel);
     if ((span.role === "effects" || span.role === "dialogue") && Number.isSafeInteger(span.timing?.sourceInFrame) && Number.isSafeInteger(span.timing?.sourceOutFrame)) {
       const start = span.timing.sourceInFrame, end = span.timing.sourceOutFrame;
       editForm(role + " trim", [{ name: "Source in (frame)", value: start, min: 0, max: Number.MAX_SAFE_INTEGER, step: 1 },
@@ -869,8 +899,7 @@ export function mountMusicBrackets(root, model, command) {
   spans.forEach(span => {
     // Keep the existing Music names and selectors independent of other roles.
     const music = (span.role ?? "music") === "music";
-    const role = audioRoleName(span.role);
-    const name = music ? (musicSpans.length === 1 ? "Music cue" : `Music cue ${musicSpans.indexOf(span) + 1}`) : audioNames.get(span.id);
+    const name = music ? musicName(span) : audioNames.get(span.id);
     const timing = span.timing ?? (music ? { timelineIn: { kind: "row_edge", blockId: span.startRowId, edge: "start" },
       timelineOut: { kind: "row_edge", blockId: span.endRowId, edge: "end" } } : {});
     for (const endpoint of ["timelineIn", "timelineOut"]) {
@@ -881,7 +910,7 @@ export function mountMusicBrackets(root, model, command) {
         review.append(element(doc, "p", "", `${name}: ${endpoint === "timelineIn" ? "start" : "end"} anchor needs review; the saved position is no longer current.`));
         continue;
       }
-      const button = element(doc, "button", `music-bracket music-bracket--${endpoint}`, music ? (endpoint === "timelineIn" ? "⌈♪" : "♪⌋") : (endpoint === "timelineIn" ? "⌈" + role[0] : role[0] + "⌋"));
+      const button = element(doc, "button", `music-bracket music-bracket--${endpoint}`, endpoint === "timelineIn" ? "⌈♪" : "♪⌋");
       button.type = "button";
       if (music) {
         button.dataset.musicCue = span.id;
@@ -937,6 +966,11 @@ export function mountMusicBrackets(root, model, command) {
       button.addEventListener("blur", () => { if (!handle.drag) reset(handle); });
     }
   });
+  for (const crowd of soundCrowds(model)) {
+    const note = element(doc, "p", "", soundCrowdMessage(crowd));
+    note.dataset.soundCrowd = crowd.rowId;
+    review.append(note);
+  }
   if (review.childElementCount) root.append(review);
   if (controls.childElementCount) root.append(controls);
   root.append(overlay);
@@ -1230,7 +1264,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   if (!row) return () => undefined;
   const { compositionChange, requestRender, projection, visualCommand, reselect, cancelReselect, commitReselect, previewReselect,
     attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText, commentWords,
-    textRefused } =
+    textRefused, captureAttemptedText } =
     options && typeof options === "object" ? options : {};
   const document = root.ownerDocument;
   const editor = element(document, "p", "narration-text narration-editor");
@@ -1238,7 +1272,8 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   editor.contentEditable = "true";
   editor.setAttribute("role", "textbox");
   editor.setAttribute("aria-multiline", "true");
-  editor.spellcheck = true;
+  editor.spellcheck = false;
+  editor.dataset.veraSpelling = "narration";
   renderEditor(editor, row);
 
   const hint = element(document, "p", "narration-focus-hint", FOCUS_HINT);
@@ -1484,7 +1519,12 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     try {
       // Invoke the app command immediately at the input event. The app owns
       // serialization and the document-wide refusal/render policy.
-      result = command(payload, label, { expectedRow: expectedRow(rowSnapshot), ...meta });
+      result = command(payload, label, { expectedRow: expectedRow(rowSnapshot), ...meta,
+        // The detached Stash editor can reject a queued command before its
+        // private model has these words. Opt in without changing live edits.
+        ...(captureAttemptedText && localRow.id === rowSnapshot.id && localRow.text !== rowSnapshot.text
+          ? { attemptedText: localRow.text } : {}),
+      });
     } catch {
       blockRefusedText();
       return Promise.resolve(false);
@@ -2139,12 +2179,13 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     hint.hidden = false;
   }
 
+  let spellingHold = 0;
   function onBlur() {
     pendingEdgeSpace = null;
     hint.hidden = true;
     const rowElement = root.closest("[data-row-id]");
     const requestIfExternal = () => {
-      if (!mounted || rowElement?.contains(document.activeElement)) return;
+      if (!mounted || spellingHold || rowElement?.contains(document.activeElement)) return;
       savedSelection = null;
       updateActions();
       if (typeof requestRender === "function") requestRender();
@@ -2183,6 +2224,27 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     typingBoundary += 1;
   }
 
+  function prepareSpelling(event) {
+    const hit = event.detail?.hit;
+    if (hit?.field !== editor || event.detail.adapter) return;
+    const valid = () => mounted && editor.isConnected && editor.isContentEditable &&
+      !editingBlocked && !refusedDraft && !reselect && !pendingSplit && !composing &&
+      editor.textContent === hit.text && localRow.text === hit.text && knownText === hit.text;
+    if (!valid()) return;
+    spellingHold++;
+    event.detail.adapter = { valid, release() {
+      spellingHold--;
+      if (!spellingHold && document.activeElement !== editor) onBlur();
+    }, replace(edit) {
+      if (!valid()) return false;
+      typingBoundary++;
+      // A spelling correction is deliberately not grouped with adjacent typing.
+      void replaceText(edit.start, edit.end, edit.text, "Correct spelling", { sourceText: hit.text, mayRebase: false });
+      typingBoundary++;
+      return true;
+    } };
+  }
+  editor.addEventListener("vera-spelling-prepare", prepareSpelling);
   editor.addEventListener("beforeinput", onBeforeInput);
   editor.addEventListener("input", fallbackInput);
   editor.addEventListener("compositionstart", onCompositionStart);
@@ -2256,6 +2318,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
       reselectEditor.cleanup();
     }
     closeVisualMenu();
+    editor.removeEventListener("vera-spelling-prepare", prepareSpelling);
     editor.removeEventListener("beforeinput", onBeforeInput);
     editor.removeEventListener("input", fallbackInput);
     editor.removeEventListener("compositionstart", onCompositionStart);

@@ -47,8 +47,8 @@ export function browserRestoreDraftStore({ actorId, projectId }: Pick<BrowserAcc
 }
 
 /** Track the exact shared-text changes since this editor displayed the row. */
-export function watchDraftRowText(client: CollaborationClient, rowId: string, basis: string) {
-  const text = findDraftRowText(client.doc, rowId);
+export function watchDraftRowText(client: CollaborationClient, rowId: string, basis: string, field: "text" | "title" = "text") {
+  const text = findDraftRowText(client.doc, rowId, field);
   if (!text || text.toJSON() !== basis) return null;
   const edits: { at: number; end: number; inserted: number }[] = [];
   const observe: Parameters<typeof text.observe>[0] = ({ delta }) => {
@@ -66,8 +66,11 @@ export function watchDraftRowText(client: CollaborationClient, rowId: string, ba
   return {
     basis,
     get changed() { return edits.length > 0; },
+    /** Someone removed or replaced this text, so what was typed into it here has no place in the script.
+     *  A row moved to Stash keeps its text. */
+    get gone() { return text._item?.deleted === true; },
     map(start: number, end: number, editing: boolean) {
-      if (findDraftRowText(client.doc, rowId) !== text) return null;
+      if (findDraftRowText(client.doc, rowId, field) !== text) return null;
       for (const edit of edits) {
         const { at, end: removedEnd, inserted } = edit;
         // An edit may only replace the same characters from its displayed

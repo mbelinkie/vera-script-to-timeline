@@ -32,6 +32,7 @@ export function mountUndoMenu(host, edits, compact) {
   const decorate = () => {
     const button = caret();
     if (!button) return;
+    button.setAttribute("data-audit-controller", "true");
     button.removeAttribute("data-z11-unwired");
     button.setAttribute("aria-expanded", String(open));
     const existing = host.querySelector("[data-undolist]");
@@ -69,6 +70,7 @@ export function mountUndoMenu(host, edits, compact) {
   };
   const click = (event) => {
     if (event.target.closest?.("[data-undomenu]")) {
+      if (!open && edits.state()?.lock?.on && !edits.writable) return;
       toggle(!open);
       if (open && event.detail === 0) host.querySelector("[data-z50-steps]")?.focus();
       return;

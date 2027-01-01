@@ -128,6 +128,7 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
   let access = { projectId: receipt.project.projectId, actorId: receipt.actorId,
     role: receipt.headerContext.role, membershipVersion: receipt.membershipVersion,
     admissionGeneration: receipt.admissionGeneration,
+    archived: receipt.headerContext.archived,
     csrfToken: receipt.requestHeaders["X-VERA-CSRF"] };
   let lifetime, invalidatedVersion = 0, invalidatedAdmission;
   let suspended = false, disposed = false, denied = false;
@@ -149,7 +150,10 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
         if (!current()) return;
         // The ended client's ticket can never be used again. Even a normal
         // bfcache resume must not roll back to an older membership receipt.
-        if (!fresh || (fresh.membershipVersion <= invalidatedVersion &&
+        // Archiving a project and bringing it back (Research #286) keep the number. Only the
+        // server's own word for that counts: any other answer under an old number is stale.
+        const same = !!fresh?.archived === !!access.archived;
+        if (!fresh || (same && fresh.membershipVersion <= invalidatedVersion &&
             fresh.admissionGeneration === invalidatedAdmission) ||
             fresh.membershipVersion < access.membershipVersion ||
             (access.admissionGeneration !== undefined && (fresh.admissionGeneration === undefined ||
@@ -157,17 +161,21 @@ export function mountScriptPresence(host, receipt, media, refreshHeaderAccess, o
           denied = true;
           stop();
           openPresence?.denied?.();
+          receipt.accessEnded?.();
           return;
         }
         await refreshHeaderAccess(fresh, current, signal);
         if (!current()) return;
         access = fresh;
+        // Verified as of now. From here the checks above against `access` keep an older receipt out.
+        invalidatedVersion = 0;
+        invalidatedAdmission = undefined;
       }
       const open = openPresence ?? (await import("/live-authoring.js")).openLiveAuthoring;
       if (!current()) return;
       const binding = await open(access, 0, { signal, onAccessEnded: terminal => {
         if (!current()) return;
-        if (terminal) denied = true;
+        if (terminal) { denied = true; receipt.accessEnded?.(); }
         else { invalidatedVersion = access.membershipVersion; invalidatedAdmission = access.admissionGeneration; }
         stop();
         if (!terminal) void start(true);

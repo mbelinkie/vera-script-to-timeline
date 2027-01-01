@@ -4,6 +4,7 @@ import { derivedCoverageIdV2, isCoverageRefusalV2, redistributeCoverageV2 } from
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { markStashOriginEditedV2 } from "./authoring-v2-stash-origin.js";
 import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { hasPresenterChoicesV2 } from "./presenter-choices.js";
 import { wordCoverageOffsetV2 } from "./authoring-v2-validation.js";
 import { cutNarrationWordRangeV2, moveWordAnchoredEntitiesToStashV2, type RowWordSelectionV2 } from "./authoring-v2-row-split-join.js";
 
@@ -213,10 +214,10 @@ export function prepareStashWordCutV2(
         ? wordCoverageOffsetV2(boundary.anchor, row) : null;
     return start !== null && movedIds.includes(originalSpoken[start]?.id ?? "");
   });
-  // Word-bound annotations, beats and overlays also require spoken words and
+  // Word-bound annotations, beats, take choices and overlays also require spoken words and
   // stay a saved row, rather than becoming invalid anchors in a plain note.
   const movedWordObjects = saved.overlayEvents.length > 0 ||
-    (saved.annotations?.length ?? 0) > 0 || (saved.performanceBeats?.length ?? 0) > 0;
+    (saved.annotations?.length ?? 0) > 0 || (saved.performanceBeats?.length ?? 0) > 0 || hasPresenterChoicesV2(saved);
   const kind = movedVisual || movedAuthoredCamera || movedWordObjects ? "row" : "note";
   if (kind === "note") {
     // An earlier-start On Camera framing remains with the source. A compact

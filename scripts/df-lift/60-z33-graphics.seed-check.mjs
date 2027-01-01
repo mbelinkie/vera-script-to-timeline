@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { seedId } from "../seed-design-script.mjs";
 import { URL } from "node:url";
-import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { assertReceipt, holdCommentRefresh, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { formatMeasurement, withMeasurementState } from "./measure-region.mjs";
 import { isZ33GraphicViewer, stateHook } from "./z33-graphics.measure-state.mjs";
 
@@ -34,8 +34,8 @@ function expectedGraphic(saved, report) {
   assert.ok(row.primaryVisualSequence.slots.some(slot => slot.kind === "content" &&
     slot.payload?.kind === "visual" && slot.payload.pictureKind !== "graphic"),
   "underlying primary visual remains distinct from the overlay");
-  // The seed types no line, so the card is named by the saved country, "otis" (#138, approved 2026-12-22).
-  const title = event.payload.displayName?.trim() ? event.payload.displayName : "Lower third · Otis";
+  // With automatic lines, the card displays the saved country and year.
+  const title = event.payload.displayName?.trim() ? event.payload.displayName : "Lower third · Switzerland 2024";
   return { row: row.id, id: event.id, payload: event.payload.payloadId,
     graphic: event.payload.source.graphicId, revision: event.payload.source.revisionId,
     templateRevision: event.lowerThird.templateRevision, title };
@@ -101,11 +101,50 @@ const defaultState = { name: "default", template: "z33-graphic-default" };
 const viewerState = { name: "role-viewer", template: "z33-graphic-viewer" };
 const note = locator => locator.evaluate(el => {
   const after = getComputedStyle(el, "::after");
-  return after.display === "none" ? null : after.content;
+  return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
+// The local Producer seed has no signed-in comment capability. Its transparent
+// graphic can be deleted, but cannot be converted, trimmed, stashed or commented on.
+// Opening and dismissing the real menu must not activate the lower-third editor
+// or change even the unsaved writer state/Undo history.
+async function assertMenuRoundTrip(next, menu, activate, keyboard = false) {
+  const popup = next.locator("[data-menu-pop]");
+  const fields = next.locator("[data-z72-panel]");
+  const writer = () => next.evaluate(async () => {
+    const { document, undo, revision, save } = (await import("/next/app.js")).currentEdits();
+    return { document, undo, revision, save };
+  });
+  const before = await writer();
+  assert.equal(before.save, "saved");
+  assert.equal(await popup.count(), 0);
+  assert.equal(await fields.count(), 0);
+  assert.equal(await menu.getAttribute("data-z33-unwired"), null);
+  assert.equal(await menu.getAttribute("aria-haspopup"), "menu");
+  assert.equal(await menu.getAttribute("aria-label"), "Visual actions: Delete");
+  assert.equal(await menu.getAttribute("aria-expanded"), "false");
+  await activate();
+  assert.equal(await popup.count(), 1);
+  assert.equal(await popup.getAttribute("aria-label"), "Graphic actions");
+  assert.equal(await menu.getAttribute("aria-expanded"), "true");
+  const items = popup.locator("[role=menuitem]");
+  assert.deepEqual(await items.allInnerTexts(), ["Delete"]);
+  assert.equal(await items.getAttribute("data-z51-action"), "delete");
+  assert.equal(await items.getAttribute("aria-disabled"), null);
+  assert.equal(await items.getAttribute("data-z51-unwired"), null);
+  if (keyboard) assert.equal(await items.evaluate(el => el === document.activeElement), true);
+  assert.equal(await fields.count(), 0);
+  assert.deepEqual(await writer(), before);
+  await next.keyboard.press("Escape");
+  assert.equal(await popup.count(), 0);
+  assert.equal(await menu.getAttribute("aria-expanded"), "false");
+  assert.equal(await menu.evaluate(el => el === document.activeElement), true);
+  assert.equal(await fields.count(), 0);
+  assert.deepEqual(await writer(), before);
+}
+
 // The manifest's own app setup must reach the design's state on the real page: the whole
-// card on screen, and no unavailable note (which would be drawn over the capture).
+// card on screen, with no unavailable note or open panel (either would be drawn over the capture).
 async function assertCaptureState(page, region, viewport) {
   const { runStep } = await import("../visual-fidelity-capture.mjs");
   for (const step of region.app.setup) assert.equal(await runStep(page, step, "app", viewport), "done");
@@ -114,13 +153,14 @@ async function assertCaptureState(page, region, viewport) {
     const pane = document.querySelector("#next-page-scroller").getBoundingClientRect();
     return {
       whole: box.top >= pane.top && box.bottom <= pane.bottom,
+      panels: document.querySelectorAll('[data-f="float"]').length,
       notes: [...document.querySelectorAll("#z20-script *")].filter(node => {
         const after = getComputedStyle(node, "::after");
-        return after.content === '"Not available yet"' && after.display !== "none";
+        return (after.content === '"Not available yet"' || node.hasAttribute("data-z33-note")) && after.display !== "none";
       }).length,
     };
   });
-  assert.deepEqual(state, { whole: true, notes: 0 }, region.id + " capture state");
+  assert.deepEqual(state, { whole: true, panels: 0, notes: 0 }, region.id + " capture state");
 }
 
 async function writeMeasurement(evidence, region, viewport, measurement) {
@@ -136,6 +176,7 @@ async function viewerEvidence({ browser, viewer, origin, projectId, saved, readS
     const plan = stateHook.plan(region, { role: session.role });
     assert.ok(plan, "actual Viewer session has an enrolled measurement plan");
     const page = await session.context.newPage();
+    await holdCommentRefresh(page);
     const traffic = recordNextRequests(page, session.origin);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
@@ -184,7 +225,7 @@ async function viewerEvidence({ browser, viewer, origin, projectId, saved, readS
       assert.equal(before.menus, 0);
       assert.equal(await note(card), null);
       await card.hover();
-      assert.equal(await note(card), '"Not available yet"');
+      assert.equal(await note(card), '"You can view this graphic but not edit it."');
       await verify();
       assert.deepEqual(await snapshot(), before, "Viewer hover is inert");
       await card.click();
@@ -229,7 +270,8 @@ export default {
   },
   async afterLoad({ next, viewport, saved }, { expected }) {
     await assertGraphic(next, expected, viewport, defaultState);
-    // This pinned overlay event is inert even for writers: DF-51 does not resolve overlay events.
+    // Writers open the lower third's fields from its card (#1176). Its ⋯ now
+    // opens the independent graphic-actions menu (#2428).
     const shown = locator => locator.evaluate(el => getComputedStyle(el).opacity);
     const card = next.locator(selector);
     const menu = card.locator("[data-vmore]");
@@ -237,11 +279,12 @@ export default {
     assert.equal(await note(menu), null);
     assert.equal(await shown(menu), "0");
     await card.hover();
-    assert.equal(await note(card), '"Not available yet"');
+    assert.equal(await note(card), null);
     assert.equal(await shown(menu), "1");
     await menu.hover();
-    assert.equal(await note(menu), '"Not available yet"');
-    assert.equal(await note(card), null, "one note at a time");
+    assert.equal(await note(menu), null);
+    assert.equal(await menu.getAttribute("data-z33-unwired"), null);
+    assert.equal(await note(card), null);
     await next.mouse.move(0, 0);
     assert.equal(await note(menu), null);
     assert.equal(await shown(menu), "0");
@@ -256,14 +299,20 @@ export default {
       await next.keyboard.press("Tab");
     }
     assert.equal(await card.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(card), '"Not available yet"');
-    for (const key of ["Enter", " "]) await next.keyboard.press(key);
-    await next.keyboard.press("Tab");
-    assert.equal(await menu.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(menu), '"Not available yet"');
+    assert.equal(await note(card), null);
     for (const key of ["Enter", " "]) {
       await next.keyboard.press(key);
-      assert.equal(await next.locator("[data-menu-pop]").count(), 0);
+      await next.locator("[data-z72-panel]").waitFor();
+      await next.keyboard.press("Escape");
+      assert.equal(await next.locator("[data-z72-panel]").count(), 0);
+      assert.equal(await card.evaluate(el => el === document.activeElement), true, "closing the fields returns to the card");
+    }
+    await next.keyboard.press("Tab");
+    assert.equal(await menu.evaluate(el => el === document.activeElement), true);
+    assert.equal(await note(menu), null);
+    assert.equal(await menu.getAttribute("data-z33-unwired"), null);
+    for (const key of ["Enter", "Space"]) {
+      await assertMenuRoundTrip(next, menu, () => next.keyboard.press(key), true);
     }
     await next.evaluate(() => document.activeElement?.blur());
     await assertGraphic(next, expected, viewport, defaultState);
@@ -310,9 +359,8 @@ export default {
     } finally { await handle.dispose(); }
     const beforeClick = requests.length;
     const menu = next.locator(selector + " [data-vmore]");
-    // Overlay events have no DF-51 menu target, including in a writable session.
-    await menu.click();
-    assert.equal(await next.locator("[data-menu-pop]").count(), 0);
+    // Native pointer activation opens the same menu without saving anything.
+    await assertMenuRoundTrip(next, menu, () => menu.click());
     assert.equal(requests.length, beforeClick);
     assert.equal(next.url(), url);
     await assertGraphic(next, expected, viewport, defaultState);

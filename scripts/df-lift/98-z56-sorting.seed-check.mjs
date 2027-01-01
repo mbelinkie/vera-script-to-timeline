@@ -1,6 +1,7 @@
 /* global document, getComputedStyle -- the evaluate callbacks run in the page. */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
 import { captureComposition } from "./composition-coverage.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
@@ -13,7 +14,7 @@ const body = "#next-sort-body";
 const ready = (page, frame) => page.locator(frame + '[data-state="ready"]').waitFor();
 const note = locator => locator.evaluate(node => {
   const after = getComputedStyle(node, "::after");
-  return after.display === "none" ? null : after.content;
+  return after.display === "none" || after.content === "none" || after.content === "normal" ? null : after.content;
 });
 
 // The saved sections and their rows, read from the page's own receipt.
@@ -103,24 +104,87 @@ async function assertCollapse(page) {
   assert.equal(await list.locator('[data-orow][data-z56-section-index="0"]').count(), rows);
 }
 
-// Expansion and Stash remain honestly unavailable in this slice.
-async function assertInert(page) {
+// A summary is an inspection action, not a selection, move or save.
+async function assertSummary(page, viewport, evidence) {
   const list = page.locator(body);
   const url = page.url();
-  const before = await list.innerHTML();
-  const controls = list.locator("[data-z56-unwired]");
-  assert.ok(await controls.count() > 0);
-  await page.mouse.move(0, 0);
-  for (const marker of ["[data-obody]"]) {
-    const control = list.locator(marker).first();
-    assert.equal(await note(control), null, marker + " note hidden at rest");
-    await control.hover();
-    assert.equal(await note(control), '"Not available yet"', marker);
-    await page.mouse.move(0, 0);
-  }
-  await controls.evaluateAll(nodes => nodes.forEach(node => node.click()));
-  assert.equal(await list.innerHTML(), before);
+  const first = list.locator("[data-orow]").first();
+  const second = list.locator("[data-orow]").nth(1);
+  const summary = first.locator("[data-obody]");
+  const id = await first.getAttribute("data-orow");
+  const id2 = await second.getAttribute("data-orow");
+  const receipt = () => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
+  const saved = await receipt();
+  const block = saved.document.activeDraft.blocks.find(block => block.id === id);
+  const detail = list.locator(`[data-z56-detail="${id}"]`);
+  await summary.click();
+  assert.equal(await first.getAttribute("aria-expanded"), "true", "click expands the real row");
+  assert.equal(await summary.getAttribute("data-z56-unwired"), null);
+  assert.equal(await detail.locator("[data-prose]").textContent(), block.text);
+  assert.equal(await detail.locator("[data-z20-block]").getAttribute("data-z20-block"), id);
+  assert.equal(await detail.locator("[data-z22-cap]").count(), 2);
+  assert.equal(await detail.locator("[data-z30-card]").count(), 1);
+  assert.equal(await detail.locator("[data-z31-footage]").count(), 1);
+  assert.match(await detail.locator("[data-z31-footage]").innerText(), /needed[\s\S]*No sound/u);
+  const returned = detail.locator('[data-z35-return][data-df-lift="z35-return-viewer"]');
+  assert.equal(await returned.locator('[data-df-node="0.1.2.0"]').textContent(), "↩ OC resumes");
+  // The locked return template deliberately renders the label in uppercase.
+  assert.match(await returned.innerText(), /^↩ OC RESUMES\s+Framing:\s+Tight$/u);
+  assert.equal(await detail.locator("[data-z34-lane]").count(), 1);
+  assert.equal(await detail.locator('[contenteditable=true], [tabindex="0"], [data-vmore], [data-rowmenu]').count(), 0);
+  assert.deepEqual(await first.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.outlineWidth, style.outlineStyle, style.outlineColor];
+  }), ["2px", "solid", "rgb(196, 155, 80)"]);
+  assert.equal(await first.evaluate(el => el === document.activeElement), true);
+  assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "false");
+  // Keep the expanded state separate from the locked collapsed composition.
+  // The receipt records geometry only; an image-capable reviewer judges the PNG.
+  const panel = await detail.boundingBox();
+  const listBox = await list.boundingBox();
+  const rowBox = await first.boundingBox();
+  assert.ok(panel && listBox && rowBox && panel.width > 0 && panel.height > 0);
+  assert.ok(panel.x >= listBox.x && panel.x + panel.width <= listBox.x + listBox.width + 1,
+    "expanded content stays inside the Sorting list");
+  assert.ok(panel.y >= rowBox.y + rowBox.height - 1, "expanded content follows its summary");
+  await captureComposition(page, "sorting", viewport, path.join(evidence, "summary-expanded"));
+  await page.keyboard.press("Space");
+  assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "true");
+  assert.equal(await first.getAttribute("aria-expanded"), "true");
+  await page.keyboard.press("Enter");
+  assert.equal(await detail.count(), 0);
+  await page.keyboard.press("Enter");
+  assert.equal(await detail.count(), 1);
+  await second.locator("[data-obody]").click();
+  assert.equal(await detail.count(), 0);
+  assert.equal(await list.locator(`[data-z56-detail="${id2}"]`).count(), 1);
+  assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Escape");
+  assert.equal(await list.locator("[data-z56-detail]").count(), 0);
+  assert.equal(await second.evaluate(el => el === document.activeElement), true);
+  assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "true");
+  await page.keyboard.press("Escape");
+  assert.equal(await first.locator("[data-ogutter]").getAttribute("aria-pressed"), "false");
+  await summary.click();
+  await summary.click();
+  assert.equal(await detail.count(), 0);
+  const footage = list.locator("[data-orow]:has([data-oclip])").first();
+  const footageId = await footage.getAttribute("data-orow");
+  await footage.locator("[data-obody]").click();
+  const footageDetail = list.locator(`[data-z56-detail="${footageId}"]`);
+  assert.equal(await footageDetail.locator('[data-z31-kind="visual_only"]').count(), 1);
+  assert.equal(await footageDetail.locator('[data-z31-kind="visual_only"]').getAttribute("data-z31-row"), footageId);
+  assert.equal(await footageDetail.locator('[contenteditable=true], [tabindex="0"], [data-vmore], [data-rowmenu]').count(), 0);
+  // Bring the opened Footage row into view for the full-window receipt.
+  await footage.evaluate(node => {
+    const scroller = node.ownerDocument.getElementById("next-page-scroller");
+    scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 12;
+  });
+  await captureComposition(page, "sorting", viewport, path.join(evidence, "summary-footage"));
+  await page.keyboard.press("Escape");
+  assert.equal(await footageDetail.count(), 0);
   assert.equal(page.url(), url);
+  assert.deepEqual(await receipt(), saved);
 }
 
 // Compare like interaction states as well as the complete return to rest.
@@ -148,6 +212,22 @@ async function assertChromeInert(page, requests, frames, saved, pending = false)
     const count = [requests.length, frames.length];
     const chrome = [await toolbar.innerHTML(), await status.innerHTML()];
     await control.hover();
+    if (!pending) {
+      assert.equal(await note(control), null);
+      assert.equal(await control.getAttribute("aria-description"), null);
+      assert.equal(await control.getAttribute("aria-disabled"), "true");
+      assert.equal(await control.getAttribute("data-z56-unwired"), null);
+      await control.click({ force: true });
+      await control.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Space");
+      await settle();
+      assert.deepEqual([requests.length, frames.length], count);
+      assert.deepEqual(await receipt(), before);
+      await control.evaluate(node => node.blur());
+      assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], chrome);
+      continue;
+    }
     assert.equal(await note(control), '"Not available yet"');
     assert.equal(await control.getAttribute("aria-description"), "Not available yet");
     const described = [await toolbar.innerHTML(), await status.innerHTML()];
@@ -229,9 +309,9 @@ export default {
         await assertCollapse(next);
         await next.waitForLoadState("networkidle");
         const beforeInert = [requests.length, frames.length];
-        await assertInert(next);
+        await assertSummary(next, viewport, evidence);
         await assertChromeInert(next, requests, frames, saved);
-        assert.deepEqual([requests.length, frames.length], beforeInert, "all inert controls make no requests");
+        assert.deepEqual([requests.length, frames.length], beforeInert, "inspection and inert controls make no requests");
         await assertPending(next, viewport, requests, frames, saved);
         const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
         await next.setViewportSize(VIEWPORTS[alternate]);
@@ -254,20 +334,25 @@ export default {
         await toggleAll();
         await assertSorting(next, viewport);
         assert.deepEqual(await excerpts(), initialExcerpts);
-        // A dismissed beforeunload must not leave Back latched or a stale
-        // focus intent. This is a transient synthetic guard, not an edit.
-        await next.evaluate(() => globalThis.addEventListener("beforeunload", event => {
-          event.preventDefault();
-          event.returnValue = "";
-        }, { once: true }));
-        const dismissed = next.waitForEvent("dialog").then(async dialog => {
-          assert.equal(dialog.type(), "beforeunload");
-          await dialog.dismiss();
+        // #1982: Back never leaves the page, so a page guarded against leaving asks nothing.
+        // (A cancelled full load releasing Back is z56-sort-bar.test.mjs.)
+        const asked = [];
+        const onDialog = dialog => { asked.push(dialog.type()); void dialog.accept(); };
+        next.on("dialog", onDialog);
+        await next.evaluate(() => {
+          globalThis.guard = event => { event.preventDefault(); event.returnValue = ""; };
+          globalThis.addEventListener("beforeunload", globalThis.guard);
         });
-        await Promise.all([dismissed, next.locator("#next-z11-row2 [data-oback]").click({ noWaitAfter: true })]);
-        assert.match(next.url(), /z56-state=sorting/u);
-        await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
+        await next.locator("#next-z11-row2 [data-oback]").click();
+        await assertScript(next, url, frame, saved);
+        await next.locator("#next-z11-row2 [data-otosort]").click();
+        await next.waitForURL(/z56-state=sorting/u);
+        await ready(next, frame);
         await assertSorting(next, viewport);
+        await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
+        await next.evaluate(() => globalThis.removeEventListener("beforeunload", globalThis.guard));
+        next.off("dialog", onDialog);
+        assert.deepEqual(asked, []);
         // Explicit keyboard Back leaves Sorting, restores the footer and focus.
         await next.locator("#next-z11-row2 [data-oback]").focus();
         await next.keyboard.press("Enter");
@@ -304,7 +389,7 @@ export default {
     await assertContentStress({ next, page, origin, projectId, saved, readSaved, evidence });
   },
   async denied({ denied }) {
-    assert.equal(await denied.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
+    assert.equal(await denied.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback], [data-obody], [data-z56-detail]").count(), 0);
   },
   async deniedVariants({ denied, url, frame, assertDenied }) {
     const direct = new globalThis.URL(url);
@@ -427,13 +512,17 @@ async function assertRealActions({ next, page, origin, saved, frame }) {
       assert.equal(await focusedId(), anchorRows[2]);
       await list.locator(rowSelector(anchorRows[4])).locator("[data-otext]").click();
       assert.equal(await focusedId(), anchorRows[4]);
+      assert.equal(await list.locator(rowSelector(anchorRows[4])).getAttribute("aria-expanded"), "true");
       await trialPage.keyboard.press("Shift+ArrowDown");
       assert.deepEqual(await selectedIds(), anchorRows.slice(4));
       await trialPage.keyboard.press("Shift+ArrowUp");
       assert.deepEqual(await selectedIds(), [anchorRows[4]]);
       await trialPage.keyboard.press("Escape");
+      assert.deepEqual(await selectedIds(), [anchorRows[4]], "Escape closes expansion before clearing selection");
+      assert.equal(await list.locator("[data-z56-detail]").count(), 0);
+      await trialPage.keyboard.press("Escape");
       assert.deepEqual(await selectedIds(), []);
-      assert.deepEqual(actions, [], "keyboard selection never previews or saves");
+      assert.deepEqual(actions, [], "keyboard selection and inspection never preview or save");
       await unchanged();
 
       const first = list.locator(rowSelector(moved[0]));
@@ -493,7 +582,19 @@ async function assertRealActions({ next, page, origin, saved, frame }) {
         await waitEnabled(trialPage, "data-oundo");
         await unchanged();
       };
+      const inspectPending = async () => {
+        const count = actions.length;
+        const selection = await selectedIds();
+        await first.locator("[data-obody]").click();
+        assert.equal(await first.getAttribute("aria-expanded"), "true");
+        assert.equal(await list.locator(`[data-z56-detail="${moved[0]}"]`).count(), 1);
+        assert.deepEqual(await selectedIds(), selection);
+        await waitOrder(trialPage, projected);
+        await unchanged();
+        assert.equal(actions.length, count, "inspection never previews or saves a pending move");
+      };
       await move();
+      await inspectPending();
       const back = trialPage.locator("[data-oback]");
       await back.focus();
       await trialPage.keyboard.press("Enter");
@@ -519,6 +620,7 @@ async function assertRealActions({ next, page, origin, saved, frame }) {
       await first.locator("[data-ogutter]").click();
       await second.locator("[data-ogutter]").click();
       await move();
+      await inspectPending();
       await trialPage.locator("[data-oback]").click();
       await trialPage.locator("[data-oaccept]").click();
       await trialPage.waitForURL(script);
@@ -603,7 +705,7 @@ async function assertViewer({ browser, viewer, origin, projectId, saved, frame }
         await page.setViewportSize(size);
         await page.goto(session.origin + "/next/?project=" + projectId + "&z56-state=sorting");
         await ready(page, frame);
-        assert.equal(await page.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
+        assert.equal(await page.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback], [data-obody], [data-z56-detail]").count(), 0);
         assert.deepEqual(await page.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
         assert.ok(traffic.requests.slice(requestStart).every(request => request.method === "GET"));
         // Direct authenticated requests with a real legal move are refused too;

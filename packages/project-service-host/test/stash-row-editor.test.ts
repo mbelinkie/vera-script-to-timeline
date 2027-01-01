@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 
-import { createStashRowEditorDocument } from "../browser/stash-row-editor.js";
+import { confirmedStaleSaveRefusal, createStashRowEditorDocument, refusedMemberTexts, retainRefusedMembers } from "../browser/stash-row-editor.js";
+import { documentStashSnapshot } from "../browser/stash-actions.js";
 
 const researchId = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 
@@ -50,6 +51,101 @@ function expectValid(document: ScriptDocumentV2) {
   const result = validateScriptDocumentV2(document);
   expect(result.valid, JSON.stringify(result.diagnostics)).toBe(true);
 }
+
+describe("copy-only refused saved-row words", () => {
+  it("requires a proven uncommitted refusal and changed Stash in the originating script", () => {
+    const { doc } = groupedDocument();
+    const scope = { projectId: doc.projectId, documentId: doc.id, stashSnapshot: documentStashSnapshot(doc) };
+    const refused = { ok: false, committed: false };
+    const changed = structuredClone(doc);
+    changed.stash = [];
+    expect(confirmedStaleSaveRefusal(refused, changed, scope)).toBe(true);
+    expect(confirmedStaleSaveRefusal(refused, doc, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(refused, { ...doc, rowEditRevision: (doc.rowEditRevision ?? 0) + 1 }, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(refused, { ...changed, projectId: researchId(99) }, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(refused, { ...changed, id: researchId(98) }, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(refused, undefined, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal({ ok: false, committed: true }, changed, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal({ ok: false }, changed, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(false, changed, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal({ ok: true, committed: false }, changed, scope)).toBe(false);
+  });
+  it("compares stable member IDs and preserves exact changed words in attempted order", () => {
+    const { doc } = groupedDocument();
+    const baseline = doc.stash!.flatMap((bundle) => bundle.rows);
+    const [first, second] = baseline;
+    const attempted = [
+      { ...second!, text: "HARBOUR\n [literal] " },
+      { ...first!, text: "LANTERN" },
+    ];
+    expect(refusedMemberTexts(baseline, attempted)).toEqual([
+      { rowId: second!.id, text: "HARBOUR\n [literal] " },
+      { rowId: first!.id, text: "LANTERN" },
+    ]);
+    expect(refusedMemberTexts(baseline, [second!, first!])).toEqual([]);
+    expect(refusedMemberTexts(baseline, [attempted[0]!, first!])).toEqual([
+      { rowId: second!.id, text: "HARBOUR\n [literal] " },
+    ]);
+  });
+
+  it("deduplicates by member and exact text within an editor, not across identical member text", () => {
+    const { doc } = groupedDocument();
+    const baseline = doc.stash!.flatMap((bundle) => bundle.rows);
+    const attempted = baseline.map((row) => ({ ...row, text: "HARBOUR" }));
+    const seen = new Map<string, Set<string>>();
+    const calls: string[] = [];
+    const retain = (text: string) => { calls.push(text); };
+    expect(retainRefusedMembers(baseline, attempted, seen, retain)).toBe(true);
+    expect(retainRefusedMembers(baseline, attempted, seen, retain)).toBe(false);
+    expect(retainRefusedMembers(baseline, [{ ...attempted[0]!, text: "HARBOUR again" }, attempted[1]!], seen, retain)).toBe(true);
+    expect(retainRefusedMembers(baseline, attempted, seen, retain)).toBe(false);
+    expect(calls).toEqual(["HARBOUR\nHARBOUR", "HARBOUR again"]);
+    expect(retainRefusedMembers(baseline, attempted, new Map(), retain)).toBe(true);
+    expect(calls.at(-1)).toBe("HARBOUR\nHARBOUR");
+  });
+
+  it("does not mark words retained if the scope callback declines", () => {
+    const { doc } = groupedDocument();
+    const baseline = doc.stash!.flatMap((bundle) => bundle.rows);
+    const attempted = [{ ...baseline[0]!, text: "HARBOUR" }];
+    const seen = new Map<string, Set<string>>();
+    expect(retainRefusedMembers(baseline, attempted, seen, () => false)).toBe(false);
+    expect(seen.size).toBe(0);
+    expect(retainRefusedMembers(baseline, attempted, seen, () => true)).toBe(true);
+    expect(retainRefusedMembers(baseline, attempted, seen, () => true)).toBe(false);
+  });
+
+  it("includes a new text-bearing member but not empty or metadata-only changes", () => {
+    const { doc } = groupedDocument();
+    const baseline = doc.stash!.flatMap((bundle) => bundle.rows);
+    const [first, second] = baseline;
+    const id = researchId(799999);
+    expect(refusedMemberTexts(baseline, [
+      { ...first!, text: "" }, { ...second!, version: second!.version + 1 },
+      { ...first!, id, text: "New row" },
+      { ...second!, id: researchId(799998), text: "" },
+    ])).toEqual([{ rowId: id, text: "New row" }]);
+    expect(refusedMemberTexts(baseline, [])).toEqual([]);
+  });
+
+  it("uses rejected optimistic text in preference to an older stage, only for its own member", () => {
+    const { doc } = groupedDocument();
+    const baseline = doc.stash!.flatMap((bundle) => bundle.rows);
+    const [first, second] = baseline;
+    const attempted = [{ ...first!, text: "Earlier" }, second!];
+    const before = structuredClone(attempted);
+    const refusedInputs = new Map([[first!.id, "Latest HARBOUR"], [researchId(799997), "Outside the editor"]]);
+    expect(refusedMemberTexts(baseline, attempted, refusedInputs)).toEqual([
+      { rowId: first!.id, text: "Latest HARBOUR" },
+    ]);
+    expect(refusedMemberTexts(baseline, baseline, refusedInputs)).toEqual([
+      { rowId: first!.id, text: "Latest HARBOUR" },
+    ]);
+    refusedInputs.set(first!.id, "");
+    expect(refusedMemberTexts(baseline, attempted, refusedInputs)).toEqual([]);
+    expect(attempted).toEqual(before);
+  });
+});
 
 describe("detached saved-row editor document", () => {
   it("moves a named Stash group to a private Draft lane without changing its source document", () => {
@@ -103,4 +199,17 @@ describe("detached saved-row editor document", () => {
     expect(stage.activeDraft.blocks.at(-2)).toMatchObject({ id: row.id, text: "Look closer" });
     expect(doc).toEqual(original);
   });
+});
+
+it("#2581 does not consume a member's refusal version when the callback refuses scope", () => {
+  const { doc } = groupedDocument();
+  const baseline = doc.stash!.flatMap(bundle => bundle.rows);
+  const overlay = new Map([[baseline[0]!.id, "HARBOUR"]]);
+  const seen = new Map<string, Set<string>>();
+  const calls: string[] = [];
+  expect(retainRefusedMembers(baseline, baseline, seen, () => false, overlay)).toBe(false);
+  expect(seen.size).toBe(0);
+  expect(retainRefusedMembers(baseline, baseline, seen, text => { calls.push(text); }, overlay)).toBe(true);
+  expect(calls).toEqual(["HARBOUR"]);
+  expect(retainRefusedMembers(baseline, baseline, seen, text => { calls.push(text); }, overlay)).toBe(false);
 });

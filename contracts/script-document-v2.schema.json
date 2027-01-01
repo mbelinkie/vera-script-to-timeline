@@ -106,6 +106,11 @@
       },
       "description": "Explicit picture-transition intent at an opening or between rows. Intent does not transfer automatically to new neighbors."
     },
+    "introOutro": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/IntroOutroV2" },
+      "description": "At most one Intro and one Outro. An entry whose row is gone is ignored, so two people editing at once never make the script unreadable."
+    },
     "rowAudioSpans": {
       "type": "array",
       "items": {
@@ -138,6 +143,7 @@
         "spokenText"
       ],
       "properties": {
+        "passage": { "$ref": "#/$defs/ResearchQuotePassageV2" },
         "researchQuoteId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -149,6 +155,10 @@
         },
         "researchQuoteVersion": {
           "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "sourceRemoved": {
+          "description": "The exact Research quote was confirmed removed when this occurrence was restored.",
+          "const": true
         },
         "displayText": {
           "type": "string",
@@ -285,10 +295,16 @@
         "quote": {
           "$ref": "#/$defs/StashResearchQuoteSnapshotV2"
         },
+        "backgroundEffect": { "$ref": "#/$defs/GraphicBackgroundEffectV2" },
+        "originalQuoteCue": {
+          "description": "Historical overlay spoken-word interval, independent of its background coverage and Stash location.",
+          "$ref": "#/$defs/OriginalVisualCueV2"
+        },
         "background": {
           "$ref": "#/$defs/StashResearchQuoteBackgroundV2"
         }
-      }
+      },
+      "dependentRequired": { "backgroundEffect": ["originalQuoteCue"] }
     },
     "StashResearchStillV2": {
       "type": "object",
@@ -393,7 +409,7 @@
           "items": {
             "type": "string",
             "maxLength": 100,
-            "pattern": "^resolve/native/simple/[a-z0-9]+(?:-[a-z0-9]+)*$"
+            "pattern": "^resolve/(native/simple|fusion/transition)/[a-z0-9]+(?:-[a-z0-9]+)*$"
           }
         }
       }
@@ -917,6 +933,9 @@
           "$ref": "#/$defs/ResearchPageRevisionSourceV2"
         },
         {
+          "$ref": "#/$defs/ResearchSavedPageSourceV2"
+        },
+        {
           "$ref": "#/$defs/GraphicRevisionSource"
         },
         {
@@ -1144,6 +1163,56 @@
         },
         "captureId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "ResearchSavedPageSourceV2": {
+      "description": "One exact long page saved in Research. savedPageDigest covers its sizes, strips and words. The raster is a small registered overview for provenance; a Build draws from the strips.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "researchProjectId",
+        "sourceId",
+        "savedPageId",
+        "savedPageDigest",
+        "pictureWidth",
+        "pictureHeight",
+        "rasterDigest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "kind": {
+          "const": "research_saved_page"
+        },
+        "researchProjectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "savedPageId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "savedPageDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "pictureWidth": {
+          "description": "The joined strips, in whole picture pixels. Camera and framing coordinates are on this grid.",
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "pictureHeight": {
+          "$ref": "#/$defs/PositiveSafeInteger"
         },
         "rasterDigest": {
           "$ref": "#/$defs/ContentHash"
@@ -1427,6 +1496,69 @@
         }
       ]
     },
+    "ArticlePresentationV2": {
+      "description": "Occurrence-local article camera and highlights on the exact saved capture. Word anchors are narration identities, not estimated preview timestamps.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["captureId", "captureVersion", "rasterDigest", "frames", "groups"],
+      "properties": {
+        "captureId": { "$ref": "#/$defs/EntityId" },
+        "captureVersion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rasterDigest": { "$ref": "#/$defs/ContentHash" },
+        "frames": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/ArticlePresentationFrameV2" } },
+        "groups": { "type": "array", "maxItems": 500, "items": { "$ref": "#/$defs/ArticlePresentationHighlightV2" } }
+      }
+    },
+    "ArticlePresentationFrameV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "first", "last", "crop", "outgoing"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "first": { "$ref": "#/$defs/WordInpointAnchor" },
+        "last": { "$ref": "#/$defs/WordInpointAnchor" },
+        "crop": { "$ref": "#/$defs/ArticlePresentationCropV2" },
+        "outgoing": { "enum": ["ease", "linear", "cut"] },
+        "preset": { "enum": ["wide", "top_center"] },
+        "automatic": { "type": "boolean" },
+        "matchedGroupIds": { "type": "array", "minItems": 1, "maxItems": 500, "uniqueItems": true, "items": { "$ref": "#/$defs/EntityId" } }
+      }
+    },
+    "ArticlePresentationCropV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 160 }
+      }
+    },
+    "ArticlePresentationBoxV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "x", "y", "width", "height"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0 },
+        "y": { "type": "number", "minimum": 0 },
+        "width": { "type": "number", "exclusiveMinimum": 0 },
+        "height": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "ArticlePresentationHighlightV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "on", "fadeInSeconds", "fadeOutSeconds", "boxes"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "on": { "$ref": "#/$defs/WordInpointAnchor" },
+        "off": { "$ref": "#/$defs/WordInpointAnchor" },
+        "fadeInSeconds": { "type": "number", "minimum": 0.1, "maximum": 2 },
+        "fadeOutSeconds": { "type": "number", "minimum": 0.1, "maximum": 2 },
+        "boxes": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "$ref": "#/$defs/ArticlePresentationBoxV2" } }
+      }
+    },
     "YouTubePresentationV2": {
       "type": "object",
       "additionalProperties": false,
@@ -1450,6 +1582,9 @@
         "player": {
           "$ref": "#/$defs/YouTubePresentationPlayerV2"
         },
+        "topComment": {
+          "$ref": "#/$defs/YouTubePresentationCommentRectV2"
+        },
         "frames": {
           "type": "array",
           "minItems": 0,
@@ -1458,6 +1593,7 @@
             "$ref": "#/$defs/YouTubePresentationFrameV2"
           }
         },
+        "narration": { "$ref": "#/$defs/YouTubeNarrationCuesV2" },
         "groups": {
           "type": "array",
           "minItems": 0,
@@ -1468,6 +1604,117 @@
         }
       },
       "description": "Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority."
+    },
+    "YouTubeNarrationCuesV2": {
+      "description": "Narration-clock authored intent. Nonempty narration cues are exclusive with nonempty source-clock frames and groups. Retained anchors can become stale without losing the saved intent.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frames",
+        "groups"
+      ],
+      "properties": {
+        "frames": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubeNarrationFrameV2"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubeNarrationHighlightV2"
+          }
+        }
+      }
+    },
+    "YouTubeNarrationFrameV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "first",
+        "last",
+        "crop",
+        "outgoing"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "first": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "last": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "crop": {
+          "$ref": "#/$defs/YouTubePresentationCropV2"
+        },
+        "outgoing": {
+          "type": "string",
+          "enum": [
+            "ease",
+            "linear",
+            "cut"
+          ]
+        },
+        "preset": {
+          "description": "The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.",
+          "type": "string",
+          "enum": [
+            "whole_player",
+            "video",
+            "details",
+            "top_comment"
+          ]
+        }
+      }
+    },
+    "YouTubeNarrationHighlightV2": {
+      "description": "Absent off word means the highlight remains on through the end.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "on",
+        "fadeInSeconds",
+        "fadeOutSeconds",
+        "boxes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "on": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "off": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "fadeInSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "fadeOutSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "boxes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationBoxV2"
+          }
+        }
+      }
     },
     "YouTubePresentationPlayerV2": {
       "description": "Where the clip plays on the page. Absent uses the template rectangle. A measurement never replaces a writer's correction for the same revision.",
@@ -1490,6 +1737,20 @@
         "y": { "type": "number", "minimum": 0, "maximum": 2880 },
         "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
         "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 }
+      }
+    },
+    "YouTubePresentationCommentRectV2": {
+      "description": "The first comment in page units (1280 by 2880), measured on one immutable capture revision. textRight is the right edge of its widest line; older captures do not have it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revisionId", "x", "y", "width", "height"],
+      "properties": {
+        "revisionId": { "$ref": "#/$defs/EntityId" },
+        "x": { "type": "number", "minimum": 0, "maximum": 1280 },
+        "y": { "type": "number", "minimum": 0, "maximum": 2880 },
+        "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 },
+        "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 2880 },
+        "textRight": { "type": "number", "exclusiveMinimum": 0, "maximum": 1280 }
       }
     },
     "YouTubePresentationCapturePinV2": {
@@ -1587,6 +1848,7 @@
       }
     },
     "YouTubePresentationCropV2": {
+      "description": "Top-left and width in page units; height is width * 9 / 16. A framing may reach past the 1280 by 2880 page, where it is white, but always shows some of it.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -1597,18 +1859,18 @@
       "properties": {
         "x": {
           "type": "number",
-          "minimum": 0,
+          "minimum": -2560,
           "maximum": 1280
         },
         "y": {
           "type": "number",
-          "minimum": 0,
+          "minimum": -1440,
           "maximum": 2880
         },
         "width": {
           "type": "number",
           "minimum": 160,
-          "maximum": 1280
+          "maximum": 2560
         }
       }
     },
@@ -1642,6 +1904,11 @@
             "linear",
             "cut"
           ]
+        },
+        "preset": {
+          "description": "The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.",
+          "type": "string",
+          "enum": ["whole_player", "video", "details", "top_comment"]
         }
       }
     },
@@ -1783,6 +2050,7 @@
         "pagePin": { "$ref": "#/$defs/PagePlacementPinV2" },
         "pageCues": { "type": "array", "items": { "$ref": "#/$defs/PageSpotlightCueV2" } },
         "pageFraming": { "$ref": "#/$defs/PageFramingV2" },
+        "articlePresentation": { "$ref": "#/$defs/ArticlePresentationV2" },
         "framingPolicy": {
           "type": "string",
           "enum": [
@@ -1796,7 +2064,10 @@
           "description": "Per-occurrence still-image override; absent inherits the frozen authoring default."
         },
         "researchClip": {
-          "$ref": "#/$defs/ResearchClipSnapshotV2"
+          "oneOf": [
+            { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+            { "$ref": "#/$defs/ResearchPlainClipSnapshotV2" }
+          ]
         },
         "researchStill": {
           "$ref": "#/$defs/ResearchStillSnapshotV2",
@@ -1928,7 +2199,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "research_page_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "research_saved_page", "url"]
                   }
                 },
                 "required": [
@@ -2596,6 +2867,8 @@
         "backgroundPayloadId"
       ],
       "properties": {
+        "passage": { "$ref": "#/$defs/ResearchQuotePassageV2" },
+        "highlightPassage": { "const": true },
         "researchQuoteId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -2610,6 +2883,10 @@
         },
         "researchQuoteVersion": {
           "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "sourceRemoved": {
+          "description": "The exact Research quote was confirmed removed when this occurrence was restored.",
+          "const": true
         },
         "displayText": {
           "type": "string"
@@ -3104,6 +3381,17 @@
         }
       ]
     },
+    "GraphicBackgroundEffectV2": {
+      "type": "object",
+      "description": "Picture effect owned by a Quote Box or Table; absence means off.",
+      "additionalProperties": false,
+      "required": ["enabled", "blur", "darken"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "blur": { "type": "number", "minimum": 0, "maximum": 1 },
+        "darken": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
     "OverlayEventV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3132,11 +3420,21 @@
         "table": {
           "$ref": "#/$defs/TableV2"
         },
+        "backgroundEffect": {
+          "$ref": "#/$defs/GraphicBackgroundEffectV2"
+        },
         "version": {
           "$ref": "#/$defs/EntityVersion"
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "backgroundEffect": {} }, "required": ["backgroundEffect"] },
+          "then": { "anyOf": [
+            { "properties": { "quoteBox": {} }, "required": ["quoteBox"] },
+            { "properties": { "table": {} }, "required": ["table"] }
+          ] }
+        },
         {
           "if": {
             "anyOf": [
@@ -3221,6 +3519,117 @@
             { "type": "object", "additionalProperties": { "anyOf": [{ "type": "number" }, { "type": "boolean" }] } }
           ]
         }
+      }
+    },
+    "PresenterWordMarksV2": {
+      "description": "Four characters for each word, derived from its word ID, in order. They tell which position a surviving word had after other words were added or removed. ---- is a position with no word in the script.",
+      "type": "string",
+      "minLength": 4,
+      "pattern": "^(?:[0-9a-z]{4}|----)+$"
+    },
+    "PresenterReadingWordsV2": {
+      "description": "A run of script words and the words of the reading they use. One value, so a live merge never mixes two people's edges. A word ID missing from the script means the words changed since; it is never invalid.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startTokenId", "endTokenId", "from", "to", "wordMarks"],
+      "properties": {
+        "startTokenId": { "$ref": "#/$defs/EntityId" },
+        "endTokenId": { "$ref": "#/$defs/EntityId" },
+        "from": { "$ref": "#/$defs/NonNegativeSafeInteger", "description": "First position used in the reading's words." },
+        "to": { "$ref": "#/$defs/NonNegativeSafeInteger", "description": "Last position used, included." },
+        "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2", "description": "One mark for each position from from to to." }
+      }
+    },
+    "PresenterReadingChoiceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "readingId", "words", "chosenBy"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "readingId": { "$ref": "#/$defs/EntityId", "description": "A reading in the project's presenter recordings catalogue." },
+        "words": { "$ref": "#/$defs/PresenterReadingWordsV2" },
+        "chosenBy": { "enum": ["editor", "suggestion"] },
+        "timingAccepted": { "description": "The editor listened to uncertain timing and accepted it.", "const": true }
+      }
+    },
+    "PresenterPickupV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "words", "note"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "words": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["startTokenId", "endTokenId", "wordMarks"],
+          "properties": {
+            "startTokenId": { "$ref": "#/$defs/EntityId" },
+            "endTokenId": { "$ref": "#/$defs/EntityId" },
+            "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2" }
+          }
+        },
+        "note": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "PresenterCutV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "at"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "at": {
+          "description": "The word the cut leads into and the reading on each side; null is no reading. When the script no longer has this cut, the record waits and does not apply.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tokenId", "fromReadingId", "toReadingId"],
+          "properties": {
+            "tokenId": { "$ref": "#/$defs/EntityId" },
+            "fromReadingId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] },
+            "toReadingId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
+          }
+        },
+        "flag": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["note", "clearedTiming"],
+          "properties": {
+            "note": { "type": "string", "maxLength": 500 },
+            "clearedTiming": { "type": "boolean", "description": "Flagging this cut also cleared an uncertain timing warning, which returns with the flag's removal." }
+          }
+        },
+        "keptJumpCut": { "description": "The editor chose to keep this jump cut.", "const": true },
+        "coverPayloadId": { "$ref": "#/$defs/EntityId", "description": "The visual added to cover this jump cut." }
+      }
+    },
+    "PresenterShortlistedTakeV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId", "description": "The take's ID in the presenter recordings catalogue." }
+      }
+    },
+    "PresenterRemovedSentenceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "text", "wordMarks", "place", "readings"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "text": { "anyOf": [{ "type": "string" }, { "type": "null" }], "description": "The sentence as it stood. Null when it had already lost words before the last of it was deleted, such as by backspacing; the readings then say what it was." },
+        "wordMarks": { "$ref": "#/$defs/PresenterWordMarksV2" },
+        "place": {
+          "description": "The nearest surviving words of this row on each side when the sentence was deleted.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["afterTokenId", "beforeTokenId"],
+          "properties": {
+            "afterTokenId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] },
+            "beforeTokenId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
+          }
+        },
+        "readings": { "type": "array", "items": { "$ref": "#/$defs/PresenterReadingChoiceV2" } },
+        "pickups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterPickupV2" } },
+        "cuts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterCutV2" } }
       }
     },
     "NarrationBlockV2": {
@@ -3324,6 +3733,36 @@
           "items": {
             "$ref": "#/$defs/UnattachedVisualV2"
           }
+        },
+        "presenterReadings": {
+          "description": "The take chosen for each run of words, in the order chosen. Omitted when empty. Where a live merge leaves two items on one word, the later item applies.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterReadingChoiceV2" }
+        },
+        "presenterPickups": {
+          "description": "Words marked to be recorded again. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterPickupV2" }
+        },
+        "presenterCuts": {
+          "description": "What was decided about individual cuts. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterCutV2" }
+        },
+        "presenterShortlist": {
+          "description": "Takes shortlisted for this row. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterShortlistedTakeV2" }
+        },
+        "presenterRemoved": {
+          "description": "Deleted sentences that had take choices, kept so the choices are not lost. Omitted when empty.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/PresenterRemovedSentenceV2" }
         }
       },
       "allOf": [
@@ -3545,6 +3984,10 @@
             { "$ref": "#/$defs/WallOfTextSource" }
           ]
         },
+        "researchStill": {
+          "$ref": "#/$defs/ResearchStillSnapshotV2",
+          "description": "Immutable Research kept-still identity and original asset pin for this image occurrence."
+        },
         "audioPolicy": {
           "type": "string",
           "enum": [
@@ -3556,6 +3999,7 @@
         "pagePin": { "$ref": "#/$defs/PagePlacementPinV2" },
         "pageCues": { "type": "array", "items": { "$ref": "#/$defs/PageSpotlightCueV2" } },
         "pageFraming": { "$ref": "#/$defs/PageFramingV2" },
+        "articlePresentation": { "$ref": "#/$defs/ArticlePresentationV2" },
         "framingPolicy": {
           "type": "string",
           "enum": [
@@ -3570,6 +4014,15 @@
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "researchStill": {} }, "required": ["researchStill"] },
+          "then": {
+            "properties": {
+              "pictureKind": { "const": "image" },
+              "source": { "type": "object", "properties": { "kind": { "const": "media_reference" } }, "required": ["kind"] }
+            }
+          }
+        },
         {
           "if": {
             "type": "object",
@@ -3680,7 +4133,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "research_page_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "research_saved_page", "url"]
                   }
                 },
                 "required": [
@@ -3874,7 +4327,10 @@
           "$ref": "#/$defs/EntityVersion"
         },
         "researchClip": {
-          "$ref": "#/$defs/ResearchClipSnapshotV2"
+          "oneOf": [
+            { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+            { "$ref": "#/$defs/ResearchPlainClipSnapshotV2" }
+          ]
         },
         "frameBinding": {
           "$ref": "#/$defs/ResearchFrameBindingV2"
@@ -3951,7 +4407,12 @@
       "properties": {
         "payload": { "$ref": "#/$defs/StandaloneVisualPayloadV2" },
         "visualOnlyTiming": { "$ref": "#/$defs/VisualOnlyTimingV2" },
-        "researchClip": { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+        "researchClip": {
+          "oneOf": [
+            { "$ref": "#/$defs/ResearchClipSnapshotV2" },
+            { "$ref": "#/$defs/ResearchPlainClipSnapshotV2" }
+          ]
+        },
         "frameBinding": { "$ref": "#/$defs/ResearchFrameBindingV2" }
       },
       "allOf": [
@@ -4100,6 +4561,40 @@
         }
       }
     },
+    "OriginalVisualCueV2": {
+      "description": "Historical spoken-word coverage of a single stashed visual; references may become stale.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rowId", "sectionId", "startTokenId", "endTokenId", "tokenIds"],
+      "properties": {
+        "rowId": { "$ref": "#/$defs/EntityId" },
+        "sectionId": {
+          "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }]
+        },
+        "startTokenId": { "$ref": "#/$defs/EntityId" },
+        "endTokenId": { "$ref": "#/$defs/EntityId" },
+        "tokenIds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/EntityId" }
+        },
+        "cameraCutaways": {
+          "description": "Exact historical On Camera intervals inside this visual; Stash may coalesce those passages into ordinary camera coverage.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["startTokenId", "endTokenId"],
+            "properties": {
+              "startTokenId": { "$ref": "#/$defs/EntityId" },
+              "endTokenId": { "$ref": "#/$defs/EntityId" }
+            }
+          }
+        }
+      }
+    },
     "RowStashBundleV2": {
       "type": "object",
       "additionalProperties": false,
@@ -4127,6 +4622,9 @@
         },
         "originalGap": {
           "$ref": "#/$defs/RowGapV2"
+        },
+        "originalVisualCue": {
+          "$ref": "#/$defs/OriginalVisualCueV2"
         },
         "originalFollowingSection": {
           "description": "Historical next section heading immediately after the original last parked row.",
@@ -4390,6 +4888,72 @@
           "uniqueItems": true,
           "items": { "$ref": "#/$defs/EntityId" }
         }
+      }
+    },
+    "IntroOutroV2": {
+      "description": "The show's own opening or ending, placed in one row. Its animations, music, lengths and hit times live in the show's named version, not here.",
+      "oneOf": [{ "$ref": "#/$defs/IntroV2" }, { "$ref": "#/$defs/OutroV2" }]
+    },
+    "IntroV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "rowId", "version", "placement"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "kind": { "const": "intro" },
+        "rowId": { "$ref": "#/$defs/EntityId" },
+        "version": { "$ref": "#/$defs/IntroOutroVersionPinV2" },
+        "picture": { "description": "The picture in the bubble. Absent until one is chosen.", "$ref": "#/$defs/PresenterStillReference" },
+        "placement": { "$ref": "#/$defs/IntroPicturePlacementV2" }
+      }
+    },
+    "IntroPicturePlacementV2": {
+      "description": "The installed title's Image Size, Image Position, Image Rotation and Photo Boost. x and y are percent of the frame from the title's own centre; 0 leaves it there.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "x", "y", "rotation", "photoBoost"],
+      "properties": {
+        "size": { "type": "integer", "minimum": 50, "maximum": 300 },
+        "x": { "type": "number", "minimum": -45, "maximum": 45 },
+        "y": { "type": "number", "minimum": -45, "maximum": 45 },
+        "rotation": { "type": "integer", "minimum": -45, "maximum": 45 },
+        "photoBoost": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "OutroV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "rowId", "version", "musicStart"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "kind": { "const": "outro" },
+        "rowId": { "$ref": "#/$defs/EntityId" },
+        "version": { "$ref": "#/$defs/IntroOutroVersionPinV2" },
+        "musicStart": { "$ref": "#/$defs/OutroMusicStartV2" }
+      }
+    },
+    "OutroMusicStartV2": {
+      "description": "The word the music fades in on, as the writer chose it. If that word is deleted, the other fields find the word that followed it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blockId", "tokenId", "quotedWord", "wordsBefore", "followingTokenIds", "nextBlockId"],
+      "properties": {
+        "blockId": { "$ref": "#/$defs/EntityId" },
+        "tokenId": { "$ref": "#/$defs/EntityId" },
+        "quotedWord": { "type": "string", "minLength": 1 },
+        "wordsBefore": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+        "followingTokenIds": { "description": "The next 20 spoken words, nearest first.", "type": "array", "items": { "$ref": "#/$defs/EntityId" } },
+        "nextBlockId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
+      }
+    },
+    "IntroOutroVersionPinV2": {
+      "description": "The named version of the show's intro and outro this script uses.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 }
       }
     },
     "RowTransitionIntentV2": {
@@ -4702,6 +5266,30 @@
         }
       }
     },
+    "ResearchQuotePassageV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["picture", "rectangles"],
+      "properties": {
+        "picture": { "$ref": "#/$defs/ResearchQuotePictureV2" },
+        "rectangles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "width", "height"],
+            "properties": {
+              "x": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+              "y": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+              "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+              "height": { "$ref": "#/$defs/PositiveSafeInteger" }
+            }
+          }
+        }
+      }
+    },
     "ResearchQuotePictureV2": {
       "type": "object",
       "additionalProperties": false,
@@ -4846,6 +5434,51 @@
           "type": "string",
           "pattern": "^[a-f0-9]{64}$"
         }
+      }
+    },
+    "ResearchPlainClipSnapshotV2": {
+      "description": "A Research clip placed without transcript evidence. It names no track, segment or word timing, and its own words are never timed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["form", "transcriptEvidence", "researchProjectId", "clipId", "clipVersion", "sourceId", "source", "startMs", "endMs"],
+      "properties": {
+        "form": {
+          "description": "library_item is stored only in the Library; player_range was marked by hand on the player. Each has its own exact-version read in Research.",
+          "enum": ["library_item", "player_range"]
+        },
+        "transcriptEvidence": {
+          "description": "This record carries none, even if Research has a transcript of the source.",
+          "const": "none"
+        },
+        "researchProjectId": { "$ref": "#/$defs/EntityId" },
+        "clipId": { "$ref": "#/$defs/EntityId" },
+        "clipVersion": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "sourceId": { "$ref": "#/$defs/EntityId" },
+        "source": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": { "description": "Absent when nobody has named the source.", "type": "string", "minLength": 1 },
+            "url": { "type": "string", "minLength": 1 },
+            "youtubeVideoId": { "type": "string", "minLength": 1 },
+            "localFile": {
+              "description": "The original's media identity when it is a file on someone's Mac. Never a path.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["sha256", "byteSize"],
+              "properties": {
+                "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "byteSize": { "$ref": "#/$defs/PositiveSafeInteger" }
+              }
+            }
+          }
+        },
+        "startMs": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+        "endMs": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "title": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 },
+        "originalText": { "type": "string", "minLength": 1 },
+        "speaker": { "type": "string", "minLength": 1 }
       }
     },
     "ResearchClipSnapshotV2": {

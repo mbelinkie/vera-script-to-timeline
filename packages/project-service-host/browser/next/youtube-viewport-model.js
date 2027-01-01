@@ -33,6 +33,12 @@ export function rectOnPage(r, page) {
     r.x + r.width <= page.width && r.y + r.height <= page.height;
 }
 
+/** A camera frame may reach past the page but must show some of it. */
+export function rectReachesPage(r, page) {
+  return validPage(page) && validRect(r) && r.x < page.width && r.x + r.width > 0 &&
+    r.y < page.height && r.y + r.height > 0;
+}
+
 export function safeBounds(width, height, top = 8) {
   if (!finite(width, height, top) || width <= 46 || top < 0 || height <= top + 58) return null;
   return { left: 32, top, right: width - 14, bottom: height - 58 };
@@ -136,14 +142,14 @@ function inset(b, padding) {
   return validBounds(result) ? result : null;
 }
 
-// Pass only camera-frame rectangles here. Invalid/out-of-page rectangles are
-// ignored. No frames means fit the whole source page. Padding is in CSS px,
+// Pass only camera-frame rectangles here. They may reach past the page; invalid ones and
+// ones wholly off it are ignored. No frames means fit the whole source page. Padding is in CSS px,
 // for the caller's unscaled handles and badges.
 export function fitRects(rects, page, b, padding = 20) {
   if (!validPage(page) || !Array.isArray(rects)) return null;
   const inner = inset(b, padding);
   if (!inner) return null;
-  const u = rectUnion(rects.filter(r => rectOnPage(r, page))) ??
+  const u = rectUnion(rects.filter(r => rectReachesPage(r, page))) ??
     { x: 0, y: 0, width: page.width, height: page.height };
   const scale = clamp(Math.min((inner.right - inner.left) / u.width,
     (inner.bottom - inner.top) / u.height), MIN_SCALE, MAX_SCALE);
@@ -154,7 +160,7 @@ export function fitRects(rects, page, b, padding = 20) {
 // If the selection is too large, zoom out; if still oversized at minimum
 // zoom, center it as far as reachability permits.
 export function revealRect(t, r, page, b, padding = 20) {
-  if (!validTransform(t) || !rectOnPage(r, page)) return null;
+  if (!validTransform(t) || !rectReachesPage(r, page)) return null;
   const inner = inset(b, padding);
   if (!inner) return null;
   const w = inner.right - inner.left, h = inner.bottom - inner.top;

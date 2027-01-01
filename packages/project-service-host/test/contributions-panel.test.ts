@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { chromium, type Page } from "playwright";
 import { describe, expect, it, vi } from "vitest";
-import type { ContributionFilter, ContributionReference, ContributionsProjection } from "../browser/contributions-panel.js";
+import type { ContributionFilter, ContributionReference, ContributionsProjection } from "../browser/next/contributions-panel.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 const ref = (sequence: number, actorId: string, targetKind: string, removed = false): ContributionReference => ({
@@ -36,7 +36,7 @@ interface Fixture {
   pending: number;
   token: string;
   panel: { update(context: object): void; destroy(): void };
-  project(): ContributionsProjection;
+  project: () => ContributionsProjection;
 }
 const fixture = (page: Page) => page.evaluate(() => (window as unknown as { fixture: Fixture }).fixture.filters);
 const control = (page: Page, key: string) => page.locator('[data-contribution-control="' + key + '"]');
@@ -50,7 +50,7 @@ async function withPanel(width: number, pending: number, autoOpen: boolean, exer
       const path = new URL(route.request().url()).pathname;
       if (path === "/contributions-panel.js" || path === "/contributions-panel.css") {
         await route.fulfill({ contentType: path.endsWith(".js") ? "text/javascript" : "text/css",
-          body: await readFile(new URL("../browser" + path, import.meta.url), "utf8") });
+          body: await readFile(new URL("../browser/next" + path, import.meta.url), "utf8") });
       } else {
         await route.fulfill({ contentType: "text/html", body: `<!doctype html><link rel="stylesheet" href="/contributions-panel.css">
           <main style="width:70%;margin:auto" id="root"></main><script type="module">
@@ -192,6 +192,45 @@ describe("standalone contribution controls, real browser fixture", () => {
     });
   }
 
+  it("keeps the chosen timeframe, person and place when a background look brings news", async () => {
+    await withPanel(1280, 0, true, async page => {
+      const look = (sequence: number) => page.evaluate(sequence => {
+        // What the page's own look brings always covers "Since last reviewed": nothing here.
+        const f = (window as unknown as { fixture: Fixture }).fixture;
+        f.panel.update({ projection: { ...f.project(), boundaryToken: "quiet-" + sequence, contributors: [], visibleReferences: [], rangeCount: 0 } });
+      }, sequence);
+      const mode = (value: Fixture["filterMode"]) => page.evaluate(value => {
+        (window as unknown as { fixture: Fixture }).fixture.filterMode = value;
+      }, value);
+      const kept = async () => {
+        expect(await control(page, "timeframe").innerText()).toContain("Past 7 days");
+        expect(await control(page, "actor:dana").getAttribute("aria-pressed")).toBe("true");
+        expect(await page.getByText("change 2 of 2", { exact: false }).count()).toBe(1);
+        expect(await page.getByText("Nothing in this range").count()).toBe(0);
+        expect(await page.getByText("Couldn’t load contributions.", { exact: false }).count()).toBe(0);
+      };
+      await control(page, "toggle").click();
+      await control(page, "timeframe").click();
+      await control(page, "range:d7").check();
+      await control(page, "actor:dana").click();
+      await control(page, "removed").check();
+      await control(page, "next").click();
+      await kept();
+      const before = (await fixture(page)).length;
+      await look(1);
+      await kept();
+      // It was read again for that timeframe, not taken from the look.
+      expect(await fixture(page)).toHaveLength(before + 1);
+      expect((await fixture(page)).at(-1)).toMatchObject({ range: "d7", actorId: "dana", showRemoved: true });
+      await mode("hold");
+      await look(2);
+      await kept();
+      await mode("reject");
+      await look(3);
+      await kept();
+    });
+  });
+
   it("clears failed custom loads after replacement without clearing review feedback", async () => {
     await withPanel(1280, 5, true, async page => {
       const loading = page.getByText("Loading contributions…", {exact: true});
@@ -244,6 +283,65 @@ describe("standalone contribution controls, real browser fixture", () => {
       await control(page, "range:all").check();
       expect(await error.count()).toBe(0);
       expect(await saved.count()).toBe(1);
+    });
+  });
+
+  it("reads the bar again after a failed read, also when newer work has arrived meanwhile (#793)", async () => {
+    await withPanel(1280, 5, true, async page => {
+      const error = page.getByText("Couldn’t load contributions.", {exact: false});
+      await page.evaluate(() => { (window as unknown as {fixture: Fixture}).fixture.filterMode = "reject"; });
+      await control(page, "actor:dana").click();
+      await error.waitFor();
+      expect(await control(page, "actor:dana").count()).toBe(0);
+      await alter(page, {pending: 6, token: "frozen-6"});
+      await control(page, "actor:dana").waitFor();
+      expect(await error.count()).toBe(0);
+      // Still at the boundary the bar showed, so the newer work stays pending.
+      expect((await fixture(page)).at(-1)).toMatchObject({boundaryToken: "frozen-5"});
+    });
+  });
+
+  it("drops what another tab marked reviewed, also with a person chosen and newer work (#793)", async () => {
+    await withPanel(1280, 5, true, async page => {
+      const status = page.getByText(" · change ", {exact: false});
+      // Another tab marked everything reviewed; nothing new has been written. This bar was opened by hand, so it stays.
+      await control(page, "close").click();
+      await control(page, "toggle").click();
+      await control(page, "actor:dana").click();
+      await status.waitFor();
+      await alter(page, {pending: 0});
+      expect(await page.getByRole("region", {name: "Contributions"}).count()).toBe(1);
+      expect(await control(page, "review").count()).toBe(0);
+      expect(await control(page, "actor:dana").count()).toBe(0);
+      expect(await status.count()).toBe(0);
+    });
+    await withPanel(1280, 5, true, async page => {
+      // Reviewed there, and one change has arrived since: only that one is left here.
+      const look = (ids: string[]) => page.evaluate(ids => {
+        const f = (window as unknown as {fixture: Fixture}).fixture, project = f.project;
+        f.project = () => {
+          const next = project();
+          return {...next, visibleReferences: next.visibleReferences.map(item => ({...item, referenceId: item.semanticId}))
+            .filter(item => !ids.length || ids.includes(item.semanticId))};
+        };
+        f.panel.update({projection: f.project()});
+      }, ids);
+      await look([]);
+      await control(page, "actor:dana").click();
+      expect(await page.getByText("change 1 of 2", {exact: false}).count()).toBe(1);
+      // The server answers for the boundary on show: nothing in it is pending any more.
+      await page.evaluate(() => {
+        const f = (window as unknown as {fixture: Fixture & {query: ContributionFilter}}).fixture, project = f.project;
+        f.pending = 1; f.token = "frozen-6";
+        const newest = f.project();
+        f.project = () => f.query.boundaryToken === "frozen-5" ?
+          {...project(), boundaryToken: "frozen-5", pendingCount: 0, rangeCount: 0, contributors: [], visibleReferences: []} : newest;
+        f.panel.update({projection: newest});
+      });
+      await expect.poll(() => page.getByText("change 1 of 1", {exact: false}).count()).toBe(1);
+      expect(await page.evaluate(() => (window as unknown as {fixture: Fixture}).fixture.submitted)).toEqual([]);
+      await control(page, "review").click();
+      expect(await page.evaluate(() => (window as unknown as {fixture: Fixture}).fixture.submitted)).toEqual(["frozen-6"]);
     });
   });
 

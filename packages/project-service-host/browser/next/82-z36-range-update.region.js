@@ -10,12 +10,16 @@ export default {
   styleOrder: 82,
   styles: ["z36-range-update.css"],
   mount(ctx) {
-    // Sorting shows no clip cards to flag, and leaving it loads the page again.
-    if (sortingRequested(ctx.params) && canSort(ctx.savedProject)) return undefined;
+    // Sorting shows no clip cards to flag, so nothing asks Research there. Leaving it starts afresh.
+    if (sortingRequested(ctx.params) && canSort(ctx.savedProject)) {
+      this.release();
+      return undefined;
+    }
     controller ??= createRangeUpdate({ document: ctx.document, frame: ctx.frame });
     const mounted = controller;
     ctx.defer(() => mounted.unmount(ctx.scriptRemountToken !== null));
-    return mounted.mount({ root: ctx.requireSlot("z20Root"), saved: ctx.savedProject, edits: ctx.edits });
+    const reads = mounted.mount({ root: ctx.requireSlot("z20Root"), saved: ctx.savedProject, edits: ctx.edits });
+    if (!ctx.readyAfter?.(reads)) return reads;
   },
   release() { controller?.dispose(); controller = undefined; },
 };

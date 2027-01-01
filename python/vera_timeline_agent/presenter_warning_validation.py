@@ -12,6 +12,12 @@ from collections.abc import Callable, Iterable
 from functools import wraps
 from typing import Any, ParamSpec, TypeVar, cast
 
+from .ordinary_pdf_package import soft_saved_pages
+from .transition_delivery_v2 import (
+    MISSING_TRANSITION_CODE,
+    missing_transition_message,
+)
+
 Json = dict[str, Any]
 P = ParamSpec("P")
 T = TypeVar("T")
@@ -47,6 +53,18 @@ NARRATION_TRIM_UNNAMED_WARNING = (
 NARRATION_TRIM_OTHER_WARNING = (
     "The narration trim accepted from Resolve was made for another recording, so the "
     "new narration plays in full."
+)
+_TABLE_HIGHLIGHT = "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+_TABLE_HIGHLIGHT_MESSAGE = (
+    "The Table highlight word is not applied yet. "
+    "Highlighted rows remain lit for the whole clip."
+)
+_TABLE_HIGHLIGHT_PATH = "table/values/highlightWord"
+_SOFT_PAGE = "SAVED_PAGE_SHOT_SOFT"
+_PLAYER_REVIEW = "YOUTUBE_PLAYER_REVIEW_REQUIRED"
+_PLAYER_REVIEW_MESSAGE = (
+    "Check where the clip sits on its YouTube page. The player position was not "
+    "confirmed for this page version."
 )
 _MUSIC_WARNING_CODES = frozenset(
     {
@@ -167,6 +185,32 @@ def _validate_music_diagnostic(
             "recoveryActionKinds": diagnostic["recoveryActionKinds"],
         },
         "build report contains a non-canonical music warning",
+    )
+
+
+def _validate_production_note_warning(diagnostic: Json) -> None:
+    """Accept only the compiler's exact warning for one note it left out."""
+    thread_id = _identity(diagnostic.get("entity", {}).get("id"))
+    path = f"productionNotes/{thread_id}"
+    message = diagnostic.get("message")
+    code = "PRODUCTION_NOTE_OMITTED"
+    _require(
+        type(message) is str
+        and 0 < len(message) <= 4096
+        and all(unicodedata.category(c) not in {"Cc", "Cf", "Cs"} for c in message)
+        and diagnostic
+        == {
+            "id": _stable_compiler_id(
+                f"{code}:supporting_item:{thread_id}:{path}:{message}"
+            ),
+            "severity": "warning",
+            "code": code,
+            "message": message,
+            "entity": {"id": thread_id, "kind": "supporting_item", "path": path},
+            "evidence": {"kind": "details", "message": message},
+            "recoveryActionKinds": ["none"],
+        },
+        "build report contains a non-canonical production note warning",
     )
 
 
@@ -652,10 +696,25 @@ def validate_temporary_presenter_report(
         blocks, events, manifest
     )
     expected_trims = _expected_narration_trim_warnings(blocks, events)
+    expected_table_highlights = {
+        _identity(overlay["id"])
+        for block in blocks
+        if block.get("type") == "narration" and block.get("state") == "active"
+        for overlay in block.get("overlayEvents", [])
+        if "highlightWord" in overlay.get("table", {}).get("values", {})
+    }
     seen_quotes: set[str] = set()
     presenter_diagnostics = []
     warned_speech_slots: set[str] = set()
     recovery_diagnostics: list[Json] = []
+    soft_pages = soft_saved_pages(manifest)
+    unchecked_players = [
+        event["provenance"]["payloadId"]
+        for event in manifest["events"]
+        if (event.get("youtubePageComposite") or {})
+        .get("player", {})
+        .get("reviewRequired")
+    ]
     for diagnostic in diagnostic_values:
         if type(diagnostic) is dict and diagnostic.get("code") == "VISUAL_UNDEFINED":
             overlay_id = _identity(diagnostic.get("entity", {}).get("id"))
@@ -690,21 +749,41 @@ def validate_temporary_presenter_report(
             )
             recovery_diagnostics.append(diagnostic)
             continue
-        if type(diagnostic) is dict and (
-            diagnostic.get("code") == "ROW_TRANSITION_CUT_SHORT_HANDLES"
+        if (
+            type(diagnostic) is dict
+            and diagnostic.get("code") == "PRODUCTION_NOTE_OMITTED"
+        ):
+            _validate_production_note_warning(diagnostic)
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and diagnostic.get("code") in (
+            "ROW_TRANSITION_CUT_SHORT_HANDLES",
+            MISSING_TRANSITION_CODE,
         ):
             ident = _identity(diagnostic.get("entity", {}).get("id"))
             path = f"rowTransitions/{ident}"
             message = diagnostic.get("message")
-            code = "ROW_TRANSITION_CUT_SHORT_HANDLES"
-            _require(
-                type(message) is str
-                and any(
+            code = diagnostic["code"]
+            if code == MISSING_TRANSITION_CODE:
+                matches = any(
+                    pair.get("id") == ident
+                    and pair.get("state") == "active"
+                    and pair.get("effect") in ("Cross Dissolve", "Edge Wipe", "Swish")
+                    and missing_transition_message(pair) == message
+                    for pair in document.get("rowTransitions", [])
+                ) and all(
+                    plan.get("id") != ident for plan in manifest.get("transitions", [])
+                )
+            else:
+                matches = any(
                     plan.get("id") == ident
                     and plan.get("disposition") == "cut_insufficient_handles"
                     and plan.get("reason") == message
                     for plan in manifest.get("transitions", [])
                 )
+            _require(
+                type(message) is str
+                and matches
                 and diagnostic
                 == {
                     "code": code,
@@ -719,6 +798,85 @@ def validate_temporary_presenter_report(
                 },
                 "build report contains a non-canonical transition cut warning",
             )
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _TABLE_HIGHLIGHT:
+            overlay_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = _TABLE_HIGHLIGHT_MESSAGE
+            _require(
+                overlay_id in expected_table_highlights
+                and diagnostic
+                == {
+                    "code": _TABLE_HIGHLIGHT,
+                    "id": _stable_compiler_id(
+                        f"{_TABLE_HIGHLIGHT}:overlay_event:{overlay_id}:"
+                        f"{_TABLE_HIGHLIGHT_PATH}:{message}"
+                    ),
+                    "entity": {
+                        "kind": "overlay_event",
+                        "id": overlay_id,
+                        "path": _TABLE_HIGHLIGHT_PATH,
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["none"],
+                },
+                "build report contains a non-canonical Table highlight warning",
+            )
+            expected_table_highlights.remove(overlay_id)
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _SOFT_PAGE:
+            payload_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = soft_pages.pop(payload_id, None)
+            _require(
+                message is not None
+                and diagnostic
+                == {
+                    "code": _SOFT_PAGE,
+                    "id": _stable_compiler_id(
+                        f"{_SOFT_PAGE}:occurrence:{payload_id}:pageFraming:{message}"
+                    ),
+                    "entity": {
+                        "kind": "occurrence",
+                        "id": payload_id,
+                        "path": "pageFraming",
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["none"],
+                },
+                "build report contains a non-canonical saved page warning",
+            )
+            recovery_diagnostics.append(diagnostic)
+            continue
+        if type(diagnostic) is dict and diagnostic.get("code") == _PLAYER_REVIEW:
+            payload_id = _identity(diagnostic.get("entity", {}).get("id"))
+            message = _PLAYER_REVIEW_MESSAGE
+            _require(
+                payload_id in unchecked_players
+                and diagnostic
+                == {
+                    "code": _PLAYER_REVIEW,
+                    "id": _stable_compiler_id(
+                        f"{_PLAYER_REVIEW}:occurrence:{payload_id}:"
+                        f"youtubePresentation:{message}"
+                    ),
+                    "entity": {
+                        "kind": "occurrence",
+                        "id": payload_id,
+                        "path": "youtubePresentation",
+                    },
+                    "severity": "warning",
+                    "message": message,
+                    "evidence": {"kind": "details", "message": message},
+                    "recoveryActionKinds": ["manual_review"],
+                },
+                "build report contains a non-canonical YouTube player warning",
+            )
+            unchecked_players.remove(payload_id)
             recovery_diagnostics.append(diagnostic)
             continue
         if (
@@ -753,6 +911,10 @@ def validate_temporary_presenter_report(
             warned_speech_slots.add(slot_id)
         else:
             presenter_diagnostics.append(diagnostic)
+    _require(not soft_pages, "build report leaves out a soft saved page")
+    _require(
+        not unchecked_players, "build report leaves out an unconfirmed YouTube player"
+    )
     _require(
         seen_quotes == set(expected_quotes),
         "quote background warnings do not exactly cover authored intentional slates",
@@ -766,6 +928,10 @@ def validate_temporary_presenter_report(
             ),
             "quote background warnings are not in canonical diagnostic order",
         )
+    _require(
+        not expected_table_highlights,
+        "Table highlight words must carry exactly one unapplied warning",
+    )
     diagnostic_values = presenter_diagnostics
     recovery_actions = _diagnostic_recovery_actions(recovery_diagnostics, manifest)
     if not diagnostic_values:

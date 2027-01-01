@@ -257,16 +257,16 @@ async function measure(browser: Browser, h: Fixture, fixture: Seed, mode: Mode, 
     assert.equal(selected.sourceRevision, cp.sourceRevision);
     assert.equal(selected.sourceDigest, cp.sourceDigest);
     const comparison = root.locator("[data-z62-comparison]");
-    await comparison.getByText("Compare saved revision " + cp.sourceRevision + " with saved revision " + head, { exact: true }).waitFor(wait);
-    await comparison.getByText("Before: " + stamp(cp.sourceRevision), { exact: false }).waitFor(wait);
-    await comparison.getByText("After: " + stamp(head), { exact: false }).waitFor(wait);
+    await comparison.getByText("Revision " + cp.sourceRevision + " ·", { exact: false }).filter({ hasText: "→ Current saved revision " + head }).waitFor(wait);
+    await comparison.locator(".history-visual-fact-pair .history-visual-prose").filter({ hasText: stamp(cp.sourceRevision) }).waitFor(wait);
+    await comparison.locator(".history-visual-fact-pair .history-visual-prose").filter({ hasText: stamp(head) }).waitFor(wait);
     const comparisonMs = performance.now() - compareStart;
     const compared = await drainReads();
     const selectedReads = compared.filter(read => read.path === "/checkpoints/" + cp.checkpointId);
     const comparisonReads = compared.filter(read => read.path !== "/checkpoints/" + cp.checkpointId);
     assert.equal(selectedReads.length, 1);
     assert.deepEqual(comparisonReads.map(read => read.path).sort(), [
-      "/history/" + cp.sourceRevision, "/history/" + head, "/history/compare?fromRevision=" + cp.sourceRevision + "&toRevision=" + head,
+      "/history/" + cp.sourceRevision, "/history/" + head, "/history/compare?fromRevision=" + cp.sourceRevision + "&toRevision=" + head + "&detail=structured",
     ].sort());
     assert.ok(compared.every(read => read.status === 200));
     const diff = comparisonReads.find(read => read.path.startsWith("/history/compare?"))!;

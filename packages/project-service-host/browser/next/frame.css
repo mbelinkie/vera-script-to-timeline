@@ -4,6 +4,17 @@
   margin-block: 0;
   flex: 0 0 0;
 }
+#next-frame > .clip-breaker-status {
+  margin: 8px 16px;
+  font-size: 14px;
+}
+.clip-breaker-status p { margin: 0; }
+/* Keep the same type and hidden states as the original game. */
+.clip-breaker, .clip-breaker-offer {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.clip-breaker[open] { font-size: 14px; }
+.clip-breaker-status[hidden], .clip-breaker-status [hidden], .clip-breaker [hidden] { display: none; }
 /* While the script is on screen, a message lies over the script page's dark top margin
    instead of pushing the page down, so the caret and the scroll position stay where they
    are when it appears or clears (without the reserved band that push was 52 px). It stops
@@ -33,6 +44,40 @@
   #next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) {
     margin-right: 305px;
   }
+}
+/* Refused words take their own space above the rows. Even a long unbroken
+   paste fits the visible width when the script itself is wider than the window. */
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status[data-copy]:not(:empty) {
+  flex-basis: auto;
+  margin-bottom: 0;
+  max-height: 25vh;
+  max-width: calc(100vw - 2px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+/* While a script loads, the logo's two sides take turns beside the words. Once the
+   script is on screen the message is the 32 px strip above, with its words only. */
+#next-frame:has(> #next-body-row) > #next-status > .vera-logo {
+  display: none;
+}
+#next-frame:not(:has(> #next-body-row)) > #next-status:has(> .vera-logo) {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  min-height: 80px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #next-status > .vera-logo > path {
+    animation: vera-loading 1.4s ease-in-out infinite;
+  }
+  #next-status > .vera-logo > path + path {
+    animation-delay: 0.7s;
+  }
+}
+@keyframes vera-loading {
+  50% { opacity: 0.3; }
 }
 /* Words offered to copy keep each row on its own line. */
 #next-status {
@@ -102,4 +147,11 @@
   color: #e7e4dd;
   font: 500 11.5px/1.3 Inter, sans-serif;
   white-space: nowrap;
+}
+
+/* #2230: focus on an exact original row or Stash item, distinct from the
+   attached-comment highlight. Inset avoids shifting the approved layout. */
+#next-frame [data-comment-destination][data-comment-destination] {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
 }

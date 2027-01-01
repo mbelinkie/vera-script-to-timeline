@@ -7,8 +7,9 @@ import * as quotes from "../../packages/project-service-host/browser/next/z40-li
 import * as footage from "../../packages/project-service-host/browser/next/z40-library-footage-list.generated.js";
 import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
 import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
-import { mountLibraryQuotes } from "../../packages/project-service-host/browser/next/z42-quotes.js";
+import { mountLibraryQuotes, renderQuoteCard } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
+import { audioMarks } from "../../packages/project-service-host/browser/next/library-import-mark.js";
 import { discoverStateHooks, resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const walk = node => node.children ? [node, ...node.children.flatMap(walk)] : [];
@@ -48,7 +49,7 @@ const document = {
   }),
 };
 
-test("Z40 binds the design's chrome; unwired controls are marked, never disabled", () => {
+test("Z40 binds the design's chrome; all filter controls are available", () => {
   for (const viewport of ["1280x800", "1024x768"]) {
     for (const [kind, template] of Object.entries(controlTemplates)) {
       const root = renderLibraryControls(document, viewport, template, { kind, query: "", use: "all", sort: "new" });
@@ -77,7 +78,7 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
       assert.equal(root.querySelector("[data-fp-use]").parentElement.attrs.role, "radiogroup");
       for (const node of root.querySelectorAll("input, select, button")) assert.equal(node.attrs.disabled, undefined);
       assert.deepEqual(root.querySelectorAll("[data-z40-unwired]").map(node => Object.keys(node.attrs).find(key => key.startsWith("data-fp-"))),
-        ["data-fp-shortcb", "data-fp-logger", "data-fp-label", "data-fp-thumb"]);
+        []);
       for (const node of root.querySelectorAll("[data-z40-unwired]")) assert.equal(node.attrs["aria-disabled"], undefined);
       for (const key of ["data-q30kind", "data-fp-use"]) {
         assert.deepEqual(root.querySelectorAll("[" + key + "]").map(node => node.tabIndex ?? Number(node.attrs.tabindex)),
@@ -152,7 +153,7 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
   assert.equal(panel.querySelectorAll("[data-z40-side-close]").length, 1);
   assert.equal(panel.querySelectorAll("[data-cmt-side-close]").length, 1);
   assert.equal(panel.querySelector("[data-cmt-side-close]"), panel.querySelector("[data-z40-side-close]"));
-  assert.equal(panel.querySelector("[data-cmt-side-close]").attrs["data-z40-unwired"], "");
+  assert.equal(panel.querySelector("[data-cmt-side-close]").attrs["data-z40-unwired"], undefined);
   // A close inside a future list belongs to that list, not to the panel owner.
   futureCard.setAttribute("data-cmt-side-close", "1");
   const resize = size => {
@@ -551,7 +552,10 @@ test("Z40 filter and header regions: every state the design shows them in, reach
     const clicks = [], steps = [], routes = new Map();
     const page = {
       locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => steps.push("wait " + selector),
+        count: async () => routes.size ? 2 : 12,
+        screenshot: async () => { assert.equal(selector, region.app.selector); return Buffer.from("same"); },
         getAttribute: async () => "available" }),
+      evaluate: async () => {},
       route: async (match, handler) => { routes.set(match, handler); steps.push("route"); },
       unroute: async match => { assert.ok(routes.delete(match)); steps.push("unroute"); },
       reload: async () => steps.push("reload"),
@@ -577,11 +581,35 @@ test("Z40 filter and header regions: every state the design shows them in, reach
       }
       assert.deepEqual(steps, ["route", "route", "reload", 'wait #next-frame[data-state="ready"]',
         'wait #next-side-panel [data-fpanel] > [data-z43-status="empty"]']);
+    } else if (region.id.includes("-filters.")) {
+      // E1's Any-only dropdowns: the real catalog, less its people and labels.
+      assert.deepEqual(steps.filter(step => !step.startsWith("wait ")), ["route", "route", "reload"], region.id);
+      const at = path => new URL("https://vera.test/authoring/research/p1/projects/r1" + path);
+      const item = { id: "i1", version: 3, notes: "kept", createdBy: "u1", logger: "u1" };
+      for (const [path, list, personal] of [["/clips", "clips", { createdByName: "Dana Pell", tags: ["Fog"] }],
+        ["/quotes", "quotes", { loggerName: "Dana Pell", topics: ["Fog"] }],
+        ["/quotes?offset=50", "quotes", { loggerName: "Dana Pell", topics: ["Fog"] }]]) {
+        const hits = [...routes].filter(([match]) => match(at(path)));
+        assert.equal(hits.length, 1, path);
+        const answered = [];
+        const reply = (ok, body) => ({ request: () => ({ headers: () => ({ "x-vera-session": "s" }) }),
+          fetch: async ({ headers }) => {
+            assert.deepEqual(headers, { "x-vera-session": "s", "sec-fetch-site": "same-origin" });
+            return { ok: () => ok, json: async () => body };
+          },
+          fulfill: async ({ json }) => answered.push(json) });
+        await hits[0][1](reply(true, { [list]: [{ ...item, ...personal }], nextOffset: null }));
+        await hits[0][1](reply(false, { error: "research_unavailable" }));
+        assert.deepEqual(answered, [{ [list]: [item], nextOffset: null }, undefined], "a refusal passes through unchanged");
+      }
+      for (const path of ["/clips/c1", "/quotes/q1/thumbnail", ""]) {
+        assert.equal([...routes].some(([match]) => match(at(path))), false, path);
+      }
     } else assert.deepEqual(steps.filter(step => !step.startsWith("wait ")), [], region.id);
     await plan.restore?.({ page });
     assert.equal(routes.size, 0, "every route is removed again");
     assert.deepEqual(clicks, region.id.includes("-filters.") && kind
-      ? ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'] : []);
+      ? [kind, "all", kind, "all"].map(name => '#next-side-panel [data-q30kind="' + name + '"]') : []);
   }
 });
 
@@ -596,12 +624,12 @@ test("Z40 only mounts within an authorized saved project and respects the real s
     assert.equal(shouldMountLibrary(ctx(role, "role=viewer&panel=administrator")), true);
     assert.equal(shouldMountLibrary(ctx(role, "panel=role-viewer")), true);
     for (const panel of ["stash", "comments"]) {
-      assert.equal(shouldMountLibrary(ctx(role, "role=producer&panel=" + panel)), role === "viewer" && panel === "stash",
+      assert.equal(shouldMountLibrary(ctx(role, "role=producer&panel=" + panel)), false,
         "the saved role, not a role query, decides whether Library remains mounted");
     }
   }
-  // A Viewer keeps the Library for the Stash but may open Comments (DF-58).
-  assert.equal(shouldMountLibrary(ctx("viewer", "panel=stash")), true);
+  // A Viewer may open read-only Stash and Comments.
+  assert.equal(shouldMountLibrary(ctx("viewer", "panel=stash")), false);
   assert.equal(shouldMountLibrary(ctx("viewer", "panel=comments")), false);
 });
 
@@ -626,8 +654,10 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
       if (status === "empty") assert.equal(quote.hasAttribute("data-z40-hidden"), true);
     }
     if (status === "empty") {
-      const card = document.createElementNS("", "article");
-      card.setAttribute("data-z42-card", "new-quote");
+      const card = renderQuoteCard(document, viewport, {
+        itemId: "new-quote", title: "New", text: "New quote", citation: "", speaker: "", useCount: 0,
+        presentationKind: "article",
+      });
       quote.append(card);
       resize.forEach(fn => fn());
       assert.equal(quote.hasAttribute("data-z40-hidden"), false);
@@ -640,18 +670,20 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
   }
 });
 
-test("Z40 filter capture waits for product settlement without reloading or resetting Show", async () => {
+test("Z40 filter capture waits for product settlement and never reloads once Show is chosen", async () => {
   const selector = "#next-side-panel [data-fp-count]";
   const settled = '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])';
   const plan = stateHook.plan({ id: "s03.dfz-z40-filters.library-quotes", state: "s03.library-quotes",
     app: { selector } });
   for (const state of ["available", "unavailable"]) {
-    let kind = "all", variant = "1280x800";
+    let kind = "all", variant = "1280x800", routes = 0;
     const steps = [];
     const page = {
       locator: target => ({
         async waitFor(options) {
-          assert.equal(target, settled);
+          if (target.includes("next-frame")) return;
+          // ready() waits for the quotes too, by the same marker.
+          if (target !== settled) { assert.match(target, /data-z42-state/u); return; }
           assert.deepEqual(options, { state: "attached", timeout: 30_000 });
           steps.push("settled " + state);
         },
@@ -659,14 +691,25 @@ test("Z40 filter capture waits for product settlement without reloading or reset
           kind = target.includes('="quotes"') ? "quotes" : "all";
           steps.push("select " + kind);
         },
-        async count() { assert.equal(target, selector); return 1; },
+        async count() {
+          if (target.includes("[data-fp-logger] > option")) return routes ? 2 : 12;
+          assert.equal(target, selector);
+          return 1;
+        },
         async getAttribute(key) {
           if (key === "data-z42-state") return state;
           assert.equal(target, selector);
           return key === "data-df-lift" ? "z40-library-controls-" + kind : variant;
         },
+        async screenshot() { assert.equal(target, selector); steps.push("picture " + kind); return Buffer.from("same"); },
       }),
-      async reload() { assert.fail("capture must not reload after product settlement"); },
+      async evaluate() {},
+      async route() { routes += 1; },
+      async unroute() { routes -= 1; },
+      async reload() {
+        assert.equal(kind, "all", "capture must not reload while a kind is chosen");
+        steps.push("reload");
+      },
     };
     if (state === "unavailable") {
       await assert.rejects(plan.setup({ page }), /quote catalog unavailable/iu);
@@ -681,8 +724,8 @@ test("Z40 filter capture waits for product settlement without reloading or reset
     variant = "1024x768";
     await assert.rejects(plan.verify({ page, viewport: "1280x800" }), /wrong seeded state\/template or viewport/u);
     await plan.restore({ page });
-    assert.deepEqual(steps, ["settled " + state, "select quotes", "settled " + state,
-      "settled " + state, "select all"]);
+    assert.deepEqual(steps, ["settled " + state, "select quotes", "picture quotes", "select all", "reload",
+      "settled " + state, "select quotes", "picture quotes", "settled " + state, "settled " + state, "select all", "reload"]);
   }
 });
 
@@ -787,6 +830,49 @@ test("Z40 real catalog recovery stays loading and publishes the full count witho
   f.dispose();
 });
 
+test("Z40 mounted no-match message and Clear track settlement, input, filters and resize", async () => {
+  const f = mountedCatalog([200]);
+  const { pending } = f.mount();
+  const root = f.panel;
+  const notice = root.querySelector("[data-fp-none]");
+  const clear = notice.querySelector("[data-fp-clear]");
+  const hidden = () => notice.hasAttribute("data-z40-hidden");
+  const input = value => {
+    const target = root.querySelector("[data-fp-q]");
+    target.value = value;
+    let owner = target;
+    while (owner && !owner.listeners.has("input")) owner = owner.parentElement;
+    owner.listeners.get("input")({ target });
+  };
+  const clickClear = () => clear.listeners.get("click")({ target: clear });
+  input("zzzz");
+  assert.equal(hidden(), true, "pending quotes are not a zero-result catalog");
+  await pending;
+  f.update();
+  assert.equal(hidden(), false);
+  assert.equal(notice.children[0].textContent, "Nothing in the Library matches “zzzz”. Search looks at clip titles and transcripts, quote text, speakers and source titles.");
+  assert.equal(root.querySelector("[data-z41-card]").hasAttribute("data-z40-hidden"), true);
+  f.resize();
+  assert.equal(root.querySelector("[data-fp-none]"), notice);
+  assert.equal(hidden(), false);
+  clickClear();
+  assert.equal(root.querySelector("[data-fp-q]").value, "");
+  assert.equal(hidden(), true);
+  assert.equal(root.querySelector("[data-z41-card]").hasAttribute("data-z40-hidden"), false);
+  f.select("quotes");
+  const used = root.querySelector('[data-fp-use="used"]');
+  let owner = used;
+  while (owner && !owner.listeners.has("click")) owner = owner.parentElement;
+  owner.listeners.get("click")({ target: used });
+  assert.equal(hidden(), false);
+  assert.equal(notice.children[0].textContent, "Nothing matches these filters.");
+  clickClear();
+  assert.equal(hidden(), true);
+  assert.equal(root.querySelector('[data-fp-use="all"]').getAttribute("aria-checked"), "true");
+  assert.equal(root.querySelector('[data-q30kind="quotes"]').getAttribute("aria-checked"), "true");
+  f.dispose();
+});
+
 test("Z40 real catalog terminal failure is explicit, preserving footage and filter semantics", async () => {
   for (const [statuses, attempts] of [[[503, 503], 2], [[401], 1], [[403], 1]]) {
     const f = mountedCatalog(statuses);
@@ -828,4 +914,180 @@ test("Z40 redraw aborts stale recovery and the new nonblocking owner publishes i
   assert.deepEqual(old.list.querySelectorAll("[data-z42-card]"), []);
   assert.equal(f.calls.length, 8);
   f.dispose();
+});
+
+// TL1258 r3. A Library in a fake panel, with apply() standing in for the observer.
+function importLibrary({ role = "editor", viewport = "1280x800", port, status, cards = [] } = {}) {
+  const panel = document.createElementNS("", "aside"), slots = new Map([["sidePanel", panel]]);
+  const cleanup = [], resizes = [], view = { viewport };
+  if (port) slots.set("libraryImportDialog", port);
+  let apply;
+  const ctx = { document: { ...document, defaultView: { MutationObserver: class {
+    constructor(callback) { apply = callback; }
+    observe() {}
+    disconnect() {}
+  } } }, slots, savedProject: { headerContext: { role }, libraryStatus: status,
+    libraryFootage: { status: "available", cards } }, viewport: () => view.viewport,
+    requireSlot: key => slots.get(key), defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) };
+  mountLibrary(ctx);
+  slots.get("libraryQuotes").setAttribute("data-z42-state", "available");
+  apply();
+  const owner = () => walk(panel).find(node => node.listeners?.has("change") && node.listeners?.has("keydown"));
+  return { ctx, panel, slots, apply: () => apply(), owner, dispose: () => cleanup.reverse().forEach(fn => fn()),
+    resize(next) { view.viewport = next; resizes.forEach(fn => fn()); } };
+}
+const r3Controls = ["data-imp-entry", "data-fp-from", "data-fp-filters-btn", "data-fp-filters", "data-fp-showall"];
+
+test("without an import dialog or an imported item, the Library keeps the r36 controls at both sizes", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const library = importLibrary({ viewport });
+    for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, viewport + " " + marker);
+    assert.equal(content(library.panel.querySelector("[data-fp-logger]").children[0]), "Any logger");
+    assert.equal(library.panel.querySelector("[data-imp-entry-carry]").hasAttribute("data-z40-hidden"), true);
+    library.dispose();
+  }
+});
+
+test("r3 import entry opens the shared dialog, also for a Viewer and an empty Library, and cleans up", () => {
+  const opened = [];
+  let closed = 0;
+  const library = importLibrary({ role: "viewer", status: "empty",
+    port: { open: input => { opened.push(input); return () => closed++; } } });
+  const entry = library.panel.querySelector("[data-imp-entry]");
+  assert.ok(entry.parentElement.querySelector("[data-cmt-side-close]"));
+  assert.equal(entry.parentElement.hasAttribute("data-z40-hidden"), false);
+  entry.listeners.get("click")();
+  assert.equal(opened[0].opener, entry);
+  assert.equal(opened[0].query, "");
+  assert.equal(opened[0].current(), true);
+  library.resize("1024x768");
+  assert.equal(library.panel.querySelector("[data-imp-entry]"), entry);
+  library.dispose();
+  assert.equal(closed, 1);
+  assert.equal(opened[0].current(), false);
+});
+
+test("r3 controls appear when the dialog arrives after the Library, and leave with it", () => {
+  const library = importLibrary();
+  library.slots.set("libraryImportDialog", { open: () => () => {} });
+  library.apply();
+  assert.ok(library.panel.querySelector("[data-imp-entry]"));
+  assert.ok(library.panel.querySelector("[data-fp-from]"));
+  assert.equal(library.panel.querySelector("[data-fp-logger]").children[0].textContent, "Logged by: anyone");
+  library.slots.delete("libraryImportDialog");
+  library.apply();
+  for (const marker of r3Controls) assert.equal(library.panel.querySelector("[" + marker + "]"), null, marker);
+  assert.equal(library.panel.querySelector("[data-imp-entry-carry]").hasAttribute("data-z40-hidden"), true);
+  library.dispose();
+});
+
+test("r3 controls stay the same nodes, with nothing lost, while a redraw reloads the lists", () => {
+  const library = importLibrary(), sound = document.createElementNS("", "div"), list = library.slots.get("libraryFootage");
+  sound.setAttribute("data-z71-audio-item", "Ferry horn");
+  audioMarks.set(sound, { originProjectId: "ferry", originProjectName: "Ferry" });
+  list.parentElement.insertBefore(sound, list);
+  library.apply();
+  const search = library.panel.querySelector("[data-fp-q]"), quotes = library.slots.get("libraryQuotes");
+  assert.ok(library.panel.querySelector("[data-fp-from]"));
+  sound.remove();
+  for (const state of ["loading", "unavailable", "available"]) {
+    quotes.setAttribute("data-z42-state", state);
+    library.apply();
+    assert.equal(library.panel.querySelector("[data-fp-q]"), search, state);
+  }
+  library.dispose();
+});
+
+test("a Library with only an imported sound is not shown as empty", () => {
+  const library = importLibrary({ role: "viewer", status: "empty" }), { panel, slots } = library;
+  const list = slots.get("libraryFootage"), card = document.createElementNS("", "div"), item = document.createElementNS("", "div");
+  const hidden = () => [card, walk(panel).find(node => node.listeners?.has("keydown"))].map(node => node.hasAttribute("data-z40-hidden"));
+  card.setAttribute("data-z43-status", "empty");
+  list.parentElement.insertBefore(card, list);
+  library.apply();
+  assert.deepEqual(hidden(), [false, true]);
+  item.setAttribute("data-z71-audio-item", "Ferry horn");
+  audioMarks.set(item, null);
+  list.parentElement.insertBefore(item, list);
+  library.apply();
+  assert.deepEqual(hidden(), [false, true], "this project's own sound keeps the approved empty card");
+  audioMarks.set(item, { originProjectId: "ferry", originProjectName: "Ferry" });
+  library.apply();
+  assert.deepEqual(hidden(), [true, false]);
+  assert.ok(panel.querySelector("[data-fp-from]"));
+  library.dispose();
+});
+
+test("an imported sound brings the From filter, which then hides sounds from elsewhere", () => {
+  const library = importLibrary(), { panel, slots, owner } = library;
+  const section = document.createElementNS("", "section"), sounds = [null, { originProjectId: "ferry", originProjectName: "Ferry" }].map(mark => {
+    const item = document.createElementNS("", "div");
+    item.setAttribute("data-z71-audio-item", mark ? "Ferry horn" : "Harbor bell");
+    audioMarks.set(item, mark);
+    section.append(item);
+    return item;
+  });
+  slots.get("libraryFootage").parentElement.insertBefore(section, slots.get("libraryFootage"));
+  library.apply();
+  const from = panel.querySelector("[data-fp-from]");
+  const hidden = () => [...sounds, section].map(node => node.hasAttribute("data-z40-hidden"));
+  const choose = value => { from.value = value; owner().listeners.get("change")({ target: from }); };
+  assert.deepEqual(hidden(), [false, false, false]);
+  choose("ferry");
+  assert.deepEqual(hidden(), [true, false, false]);
+  assert.equal(panel.querySelector("[data-fp-none]").hasAttribute("data-z40-hidden"), true);
+  const none = () => !panel.querySelector("[data-fp-none]").hasAttribute("data-z40-hidden");
+  owner().listeners.get("click")({ target: panel.querySelectorAll("[data-q30kind]").find(node => node.attrs["data-q30kind"] === "quotes") });
+  assert.deepEqual(hidden(), [true, true, true], "Show Quotes lists no sound");
+  owner().listeners.get("click")({ target: panel.querySelector("[data-fp-showall]") });
+  const type = value => { const search = panel.querySelector("[data-fp-q]"); search.value = value; owner().listeners.get("input")({ target: search }); };
+  type("horn");
+  assert.deepEqual([...hidden(), none()], [true, false, false, false]);
+  type("");
+  const again = panel.querySelector("[data-fp-from]");
+  again.value = "this";
+  owner().listeners.get("change")({ target: again });
+  assert.deepEqual(hidden(), [false, true, false]);
+  section.remove();
+  library.apply();
+  assert.equal(again.value, "this");
+  library.dispose();
+});
+
+test("a dialog that fails to open says so beside the entry", () => {
+  const library = importLibrary({ port: { open() { throw new Error("no"); } } });
+  library.panel.querySelector("[data-imp-entry]").listeners.get("click")();
+  assert.match(library.panel.querySelector("[data-imp-entry-status]").textContent, /didn’t open/);
+  library.dispose();
+});
+
+test("r3 narrow disclosure hides and reveals the same facet controls, counts them and Escape closes it", () => {
+  const library = importLibrary({ viewport: "1024x768", port: { open: () => () => {} } });
+  const { panel, owner } = library;
+  const button = panel.querySelector("[data-fp-filters-btn]");
+  const group = panel.querySelector("[data-fp-filters]");
+  const logger = panel.querySelector("[data-fp-logger]");
+  const from = panel.querySelector("[data-fp-from]");
+  assert.equal(logger.parentElement, group);
+  assert.equal(group.hasAttribute("data-z40-hidden"), true);
+  owner().listeners.get("click")({ target: button });
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  assert.equal(group.hasAttribute("data-z40-hidden"), false);
+  from.value = "this";
+  owner().listeners.get("change")({ target: from });
+  assert.equal(from.value, "this");
+  assert.equal(button.textContent, "Filters (1)");
+  const showAll = panel.querySelector("[data-fp-showall]");
+  assert.equal(showAll.hasAttribute("data-z40-hidden"), false);
+  owner().listeners.get("click")({ target: showAll });
+  assert.equal(from.value, "");
+  assert.equal(button.textContent, "Filters");
+  assert.equal(showAll.hasAttribute("data-z40-hidden"), true);
+  let prevented = false;
+  owner().listeners.get("keydown")({ target: logger, key: "Escape", preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  assert.equal(group.hasAttribute("data-z40-hidden"), true);
+  assert.equal(panel.querySelector("[data-fp-logger]"), logger);
+  library.dispose();
 });

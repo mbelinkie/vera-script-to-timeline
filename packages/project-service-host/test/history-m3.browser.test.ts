@@ -39,7 +39,7 @@ it("#75 a Producer can save, name, approve, compare and restore one cut without 
     const getRevision = (revision: number) => h.documents.getDocumentRevision(h.projectId, owner, revision);
     const endpoint = "/authoring/projects/" + h.projectId + "/checkpoints";
 
-    await page.goto(h.origin + "/?project=" + h.projectId);
+    await page.goto(h.origin + "/classic?project=" + h.projectId);
     await ready(page);
     const initial = await getHead();
     const original = await narration(page).innerText() + " First saved cut.";

@@ -8,8 +8,9 @@
 //
 // Areas:
 //   python       - Python tests (6 shards)
-//   service_host - service-host tests (2 shards)
-//   design       - design fidelity shards, r30 versus r36, C0 sheet, lift drift
+//   service_host - service-host tests (6 shards)
+//   design       - design seed, r30 versus r36, C0 sheet, and unless skipped by
+//                  their own lists below, design fidelity shards and lift drift
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import path from "node:path";
@@ -28,6 +29,9 @@ const SERVICE_HOST_AND_DESIGN = Object.freeze(["service_host", "design"]);
 
 const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const runtimeMarkdownPaths = new Set(RUNTIME_MARKDOWN_PATHS);
+
+// The test app host the design jobs start, and what it imports.
+const APP_HOST_FIXTURES = /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port|clip-breaker-fidelity-fixture|youtube-presentation-(seed|capture)-fixture|page-capture-(worker|seed)-fixture|research-binding-proof-media|account-fixture|research-range-fixture)\.ts$/;
 
 /**
  * First match wins. Workspace dependencies (package.json): project-service-host
@@ -54,7 +58,7 @@ export const RULES = Object.freeze([
   // Service-host tests feed only the service-host jobs, except the test app
   // host the design jobs start (scripts/visual-fidelity-capture.mjs,
   // scripts/seed-design-script.mjs) and what it imports.
-  { pattern: /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port)\.ts$/, areas: SERVICE_HOST_AND_DESIGN },
+  { pattern: APP_HOST_FIXTURES, areas: SERVICE_HOST_AND_DESIGN },
   { pattern: /^packages\/project-service-host\/test\//, areas: Object.freeze(["service_host"]) },
 
   // Service host, its workspace dependencies and the web UI it serves.
@@ -68,6 +72,10 @@ export const RULES = Object.freeze([
   { pattern: /^packages\/word-timing\//, areas: PYTHON },
   { pattern: /^(tests|fixtures|integrations|experiments|tools|out|output)\//, areas: PYTHON },
   { pattern: /^scripts\/(word-timing\/|[^/]+\.py$)/, areas: PYTHON },
+
+  // The Python Build agent runs this adapter and the masks it draws (#1871).
+  { pattern: /^packages\/(public-page-capture|spotlight-matte)\/src\//, areas: PYTHON },
+  { pattern: /^packages\/public-page-capture\/test\/support\/ordinary-pdf-build-host\.ts$/, areas: PYTHON },
 
   // The QA backup and restore operators, run by the service-host tests.
   { pattern: /^scripts\/stt-qa-[^/]+\.sh$/, areas: Object.freeze(["service_host"]) },
@@ -113,6 +121,34 @@ export function affectsLift(filePath, options) {
   return areasForPath(filePath, options).includes("design") && !LIFT_UNAFFECTED.some((pattern) => pattern.test(filePath));
 }
 
+// The design fidelity jobs compare pictures of the seeded app with the locked
+// designs. Ordinary app code can change those pictures, but comparing them took
+// more than a quarter of all pull request machine time, so for these paths only
+// main's own runs compare them (Matthew, 2026-12-29). A pull request still
+// compares when it changes a design, a recipe, a generated page file, the
+// comparison itself or what it draws from, shared config, or an unknown path.
+// The design seed still runs for all of them.
+const FIDELITY_ON_MAIN_ONLY = Object.freeze([
+  // Workspaces, except their config, generated page files and the fixtures the compared app starts from.
+  /^packages\/(contracts|project-service-host|project-authorization|project-builds|project-collaboration|project-documents)\/(?!(.*\/)?(package\.json|tsconfig[^/]*\.json|vitest[^/]*\.[cm]?[jt]s)$)(?!.*\.generated\.)(?!test\/issue-367-fixture\.ts$)/,
+  /^(python|contracts)\//,
+  /^tests\/data\/(?!authoring_v2\/|issue_39_public_page_capture\/provenance-revision-observation\.json$)/,
+  // Checks the design seed jobs run, except the three the comparison's states import.
+  // ci-areas.test.mjs follows those imports and fails if another is added.
+  /^scripts\/(design-seed[^/]*\.test\.mjs$|long-script)/,
+  /^scripts\/df-lift\/(?!(98-z54-quote-placement|99-z42-quotes|99-z57-stash-actions)\.seed-check\.mjs$).*\.(seed-check|test)\.mjs$/,
+]);
+
+/** Whether a pull request changing this path must run the design fidelity jobs. */
+export function affectsFidelity(filePath, options) {
+  if (options?.locked?.has(filePath)) return true;
+  // Runtime Markdown is prose that only tests read.
+  if (runtimeMarkdownPaths.has(filePath)) return false;
+  // The compared app's own fixtures and states.
+  if (APP_HOST_FIXTURES.test(filePath) || filePath === "scripts/clip-breaker-fidelity-state.mjs") return true;
+  return areasForPath(filePath, options).includes("design") && !FIDELITY_ON_MAIN_ONLY.some((pattern) => pattern.test(filePath));
+}
+
 const allAreas = () => Object.fromEntries(AREAS.map((area) => [area, true]));
 
 export function classifyAreas(options) {
@@ -124,6 +160,12 @@ export function classifyAreas(options) {
 export function classifyLift(options) {
   const changed = changedIn(options);
   return !changed || changed.paths.some((filePath) => affectsLift(filePath, changed));
+}
+
+/** Whether the design fidelity jobs must run; true whenever the changes are unknown. */
+export function classifyFidelity(options) {
+  const changed = changedIn(options);
+  return !changed || changed.paths.some((filePath) => affectsFidelity(filePath, changed));
 }
 
 /** The pull request's changed paths and locked docs, or null to run everything. */
@@ -161,7 +203,7 @@ function main() {
   };
   const areas = classifyAreas(options);
   if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
-  const lines = [...AREAS.map((area) => `${area}=${areas[area]}`), `lift=${classifyLift(options)}`];
+  const lines = [...AREAS.map((area) => `${area}=${areas[area]}`), `lift=${classifyLift(options)}`, `fidelity=${classifyFidelity(options)}`];
   console.log(lines.join("\n"));
   appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
 }

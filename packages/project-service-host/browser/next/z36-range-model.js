@@ -9,7 +9,7 @@ export function savedRangeUse(document, occurrenceId) {
   const id = lower(occurrenceId);
   const use = (pin, binding, range) => pin ? { pin, binding: binding ?? null, range: range ?? null } : null;
   const visual = owner => use(owner.researchClip, owner.frameBinding, owner.visualOnlyTiming?.selectedSourceRange);
-  for (const row of document?.activeDraft?.blocks ?? []) {
+  for (const row of [...(document?.activeDraft?.blocks ?? []), ...(document?.stash ?? []).flatMap(bundle => bundle.rows)]) {
     if (row.type === "visual_only") {
       if (lower(row.id) === id) return visual(row);
       const child = row.additionalVisuals?.find(item => lower(item.payload?.payloadId) === id);
@@ -84,28 +84,39 @@ export function shortfallText(card, changed) {
 export const messages = {
   kept: "Kept the saved range. You can update later.",
   updated: "Clip range updated to match Research.",
+  compareDenied: "You no longer have access to this Research project. Nothing changed.",
   denied: "Couldn't update this use. You no longer have access to this Research project. You can still edit the script.",
   unconfirmed: "Couldn't confirm your access. Nothing changed.",
   // r3 has no words for these three.
   stale: "The range or the script changed while you were comparing. Nothing was updated.",
   presentation: "This clip has a YouTube presentation made for its saved range. Nothing was updated.",
+  destination: "The pictures on these words have changed. Choose a destination in Sorting.",
   uncertain: "The range change could not be confirmed. Reload the saved script before editing again.",
 };
 export const mediaFailed = range => "Media for " + range + " couldn’t be prepared. The clip range is saved.";
 export const mediaUnbuildable = range =>
-  "Media for " + range + " can’t be built yet because its sound starts just before its picture. The clip range is saved.";
+  "Media for " + range + " can’t be built because its sound starts more than one video frame before its picture. The clip range is saved.";
 
 /** Refusals are known not to have written anything. */
 export function rangeFailure(status, body) {
   if (status === 403) return "denied";
   if (status === 409 && body?.operationCode === "YOUTUBE_PRESENTATION_REVIEW_REQUIRED") return "presentation";
+  if (status === 409 && body?.operationCode === "RESTORE_CUTAWAY_CHANGED") return "destination";
+  if (status === 422 && body?.error === "timed_version_needs_review") return "review";
   return status === 409 || status === 404 ? "stale" : "unconfirmed";
 }
 export const rangeRefusal = failure => messages[failure] ?? messages.unconfirmed;
 
-/** The exact versions the writer reviewed; the host refuses anything newer. */
-export function rangeChoiceBody(choice, view, revision, newId) {
-  return { choice, researchProjectId: view.researchProjectId, clipId: view.clipId, expectedRevision: revision,
-    expectedClipVersion: view.saved.clipVersion, expectedLatestVersion: view.changed.clipVersion,
+const reviewed = view => ({ researchProjectId: view.researchProjectId, clipId: view.clipId,
+  expectedClipVersion: view.saved.clipVersion, expectedLatestVersion: view.changed.clipVersion });
+/**
+ * The exact versions the writer reviewed; the host refuses anything newer. `followUp` is
+ * what an updated Stash item does next, saved with the update: its other changed clips
+ * (`views`) and the moves that put it in the script (#2229).
+ */
+export function rangeChoiceBody(choice, view, revision, newId, followUp) {
+  return { choice, ...reviewed(view), expectedRevision: revision,
+    ...(followUp ? { followUp: { operations: followUp.operations,
+      choices: followUp.views.map(other => ({ occurrenceId: other.occurrenceId, ...reviewed(other) })) } } : {}),
     ...(choice === "update" ? { clientMutationId: newId() } : {}) };
 }

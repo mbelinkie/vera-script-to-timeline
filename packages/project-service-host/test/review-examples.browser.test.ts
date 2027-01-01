@@ -3,13 +3,13 @@ import type { Server } from "node:http";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { examples } from "./review-pilot/examples.js";
-import { bank, base, camera, clip, cutaway, follow, id, narration, ORDER, rows, TEXT, type Row } from "./review-pilot/harbor.js";
-import { directionsOf, KEYS, startReviewPilot } from "./review-pilot/server.js";
+import { bank, base, camera, clip, cutaway, five, follow, id, narration, ORDER, rows, TEXT, type Row } from "./review-pilot/harbor.js";
+import { directionsOf, KEYS, review, startReviewPilot } from "./review-pilot/server.js";
 import { states } from "./review-pilot/r14.js";
 
 type Status = { kind: string; status: string };
 const module = async (name: string): Promise<unknown> => import(new URL(`../browser/next/${name}.js`, import.meta.url).href);
-const { reviewChange } = await module("review-marks") as { reviewChange: (older: ScriptDocumentV2, newer: ScriptDocumentV2, known?: { moved?: string[] }) => { marks: object[]; structure: object | null } };
+const { reviewChange, reviewSides } = await module("review-marks") as { reviewSides: (change: object, direction: string) => { sides: Record<string, { structure: { kind: string } | null; marks: { kind: string }[] }> }; reviewChange: (older: ScriptDocumentV2, newer: ScriptDocumentV2, known?: { moved?: string[] }) => { marks: object[]; structure: object | null } };
 const { reviewStatus, reviewTotals } = await module("review-wording") as {
   reviewStatus: (direction: string, answer: string | boolean | null, text: object) => Status;
   reviewTotals: (direction: string, states: Status[], text?: { version?: number }) => { ready: boolean; sub: string } };
@@ -239,35 +239,54 @@ describe("the remaining r14 review examples on the live script rows", () => {
     }));
   }, 120_000);
 
-  it.concurrent("reviews several changes together: counts, blocked work, and moving between them", async () => {
-    const page = await open("CR-I"), totals = page.locator("#review-totals"), primary = page.getByRole("button", { name: "Reconcile script" });
-    expect(await totals.innerText()).toBe("5 to decide\n1 blocked");
+  it.each(["1280", "1024"] as const)("CR-I keeps counts, Defer and navigation correct at %s", async size => {
+    const page = await open("CR-I", "inbound", "", size), totals = page.locator("#review-totals"), primary = page.getByRole("button", { name: "Reconcile script" });
+    const changes = page.locator(".review-change:not([data-review-plain])");
+    expect(await totals.innerText()).toBe("10 to decide\n1 blocked");
     for (const [index, choice] of ["Accept Resolve", "Keep current script", "Accept Resolve", "Combine both changes"].entries()) {
       await page.locator(".review-change").nth(index).getByRole("button", { name: choice }).click();
     }
     expect(await primary.getAttribute("aria-disabled")).toBe("true");
     await page.locator(".review-change").nth(5).getByRole("button", { name: "Defer" }).click();
-    expect([await totals.innerText(), await primary.getAttribute("aria-disabled")]).toEqual(["0 to decide\n1 deferred · 1 blocked", "false"]);
+    for (const [index, choice] of ["Accept Resolve", "Accept Resolve", "Accept Resolve", "Keep current script", "Defer"].entries()) {
+      await changes.nth(6 + index).getByRole("button", { name: choice }).click();
+    }
+    expect([await totals.innerText(), await primary.getAttribute("aria-disabled")]).toEqual(["0 to decide\n2 deferred · 1 blocked", "false"]);
     await settled(page);
-    await page.getByRole("button", { name: /^Change \d of 6/u }).click();
+    await page.getByRole("button", { name: /^Change \d+ of 11/u }).click();
     await page.getByRole("menuitem").nth(2).click();
     expect(await page.locator(".review-now strong").innerText()).toBe("Footage replaced over the same narration range");
     await page.getByRole("button", { name: "Next ›" }).click();
     expect(await page.locator(".review-now strong").innerText()).toContain("Script rewrote words");
+    await page.getByRole("button", { name: /^Change \d+ of 11/u }).click();
+    await page.getByRole("menuitem").nth(5).click();
+    await page.getByRole("button", { name: "Next ›" }).click();
+    expect(await page.locator(".review-now strong").innerText()).toBe("Cross Dissolve added between two rows");
+    await changes.nth(6).getByRole("tab", { name: "SCRIPT" }).click();
+    expect(await changes.nth(6).getByRole("button", { name: "Accept Resolve" }).getAttribute("aria-pressed")).toBe("true");
     expect(await fits(page)).toBe(true);
     await page.close();
   }, 60_000);
 
-  it.concurrent("never selects blocked work, and shows each result of an attempt", async () => {
-    let page = await open("CR-O", "outbound", "", "1024");
-    expect(await page.locator("#review-totals").innerText()).toBe("3 selected · 1 blocked\nCreates v4 · v3 is not changed");
+  it.each(["1280", "1024"] as const)("CR-O selects safe transitions and leaves blocked ones out at %s", async size => {
+    const page = await open("CR-O", "outbound", "", size);
+    expect(await page.locator("#review-totals").innerText()).toBe("5 selected · 5 blocked\nCreates v4 · v3 is not changed");
     await page.getByRole("button", { name: "Clear all" }).click();
-    expect(await page.locator("#review-totals").innerText()).toContain("0 selected · 3 skipped · 1 blocked");
+    expect(await page.locator("#review-totals").innerText()).toContain("0 selected · 5 skipped · 5 blocked");
     await page.getByRole("button", { name: "Select all safe" }).click();
-    expect(await page.locator("#review-totals").innerText()).toContain("3 selected · 1 blocked");
+    expect(await page.locator("#review-totals").innerText()).toContain("5 selected · 5 blocked");
+    const transition = page.locator(".review-change").filter({ hasText: "Cross Dissolve added between two rows" }).first();
+    await transition.getByRole("checkbox").uncheck();
+    await transition.getByRole("tab", { name: "SCRIPT" }).click();
+    expect(await transition.getByRole("checkbox").isChecked()).toBe(false);
+    expect(await transition.locator(".review-after").innerText()).toContain("Difference stays outstanding.");
+    expect(await page.locator(".review-change[data-review-plain] .review-transition").getAttribute("data-review-transition")).toBe("same");
     expect(await fits(page)).toBe(true);
     await page.close();
-    page = await open("O09", "outbound");
+  }, 60_000);
+
+  it.concurrent("shows each result of an attempt", async () => {
+    let page = await open("O09", "outbound");
     const results = () => page.locator(".review-status span:last-child").allInnerTexts();
     expect(await results()).toEqual(["Verified in v4", "Attempted — not verified", "Not attempted", "Blocked · not submitted"]);
     await page.close();
@@ -276,10 +295,158 @@ describe("the remaining r14 review examples on the live script rows", () => {
     expect(await page.getByRole("button", { name: "Timeline v4 verified" }).getAttribute("aria-disabled")).toBe("true");
     await page.close();
   }, 60_000);
+
+  it("carries the previously skipped Graphic update into O02", async () => {
+    const page = await open("O02", "outbound");
+    try {
+      const carried = page.locator(".review-change").filter({ has: page.locator(".review-rail-badge").getByText("Skipped last update") });
+      expect(await carried.getByRole("checkbox").isChecked()).toBe(true);
+      expect(await carried.locator(".review-badge").innerText()).toBe("Skipped last update");
+      await carried.getByRole("tab", { name: "RESOLVE" }).click();
+      await settled(page);
+      expect(await carried.getByRole("checkbox").isChecked()).toBe(true);
+    } finally { await page.close(); }
+  }, 60_000);
+});
+
+describe("comments that lost their place", () => {
+  it.each(["1280", "1024"] as const)("shows saved context outside the rows in both reviews at %s", async size => {
+    for (const direction of ["inbound", "outbound"]) {
+      const change = (key: string) => review(key, direction).changes[0]!;
+      const words = (key: string, row: number, first: number, length: number) => {
+        const document = change(key).older as ScriptDocumentV2;
+        const block = document.activeDraft.blocks.find(block => block.id === id(row));
+        if (block?.type !== "narration") throw new Error("Expected narration in " + key);
+        const tokens = block.tokens.slice(first, first + length);
+        const quotedText = block.text.slice(tokens[0]!.startOffset, tokens.at(-1)!.endOffset);
+        return { id: key + first, resolved: false, attachment: { status: "attached", quotedText,
+          anchor: { kind: "text", blockId: block.id, startTokenId: tokens[0]!.id, endTokenId: tokens.at(-1)!.id },
+          tokens: tokens.map(({ id, value }) => ({ id, value })) } };
+      };
+      const old = change("C02").older as ScriptDocumentV2;
+      const row = old.activeDraft.blocks.find(block => block.id === id(8));
+      if (row?.type !== "narration") throw new Error("Expected narration in C02");
+      const cut = words("C02", 8, row.tokens.findIndex(token => token.value === "beneath"), 3);
+      const joined = words("C12", 9, 0, 3);
+      const wholeRow = (row: number, body: string) => ({ id: id(row), resolved: false,
+        attachment: { status: "attached", anchor: { kind: "block", blockId: id(row) } }, messages: [{ body }] });
+      const changes = [
+        { ...change("C02"), comments: [cut, words("C02", 8, 0, 2)] },
+        { ...change("C12"), comments: [joined] },
+        { ...change("T5"), comments: [wholeRow(4, "Review the buoy shot.")] },
+        { ...change("C06"), comments: [wholeRow(11, "Check this row.")] },
+      ];
+      const [width, height] = sizes[size], page = await browser.newPage({ viewport: { width, height } });
+      await page.route("**/review.json?*", route => route.fulfill({ json: { direction, changes } }));
+      try {
+        await page.goto(origin + "/?example=C02");
+        await page.locator('#next-frame[data-state="ready"], body[data-failed]').first().waitFor();
+        expect(await page.evaluate(() => document.body.dataset.failed ?? "")).toBe("");
+        const locations = page.locator("[data-cmt-loc]");
+        const context = [cut, joined].map(thread => "“" + thread.attachment.quotedText + "”").concat("Review the buoy shot.", "Check this row.");
+        expect(await locations.locator("[data-z58-location-title]").allInnerTexts()).toEqual(Array(4).fill("Not attached to the script"));
+        expect(await locations.locator("[data-cmt-locrow]").allInnerTexts()).toEqual(context);
+        expect(await locations.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-cmt-loc")))).toEqual(["edited", "deleted", "deleted", "detached"]);
+        expect(await locations.first().evaluate(node => getComputedStyle(node).backgroundColor)).toBe("rgb(243, 244, 246)");
+        expect(await page.locator("#review-totals strong").innerText()).toBe(direction === "inbound" ? "4 to decide" : "3 selected · 1 blocked");
+        await page.getByRole("tab", { name: direction === "inbound" ? "SCRIPT" : "RESOLVE", exact: true }).first().click();
+        await settled(page);
+        expect(await locations.locator("[data-cmt-locrow]").allInnerTexts()).toEqual(context);
+        expect(await page.locator("[data-z20-block] [data-cmt-loc], [data-cmt-loc] button").count()).toBe(0);
+        expect(await fits(page)).toBe(true);
+      } finally { await page.close(); }
+    }
+  }, 60_000);
 });
 
 // Changes that r14 has no example of, but that the marks above can meet together.
 describe("changes in combination", () => {
+  it.each([
+    { size: "1280" as const, leading: false }, { size: "1024" as const, leading: false },
+    { size: "1280" as const, leading: true }, { size: "1024" as const, leading: true },
+  ])("mounts outbound review when a heading and its first row are removed together ($size, leading=$leading)", async ({ size, leading }) => {
+    const prefix = leading ? [] : [9];
+    const older = bank({ order: [...prefix, 3001, 10, 11], m1: null, m2: null });
+    const newer = bank({ order: [...prefix, 11], m1: null, m2: null });
+    expect(reviewChange(older, newer)).toMatchObject({ structure: { kind: "removed", rowIds: [id(10)] },
+      marks: [{ kind: "section", id: id(3001), change: "removed", oldRowId: id(11), rowIds: [id(11)] }] });
+    const page = await open("O08", "outbound", "Closed", size), writes: string[] = [];
+    page.on("request", request => { if (request.method() !== "GET") writes.push(request.url()); });
+    try {
+      await page.evaluate(async change => {
+        const host = document.getElementById("next-frame")!;
+        const { mountReview } = window as unknown as { mountReview: (options: object) => Promise<{ settled(): Promise<void> }> };
+        host.replaceChildren();
+        (window as unknown as { review: object }).review = await mountReview({ document, host, direction: "outbound", change });
+      }, { id: "heading-row-removal", name: "Heading and first row removed", older, newer });
+      await settled(page);
+      const order = () => page.evaluate(() => [...document.querySelector("#review-stage #z20-script")!.children].flatMap(node => {
+        const saved = node.getAttribute("data-z20-block");
+        if (saved) return [{ kind: "current", ids: [saved] }];
+        const shadow = node.querySelector(".review-old-rows")?.shadowRoot;
+        if (!shadow) return [];
+        return [{ kind: node.matches(".review-old-heading") ? "heading" : "old-place",
+          ids: [...shadow.querySelectorAll("[data-z20-block]")].map(row => row.getAttribute("data-z20-block")!) }];
+      }));
+      const current = (n: number) => ({ kind: "current", ids: [id(n)] });
+      const marked = [...prefix.map(current), { kind: "heading", ids: [id(3001)] }, { kind: "old-place", ids: [id(10)] }, current(11)];
+      const checkMarked = async () => {
+        expect(await order()).toEqual(marked);
+        expect(await fits(page)).toBe(true);
+        expect(await page.evaluate(() => document.body.dataset.failed ?? "")).toBe("");
+        expect(await drawn(page)).toEqual(["old removed 10", "old removed 3001"]);
+        expect(await page.locator(".review-old-heading h2").textContent()).toContain("Following the Evidence");
+        expect(await page.locator(".review-old-heading h2").textContent()).toContain("Removed");
+        expect(await page.locator(".review-old-place .review-band-header span").first().textContent()).toBe("Removed · 1 row");
+        expect(await page.locator(`.review-old-place [data-z20-block="${id(10)}"]`).innerText()).toContain("The first line shows the water level predicted from the tide table.");
+        expect(await page.locator("#review-stage").locator(editing).count()).toBe(0);
+        expect(await page.locator(".review-old-rows[inert]").count()).toBe(2);
+      };
+      const include = page.getByRole("checkbox", { name: "Include this update" });
+      expect(await page.getByRole("tab", { name: "SCRIPT" }).getAttribute("aria-selected")).toBe("true");
+      expect(await include.isChecked()).toBe(true);
+      await checkMarked();
+      await view(page, "RESOLVE");
+      expect(await include.isChecked()).toBe(true);
+      expect(await order()).toEqual([...prefix, 3001, 10, 11].map(current));
+      expect(await drawn(page)).toEqual([]);
+      await view(page, "SCRIPT");
+      expect(await include.isChecked()).toBe(true);
+      await checkMarked();
+      expect(writes).toEqual([]);
+    } finally { await page.close(); }
+  }, 60_000);
+
+  it.each([
+    { size: "1280" as const, keepHeading: true }, { size: "1024" as const, keepHeading: true },
+    { size: "1280" as const, keepHeading: false }, { size: "1024" as const, keepHeading: false },
+  ])("mounts a removed row run spanning a heading ($size, keepHeading=$keepHeading)", async ({ size, keepHeading }) => {
+    const older = bank({ order: [9, 10, 3001, 11, 12], m1: null, m2: null });
+    const newer = bank({ order: keepHeading ? [9, 3001, 12] : [9, 12], m1: null, m2: null });
+    expect(reviewChange(older, newer)).toMatchObject({ structure: { kind: "removed", rowIds: [id(10), id(11)] } });
+    const page = await open("O08", "outbound", "Closed", size);
+    try {
+      await page.evaluate(async change => {
+        const host = document.getElementById("next-frame")!;
+        const { mountReview } = window as unknown as { mountReview: (options: object) => Promise<{ settled(): Promise<void> }> };
+        host.replaceChildren();
+        (window as unknown as { review: object }).review = await mountReview({ document, host, direction: "outbound", change });
+      }, { id: "interrupted-row-removal", name: "Rows removed across heading", older, newer });
+      await settled(page);
+      const check = async () => {
+        expect(await drawn(page)).toEqual(keepHeading ? ["old removed 10,11"] : ["old removed 10,11", "old removed 3001"]);
+        expect(await page.locator(".review-old-place .review-band-header span").first().textContent()).toBe("Removed · 2 rows");
+        expect(await page.evaluate(heading => document.querySelectorAll(`#review-stage #z20-script > [data-z20-block="${heading}"]`).length, id(3001))).toBe(Number(keepHeading));
+        expect(await fits(page)).toBe(true);
+      };
+      await check();
+      await view(page, "RESOLVE");
+      expect(await drawn(page)).toEqual([]);
+      await view(page, "SCRIPT");
+      await check();
+    } finally { await page.close(); }
+  }, 60_000);
+
   const words = (n: 6 | 12) => (rows[n]() as unknown as { text: string }).text;
   const still = (extra: boolean) => (): Row => { const row = rows[12]() as unknown as { primaryVisualSequence: { slots: { payload: object }[] } };
     return narration(12, words(12), at => [base(121, row.primaryVisualSequence.slots[0]!.payload), ...(extra ? cutaway(123, 121, at("Near the"), at("A slow"), clip(123, "bracket.mov")) : [])]); };
@@ -321,6 +488,26 @@ describe("what the review refuses, and how it words an answer", () => {
     expect(() => reviewChange(older, newer)).toThrow("not built yet");
     expect(reviewChange(older, newer, known).structure).toEqual({ kind: "moved", rowIds: [id(11), id(12), id(13)] });
     expect(() => reviewChange(older, newer, { moved: [id(12)] })).toThrow("not built yet");
+  });
+  it("never counts notes, comments, parked rows or outlines as a change", () => {
+    type Loose = Record<string, unknown> & { activeDraft: { supportingItems: unknown[]; blocks: Record<string, unknown>[] } };
+    const older = bank(), next = structuredClone(older) as unknown as Loose, row = next.activeDraft.blocks.find(block => block.id === id(3))!;
+    row.notes = ["Ask the keeper"];
+    next.stash = [{ id: id(8801), rows: [structuredClone(rows[14]())] }];
+    next.stashOutline = [{ id: id(8802) }];
+    next.rowReferences = [{ id: id(8803), kind: "comment" }];
+    next.activeDraft.supportingItems = [{ id: id(8804), kind: "comment" }];
+    expect(reviewChange(older, next as unknown as ScriptDocumentV2)).toMatchObject({ marks: [], structure: null });
+    // A note doesn't hide a real change in the same row either.
+    row.state = "excluded";
+    expect(() => reviewChange(older, next as unknown as ScriptDocumentV2)).toThrow("not built yet");
+  });
+  it("shows each side's own change when one moved a row and the other edited it", () => {
+    const edited = bank({ change: { 5: () => five("which changes") } }), moved = bank({ order: ORDER.filter(n => n !== 5).flatMap(n => n === 7 ? [7, 5] : [n]) });
+    const shown = (change: object, direction: string) => Object.fromEntries(Object.entries(reviewSides(change, direction).sides).map(([surface, side]) => [surface, [side.structure?.kind ?? null, side.marks.map(mark => mark.kind)]]));
+    expect(shown({ base: bank(), script: edited, resolve: moved }, "inbound")).toEqual({ SCRIPT: [null, ["boundary"]], RESOLVE: ["moved", []] });
+    expect(shown({ base: bank(), script: moved, resolve: edited }, "inbound")).toEqual({ SCRIPT: ["moved", []], RESOLVE: [null, ["boundary"]] });
+    expect(shown({ base: bank(), script: moved, resolve: edited }, "outbound")).toEqual({ SCRIPT: ["moved", []], RESOLVE: [null, []] });
   });
   it("refuses a difference it has no mark for", () => {
     type Loose = { activeDraft: { blocks: Record<string, unknown>[] } };

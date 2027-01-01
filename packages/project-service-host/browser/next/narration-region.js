@@ -10,7 +10,9 @@ const paths = {
   narration: ["0.1", "0.1.1", "0.1.1.0"],
 };
 
-export function narrationTemplate(query) {
+// Query endpoints are locked capture fixtures, not live scale selectors.
+export function narrationTemplate(query, fixture = true) {
+  if (!fixture) return defaultTemplate;
   if (query.get("text") === "small") return smallTemplate;
   if (query.get("thumbs") === "0") return thumbsOffTemplate;
   return defaultTemplate;
@@ -59,6 +61,8 @@ export function createNarrationRow(document, row, viewport, template = defaultTe
     for (const attribute of ["role", "aria-label", "aria-multiline"]) paragraph.removeAttribute(attribute);
   } else if (editable) {
     paragraph.setAttribute("contenteditable", "true");
+    paragraph.spellcheck = false;
+    paragraph.setAttribute("data-vera-spelling", "narration");
   } else {
     paragraph.setAttribute("aria-readonly", "true");
   }
@@ -211,6 +215,23 @@ export function locateWord(prose,id) {
   const piece = state.pieces.find(p => p.start <= token.startOffset && p.end >= token.endOffset);
   const at = piece && ownsPiece(prose,piece) && spot(state,piece,token.startOffset,token.endOffset);
   return at ? {node:piece.node, offset:at[0]} : null;
+}
+
+// Contribution ranges are tied to the saved token and the projected current
+// interval. Do not split the editor DOM, move selection, or guess an offset
+// after a local edit. A moved/rekeyed or ambiguous token may have no mark.
+export function contributionWordRange(prose, id, interval) {
+  const state = rendered.get(prose);
+  const token = state?.byId.get(id);
+  if (!token || token.startOffset !== interval?.startOffset ||
+      token.endOffset !== interval?.endOffset) return null;
+  const piece = state.pieces.find(p => p.start <= token.startOffset && p.end >= token.endOffset);
+  const at = piece && ownsPiece(prose, piece) && spot(state, piece, token.startOffset, token.endOffset);
+  if (!at) return null;
+  const range = prose.ownerDocument.createRange();
+  range.setStart(piece.node, at[0]);
+  range.setEnd(piece.node, at[1]);
+  return range;
 }
 
 // Split only the affected style run, from the text it shows now. Keep the

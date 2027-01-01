@@ -22,7 +22,16 @@ def test_compiler_hash_matches_actual_typescript_canonicalization(
         "authoringDefaults": {"sourceAudioLevelPolicy": {"fullGainDb": -0.1}}
     }
     event_gain_payload = {"events": [{"audio": {"gainDb": -0.1}}]}
-    payloads = [payload, unicode_payload, full_gain_payload, event_gain_payload]
+    table_payload = {
+        "table": {"values": {"tableTextSize": 56.5, "columnWidths": [2.0, 1.5, 3.0]}}
+    }
+    payloads = [
+        payload,
+        unicode_payload,
+        full_gain_payload,
+        event_gain_payload,
+        table_payload,
+    ]
     root = Path(__file__).resolve().parents[1]
     script = """
 import { registerHooks } from 'node:module';
@@ -63,6 +72,11 @@ console.log(JSON.stringify(payloads.map(sha256CanonicalJson)));
         {"gainDb": 0.1},
         {"fullGainDb": -0.2},
         {"gainDb": float("nan")},
+        {"tableTextSize": 56.5},
+        {"columnWidths": [1.5]},
+        {"table": {"values": {"highlightRows": [1.5]}}},
+        {"table": {"values": {"tableTextSize": float("inf")}}},
+        {"table": {"values": {"columnWidths": [float("nan")]}}},
     ],
 )
 def test_compiler_hash_rejects_unapproved_fractional_gain_values(
