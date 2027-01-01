@@ -165,8 +165,14 @@ export function assertPlaced(before, after, id, pin) {
   assert.deepEqual(next.slice(0, prior.length), prior);
   const added = next.at(-1);
   assert.ok(added.slotId && added.payload?.payloadId);
-  assert.equal(added.payload.pictureKind, "clip");
+  // This placement freezes the Research pin; verified Timeline frames are
+  // bound separately. Check that the saved occurrence never invents a binding.
+  assert.equal(added.payload.pictureKind, "unresolved_visual");
+  assert.equal(added.payload.source?.kind, "unresolved_visual");
+  assert.equal(added.payload.frameBinding, undefined);
+  assert.equal(added.payload.selectedSourceRange, undefined);
   const actual = added.payload.researchClip;
+  assert.ok(actual, "placed visual has no frozen Research pin");
   assert.deepEqual([actual.researchProjectId, actual.clipId, actual.clipVersion],
     [pin.researchProjectId, pin.clipId, pin.clipVersion]);
   assert.deepEqual(without(placed, "unattachedVisuals", "version", "primaryVisualSequence"),

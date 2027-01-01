@@ -86,9 +86,14 @@ test("clip oracle requires new placement and matching exact clip pin, not just r
   const before = fixture(), after = structuredClone(before), id = targets(before).clipRowId;
   const row = after.activeDraft.blocks.find(r => r.id === id);
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
-  row.unattachedVisuals = [{ slotId: "slot", payload: { payloadId: "payload", pictureKind: "clip", researchClip: { ...pin } } }];
+  const payload = { payloadId: "payload", pictureKind: "unresolved_visual",
+    source: { kind: "unresolved_visual" }, researchClip: { ...pin } };
+  row.unattachedVisuals = [{ slotId: "slot", payload }];
   assert.equal(assertPlaced(before, after, id, pin), "payload");
-  row.unattachedVisuals[0].payload.researchClip.clipVersion = 3;
+  payload.frameBinding = { mediaReferenceId: "invented" };
+  assert.throws(() => assertPlaced(before, after, id, pin));
+  delete payload.frameBinding;
+  payload.researchClip.clipVersion = 3;
   assert.throws(() => assertPlaced(before, after, id, pin));
 });
 
