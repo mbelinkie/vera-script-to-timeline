@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext
@@ -24,7 +25,9 @@ from test_v2_package import _music_package_case, _overlapping_music_case
 from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
+    graphic_background_native,
     lower_third_native,
+    native_image_motion,
     prep_media_inputs,
     quote_box_inputs,
     workflow_v2,
@@ -711,6 +714,141 @@ class _FakeAdapter:
                 for index, event in enumerate(self.verified_view["events"])
             ],
         }
+
+
+@pytest.mark.parametrize(
+    ("identity", "overlay", "rate", "size", "delivers"),
+    [
+        (("21.2.0", "6"), None, (25, 1), (1920, 1080), False),
+        (("21.2.1", "7"), "occupied", (25, 1), (1920, 1080), False),
+        (("21.2.1", "7"), None, (24000, 1001), (1920, 1080), True),
+        (("21.2.1", "7"), None, (25, 1), (1920, 1080), True),
+        (("21.2.1", "7"), None, (30000, 1001), (1920, 1080), True),
+        (("21.2.1", "7"), None, (30, 1), (1920, 1080), True),
+        (("21.2.1", "7"), None, (24000, 1001), (3840, 2160), True),
+        (("21.2.1", "7"), "before", (24, 1), (1920, 1080), True),
+        (("21.2.1", "7"), "overlapping", (24, 1), (1920, 1080), False),
+    ],
+)
+def test_quote_background_build_uses_the_measured_profile_or_warns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    overlay: str | None,
+    rate: tuple[int, int],
+    size: tuple[int, int],
+    delivers: bool,
+) -> None:
+    attestation, digest, _ = _make_package(tmp_path, frame_rate=rate)
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    for timeline in (package.view["timeline"], package.manifest["timeline"]):
+        timeline.update(width=size[0], height=size[1])
+    if overlay is not None:
+        if overlay == "occupied":
+            # This Studio is independently admitted by its measured Swish route.
+            object.__setattr__(package, "swish_cut", True)
+        package.view["tracks"].append(
+            {
+                "id": "occupied",
+                "kind": "video",
+                "index": 2 if overlay == "overlapping" else 3,
+                "name": "Overlay",
+            }
+        )
+        event = deepcopy(package.view["events"][0])
+        event.update(id="overlay", kind="overlay_visual", trackId="occupied")
+        package.view["events"].append(event)
+        source_event = deepcopy(package.manifest["events"][0])
+        source_event.update(
+            eventId="overlay",
+            kind="overlay_visual",
+            trackId="occupied",
+            trackRole="overlay",
+        )
+        package.manifest["events"].append(source_event)
+        event["v2Event"] = source_event
+        if overlay == "before":
+            # Ends on the same cut where the quote starts, outside its blur.
+            overlay_start = event["recordRange"]["startFrame"]
+            event["recordRange"]["durationFrames"] = 8
+            source_event["recordRange"]["endFrame"] = overlay_start + 8
+            event["sourceRange"]["durationFrames"] = 8
+            source_event["sourceRange"]["endFrame"] = (
+                source_event["sourceRange"]["startFrame"] + 8
+            )
+    package.view["tracks"].append(
+        {"id": "quotes", "kind": "video", "index": 4, "name": "Quotes"}
+    )
+    graphic = deepcopy(package.view["events"][0])
+    graphic.update(id="quote", kind="quote_box", trackId="quotes")
+    package.view["events"].append(graphic)
+    quote = deepcopy(package.manifest["events"][0])
+    quote.update(
+        eventId="quote",
+        kind="quote_box",
+        trackId="quotes",
+        backgroundEffect={"enabled": True, "blur": 0.015, "darken": 0.4},
+    )
+    if overlay == "before":
+        graphic["recordRange"]["startFrame"] += 8
+        graphic["recordRange"]["durationFrames"] -= 8
+        quote["recordRange"]["startFrame"] += 8
+    graphic["v2Event"] = quote
+    package.manifest["events"].append(quote)
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+    monkeypatch.setattr(workflow_v2, "_admit_quote_templates", lambda *_: {})
+
+    placements: list[Any] = []
+    monkeypatch.setattr(
+        graphic_background_native,
+        "place",
+        lambda placement, *_: placements.append(placement),
+    )
+
+    class Adapter(_FakeAdapter):
+        timeline = object()
+        pool = object()
+        _v2_graphic_background: Any = None
+
+        def connected_facts(self) -> Any:
+            return _Connected(version=identity[0], build=identity[1])
+
+    adapter = Adapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+        allow_fractional_native=True,
+        adapter_factory=lambda _: adapter,
+    )
+    if overlay == "overlapping":
+        assert graphic_background_native.plan(package.view) is not None
+        assert result["status"] == "stopped_safely", result
+        assert "not qualified" in result["refusal"]
+        assert adapter.mutations == 0
+        assert not placements
+        return
+    assert result["status"] == "verified", result
+    assert adapter.calls.count("place_event") == len(package.view["events"])
+    if delivers:
+        (placement,) = placements
+        assert adapter._v2_graphic_background is placement
+        if overlay == "before":
+            assert {segment.picture["kind"] for segment in placement.segments} == {
+                "primary_visual"
+            }
+        assert "graphicBackgroundWarning" not in result
+    else:
+        assert not placements
+        assert adapter._v2_graphic_background is None
+        warning = result["graphicBackgroundWarning"]
+        assert warning["code"] == "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE"
+        assert warning["count"] == 1
+        assert "1 graphic" in warning["message"]
 
 
 @pytest.mark.slow
@@ -2400,6 +2538,70 @@ def test_music_at_25_fps_without_a_measured_picture_tells_the_user_why(
     assert adapter.calls == []
     with pytest.raises(NeedsAction, match="requires a measured Studio profile"):
         build_timeline_once._require_workflow_status(result, "verified")
+
+
+@pytest.mark.parametrize(
+    ("identity", "graphics", "sounds", "found"),
+    [
+        (("21.2.0", "6"), ["table"], ["music"], "a Table and Music"),
+        (("21.2.0", "6"), ["quote_box"], ["music"], "a quote box and Music"),
+        (("21.2.0", "6"), ["lower_third"], ["music"], "a lower third and Music"),
+        (
+            ("21.2.0", "6"),
+            ["table", "quote_box"],
+            ["music"],
+            "a quote box and a Table and Music",
+        ),
+        (
+            ("21.2.0", "6"),
+            ["table"],
+            ["row_audio"],
+            "a Table and sounds added to a row",
+        ),
+        # The older build takes another branch; there only the Table is refused.
+        (("21.1.1", "10"), ["table"], ["music"], "a Table and Music"),
+        (("21.1.1", "10"), ["table", "quote_box"], ["music"], "a Table and Music"),
+        (("21.1.0", "14"), ["table"], ["music"], "a Table and Music"),
+    ],
+)
+def test_music_with_a_graphic_says_they_cannot_be_built_together_yet(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    graphics: list[str],
+    sounds: list[str],
+    found: str,
+) -> None:
+    # The installed Table title has its own check, covered in test_table_native.
+    monkeypatch.setattr(workflow_v2, "_require_native_tables", lambda _events: None)
+
+    def configure(package: workflow_v2.VerifiedPackageV2) -> None:
+        events = package.view["events"]
+        audio = next(e for e in events if e["kind"] == "source_audio")
+        audio.update(kind=sounds[0], gainDb=None)
+        pictures = [e for e in events if e["kind"] == "primary_visual"]
+        for picture, kind in zip(pictures, graphics, strict=False):
+            picture["kind"] = kind
+
+    result, adapter = _issue769_run(
+        tmp_path,
+        monkeypatch,
+        identity,
+        [],
+        action="preflight",
+        source_audio=True,
+        configure_package=configure,
+    )
+    assert adapter.calls == ["connected_facts"]
+    assert result["status"] == "stopped_safely"
+    assert result["partialTargetRetained"] is False
+    # What the build command prints.
+    with pytest.raises(NeedsAction) as error:
+        build_timeline_once._require_workflow_status(result, "preflight_passed")
+    assert str(error.value) == (
+        f"This script has {found}, which can't be built together yet. "
+        "Remove one or the other and build again."
+    )
 
 
 @pytest.mark.parametrize(
@@ -4346,6 +4548,11 @@ def test_25fps_exclusive_source_end_requires_bound_video_proof(damage: str) -> N
         item.GetSpeed = lambda: {"Percentage": 99}
 
     assert adapter.verify(view) == ("event-source-range",)
+    # The failure names the clip and what Resolve reported, and starts afresh each time.
+    (detail,) = adapter.source_range_details
+    assert re.match(r"\w+ at frame \d+ for \d+, transition frames 0/0: ", detail)
+    assert f"SourceEndFrame={item.GetSourceEndFrame()}" in detail
+    assert adapter.verify(view) and len(adapter.source_range_details) == 1
 
 
 def test_fractional_narration_source_clock_requires_sample_bound_eof() -> None:
@@ -4941,13 +5148,13 @@ def test_preflight_never_includes_row_map(tmp_path: Path) -> None:
         ("21.2.0", "6", True),
         ("21.2.0", "7", False),
         ("21.2.1", "6", False),
-        ("21.2.1", "7", False),
+        ("21.2.1", "7", True),
     ],
 )
 def test_resolve_212_general_build_admission_is_exact_and_prewrite(
     tmp_path: Path, version: str, build: str, allowed: bool
 ) -> None:
-    attestation, digest, _ = _make_package(tmp_path)
+    attestation, digest, _ = _make_package(tmp_path, frame_rate=(24, 1))
 
     class SelectedBuild(_FakeAdapter):
         def connected_facts(self) -> Any:
@@ -4956,7 +5163,12 @@ def test_resolve_212_general_build_admission_is_exact_and_prewrite(
 
     adapter = SelectedBuild()
     result = workflow_v2.run_workflow_delivery_v2(
-        object(), attestation, digest, adapter_factory=lambda _: adapter
+        object(),
+        attestation,
+        digest,
+        external_scripting="Local",
+        qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+        adapter_factory=lambda _: adapter,
     )
     assert result["status"] == ("preflight_passed" if allowed else "stopped_safely")
     if not allowed:
@@ -4964,6 +5176,146 @@ def test_resolve_212_general_build_admission_is_exact_and_prewrite(
         assert adapter.calls == ["connected_facts"]
     else:
         assert adapter.calls[:2] == ["connected_facts", "probe"]
+
+
+@pytest.mark.parametrize(
+    "options,reason",
+    [
+        ({"rate": (25, 1)}, "not qualified on Studio 21.2.1 build 7"),
+        ({"rate": (24000, 1001)}, "not qualified on Studio 21.2.1 build 7"),
+        ({"existing_project": "Review"}, "requires a new project"),
+        ({"qualified_route": False}, "through the Local scripting CLI"),
+        ({"external_scripting": "None"}, "through the Local scripting CLI"),
+    ],
+)
+def test_studio_2121_refuses_unmeasured_delivery_before_project_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    options: dict[str, Any],
+    reason: str,
+) -> None:
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, ("21.2.1", "7"), [], **options
+    )
+    assert result["status"] == "stopped_safely"
+    assert reason in result["refusal"]
+    assert adapter.calls == ["connected_facts"]
+
+
+@pytest.mark.parametrize(
+    "rate,prepared,default_zoom,qualified",
+    [
+        ((24000, 1001), True, True, True),
+        ((24000, 1001), True, False, False),
+        ((24000, 1001), False, True, False),
+        ((25, 1), True, True, False),
+    ],
+)
+def test_studio_2121_still_and_music_requires_the_measured_profile(
+    tmp_path: Path,
+    rate: tuple[int, int],
+    prepared: bool,
+    default_zoom: bool,
+    qualified: bool,
+) -> None:
+    picture = {
+        "kind": "primary_visual",
+        "sourceId": "still",
+        "pictureTreatment": {
+            "framingPolicy": "cover",
+            "imageMotion": (
+                native_image_motion.DEFAULT_IMAGE_MOTION
+                if default_zoom
+                else {"mode": "none"}
+            ),
+        },
+    }
+    package = workflow_v2.VerifiedPackageV2(
+        root=tmp_path,
+        manifest={"sources": []},
+        view={
+            "timeline": {
+                "startFrame": 0,
+                "width": 1920,
+                "height": 1080,
+                "frameRate": {"numerator": rate[0], "denominator": rate[1]},
+            },
+            "events": [picture, {"kind": "music"}],
+            "sources": [{"kind": "still"}],
+        },
+        attestation={},
+        prepared_motion_sources=frozenset({"still"} if prepared else {}),
+    )
+    with (
+        nullcontext()
+        if qualified
+        else pytest.raises(workflow_v2.WorkflowV2Error, match="not qualified")
+    ):
+        workflow_v2._require_studio_2121_build(
+            package,
+            [],
+            existing_project=None,
+            external_scripting="Local",
+            qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+            bar_removal=False,
+            swish_only=False,
+        )
+
+
+@pytest.mark.parametrize(
+    ("background", "extra", "disposition", "channels", "qualified"),
+    [
+        (True, None, None, 1, True),
+        (True, None, "cut", 1, True),
+        (False, None, None, 1, False),
+        (True, "music", None, 1, False),
+        (True, "row_audio", None, 1, False),
+        (True, "source_audio", None, 1, False),
+        (True, "table", None, 1, False),
+        (True, "lower_third", None, 1, False),
+        (True, None, "apply", 1, False),
+        (True, None, None, 2, False),
+    ],
+)
+def test_studio_2121_admits_only_the_measured_quote_background_mix(
+    tmp_path: Path,
+    background: bool,
+    extra: str | None,
+    disposition: str | None,
+    channels: int,
+    qualified: bool,
+) -> None:
+    kinds = ["primary_visual", "narration", "quote_box", *([extra] if extra else [])]
+    package = workflow_v2.VerifiedPackageV2(
+        root=tmp_path,
+        manifest={"sources": [{"narrationAudio": {"channels": channels}}]},
+        view={
+            "timeline": {
+                "startFrame": 0,
+                "width": 1920,
+                "height": 1080,
+                "frameRate": {"numerator": 25, "denominator": 1},
+            },
+            "events": [{"kind": kind} for kind in kinds],
+            "sources": [{"kind": "video"}, {"kind": "audio"}],
+        },
+        attestation={},
+    )
+    with (
+        nullcontext()
+        if qualified
+        else pytest.raises(workflow_v2.WorkflowV2Error, match="not qualified")
+    ):
+        workflow_v2._require_studio_2121_build(
+            package,
+            [{"disposition": disposition}] if disposition else [],
+            existing_project=None,
+            external_scripting="Local",
+            qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+            bar_removal=False,
+            swish_only=False,
+            quote_background=background,
+        )
 
 
 @pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
@@ -5154,7 +5506,11 @@ class _GeneratedClipTools(MediaTools):
 
 
 @pytest.fixture
-def cross_dissolve_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def cross_dissolve_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Path:
+    """Prepared clips whose two cuts ask for a dissolve, or a parametrized effect."""
+    effect, frames = getattr(request, "param", ("Cross Dissolve", 24))
     fixture = (
         Path(__file__).parent
         / "data/authoring_v2/issue_173/compiler/named-section-markers.input.golden.json"
@@ -5198,8 +5554,8 @@ def cross_dissolve_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Pa
             "fromRowId": outgoing["id"],
             "toRowId": incoming["id"],
             "state": "active",
-            "effect": "Cross Dissolve",
-            "settings": {"durationFrames": 24, "alignment": "center"},
+            "effect": effect,
+            "settings": {"durationFrames": frames, "alignment": "center"},
         }
         for index, (outgoing, incoming) in enumerate(((first, second), (third, fourth)))
     ]
@@ -5336,6 +5692,49 @@ class _CrossDissolveAdapter(_FakeAdapter):
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("cross_dissolve_inputs", [("Swish", 16)], indirect=True)
+def test_cli_cuts_a_swish_on_a_resolve_it_was_not_tested_in(
+    cross_dissolve_inputs: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    adapter = _CrossDissolveAdapter()
+    installed = adapter.connected_facts()
+    adapter.calls.clear()
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
+    monkeypatch.setattr(build_timeline_once, "exclusive_resolve_build", nullcontext)
+    monkeypatch.setattr(
+        build_timeline_once,
+        "_installed_identity",
+        lambda _app: (installed.version, installed.build),
+    )
+    monkeypatch.setattr(workflow_v2, "PublicResolveAdapter", lambda _: adapter)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    saved_inputs = _tree_digest(cross_dissolve_inputs)
+    output = tmp_path / "compiled"
+    exit_code = build_timeline_cli.main(
+        [
+            *("--script", str(cross_dissolve_inputs / "script.json")),
+            *("--inputs", str(cross_dissolve_inputs)),
+            *("--output", str(output)),
+            *("--package-cache", str(tmp_path / "cache")),
+        ]
+    )
+    assert exit_code == 0, capsys.readouterr().err
+    assert "apply_v2_transition" not in adapter.calls
+    assert "verify" in adapter.calls
+    report = json.loads((output / "build-report.json").read_bytes())
+    cuts = [
+        item["message"]
+        for item in report["diagnostics"]
+        if item["code"] == "ROW_TRANSITION_CUT_MISSING_EFFECT"
+    ]
+    assert len(cuts) == 2
+    assert all(m.startswith("Swish ") and m.endswith("Built as Cut.") for m in cuts)
+    assert _tree_digest(cross_dissolve_inputs) == saved_inputs
+
+
 def test_issue999_cli_delivers_signed_cross_dissolves(
     cross_dissolve_inputs: Path,
     tmp_path: Path,
@@ -5500,7 +5899,9 @@ def _issue769_run(
     return result, adapter
 
 
-@pytest.mark.parametrize("identity", [("21.1.1", "10"), ("21.2.0", "6")])
+@pytest.mark.parametrize(
+    "identity", [("21.1.1", "10"), ("21.2.0", "6"), ("21.2.1", "7")]
+)
 @pytest.mark.parametrize("opening", [False, True])
 def test_issue769_build_places_measured_signed_transitions(
     tmp_path: Path,
@@ -5642,13 +6043,13 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
             ("21.1.0", "14"),
             [_issue769_opening(), _issue769_two_sided()],
             "Opening fades at frame zero require "
-            "Resolve Studio 21.1.1 build 10 or 21.2.0 build 6.",
+            "Resolve Studio 21.1.1 build 10, 21.2.0 build 6, or 21.2.1 build 7.",
         ),
         (
             ("21.1.0", "14"),
             [_issue769_two_sided()],
             "native Cross Dissolve requires measured Studio 21.1.1 build 10 "
-            "or 21.2.0 build 6",
+            "or 21.2.0 build 6 or 21.2.1 build 7",
         ),
         (
             ("21.2.0", "7"),
@@ -5656,7 +6057,7 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
             "unsupported connected Resolve edition or build. "
             "Found Resolve Studio 21.2.0 build 7. "
             "VERA accepts Resolve Studio 21.1.0 build 14, "
-            "21.1.1 build 10, 21.2.0 build 6.",
+            "21.1.1 build 10, 21.2.0 build 6, 21.2.1 build 7.",
         ),
         (
             ("21.2.0", "7"),
@@ -5664,7 +6065,7 @@ def test_issue769_studio_212_refuses_unmeasured_inputs_before_any_write(
             "unsupported connected Resolve edition or build. "
             "Found Resolve Studio 21.2.0 build 7. "
             "VERA accepts Resolve Studio 21.1.0 build 14, "
-            "21.1.1 build 10, 21.2.0 build 6.",
+            "21.1.1 build 10, 21.2.0 build 6, 21.2.1 build 7.",
         ),
     ],
 )
@@ -5729,12 +6130,16 @@ def test_issue1034_unavailable_edge_wipe_refuses_before_any_write(
 
 
 @pytest.mark.parametrize("action", ["preflight", "build"])
-@pytest.mark.parametrize("version", ["21.2.0", "21.2.1"])
+@pytest.mark.parametrize("version,build", [("21.2.0", "7"), ("21.2.1", "6")])
 def test_edge_wipe_reports_unsupported_studio_before_transition_guidance(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str, version: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    version: str,
+    build: str,
 ) -> None:
     result, adapter = _issue769_run(
-        tmp_path, monkeypatch, (version, "7"), [_issue1034_wipe()], action=action
+        tmp_path, monkeypatch, (version, build), [_issue1034_wipe()], action=action
     )
     assert result["status"] == "stopped_safely"
     assert result["partialTargetRetained"] is False
@@ -5745,8 +6150,9 @@ def test_edge_wipe_reports_unsupported_studio_before_transition_guidance(
         )
     assert str(refused.value) == (
         "unsupported connected Resolve edition or build. "
-        f"Found Resolve Studio {version} build 7. "
-        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+        f"Found Resolve Studio {version} build {build}. "
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, "
+        "21.2.0 build 6, 21.2.1 build 7."
     )
 
 
@@ -5889,7 +6295,8 @@ def test_issue1076_incompatible_applied_wipe_refuses_before_write(
         assert result["failureStage"] == "Resolve connection preflight"
         refusal = (
             "Edge Wipe is unavailable for this Build. It requires Studio 21.2.0 "
-            "build 6, Local scripting, and a fresh 24 fps picture-and-narration "
+            "build 6 or 21.2.1 build 7, Local scripting, and a fresh 24 fps "
+            "picture-and-narration "
             "timeline through the supported CLI route. Change to Cut to build."
         )
         assert adapter.calls == ["connected_facts"]
@@ -6132,13 +6539,15 @@ def test_issue1076_named_cut_still_refuses_unsupported_identity(
     assert result["refusal"] == (
         "unsupported connected Resolve edition or build. "
         "Found Resolve Studio 21.2.0 build 7. "
-        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, 21.2.0 build 6."
+        "VERA accepts Resolve Studio 21.1.0 build 14, 21.1.1 build 10, "
+        "21.2.0 build 6, 21.2.1 build 7."
     )
     assert adapter.calls == ["connected_facts"]
 
 
+@pytest.mark.parametrize("identity", [("21.2.0", "6"), ("21.2.1", "7")])
 def test_issue1076_applied_wipe_dispatches_checked_host_otio(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, identity: tuple[str, str]
 ) -> None:
     attestation, digest, _ = _make_package(
         tmp_path, frame_rate=(24, 1), visual_event_count=2
@@ -6254,7 +6663,7 @@ def test_issue1076_applied_wipe_dispatches_checked_host_otio(
                 "observed": self.reopened_items,
             }
 
-    adapter = StrictImport("21.2.0", "6", (outgoing["id"], incoming["id"]))
+    adapter = StrictImport(*identity, (outgoing["id"], incoming["id"]))
     result = workflow_v2.run_workflow_delivery_v2(
         object(),
         attestation,

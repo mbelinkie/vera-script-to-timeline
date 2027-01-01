@@ -612,6 +612,40 @@ def test_headings_follow_the_row_they_open(
     assert {m["note"]: f for f, m in case.timeline.markers.items()} == frames
 
 
+def test_reordering_a_passage_keeps_its_heading_personal_marker_and_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows = {row: (row, row, 48) for row in "abcde"}
+    headings = {"a": "Opening", "c": "Middle"}
+    case = _finished(
+        tmp_path,
+        monkeypatch,
+        [rows[row] for row in "abcde"],
+        [rows[row] for row in "adebc"],
+        before=headings,
+        after=headings,
+    )
+    case.timeline.AddMarker(151, "Red", "Personal", "On row D", 1, "")
+    uids = {row: case.item(f"event-{row}").uid for row in rows}
+    before = copy.deepcopy(case.timeline.markers)
+
+    report = case.run("safe")
+
+    assert report["status"] == "updated"
+    assert _names(case) == [(row, frame * 48) for frame, row in enumerate("adebc")]
+    assert {m["note"]: f for f, m in case.timeline.markers.items()} == {
+        "Opening": 0,
+        "On row D": 55,
+        "Middle": 192,
+    }
+    assert case.timeline.markers[55] == before[151]
+    assert {row: case.item(f"event-{row}").uid for row in rows} == uids
+    assert report["baselineComplete"]
+    assert not report["notUpdated"]
+    assert case.project.timelines[1].markers == before
+    assert case.resolve.reopens == 1
+
+
 def test_a_new_row_that_does_not_arrive_is_uncertain_and_leaves_no_baseline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

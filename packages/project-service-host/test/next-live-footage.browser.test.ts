@@ -1632,6 +1632,10 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
     await page.locator("[data-q30go]").click();
     await expect.poll(async () => (await read()).box?.displayText, { timeout: 15_000 }).toBe(quoteText);
     const placed = (await read()).box!;
+    const effect = async () => {
+      const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === rows[0]);
+      return row?.type === "narration" ? row.overlayEvents.find(event => event.quoteBox)?.backgroundEffect : undefined;
+    };
     const card = (on: Page) => on.locator("#z20-script [data-z33-quote]");
     const field = (on: Page, name: string) => card(on).locator(`[data-q30ed-f="${name}"]`);
     const focused = (on: Page) => on.evaluate(() => document.activeElement?.getAttribute("data-q30ed-f") ??
@@ -1687,6 +1691,33 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
     await page.keyboard.press("Space");
     expect(await field(page, "text").inputValue()).toBe("A shorter quote.");
     expect(await field(page, "name").inputValue()).toBe(quote.speakerName);
+    const switcher = card(page).getByRole("checkbox", { name: "Blur and darken the background" });
+    expect(await switcher.isChecked()).toBe(true);
+    const other = await open("owner");
+    const otherSwitch = card(other).getByRole("checkbox", { name: "Blur and darken the background" });
+    const otherBlur = card(other).getByRole("slider", { name: "Blur", exact: true });
+    // As on main (#1979), an open card holds back a collaborator's redraw: close it, then reopen until the change has arrived.
+    const reopened = async <T>(shows: () => Promise<T>) => {
+      if (await otherSwitch.count()) await card(other).press("Escape");
+      await otherSwitch.waitFor({ state: "detached" });
+      await card(other).click({ position: { x: 12, y: 12 } });
+      return shows();
+    };
+    expect(await reopened(() => otherSwitch.isChecked())).toBe(true);
+    await switcher.uncheck();
+    await expect.poll(effect).toEqual({ enabled: false, blur: .015, darken: .4 });
+    await expect.poll(() => reopened(() => otherSwitch.isChecked())).toBe(false);
+    await page.locator("[data-undo]").click();
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
+    await expect.poll(() => reopened(() => otherSwitch.isChecked())).toBe(true);
+    if (!await switcher.count()) await card(page).click({ position: { x: 12, y: 12 } });
+    await card(page).getByRole("slider", { name: "Blur", exact: true }).fill("2.5");
+    await expect.poll(effect).toEqual({ enabled: true, blur: .025, darken: .4 });
+    await expect.poll(() => reopened(() => otherBlur.inputValue())).toBe("2.5");
+    await page.reload();
+    await card(page).click({ position: { x: 12, y: 12 } });
+    expect(await switcher.isChecked()).toBe(true);
+    expect(await card(page).getByRole("slider", { name: "Blur", exact: true }).inputValue()).toBe("2.5");
     await page.keyboard.press("Escape");
 
     const saved = await read();
@@ -1699,6 +1730,7 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
       await card(reader).press("Enter");
       expect(await card(reader).getAttribute("aria-expanded")).toBe("false");
       expect(await reader.locator("[data-q30ed-f]").count()).toBe(0);
+      expect(await card(reader).getByRole("checkbox", { name: "Blur and darken the background" }).count()).toBe(0);
     }
     expect(await read()).toEqual(saved);
     expect(errors).toEqual([]);
@@ -2192,8 +2224,11 @@ it("#2428 a Quote Box's menu deletes that box and the empty picture made for it,
     expect(placed.pictures).toContain(box.quoteBox!.backgroundPayloadId);
     const card = page.locator(`#z20-script [data-z33-card="${box.id}"]`), more = card.locator("[data-vmore]");
     const menu = page.locator('[data-menu-pop][aria-label="Quote actions"]');
+    // The host can see the box before the editor finishes refreshing the card.
+    await page.locator('#next-frame[data-save="saved"]').waitFor();
     await card.hover();
     await more.click();
+    await menu.waitFor();
     expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual(["Stash", "Comment", "Delete"]);
     expect(await more.evaluate(node => getComputedStyle(node, "::after").content)).toBe("none");
     await page.keyboard.press("Escape");

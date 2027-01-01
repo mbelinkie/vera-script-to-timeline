@@ -1,6 +1,7 @@
 import { createResolveCheckHandler, isResolveCheckApiPath } from "./resolve-check-handler.js";
 import { presentHistoryAuthors } from "./history-author-labels.js";
 import { createPresenterImageHandler } from "./presenter-image-authoring.js";
+import { createIntroOutroHandler } from "./intro-outro-authoring.js";
 import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, frozenPageInputPreparer, type PageAuthoringInfrastructure } from "./page-authoring.js";
@@ -151,7 +152,7 @@ export interface QaHostInfrastructure {
  * source and save for themselves, and numbered revisions and checkpoints never change. What is
  * recorded (`presenter-recordings/status`) is worked out from the current script, so it is not one. */
 const NEEDS_NO_SAVE = new RegExp("^/v1/projects/[^/]+(?:/(?:builds|build-requests|agent-pairing-offers|agent-readiness|agents|members|" +
-  "write-session|quote-template-options|countdown|presenter-image|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
+  "write-session|quote-template-options|countdown|presenter-image|intro-outro|intro-picture|presenter-recordings(?!/status$))(?:/.*)?|/history/[^/]+|/checkpoints/.+)?$", "u");
 const READS_NEEDING_NO_SAVE = /^\/v1\/projects\/[^/]+\/(?:access|checkpoints|music-warnings|resolve-inventory|settings)$/u;
 
 /**
@@ -221,6 +222,8 @@ export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructu
   readonly frontDoorSecretFile?: string;
   /** Explicit opt-in once Research serves the private credential and catalog contract. */
   readonly privateResearchOrigin?: string;
+  /** The active shared release's retained quote pictures, including after recovery. */
+  readonly retainedPicturesRoot?: string;
   /** Isolated tests only: synthetic ports instead of the front door. Never with a secret file. */
   readonly verifiedIdentity?: VerifiedCatalogIdentityPort;
   readonly sessions?: BrowserAccountPort;
@@ -244,7 +247,7 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
       infrastructure.admission.identity.database.databaseName !== config.databaseName ||
       infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
       infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
-  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, contributions, privateResearchOrigin, ...rest } = infrastructure;
+  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, contributions, privateResearchOrigin, retainedPicturesRoot, ...rest } = infrastructure;
   if (pendingFile !== undefined && !isAbsolute(pendingFile)) throw new QaStartupRefusal();
   let frontDoor: FrontDoor | undefined;
   let researchSecret: string | undefined;
@@ -265,7 +268,8 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
   return await startServer(config, { ...rest, ...(contributionSigningKey && { contributionSigningKey }),
     historySize: infrastructure.historySize ?? historySizeOutput(process.env),
     accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile,
-    privateResearchOrigin !== undefined && researchSecret ? { url: privateResearchOrigin, secret: researchSecret } : undefined);
+    privateResearchOrigin !== undefined && researchSecret ? { url: privateResearchOrigin, secret: researchSecret,
+      ...(retainedPicturesRoot !== undefined && { picturesRoot: retainedPicturesRoot }) } : undefined);
 }
 
 /** A header only a proxy adds. Nothing that came through one may use this port. */
@@ -277,7 +281,7 @@ const isMachineRoute = (path: string) => path === "/v1/agent-pairing/consume" ||
 async function startServer(config: QaConfig | SharedCatalogConfig,
   infrastructure: QaHostInfrastructure,
   admission?: SharedCatalogHostInfrastructure["admission"], frontDoor?: FrontDoor, pendingFile?: string,
-  privateResearch?: { url: string; secret: string }): Promise<QaRunningServer> {
+  privateResearch?: { url: string; secret: string; picturesRoot?: string }): Promise<QaRunningServer> {
   const shared = config.deploymentMode === "shared-catalog";
   if (config.bindHost !== "127.0.0.1" ||
       !Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535) {
@@ -395,7 +399,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     }
     if (idleFailed) throw new QaStartupRefusal();
-    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
+    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret, privateResearch.picturesRoot);
     const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode, accountResearch?.readRoleChangedBy);
     const { researchMedia } = infrastructure;
     // Beside the private identity too, and away from every folder a build uses. A shared host has no
@@ -426,6 +430,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }, (db, projectId) => readRenderPresetInventory(db, projectId, auth), liveCommentAnchorResolver);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const presenterImage = createPresenterImageHandler(auth, identity, documents, countdownStore.projectMediaRoot);
+    const introOutro = createIntroOutroHandler(auth, identity, countdownStore.projectMediaRoot);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
@@ -549,6 +554,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       presenterRecordings: recordings,
       scriptLock: live,
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
+      liveRestoreGuard: (db, basis, principal) => collaboration.assertSavedHead(db, basis, principal),
       noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
     const problemReportsReady = createProblemReportsReadiness(infrastructure.problemReports);
@@ -560,6 +566,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       if (countdownResponse) return countdownResponse;
       const imageResponse = await presenterImage(request);
       if (imageResponse) return imageResponse;
+      const introOutroResponse = await introOutro(request);
+      if (introOutroResponse) return introOutroResponse;
       const presenterImportResponse = await presenterImport(request);
       if (presenterImportResponse) return presenterImportResponse;
       const presenterMediaResponse = await presenterMedia(request);

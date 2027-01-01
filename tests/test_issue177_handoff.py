@@ -158,6 +158,7 @@ def test_release_reproducible_and_refuses_overwrite(tmp_path: Path) -> None:
     inventory = {item["path"] for item in manifest["files"]}
     assert any(item.endswith("workflow_v2.py") for item in inventory)
     assert any(item.endswith("presenter_still_crop.py") for item in inventory)
+    assert any(item.endswith("/table_native.py") for item in inventory)
     assert not any(item.endswith("v2_package.py") for item in inventory)
     with pytest.raises(FileExistsError):
         build_release_v2(tmp_path / "one")

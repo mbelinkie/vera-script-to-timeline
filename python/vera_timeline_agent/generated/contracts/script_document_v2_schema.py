@@ -478,6 +478,12 @@ class ItalicSpan(TypedDict):
     end: NonNegativeSafeInteger
 
 
+class GraphicBackgroundEffectV2(TypedDict):
+    enabled: bool
+    blur: float
+    darken: float
+
+
 class ResolveClipV2(TypedDict):
     trackKind: Literal["audio", "video"]
     trackIndex: int
@@ -658,6 +664,28 @@ class StashParentOriginContextV2(TypedDict):
     sectionId: EntityId | None
     precedingSiblingRowIds: list[EntityId]
     followingSiblingRowIds: list[EntityId]
+
+
+class IntroPicturePlacementV2(TypedDict):
+    size: int
+    x: float
+    y: float
+    rotation: int
+    photoBoost: int
+
+
+class OutroMusicStartV2(TypedDict):
+    blockId: EntityId
+    tokenId: EntityId
+    quotedWord: str
+    wordsBefore: NonNegativeSafeInteger
+    followingTokenIds: list[EntityId]
+    nextBlockId: EntityId | None
+
+
+class IntroOutroVersionPinV2(TypedDict):
+    id: str
+    name: str
 
 
 class RowTransitionIntentV2(TypedDict):
@@ -1031,6 +1059,23 @@ class StashOriginV2(TypedDict):
     originalAttachedNoteBeforeSiblingRowId: NotRequired[EntityId | None]
 
 
+class IntroV2(TypedDict):
+    id: EntityId
+    kind: Literal["intro"]
+    rowId: EntityId
+    version: IntroOutroVersionPinV2
+    picture: NotRequired[PresenterStillReference]
+    placement: IntroPicturePlacementV2
+
+
+class OutroV2(TypedDict):
+    id: EntityId
+    kind: Literal["outro"]
+    rowId: EntityId
+    version: IntroOutroVersionPinV2
+    musicStart: OutroMusicStartV2
+
+
 class ResearchClipAudioV2(TypedDict):
     snapshot: ResearchClipSnapshotV2
     cutHash: ContentHash
@@ -1177,6 +1222,9 @@ class NoteDraftBlock(TypedDict):
     version: EntityVersion
 
 
+type IntroOutroV2 = IntroV2 | OutroV2
+
+
 class RowAudioSpanIntentV2(TypedDict):
     id: EntityId
     startRowId: EntityId
@@ -1217,6 +1265,7 @@ class StashResearchQuoteV2(TypedDict):
     noteRowId: EntityId | None
     kind: Literal["quote"]
     quote: StashResearchQuoteSnapshotV2
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
     originalQuoteCue: NotRequired[OriginalVisualCueV2]
     background: StashResearchQuoteBackgroundV2
 
@@ -1321,6 +1370,7 @@ class OverlayEventV2(TypedDict):
     quoteBox: NotRequired[QuoteBoxV2]
     lowerThird: NotRequired[LowerThirdV2]
     table: NotRequired[TableV2]
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
     version: EntityVersion
 
 
@@ -1450,5 +1500,6 @@ class ScriptDocumentV2(TypedDict):
     stashGroups: NotRequired[list[StashRowGroupV2]]
     stashResearchItems: NotRequired[list[StashResearchItemV2]]
     rowTransitions: NotRequired[list[RowTransitionIntentV2]]
+    introOutro: NotRequired[list[IntroOutroV2]]
     rowAudioSpans: NotRequired[list[RowAudioSpanIntentV2]]
     rowReferences: NotRequired[list[OpaqueRowReferenceV2]]

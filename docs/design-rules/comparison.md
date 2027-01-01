@@ -15,9 +15,11 @@ Each value is one of four things:
 
 | Colors | Different values | Approved | Add | Switch | Exception |
 | --- | --- | --- | --- | --- | --- |
-| Authoring | 223 | 23 | 72 | 125 | 3 |
+| Authoring | 231 | 23 | 72 | 125 | 11 |
 | Research | 229 | 52 | 35 | 140 | 2 |
-| **Both, counted once** | **392** | 58 | 81 | 249 | 4 |
+| **Both, counted once** | **400** | 58 | 81 | 249 | 12 |
+
+**Snapshot correction (#1952).** The eight distinct Library label-dot colors assembled at runtime were omitted from the original count. They are Authoring-only exceptions; no other snapshot values have been recounted.
 
 **How this was counted.** Style files and the styles written inside code files, for the new Authoring editor (`browser/next/`) and the Research web app and Chrome extension. Research keeps most of its styles in code files, so its totals are higher than the ones in #1952, which counted style files only. The same color at a different strength counts as its own value. Generated files list a border color for edges that draw nothing; those are left out. Two generated Research files that nothing loads (`research-app`, `capture-frame`) are left out.
 
@@ -136,6 +138,19 @@ Three of the light “caution” colors, one graphic color and the colors for ci
 | `#efefef` | The browser’s own button gray, under a clip thumbnail. Nothing shows it once a picture loads. | Authoring: z41-footage-base, z41-footage-multiple-labels-default, z41-footage-unlabeled-default +3 |
 | `#e0bd76` | Link hover. One of #21’s written exceptions | Approved rule |
 | `#5a4724` | Selected text on dark. One of #21’s written exceptions | Approved rule |
+
+The Library label-dot palette follows r36 R13_HUES in first-logged order (E5 accepted in [#1152](https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994)). These categorical dots distinguish labels alongside their text, not semantic status; keep the exact existing values. The palette is assembled in `z41-library-data.js` and painted by `z41-library-footage.js`.
+
+| Color | Why it stays | Where |
+| --- | --- | --- |
+| `oklch(0.56 0.12 235)` | Library label-dot palette (first-logged order) | Authoring: z41-library-data, z41-library-footage |
+| `oklch(0.56 0.12 75)` | Library label-dot palette (first-logged order) | Authoring: z41-library-data, z41-library-footage |
+| `oklch(0.56 0.12 20)` | Library label-dot palette (first-logged order) | Authoring: z41-library-data, z41-library-footage |
+| `oklch(0.56 0.12 150)` | Library label-dot palette (first-logged order) | Authoring: z41-library-data, z41-library-footage |
+| `oklch(0.56 0.12 300)` | Library label-dot palette (first-logged order) | Authoring: z41-library-data, z41-library-footage |
+| `oklch(0.56 0.12 195)` | Library label-dot palette (first-logged order) | Authoring: z41-library-data, z41-library-footage |
+| `oklch(0.56 0.12 110)` | Library label-dot palette (first-logged order) | Authoring: z41-library-data, z41-library-footage |
+| `oklch(0.56 0.12 350)` | Library label-dot palette (first-logged order) | Authoring: z41-library-data, z41-library-footage |
 
 ## Colors to switch
 

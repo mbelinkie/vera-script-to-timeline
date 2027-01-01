@@ -12,6 +12,7 @@ import { normalizeResearchStillPage } from "../research-still-panel.js";
 import { stillCreditFor } from "./z32-still-credit.js";
 import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "./z44-research-capture.js";
 import { footageCatalogCards } from "./z41-library-data.js";
+import { graphicBackgroundCommand } from "./z33-graphic-background-action.js";
 import { tableAction } from "./z73-table-model.js";
 import { lowerThirdCommand } from "./z72-lower-third-action.js";
 import { quoteBoxRequest } from "./z33-quote-box-action.js";
@@ -72,7 +73,7 @@ import { captureSelection, selectionAction, rowAddAction, resolveRowTransform, r
 import { audioIntent, matchesAudioPlacement, audioLevelIntent, matchesAudioLevelEdit, audioSettingsIntent, matchesAudioSettingsEdit, audioRemoveIntent, matchesAudioRemoval } from "./z71-audio-placement.js";
 import { captureReselectHead, planReselect } from "./z51-reselect-model.js";
 import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
-import { crossDissolve, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
+import { effectForMenuId, transitionChoice, transitionReceipt } from "./z74-transition-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
@@ -190,9 +191,14 @@ export function undoTitle(state) {
 
 /** r36 r12Paste: plain text, blank lines start rows, one line break is a paragraph break. */
 export function pasteBlocks(text) {
-  return text.replace(/\r\n?|[\u2028\u2029]/gu, "\n").replace(/[ \t]+$/gmu, "").trim().split(/\n[ \t]*\n+/u)
+  const blocks = text.replace(/\r\n?|[\u2028\u2029]/gu, "\n").replace(/[ \t]+$/gmu, "").trim().split(/\n[ \t]*\n+/u)
     .map(block => block.split("\n").map(line => line.replace(/\s+/gu, " ").trim()).filter(Boolean).join("\n"))
     .filter(Boolean);
+  if (blocks.length === 1) {
+    if (/^[ \t]/u.test(text)) blocks[0] = " " + blocks[0];
+    if (/[ \t]$/u.test(text)) blocks[0] += " ";
+  }
+  return blocks;
 }
 
 // The smallest valid empty row (classic rows-editor createBlankNarrationRow), and
@@ -373,6 +379,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       commentUndo: !disposed && !sortingOwner && state.commentUndo === true,
       commentRedo: !disposed && !sortingOwner && state.commentRedo === true,
       save: queued && state.save === "saved" ? "saving" : state.save,
+      unstorable: state.unstorable,
+      recoveryHead: queued ? undefined : state.recoveryHead,
       restoreDraftReadState: state.restoreDraftReadState, draftReadWarning: state.draftReadWarning,
       draftReadRetry: !disposed && !sortingOwner && state.draftReadRetry === true,
       message: (state.save === "failed" && state.message) || refusal || state.message, writable: !disposed && !sortingOwner && state.writable, lock: state.lock, refused: !!state.refused, kept: state.kept, sorting: !!sortingOwner, restoreLocked: false, restoreVerified: false };
@@ -1202,12 +1210,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // The front door's own words for a save over the usage limits (Research #890, live-script.js).
   const limited = (response, value) => response.status === 429 && typeof value?.error === "string" ? value.error : undefined;
   const rangePath = `/authoring/projects/${projectId}/research-choices/`;
-  async function rangeWrite(path, body) {
+  async function rangeWrite(path, body, timeout = 40_000) {
     // One replay with the same mutation ID settles a lost answer.
     for (let attempt = 0; attempt < 2; attempt++) {
       let response, value;
       try {
-        response = await send(rangePath + path, "POST", body, undefined, 40_000);
+        response = await send(rangePath + path, "POST", body, undefined, timeout);
         value = await response.json();
       } catch { continue; }
       if (response.ok) return { ok: true, value };
@@ -1236,13 +1244,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
    * It is nobody's edit, so it is no Undo step, and it waits for a local script with nothing to undo:
    * an earlier step would put back the version it replaced.
    */
-  async function takeUpTimed({ id, savedVersion, latestVersion }) {
+  async function takeUpTimed({ id, savedVersion, latestVersion, confirmation }) {
     if (live ? !await takeSettledHead() : undo.length || redo.length || blocked() || !await acknowledged()) return { ok: false };
     if (savedRangeUse(document, id)?.pin.clipVersion !== savedVersion) return { ok: false };
     if (!live) { trustedPending = true; changed(); }
     try {
       const result = await rangeWrite(id + "/timed", { savedVersion, latestVersion, expectedRevision: revision,
-        expectedDigest: digest, clientMutationId: newId() });
+        expectedDigest: digest, clientMutationId: newId(), ...(confirmation && {
+          authorizationConfirmed: true, researchProjectId: confirmation.researchProjectId, clipId: confirmation.clipId,
+        }) }, confirmation ? 150_000 : undefined);
       if (live) {
         if (result.ok) { await live.arrived(result.value.revision); document = latest(); }
       } else if (result.failure === "uncertain" || result.ok && !await adoptRange(result.value)) {
@@ -1430,6 +1440,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (!await takeSettledHead()) return refuse("Finish saving before changing this footage.");
     if (undoing && digest !== history.digest) return { ok: false, incompatible: true };
     const identity = undoing ? null : resolveLibraryCard(document, libraryCatalog(), intent.source);
+    if (identity?.form) return { ...refuse("Only a clip with a saved transcript can replace placed footage."), incompatible: true };
     const { rowId, placementId, payloadId } = intent.target;
     if (!undoing && (!identity || !same(captureReplacement(document, rowId, placementId, payloadId), intent.target))) {
       return { ...refuse("The footage or drop target changed. Choose it again."), incompatible: true };
@@ -1878,8 +1889,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // enqueueing an edit. The opaque token is retained through uncertain delivery.
     beginRestore(basis, token) {
       const at = live ? read() : { revision, digest };
+      const head = at.recoveryHead ?? at;
       if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
-          basis.revision !== at.revision || basis.digest !== at.digest || live && !at.writable && !restoreLock ||
+          basis.revision !== head.revision || basis.digest !== head.digest || live && !at.writable && !restoreLock ||
           queued || saving || dirty || pending || failure || sortingOwner || placementPending) return false;
       if (restoreLock) return restoreLock === token;
       if (live) restoring = at;
@@ -2477,11 +2489,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     stashCommand(resolve, label, focus, basis, research = false, after = focus) {
       const snapshot = documentStashSnapshot(basis);
+      let commitAttempted = false;
       return run(async () => {
         group = null;
         if (!read().writable || !basis || document.id !== basis.id ||
             document.projectId !== basis.projectId || documentStashSnapshot(document) !== snapshot)
-          return refuse("The saved Stash changed. Choose the item again.");
+          return { ...refuse("The saved Stash changed. Choose the item again."), committed: false };
         try {
           const prior = document;
           const command = resolve(prior);
@@ -2489,19 +2502,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             timelineProjectId: projectId, document: prior, expectedDocumentRevision: prior.rowEditRevision ?? 0,
             ...command,
           }) : await apply(prior, command);
-          if (!read().writable) return refuse("The script is no longer editable.");
+          if (!read().writable) return { ...refuse("The script is no longer editable."), committed: false };
           if (live && latest() !== prior) throw scriptMoved;
           if (document !== prior || next.id !== prior.id || same(next, prior))
-            return refuse("The Stash edit did not change the current saved item.");
+            return { ...refuse("The Stash edit did not change the current saved item."), committed: false };
+          commitAttempted = true;
           commit({ document: prior, label, focus, reverseFocus: after }, next);
           changed();
           if (!await acknowledged()) return { ok: false, committed: true, focus: after, message: read().message };
           return { ok: true, focus: after, undoToken: undoEpoch };
         } catch (error) {
           if (error === scriptMoved) throw error;
-          return refuse(error.message || "The Stash edit could not be applied.");
+          // The staged transform is pure until commit. An exception at or
+          // after commit must not be reported as a proven uncommitted refusal.
+          const result = refuse(error.message || "The Stash edit could not be applied.");
+          return commitAttempted ? result : { ...result, committed: false };
         }
-      });
+      }).then(result => !commitAttempted && result?.ok === false && result.committed === undefined
+        ? { ...result, committed: false } : result);
     },
     async stashCatalog(researchProjectId, clipId) {
       const valid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
@@ -2677,7 +2695,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           basis.projection.transitionMenu.inMenu.find(entry => entry.id === menuId)) : null;
         if (adding && basis && !choice) return refuse("The chosen transition is not available at this divider.");
         if (editing && ![...basis.projection.transitionMenu.inMenu, ...basis.projection.transitionMenu.outsideMenu]
-          .find(entry => entry.id === crossDissolve)?.recoveries?.some(candidate => same(candidate, requestedSettings)))
+          .find(entry => effectForMenuId(entry.id) === bound.saved?.effect)?.recoveries?.some(candidate => same(candidate, requestedSettings)))
           return refuse("The requested settings are not available at this divider.");
         const command = insert ? { kind, row: blankRow(newId(), newId), destination: bound.gap }
           : gapTransitionCommand(prior, snapshot, kind, newId, adding && basis ? {
@@ -3103,6 +3121,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
       const lowerThird = lowerThirdAction ? structuredClone(command.intent) : null;
+      const backgroundIntent = command?.kind === "graphic_background_intent" ? structuredClone(command.intent) : null;
       const quoteBoxAction = command?.kind === "quote_box_action";
       const passageHighlight = command?.kind === "set_quote_passage_highlight";
       const quoteBox = quoteBoxAction ? structuredClone(command.intent) : null;
@@ -3210,6 +3229,22 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: true, focus, undoToken: undoEpoch };
         }
         if (command?.kind === "rename_visual_placement") return refuse("Reopen Rename on the current placement.");
+        if (backgroundIntent) {
+          if (!await acknowledged() || !read().writable || blocked())
+            return refuse("Finish saving the script before editing the graphic background.");
+          if (live && latest() !== document) throw scriptMoved;
+          const before = document;
+          const edit = backgroundIntent.basis?.rowId === rowId ? graphicBackgroundCommand(before, backgroundIntent) : null;
+          if (!edit) return refuse("This graphic background changed. Open it again.");
+          let next;
+          try { next = await apply(before, edit, {}); }
+          catch (error) { return refuse(error.message || "The graphic background could not be saved."); }
+          if (blocked() || !read().writable) return refuse("The script is no longer writable.");
+          if (next.id !== before.id || same(next, before)) return refuse("The graphic background could not be saved.");
+          commit({ document: before, label, focus }, next);
+          if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+          return { ok: true, focus, undoToken: undoEpoch };
+        }
         if (quoteBoxAction) {
           if (!await acknowledged() || !read().writable || blocked())
             return refuse("Finish saving the script before editing this quote box.");

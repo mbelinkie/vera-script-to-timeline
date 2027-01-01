@@ -124,7 +124,8 @@ export function mountCardDrag(frame, saved, edits) {
     }
     const hit = document.elementFromPoint(x, y);
     const card = hit?.closest?.(cardSelector);
-    if (drag.library && edits.live && card && root.contains(card)) {
+    // Replacing needs a verified cut, which these clips do not have.
+    if (drag.library && !drag.source.form && edits.live && card && root.contains(card)) {
       const target = captureReplacement(doc, card.closest("[data-rowid]")?.dataset.rowid,
         card.dataset.nextCardSlot, card.dataset.nextCardPayload);
       if (target) {

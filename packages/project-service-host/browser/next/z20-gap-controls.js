@@ -93,7 +93,8 @@ export function mountGapControls(root, savedDocument, edits, openMenu) {
       const chip = document.createElement("span");
       chip.className = "z20-gap-chip";
       chip.setAttribute("data-z20-transition-id", bound.saved.id);
-      const label = button("edit-transition", bound.saved.effect + (bound.saved.settings.durationFrames ? " · " + bound.saved.settings.durationFrames + "f" : ""), "edit_row_transition", "Edit " + bound.saved.effect);
+      if (bound.introSwish) surface.setAttribute("data-z83-swish", "");
+      const label = button("edit-transition", bound.introSwish ? "Swish" : bound.saved.effect + (bound.saved.settings.durationFrames ? " · " + bound.saved.settings.durationFrames + "f" : ""), "edit_row_transition", "Edit " + bound.saved.effect);
       chip.append(label, button("remove-transition", "Remove", "remove_row_transition",
         "Remove transition " + bound.saved.effect));
       surface.append(chip);

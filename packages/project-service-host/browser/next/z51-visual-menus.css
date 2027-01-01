@@ -4,6 +4,14 @@
    hovered. It keeps its room: r36's ⋯ rests unseen, and it is what makes the header 20px high. */
 #z20-script [data-vmore][hidden] { visibility: hidden !important; }
 
+/* r36 keeps a card's ⋯ in view, with its focus ring, while its menu is open (mOpen), however the
+   menu was opened. The card's own rules show it only on hover or keyboard focus. */
+#z20-script [data-vmore][aria-expanded="true"] {
+  opacity: 1;
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
 /* r36 gives a focused item the browser's own focus ring; the lifted rest
    state's outline-style: none would hide it. */
 [data-menu-pop][data-df-lift] [role="menuitem"]:focus-visible {
@@ -176,3 +184,21 @@ body:has([data-r20ren], [data-z51-library-picker], [data-menu-pop][data-df-lift=
 #z20-script [data-dispname] > * { overflow-wrap: anywhere; }
 #z20-script [data-z51-renamed-title] { font: 600 12.5px/1.3 Inter, sans-serif; color: #16181c; }
 #z20-script [data-z51-source-name] { font: 400 11px/1.3 Inter, sans-serif; color: #5b636e; }
+
+/* #2558: the word or arrow at the right of an item that adds at once or opens another list. */
+[data-menu-pop][data-df-lift] [data-z51-trail] { position: relative; padding-right: 44px; }
+[data-menu-pop][data-df-lift] [data-z51-trail]::after {
+  content: attr(data-z51-trail);
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  transform: translateY(-50%);
+  color: #6d5316;
+  font: 600 12px/1 Inter, sans-serif;
+}
+[data-menu-pop][data-z51-intro-outro][data-df-lift="z51-menu"] { width: 270px; }
+[data-menu-pop][data-z51-intro-outro] [data-df-lift="z51-menu-item-meta"][data-df-variant] [data-df-node="0.0.1"],
+[data-menu-pop][data-z51-intro-outro] [data-df-lift="z51-menu-item-meta"][data-df-variant] [data-df-node="0.0.1"] * {
+  font: 400 11.5px/1.35 Inter, sans-serif;
+}
+[data-menu-pop][data-df-lift] [role="menuitem"][aria-disabled="true"]:not([data-z51-unwired]) { color: #6b727c; }

@@ -53,7 +53,7 @@ const note = locator => locator.evaluate(node => {
   return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
-// Unwired controls retain r36's focus order and unavailable indication. #2267
+// Every control works and cancelling leaves no trace. #2267
 // connects the add controls without changing their resting shape or saving a draft on cancel.
 async function assertInert(root, page, { empty = false } = {}) {
   const before = await root.innerHTML();
@@ -71,20 +71,29 @@ async function assertInert(root, page, { empty = false } = {}) {
     assert.equal(await control.getAttribute("data-unavailable-control"), null);
     assert.equal(await control.isEnabled(), true);
   }
-  const controls = await root.locator("button[data-z44-unwired], input[data-z44-unwired]").evaluateAll(nodes => nodes.map(node => ({
-    unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
-    tabIndex: node.tabIndex, type: node.getAttribute("type") })));
-  // #2269 wires the last unavailable control in the empty Stash. The
-  // populated seed still has inert controls whose behavior must be checked.
-  if (empty) assert.equal(controls.length, 0, "empty Stash has no unavailable controls");
-  else assert.ok(controls.length, "populated Stash retains its unavailable controls");
-  for (const control of controls) {
-    assert.equal(control.unwired, true);
-    assert.equal(control.ariaDisabled, null);
-    assert.equal(control.tabIndex, 0);
+  const controls = await root.locator("button[data-z44-unwired], input[data-z44-unwired]").evaluateAll(nodes =>
+    nodes.map(node => node.getAttribute("aria-label") ?? node.textContent.trim()));
+  // #2269 wires the last unavailable control in the empty Stash, and #2270 the note text, the last
+  // one this seed draws. Find and Replace (#2271) stay unavailable, but only a missing source shows them.
+  assert.deepEqual(controls, [], "a writable Stash has no unavailable controls");
+  assert.equal(await root.locator("[data-stfind], [data-streplace]").count(), 0, "no missing source in this seed");
+  const bodies = await root.locator("[data-open]").all();
+  assert.equal(bodies.length, empty ? 0 : 5, "every saved note opens from its text");
+  for (const body of bodies) {
+    assert.equal(await body.getAttribute("data-unavailable-control"), null);
+    await body.hover();
+    assert.equal(await note(body), null, "note text has no unavailable note");
+    await body.focus();
+    await page.keyboard.press("Enter");
+    const draft = root.locator("[data-z44-edit-note] [data-noteedit]");
+    await draft.waitFor();
+    assert.equal(await draft.evaluate(node => node === node.ownerDocument.activeElement), true);
+    await draft.fill("Discard this synthetic edit");
+    await page.keyboard.press("Escape");
+    await draft.waitFor({ state: "detached" });
+    assert.equal(await body.evaluate(node => node === node.ownerDocument.activeElement), true, "Escape returns to the note");
   }
   await page.mouse.move(0, 0);
-  for (const control of await root.locator("button[data-z44-unwired], input[data-z44-unwired]").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
   assert.equal(await note(root.locator("[data-addsec]")), null);
   await root.locator("[data-hidedone]").hover();
@@ -133,14 +142,6 @@ async function assertInert(root, page, { empty = false } = {}) {
     await draft.waitFor({ state: "detached" });
     assert.equal(await control.evaluate(node => node === node.ownerDocument.activeElement), true);
   }
-  await root.locator("button[data-z44-unwired], input[data-z44-unwired]").evaluateAll(nodes => nodes.forEach(node => node.click()));
-  for (const control of await root.locator("button[data-z44-unwired], input[data-z44-unwired]").all()) {
-    await control.focus();
-    await page.keyboard.press("Enter");
-    await page.keyboard.press("Space");
-    await page.keyboard.press("ArrowRight");
-  }
-  for (const box of await root.locator("input[type=checkbox][data-z44-unwired]").all()) await box.click({ force: true });
   await page.mouse.move(0, 0);
   await page.evaluate(() => document.activeElement?.blur());
   assert.equal(await root.innerHTML(), before);

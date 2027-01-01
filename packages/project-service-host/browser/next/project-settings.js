@@ -1,12 +1,15 @@
 import { createPresenterImage } from "./presenter-image.js";
+import { createIntroOutro } from "./z83-intro-outro-data.js";
 // Everything the Project settings panel reads and saves, for one verified project session.
 import { createSpellcheckSettings } from "./spellcheck-settings-model.js";
 import { createSettingController, sameJson, settingKind, uuid } from "./setting-controller.js";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "../../../contracts/browser/graphic-background-effect.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createImageBackgroundSettings } from "./image-background-settings.js";
 import { createCatalogMembers } from "./catalog-members.js";
 import { createCatalogSettingsClient } from "./catalog-settings-client.js";
+import { createPaidRequests } from "./paid-requests.js";
 import { createProjectClosure } from "./project-closure.js";
 import { createResolveCheck } from "./resolve-check.js";
 import { validMember } from "./read-project.js";
@@ -40,6 +43,13 @@ export function transitionKind(script = () => undefined) {
 }
 
 const record = value => value !== null && typeof value === "object" && !Array.isArray(value);
+export const graphicBackgroundKind = settingKind({
+  key: "graphicBackgroundAppearance", effective: true,
+  defaultValue: DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE,
+  valid: value => record(value) && Object.keys(value).length === 2 &&
+    ["blur", "darken"].every(key => Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 1),
+  label: value => value ? `Blur ${Math.round(value.blur * 1000) / 10}%, Darken ${Math.round(value.darken * 1000) / 10}%` : "Default amounts",
+});
 const nextBuild = " · applies from the next build";
 const within = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
 
@@ -173,8 +183,10 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   };
   const settings = {
     presenterImage: createPresenterImage(access),
+    introOutro: createIntroOutro(access),
     dictionary: createSpellcheckSettings(access, onDictionaryChanged),
     appearance: createAppearanceSettings(access),
+    graphicBackground: createSettingController(graphicBackgroundKind, access),
     countdown: createCountdownSettings(access),
     background: createImageBackgroundSettings(access),
     title: sharedCatalog ? createSettingController(catalogTitleKind, access, { request: catalogRename(actorId, access.request) }) :
@@ -229,6 +241,8 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
   const catalogSettings = sharedCatalog ? createCatalogSettingsClient({ projectId: access.projectId, actorId, request: access.request }) : null;
   const catalogMembers = catalogSettings && createCatalogMembers({ client: catalogSettings, projectId: access.projectId,
     actorId, allowed: canManageCatalogMembers, signal: lifetime.signal, recheckAccess: recheckMemberAccess });
+  const paidRequests = catalogSettings && createPaidRequests({ client: catalogSettings, projectId: access.projectId, signal: lifetime.signal,
+    isProducer: () => access.role === "producer", canRead: () => signedIn && uuid(actorId) && !!access.role });
   const denied = error => error?.status === 401 || error?.status === 403;
   const rosterListeners = new Set();
   const memberFeedbackListeners = new Set();
@@ -259,7 +273,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     if (!canManageMembers()) memberAddFeedback = "";
     catalogMembers?.accessChanged();
     void settings.dictionary.setAccess({ role, headers, archived });
-    if (moved) { resolveCheck.accessChanged(); if (view.open) void resolveCheck.open(); emit({}); }
+    if (moved) { void paidRequests?.refresh(); resolveCheck.accessChanged(); if (view.open) void resolveCheck.open(); emit({}); }
   }
   async function recheckMemberAccess() {
     let fresh;
@@ -285,7 +299,7 @@ export function createProjectSettings({ onTitle, onPace, onCountdown, script, sh
     get archived() { return access.archived === true; },
     sharedCatalog,
     get canManageCatalogMembers() { return canManageCatalogMembers(); },
-    catalogSettings, catalogMembers,
+    catalogSettings, catalogMembers, paidRequests,
     get nameDraft() { return nameDraft; },
     setNameDraft(value) { nameDraft = value; },
     hasUnsavedName: () => nameDraft !== undefined && nameDraft !== settings.title.state().current?.value,

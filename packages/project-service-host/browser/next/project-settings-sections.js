@@ -3,6 +3,7 @@ import { debt, condition } from "./unavailable-control.js";
 import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
 // project-settings.js; a control with no data behind it goes through unwired().
+import { graphicBackgroundKind } from "./project-settings.js";
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
@@ -16,6 +17,7 @@ import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy,
   mountCatalogSourceCaptions } from "./catalog-paid-settings.js";
+import { mountPaidWork } from "./paid-work.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountCatalogKeywords } from "./catalog-keywords.js";
 import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
@@ -118,10 +120,14 @@ const policies = ["Off", "Approval required", "Producers", "Producers and Editor
 function paid(context) {
   const { h, add, readOnly, settings } = context;
   const release = [];
+  // Requests, approvals, figures and one source's job, where the shared catalog holds them (Research #334).
+  const top = h("div", "ps-paid-part"), source = h("div", "ps-paid-part"), places = {};
+  let work;
+  context = { ...context, onSaved: () => work?.changed() };
   const readServices = catalogPaidServicesReader(settings.catalogSettings);
   add(heading(h, "Paid services", "What this project may spend money on, and who can."));
   add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
-  // No provider, price or spending figure: VERA has none to show yet.
+  if (settings.catalogSettings) add(top);
   const service = (sub, name, about, policy, meaning, key) => {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
@@ -131,6 +137,12 @@ function paid(context) {
     const row = add(card(h, sub, cardHead(h, name), note(h, about),
       h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly, { "svc-asr": condition("settings.catalog.paid-transcription.no-client"), "svc-mt": condition("settings.catalog.paid-translation.no-client"), "svc-tts": debt("settings.paid.narration") }[sub])), explanation));
     row.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
+    if (live) {
+      const place = places[key] = { head: row.querySelector(".ps-head"), spent: h("span", "ps-figure"), provider: h("div", "ps-paid-part"), you: note(h, "") };
+      place.you.hidden = true;
+      explanation.after(place.you);
+      row.querySelector("label").before(place.provider);
+    }
     if (live) release.push(mountCatalogServicePolicy(context, row, { service: key, field: who, meaning: explanation, readServices }));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
@@ -151,6 +163,8 @@ function paid(context) {
     h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", uncapped), limit("Limit to", capped),
       h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
     summary));
+  const spend = h("div", "ps-paid-part"), warn = h("div", "ps-paid-part");
+  if (settings.catalogSettings) { summary.before(spend); summary.after(warn); }
   limitCard.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
   if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
   const captions = h("input", "ps-flush", {
@@ -163,6 +177,12 @@ function paid(context) {
     note(h, "When a source comes with captions, VERA reads them first.")));
   transcripts.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
   if (settings.catalogSettings) release.push(mountCatalogSourceCaptions(context, transcripts, captions));
+  if (settings.catalogSettings) {
+    // Not one of r7's cards: r7 puts this on the source's own screen, which is in Research. Last, so every approved card keeps its place.
+    add(source);
+    work = mountPaidWork(context, { readServices, top, services: places, limit: { spend, words: summary, warn }, source });
+    release.push(work.release);
+  }
   return keep => { for (const dispose of release) dispose(keep); };
 }
 
@@ -630,6 +650,37 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     h("label", "ps-choice ps-muted", null, "Camera color", select(h, ["Automatic"], { disabled: true }))));
   // Not in r7. Kept last so every approved card keeps its place.
   releases.push(mountAppearanceCard(parent, settings.appearance));
+  const backdrop = settings.graphicBackground;
+  const amounts = ["blur", "darken"].map(key => {
+    const label = key === "blur" ? "Blur" : "Darken";
+    const input = h("input", "", { type: "range", min: "0", max: key === "blur" ? "5" : "100", step: "0.1", "aria-label": label + " starting amount" });
+    const value = h("span", "ps-unit", null, "");
+    return { key, input, value, node: h("label", "ps-choice ps-wrap", null, label, input, value) };
+  });
+  const backdropRow = card(h, "graphic-background", cardHead(h, "Graphic background"),
+    note(h, "Starting amounts for new quote boxes and tables. Existing graphics stay unchanged."),
+    ...amounts.map(item => item.node));
+  add(backdropRow);
+  const backdropSetting = mountSetting(backdropRow, backdrop, {
+    key: "graphic-background", title: "Graphic background", label: graphicBackgroundKind.label,
+    isDefault: value => graphicBackgroundKind.same(value, graphicBackgroundKind.defaultValue),
+    draw(_s, enabled, value) {
+      for (const item of amounts) {
+        item.input.disabled = !enabled;
+        item.input.value = String((value?.[item.key] ?? graphicBackgroundKind.defaultValue[item.key]) * 100);
+        item.value.textContent = item.input.value + "%";
+      }
+    },
+  });
+  for (const item of amounts) {
+    item.input.addEventListener("input", () => { item.value.textContent = item.input.value + "%"; });
+    item.input.addEventListener("change", () => {
+      const value = Object.fromEntries(amounts.map(({ key, input }) => [key, Number(input.value) / 100]));
+      backdrop.edit(value); void backdrop.save();
+    });
+  }
+  void backdrop.open();
+  releases.push(() => backdropSetting.release());
   const low = number(h, { min: "-60", max: "0", step: "any", "aria-label": "Low audio attenuation in dB" });
   const lowRow = card(h, "audio-low", cardHead(h, "Low audio level"),
     note(h, "Attenuation relative to Full for audio cues. Applies to previews and the next build. Default: −15 dB."),

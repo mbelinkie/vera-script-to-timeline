@@ -127,7 +127,7 @@ describe("saved compact Research Stash", () => {
     const tokenIds = spokenTokensV2(row).map(token => token.id);
     const origin = { rowId: row.id, sectionId: null, startTokenId: tokenIds[0]!,
       endTokenId: tokenIds.at(-1)!, tokenIds };
-    expect(captured.document.stashResearchItems).toEqual([still(), { ...q, id: id(910013), originalQuoteCue: origin }]);
+    expect(captured.document.stashResearchItems).toEqual([still(), { ...q, id: id(910013), originalQuoteCue: origin, backgroundEffect: { enabled: true, blur: .015, darken: .4 } }]);
     const after = captured.document.activeDraft.blocks[0]!;
     if (after.type !== "narration") throw new Error("Missing quote row");
     expect(after.tokens).toEqual(row.tokens);
@@ -191,6 +191,7 @@ describe("saved compact Research Stash", () => {
     if (restoredRow.type !== "narration") throw new Error("Missing restored row");
     expect(restoredRow.tokens).toEqual(after.tokens);
     expect(restoredRow.primaryVisualSequence).toEqual(after.primaryVisualSequence);
+    expect(restoredRow.overlayEvents[0]!.backgroundEffect).toEqual(event.backgroundEffect);
     expect(restoredRow.overlayEvents[0]!.quoteBox).toMatchObject({
       displayText: q.quote.displayText, speakerName: q.quote.speakerName, speakerTitle: q.quote.speakerTitle,
       citationText: q.quote.citationText, italicSpan: q.quote.italicSpan, sourceRemoved: true,
@@ -270,7 +271,7 @@ describe("saved compact Research Stash", () => {
     expect(savedBox.ok, JSON.stringify(savedBox.diagnostics)).toBe(true);
     expect(savedBox.document.rowEditRevision).toBe(placed.document.rowEditRevision! + 1);
     const tokenIds = spokenTokensV2(row).map(token => token.id);
-    expect(savedBox.document.stashResearchItems).toEqual([{ ...q, id: id(910015),
+    expect(savedBox.document.stashResearchItems).toEqual([{ ...q, id: id(910015), backgroundEffect: { enabled: true, blur: .015, darken: .4 },
       originalQuoteCue: { rowId: row.id, sectionId: null, startTokenId: tokenIds[0]!,
         endTokenId: tokenIds.at(-1)!, tokenIds } }]);
     const after = savedBox.document.activeDraft.blocks[0]!;

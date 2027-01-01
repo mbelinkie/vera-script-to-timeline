@@ -16,6 +16,7 @@ import { transcriptResearchClipV2 } from "./research-plain-clip.js";
 import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
   transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
+import { editIntroOutroV2, validIntroOutroCommandV2, type IntroOutroCommandV2 } from "./authoring-v2-intro-outro.js";
 import { rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
@@ -303,6 +304,7 @@ export type RowEditCommandV2 =
   | TableHighlightCommandV2
   | DraftSupportingItemCommandV2
   | TransitionMenuCommandV2
+  | IntroOutroCommandV2
   | EditSavedRowAudioV2
   | PlaceDirectClipAudioV2
   | ResearchStashCommandV2
@@ -2327,6 +2329,9 @@ export function applyRowEditV2(
     }
     if ((command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") &&
         (!isJsonValue(command) || !isResearchStashCommandV2(command))) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact saved Research occurrence and location.");
+    if (command.kind === "edit_intro_outro" && !validIntroOutroCommandV2(command)) {
+      return refused(document, "ROW_COMMAND_INVALID", "Provide one exact Intro or Outro change.");
+    }
     if (command.kind === "set_transition_menu" && !validTransitionMenuCommand(command)) {
       return refused(document, "ROW_COMMAND_INVALID", "Provide exact menu order and removal confirmations.");
     }
@@ -2381,6 +2386,16 @@ export function applyRowEditV2(
     }
   } catch {
     return refused(document, "ROW_COMMAND_INVALID", "Provide a complete row edit command with plain JSON values.");
+  }
+  if (command.kind === "edit_intro_outro") {
+    if (expectedRevision !== (document.rowEditRevision ?? 0)) return refused(document, "ROW_EDIT_STALE", "The script changed. Try again on the current script.");
+    const edited = editIntroOutroV2(document, command);
+    if (!edited.ok) return refused(document, edited.code, edited.message);
+    if (sameAuthoringJsonV2(edited.document, document)) return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave the script unchanged.");
+    edited.document.rowEditRevision = expectedRevision + 1;
+    const saved = serializedDocument(edited.document);
+    return saved ? { ok: true, document: saved, diagnostics: [] }
+      : refused(document, "ROW_CONTENT_INVALID", "The Intro or Outro could not be saved.");
   }
   if (command.kind === "edit_saved_row_audio") return editSavedRowAudioV2(document, expectedRevision, command, verifiedRowAudioSourceFrames);
   let directAudio: NonNullable<ScriptDocumentV2["rowAudioSpans"]>[number] | undefined;
@@ -2667,7 +2682,8 @@ export function applyRowEditV2(
     }
     const selectedIndex = exactTransitionIndex(transitions, command.transitionId, command.fromRowId, command.toRowId);
     if (command.kind !== "remove_row_transition") {
-      const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ? "Swish" : undefined;
+      const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ||
+        command.kind === "edit_row_transition" && transitions[selectedIndex]?.effect === "Swish" ? "Swish" : undefined;
       if (!transitionRowShapeForEffectV2(divider.to, swish) || divider.from && !transitionRowShapeForEffectV2(divider.from, swish)) {
         return refused(document, "ROW_TRANSITION_INELIGIBLE", swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition.");
       }
@@ -2681,8 +2697,8 @@ export function applyRowEditV2(
         if (rowTransitionConflictsV2(transitions, fromId, toId)) {
           return refused(document, "ROW_TRANSITION_PAIR_OCCUPIED", "Review the existing transition before adding another one at this divider.");
         }
-      } else if (!selected || selected.state !== "active" || selected.effect !== "Cross Dissolve") {
-        return refused(document, "ROW_TRANSITION_NOT_FOUND", "Choose the exact active Cross Dissolve at this divider.");
+      } else if (!selected || selected.state !== "active" || selected.effect !== "Cross Dissolve" && selected.effect !== "Swish") {
+        return refused(document, "ROW_TRANSITION_NOT_FOUND", "Choose the exact active Cross Dissolve or Swish at this divider.");
       }
       if (command.kind === "add_row_transition" && command.choice) {
         const descriptor = transitionMenuDescriptorV2(command.choice.menuId);
@@ -2712,6 +2728,15 @@ export function applyRowEditV2(
           trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
         if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? (byTiming ?
           "Prepare current project timing and source evidence before choosing a transition." : "Qualified transition evidence is unavailable."));
+      } else if (command.kind === "edit_row_transition" && swish && selected) {
+        // Its measured lengths are fixed. A Build that finds too few spare frames makes a named Cut.
+        const { durationFrames, alignment } = command.settings;
+        const problem = swishSettingsProblemV2({ placement: fromId === undefined ? "opening" : "adjacent", durationFrames, alignment });
+        if (problem) return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", problem);
+        if (sameAuthoringJsonV2(selected.settings, { durationFrames, alignment })) {
+          return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave the saved transition unchanged.");
+        }
+        selected.settings = { durationFrames, alignment };
       } else {
         if (command.kind === "add_row_transition" && (trustedTransitionMenu?.menuIds !== undefined || document.scriptSettings?.transitionMenu !== undefined)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose an explicit verified effect from the saved menu.");
@@ -3233,8 +3258,11 @@ export function applyRowEditV2(
         "Research could not verify a saved passage picture and highlight rectangles for this quote.");
     }
     if (Boolean(box.highlightPassage) === command.enabled) return refused(document, "ROW_EDIT_NO_CHANGE", "The passage already has that setting.");
-    if (command.enabled) box.highlightPassage = true;
-    else delete box.highlightPassage;
+    if (command.enabled) {
+      box.highlightPassage = true;
+      // The blur would hide the highlight, so a quote uses one or the other. Its amounts are kept.
+      if (owner.backgroundEffect) owner.backgroundEffect.enabled = false;
+    } else delete box.highlightPassage;
     owner.version += 1;
     row.version += 1;
     markStashOriginEditedV2(row);

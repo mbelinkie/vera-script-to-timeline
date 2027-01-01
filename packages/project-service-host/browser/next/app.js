@@ -21,6 +21,7 @@ import { createSortingTrial } from "./sorting-trial.js";
 import { holdWallActionPlace, holdWallReaders, openLiveScript } from "./live-script.js";
 import { mountBuildHandoff } from "./build-handoff.js";
 import { mountBuildMessages } from "./build-messages.js";
+import { keepRefusedInput, waitingEdits } from "./waiting-edits.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { createLibraryImportCapability } from "./library-import-target.js";
@@ -596,6 +597,11 @@ async function start() {
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = writeScript();
+      if (actorId) {
+        const kept = waitingEdits(projectId, actorId, project.head.document.id);
+        const refused = keepRefusedInput(document, edits, kept);
+        void kept.load().then(refused.show).catch(() => {});
+      }
       startSorting = head => createSortingTrial({ projectId, head, context, headers: pictureHeaders, writer,
         onAccepted: head => { activeLoad?.badge?.checkDocument(head.document); savedProject = { ...savedProject, head }; } });
       if (params.get("z56-state") === "sorting") {
@@ -618,7 +624,7 @@ async function start() {
     if (liveScript && context) {
       const live = liveScript;
       buildHandoff = mountBuildHandoff(frame, { projectId, headers: () => requestHeaders,
-        role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
+        role: () => context.archived ? null : context.role, shownHead: live.shownHead, scriptDocument: live.scriptDocument, onGuard: live.guardHandoff });
       addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
     }
     // The region runtime loads browser-local view preferences only from the

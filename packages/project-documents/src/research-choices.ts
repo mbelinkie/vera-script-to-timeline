@@ -75,6 +75,24 @@ export interface ResearchCompareView {
   occurrenceId: string;
   location: ResearchOccurrenceLocation;
   assessment: ResearchRevisionAssessment;
+  footageConfirmation?: ClipFootageConfirmation;
+}
+
+const footageConfirmationReasons = [
+  "confirmation_missing", "range_changed", "source_changed",
+  "rights_basis_changed", "confirmer_lost_access",
+] as const;
+
+type ClipFootageConfirmation = {
+  code: "fresh_confirmation_required";
+  reason: typeof footageConfirmationReasons[number];
+};
+
+function footageConfirmationFor(candidate: unknown): ClipFootageConfirmation | undefined {
+  const value = (candidate as { footageConfirmation?: Partial<ClipFootageConfirmation> } | null)?.footageConfirmation;
+  if (value?.code !== "fresh_confirmation_required") return undefined;
+  const reason = footageConfirmationReasons.find(reason => reason === value.reason);
+  if (reason) return { code: value.code, reason };
 }
 
 /** Bound entire scans and network requests; never return a truncated, misleading list. */
@@ -408,10 +426,12 @@ export class ResearchChoiceReadService {
     const { document, occurrences } = await this.begin(projectId, principal);
     const occurrence = occurrences.find((item) => item.occurrenceId === occurrenceId);
     if (!occurrence) throw new ProjectDocumentError("not_found", 404);
-    const assessment = this.assess(occurrence.pinned, await this.readCandidate(principal, occurrence.pinned));
+    const candidate = await this.readCandidate(principal, occurrence.pinned);
+    const assessment = this.assess(occurrence.pinned, candidate);
+    const footageConfirmation = assessment.kind === "update_available" ? footageConfirmationFor(candidate) : undefined;
     await this.recheck(document, principal);
     return { projectId, revision: document.revision, digest: document.digest,
-      occurrenceId, location: occurrence.location, assessment };
+      occurrenceId, location: occurrence.location, assessment, ...(footageConfirmation && { footageConfirmation }) };
   }
 
   async choose(projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput,

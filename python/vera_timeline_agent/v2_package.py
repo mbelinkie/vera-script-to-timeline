@@ -121,6 +121,12 @@ from vera_timeline_agent.still_credit import (
     render_credit,
 )
 from vera_timeline_agent.studio_graphics_runtime import ATLAS
+from vera_timeline_agent.table_native import (
+    TABLE_MINIMUM_FRAMES,
+    TABLE_TEMPLATE_REVISION,
+    TableNativeError,
+    validate_table_snapshot,
+)
 from vera_timeline_agent.text_plus_template import (
     TemplateValidationError,
     validate_text_plus_template,
@@ -357,6 +363,7 @@ class _CompilerJSONEncoder(json.JSONEncoder):
 # Page positions sit between pixels, and saved fades last part of a second.
 _PDF_DECIMALS = frozenset({"x", "y", "width", "height"})
 _YOUTUBE_DECIMALS = _PDF_DECIMALS | {"textRight", "fadeInSeconds", "fadeOutSeconds"}
+_TABLE_DECIMALS = frozenset({"tableTextSize", "columnWidths"})
 _DECIMALS = {
     "ordinaryPdfDeliveries": _PDF_DECIMALS,
     "ordinaryPdfComposite": _PDF_DECIMALS,
@@ -364,6 +371,8 @@ _DECIMALS = {
     "articlePresentation": _PDF_DECIMALS | {"fadeInSeconds", "fadeOutSeconds"},
     "youtubePages": _YOUTUBE_DECIMALS,
     "youtubePageComposite": _YOUTUBE_DECIMALS,
+    "backgroundEffect": frozenset({"blur", "darken"}),
+    "table": _TABLE_DECIMALS,
 }
 _NO_DECIMALS: frozenset[str] = frozenset()
 
@@ -379,7 +388,12 @@ def _compiler_json_values(
             for name, nested in value.items()
         }
     if isinstance(value, list):
-        return [_compiler_json_values(nested, decimals=decimals) for nested in value]
+        # Table widths are a numeric array, unlike the scalar page coordinates.
+        item_key = key if key == "columnWidths" and key in decimals else None
+        return [
+            _compiler_json_values(nested, key=item_key, decimals=decimals)
+            for nested in value
+        ]
     if isinstance(value, float):
         if key in {"fullGainDb", "gainDb"} and value == -0.1:
             return value
@@ -387,8 +401,8 @@ def _compiler_json_values(
             value
         )
         presenter_crop_coordinate = key in {"centerX", "centerY"} and 0 <= value <= 1
-        page_decimal = key in decimals and math.isfinite(value)
-        if image_motion_decimal or presenter_crop_coordinate or page_decimal:
+        schema_decimal = key in decimals and math.isfinite(value)
+        if image_motion_decimal or presenter_crop_coordinate or schema_decimal:
             # JS canonicalJson writes integral 1.0 as 1.
             return int(value) if value.is_integer() and abs(value) < 1e21 else value
         if not math.isfinite(value) or not value.is_integer() or abs(value) > _MAX_SAFE:
@@ -1247,7 +1261,7 @@ def _validate_manifest_semantics(
         and block["payload"]["pictureKind"] == "wall_of_text"
     }
     authored_quotes = {
-        (block["id"], overlay["id"]): overlay["quoteBox"]
+        (block["id"], overlay["id"]): overlay
         for block in document["activeDraft"]["blocks"]
         if block.get("type") == "narration" and block.get("state") == "active"
         for overlay in block.get("overlayEvents", [])
@@ -1256,7 +1270,8 @@ def _validate_manifest_semantics(
     # Independently check the frozen metadata even if a ready report was supplied.
     # Receipt authority and installed bytes are rechecked by the host/native path.
     quote_bindings = dependencies.get("quoteBoxTemplateBindings", [])
-    for quote in authored_quotes.values():
+    for overlay in authored_quotes.values():
+        quote = overlay["quoteBox"]
         revision = quote.get("templateProjectRevisionId")
         if revision is None:
             if (
@@ -1284,6 +1299,18 @@ def _validate_manifest_semantics(
         for overlay in block.get("overlayEvents", [])
         if "lowerThird" in overlay
     }
+    authored_tables = {
+        (block["id"], overlay["id"]): overlay["table"]
+        for block in document["activeDraft"]["blocks"]
+        if block.get("type") == "narration" and block.get("state") == "active"
+        for overlay in block.get("overlayEvents", [])
+        if "table" in overlay
+    }
+    if (
+        authored_tables
+        and dependencies.get("tableTemplateRevision") != TABLE_TEMPLATE_REVISION
+    ):
+        raise _error("Table has no exact frozen EV24 revision")
     music_matches: dict[str, tuple[str, str]] = {}
     for block in document["activeDraft"]["blocks"]:
         if block["type"] != "visual_only":
@@ -1344,13 +1371,14 @@ def _validate_manifest_semantics(
             "overlay_visual",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
         }:
             if track_id not in roles.get("overlayTrackIds", []) or role != "overlay":
                 raise _error(
                     f"overlay event {event_id} is outside a configured overlay track"
                 )
-            if event_kind in {"quote_box", "lower_third"} and (
+            if event_kind in {"quote_box", "lower_third", "table"} and (
                 event_track["index"] != 4
                 or any(
                     event.get(key) is not None
@@ -1366,12 +1394,20 @@ def _validate_manifest_semantics(
                 raise _error(f"{event_kind} {event_id} must be a generated V4 graphic")
             if event_kind == "quote_box":
                 owner = event["provenance"]
-                quote = authored_quotes.pop(
+                overlay = authored_quotes.pop(
                     (owner["blockId"], owner["overlayEventId"]), None
                 )
-                if quote is None or quote != event.get("quoteBox"):
+                if overlay is None or overlay["quoteBox"] != event.get("quoteBox"):
                     raise _error(
                         f"quote box {event_id} differs from its authored overlay"
+                    )
+                effect = overlay.get("backgroundEffect") or {}
+                if (effect if effect.get("enabled") else None) != event.get(
+                    "backgroundEffect"
+                ):
+                    raise _error(
+                        f"quote box {event_id} background differs "
+                        "from its authored overlay"
                     )
             if event_kind == "lower_third":
                 owner = event["provenance"]
@@ -1389,6 +1425,22 @@ def _validate_manifest_semantics(
                         title, badge_asset_id=title["values"]["badgeOverrideAssetId"]
                     )
                 except StudioGraphicError as error:
+                    raise _error(str(error)) from error
+            if event_kind == "table":
+                owner = event["provenance"]
+                table = authored_tables.pop(
+                    (owner["blockId"], owner["overlayEventId"]), None
+                )
+                if table is None or table != event.get("table"):
+                    raise _error(f"Table {event_id} differs from its authored overlay")
+                if record_end - record_start < TABLE_MINIMUM_FRAMES:
+                    raise _error(
+                        f"Table {event_id} requires at least "
+                        f"{TABLE_MINIMUM_FRAMES} frames"
+                    )
+                try:
+                    validate_table_snapshot(table)
+                except TableNativeError as error:
                     raise _error(str(error)) from error
         elif event_kind == "placeholder":
             allowed = {
@@ -1488,6 +1540,7 @@ def _validate_manifest_semantics(
                 "placeholder",
                 "quote_box",
                 "lower_third",
+                "table",
                 "still_credit",
                 "wall_of_text",
             }
@@ -1827,6 +1880,8 @@ def _validate_manifest_semantics(
     if expected_credits:
         raise _error("an authored visible still credit is absent from the build")
 
+    if authored_tables:
+        raise _error("an authored Table is absent from the build")
     if authored_lower_thirds:
         raise _error("an authored lower third is absent from the build")
     if authored_walls:
@@ -2600,6 +2655,22 @@ def _validate_report_semantics(
             "build report event results do not cover the exact manifest event set"
         )
     diagnostics = cast(list[JsonObject], report.get("diagnostics"))
+    expected_table_warnings = sorted(
+        event["provenance"]["overlayEventId"]
+        for event in events.values()
+        if event["kind"] == "table" and "highlightWord" in event["table"]["values"]
+    )
+    table_warnings = [
+        diagnostic
+        for diagnostic in diagnostics
+        if diagnostic["code"] == "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+    ]
+    if sorted(
+        diagnostic["entity"]["id"] for diagnostic in table_warnings
+    ) != expected_table_warnings or any(
+        diagnostic["severity"] != "warning" for diagnostic in table_warnings
+    ):
+        raise _error("Table highlight words must carry exactly one unapplied warning")
     warned_speech = [
         diagnostic["entity"]["id"]
         for diagnostic in diagnostics
@@ -4001,7 +4072,7 @@ def _media_artifacts(
         composition = _page_composition_artifact(event, prepared, manifest["timeline"])
         artifacts[composition.key] = composition
     for event in events.values():
-        if event["kind"] in {"quote_box", "lower_third"}:
+        if event["kind"] in {"quote_box", "lower_third", "table"}:
             carrier = _fusion_title_carrier(event["eventId"], manifest["timeline"])
             artifacts[carrier.key] = carrier
         elif event["kind"] == "still_credit":
@@ -4305,6 +4376,7 @@ def _delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
         }:
@@ -4464,6 +4536,7 @@ def _delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "narration",
@@ -4606,6 +4679,7 @@ def _validate_delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "source_audio",
@@ -4633,7 +4707,8 @@ def _validate_delivery_view(
     quote_ids = {
         event["eventId"]
         for event in manifest["events"]
-        if event["kind"] in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
+        if event["kind"]
+        in {"quote_box", "lower_third", "table", "still_credit", "wall_of_text"}
     }
     pdf_artifacts = {
         cast(str, event["eventId"]): _pdf_artifact(event)
@@ -4792,7 +4867,7 @@ def _validate_delivery_view(
                 )
             artifact_map[credit.key] = credit
             continue
-        if event["kind"] in {"quote_box", "lower_third"}:
+        if event["kind"] in {"quote_box", "lower_third", "table"}:
             carrier = _fusion_title_carrier(event_id, manifest["timeline"])
             source = sources[event_id]
             if (
@@ -4980,6 +5055,7 @@ def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
         ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
+        ("table", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -5129,6 +5205,11 @@ def _native_motion_for_event(
                 frame_rate=(
                     cast(int, timeline["frameRate"]["numerator"]),
                     cast(int, timeline["frameRate"]["denominator"]),
+                ),
+                quote_background=any(
+                    graphic["kind"] == "quote_box"
+                    and graphic.get("backgroundEffect", {}).get("enabled")
+                    for graphic in manifest["events"]
                 ),
             )
         qualified = native_image_motion.admit_motion(
@@ -6802,6 +6883,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         if event["kind"] in {
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "placeholder",

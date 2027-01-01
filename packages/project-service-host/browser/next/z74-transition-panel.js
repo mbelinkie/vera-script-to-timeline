@@ -183,7 +183,7 @@ export function transitionPanel(root, edits, openMenu) {
         el("div", "z74-line", {}, el("span", "z74-label", { id: "s18-dur" }, "Duration"),
           el("div", "z74-stepper", { role: "group", "aria-labelledby": "s18-dur" },
             steps[0], input, steps[1], el("span", "z74-unit", {}, "frames"))),
-        el("span", "z74-fit", { id: "s18-fit" }, longest ? "Cross Dissolve " + alignText(values.alignment) + ": up to " + longest + " frames available here." :
+        el("span", "z74-fit", { id: "s18-fit" }, longest ? saved.effect + " " + alignText(values.alignment) + ": up to " + longest + " frames available here." :
           "No other length is available " + alignText(values.alignment) + " here."), error);
     };
     const alignment = (values, legal) => {
@@ -235,7 +235,7 @@ export function transitionPanel(root, edits, openMenu) {
     };
     const settings = () => {
       const all = [...menu.inMenu, ...menu.outsideMenu], entry = all.find(value => nameOf(value) === saved.effect);
-      const wipe = saved.effect === "Edge Wipe" || saved.effect === "Swish", values = wipe ? saved.settings : projection.transitionEditSettings;
+      const wipe = saved.effect === "Edge Wipe", swishing = saved.effect === "Swish", values = wipe ? saved.settings : projection.transitionEditSettings;
       const legal = wipe ? [] : entry?.recoveries ?? [], fit = transitionFit(projection);
       draw("Transition",
         el("div", "z74-effect", {}, el("div", "z74-effect-line", {}, el("span", "z74-effect-name", {}, saved.effect),
@@ -247,12 +247,12 @@ export function transitionPanel(root, edits, openMenu) {
         !wipe && values ? duration(values, legal) : null,
         wipe && values.durationFrames ? el("div", "z74-line", {}, el("span", "z74-label", {}, "Duration"),
           el("span", "z74-value", {}, settingsLabel(values))) : null,
-        !wipe && values ? alignment(values, legal) : null,
+        !wipe && !swishing && values ? alignment(values, legal) : null,
         wipe && values.angle !== undefined ? el("div", "z74-line z74-angle", {}, el("span", "z74-label", {}, "Angle"),
           el("span", "z74-angle-value", {}, el("span", "z74-value", {}, values.angle + "°"),
             el("span", "z74-angle-note", {}, "The one verified setting. Other angles aren’t offered."))) : null,
         !values ? el("span", "z74-note", {}, "Current timing evidence is unavailable; saved values are unchanged.") : null,
-        !wipe && values && fit.problem ? fit.short ? warning(values, legal, fit.problem) : el("span", "z74-note", {}, fit.problem) : null,
+        !wipe && values && fit.problem ? fit.short && !swishing ? warning(values, legal, fit.problem) : el("span", "z74-note", {}, fit.problem) : null,
         el("div", "z74-actions", {}, button("z74-button", "Change effect", () => { pick(); heading.focus({ preventScroll: true }); }),
           button("z74-button", "Remove transition", () => submit("remove_row_transition"))),
         el("div", "z74-end", {}, el("span", "z74-note", {}, "Picture only. Narration, clip sound, music and cue anchors are unchanged."),

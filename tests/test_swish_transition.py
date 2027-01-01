@@ -9,8 +9,14 @@ from typing import Any
 
 import pytest
 from test_v2_package import _issue88_signed_case
-from test_workflow_v2 import _issue769_run, _issue769_two_sided
-from vera_timeline_agent import build_timeline_once
+from test_workflow_v2 import (
+    _fractional_narration_proof,
+    _fractional_still_proof,
+    _issue769_run,
+    _issue769_two_sided,
+    _video_proof_at_24fps,
+)
+from vera_timeline_agent import build_timeline_once, workflow_v2
 from vera_timeline_agent.build_jobs import NeedsAction
 from vera_timeline_agent.review_transitions import _read, planned
 from vera_timeline_agent.transition_delivery_v2 import (
@@ -184,7 +190,7 @@ def test_signed_plan_is_bound_to_the_measured_swish() -> None:
         validate_signed_transitions(document, deps, manifest, report)
 
 
-def test_builds_on_the_tested_resolve_only_when_a_swish_needs_it(
+def test_qualified_studio_builds_with_swish_or_cut(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     result, adapter = _issue769_run(tmp_path / "a", monkeypatch, TESTED, [_swish()])
@@ -192,8 +198,8 @@ def test_builds_on_the_tested_resolve_only_when_a_swish_needs_it(
     assert adapter.calls.count("apply_v2_transition") == 1
 
     result, adapter = _issue769_run(tmp_path / "b", monkeypatch, TESTED, [])
-    assert result["status"] == "stopped_safely"
-    assert "unsupported connected Resolve" in result["refusal"]
+    assert result["status"] == "verified"
+    assert "apply_v2_transition" not in adapter.calls
 
     # A Swish that became a named Cut still builds there, and places nothing.
     short = {**_swish(), "disposition": "cut_insufficient_handles", "reason": "short"}
@@ -250,3 +256,110 @@ def test_reviews_call_it_swish_and_messages_match_the_compiler() -> None:
         "Swish (a -> b): this computer's last Resolve check didn't find it in Studio "
         "21.2.1 build 7, the version it is tested in. Built as Cut."
     )
+
+
+def _matches(proof: tuple[Any, ...], **changes: Any) -> bool:
+    event, source, manifest_source, timeline, observations, *bindings = proof
+    return workflow_v2._fractional_source_range_matches(
+        event=event,
+        source=source,
+        manifest_source=manifest_source,
+        preparation_bindings=bindings[0] if bindings else {},
+        timeline={**timeline, "frameRate": {"numerator": 24, "denominator": 1}},
+        allow_24fps=True,
+        **{**observations, **changes},
+    )
+
+
+def _times(start: float, end: float) -> dict[str, float]:
+    return {"GetSourceStartTime": start, "GetSourceEndTime": end}
+
+
+@pytest.mark.parametrize(
+    ("first", "handles", "times"),
+    [
+        (24, (0, 3), (1.0, 4.125)),
+        (24, (3, 0), (0.875, 4.0)),
+        (4, (0, 8), (0.16666666666666666, 3.5)),
+    ],
+)
+def test_clips_read_back_as_resolve_reported_them(
+    first: int, handles: tuple[int, int], times: tuple[float, float]
+) -> None:
+    # The December 31, 2026 reading on Studio 21.2.1 build 7: 72-frame clips.
+    proof = _video_proof_at_24fps(start=first, decoded_frame_count=120)
+    event, observations = proof[0], proof[4]
+    event["sourceRange"]["durationFrames"] = 72
+    event["v2Event"]["sourceRange"]["endFrame"] = first + 72
+    observations.update(actual_end=first + 72, record_duration=72)
+    observations["media_properties"] = {"Frames": "120", "FPS": 24.0}
+    observations["source_times"] = _times(*times)
+    assert _matches(proof, transition_handles=handles)
+    assert not _matches(proof)
+
+
+def test_on_camera_still_reads_back_as_resolve_reported_it() -> None:
+    assert _matches(
+        _fractional_still_proof(),
+        actual_start=226,
+        actual_end=226,
+        source_times=_times(0.0, 0.041666666666666664),
+        speed={"Percentage": 0.0},
+        media_properties={"Frames": "1", "FPS": 24.0},
+    )
+
+
+def test_narration_may_name_the_frame_after_its_last_only_where_measured() -> None:
+    # Studio 21.2.1 build 7 read 72-frame narration at 24 fps as 0 to 72, ending at 3.0.
+    whole = _fractional_narration_proof(sample_count=144_000, duration_frames=72)
+    longer = _fractional_narration_proof(sample_count=200_000, duration_frames=72)
+    for proof in (whole, longer):
+        exact: dict[str, Any] = {"actual_end": 72, "source_times": _times(0.0, 3.0)}
+        assert not _matches(proof, **exact)
+        assert _matches(proof, **exact, exclusive_narration_end=True)
+        # The end time still has to prove it, and no other frame is taken.
+        early = {**exact, "source_times": _times(0.0, 3.0 - 2 / 48_000)}
+        assert not _matches(proof, **early, exclusive_narration_end=True)
+        late = {**exact, "actual_end": 73}
+        assert not _matches(proof, **late, exclusive_narration_end=True)
+
+
+@pytest.mark.parametrize(
+    ("identity", "plans", "exclusive"),
+    [(TESTED, [_swish()], True), (("21.2.0", "6"), [], False)],
+)
+def test_only_the_swish_resolve_version_reads_narration_that_way(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    identity: tuple[str, str],
+    plans: list[dict[str, Any]],
+    exclusive: bool,
+) -> None:
+    result, adapter = _issue769_run(tmp_path, monkeypatch, identity, plans)
+    assert result["status"] == "verified"
+    assert vars(adapter)["_exclusive_narration_end"] is exclusive
+
+
+@pytest.mark.parametrize(
+    ("identity", "effect", "missing", "cut"),
+    [
+        (("21.2.0", "6"), "Swish", None, ["Swish"]),
+        (("21.2.0", "6"), "Swish", ["Edge Wipe"], ["Edge Wipe", "Swish"]),
+        (TESTED, "Swish", None, None),
+        (("21.2.0", "6"), "Cross Dissolve", None, None),
+        # An unknown version is left to the check at the Build itself.
+        (None, "Swish", None, None),
+    ],
+)
+def test_the_installed_version_decides_the_cut_before_compiling(
+    identity: tuple[str, str] | None,
+    effect: str,
+    missing: list[str] | None,
+    cut: list[str] | None,
+) -> None:
+    dependencies = {"missingResolveTransitions": missing} if missing else {}
+    changed = build_timeline_once._cut_unmeasured_swish(
+        {"rowTransitions": [{"effect": effect}]}, dependencies, identity
+    )
+    assert changed is (cut is not None)
+    assert dependencies.get("missingResolveTransitions") == cut

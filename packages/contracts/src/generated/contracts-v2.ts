@@ -140,6 +140,7 @@ export type OverlayEventV2 = {
   quoteBox?: QuoteBoxV2;
   lowerThird?: LowerThirdV2;
   table?: TableV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -573,6 +574,7 @@ export type TimelineEventV2 = {
     | "overlay_visual"
     | "quote_box"
     | "lower_third"
+    | "table"
     | "still_credit"
     | "wall_of_text"
     | "source_audio"
@@ -637,7 +639,9 @@ export type TimelineEventV2 = {
     text: string;
   };
   quoteBox?: QuoteBoxV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   lowerThird?: LowerThirdV2;
+  table?: TableV2;
   /**
    * Row-local ownership of one continuous Research quote still.
    *
@@ -945,6 +949,10 @@ export interface ScriptDocumentV2 {
    * Explicit picture-transition intent at an opening or between rows. Intent does not transfer automatically to new neighbors.
    */
   rowTransitions?: RowTransitionIntentV2[];
+  /**
+   * At most one Intro and one Outro. An entry whose row is gone is ignored, so two people editing at once never make the script unreadable.
+   */
+  introOutro?: (IntroV2 | OutroV2)[];
   /**
    * Saved row-span audio intent. The music build uses compiled active-row geometry and an explicit verified local file binding; a missing file is reported and omitted.
    */
@@ -1808,6 +1816,14 @@ export interface WordInpointAnchor1 {
   quotedWord: string;
   anchorVersion: number;
 }
+/**
+ * Picture effect owned by a Quote Box or Table; absence means off.
+ */
+export interface GraphicBackgroundEffectV2 {
+  enabled: boolean;
+  blur: number;
+  darken: number;
+}
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
   parentRowId: string | null;
@@ -2171,6 +2187,7 @@ export interface StashResearchQuoteV2 {
   noteRowId: null | string;
   kind: "quote";
   quote: StashResearchQuoteSnapshotV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   originalQuoteCue?: OriginalVisualCueV21;
   background: null | {
     kind: "still_image";
@@ -2312,6 +2329,68 @@ export interface RowTransitionIntentV2 {
   };
   state: "active" | "needs_review";
 }
+export interface IntroV2 {
+  id: string;
+  kind: "intro";
+  rowId: string;
+  version: IntroOutroVersionPinV2;
+  picture?: PresenterStillReference1;
+  placement: IntroPicturePlacementV2;
+}
+/**
+ * The named version of the show's intro and outro this script uses.
+ */
+export interface IntroOutroVersionPinV2 {
+  id: string;
+  name: string;
+}
+/**
+ * The picture in the bubble. Absent until one is chosen.
+ */
+export interface PresenterStillReference1 {
+  mediaReferenceId: string;
+  artifactId: string;
+  artifactVersion: number;
+  contentHash: string;
+  /**
+   * Canonical slash-separated project-relative locator; absolute paths and dot segments are not accepted.
+   */
+  projectRelativeLocator: string;
+  width: number;
+  height: number;
+  provenance: LocalImportProvenance | CapturedFrameProvenance;
+}
+/**
+ * The installed title's Image Size, Image Position, Image Rotation and Photo Boost. x and y are percent of the frame from the title's own centre; 0 leaves it there.
+ */
+export interface IntroPicturePlacementV2 {
+  size: number;
+  x: number;
+  y: number;
+  rotation: number;
+  photoBoost: number;
+}
+export interface OutroV2 {
+  id: string;
+  kind: "outro";
+  rowId: string;
+  version: IntroOutroVersionPinV2;
+  musicStart: OutroMusicStartV2;
+}
+/**
+ * The word the music fades in on, as the writer chose it. If that word is deleted, the other fields find the word that followed it.
+ */
+export interface OutroMusicStartV2 {
+  blockId: string;
+  tokenId: string;
+  quotedWord: string;
+  wordsBefore: number;
+  /**
+   * The next 20 spoken words, nearest first.
+   */
+  followingTokenIds: string[];
+  nextBlockId: string | null;
+}
 export interface RowAudioSpanIntentV2 {
   id: string;
   startRowId: string;
@@ -2399,7 +2478,7 @@ export interface AuthoringProjectSettingsV1 {
   projectId: string;
   version: number;
   settingsHash: string;
-  presenterStill?: PresenterStillReference1;
+  presenterStill?: PresenterStillReference2;
   visualOnlyStillDurationMs?: number;
   /**
    * Configured automatic image motion for new builds; older settings without this field retain legacy still behavior.
@@ -2423,7 +2502,7 @@ export interface AuthoringProjectSettingsV1 {
    */
   hideEncodedBars?: boolean;
 }
-export interface PresenterStillReference1 {
+export interface PresenterStillReference2 {
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;
@@ -2514,6 +2593,10 @@ export interface CompilerDependenciesV2 {
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
    */
   lowerThirdTemplateRevision?: string | null;
+  /**
+   * Frozen hash of the installed EV24 Table .setting. Null records an unavailable installation; a different readable hash records a mismatch.
+   */
+  tableTemplateRevision?: string | null;
   /**
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
@@ -3645,6 +3728,7 @@ export interface EventResultV2 {
     | "overlay_visual"
     | "quote_box"
     | "lower_third"
+    | "table"
     | "still_credit"
     | "wall_of_text"
     | "source_audio"
@@ -3688,6 +3772,7 @@ export interface BuildDiagnosticV2 {
     | "PRESENTER_ALIGNMENT_UNRESOLVED"
     | "TEMPORARY_PRESENTER_STILL"
     | "WALL_COUNTDOWN_NOT_SET"
+    | "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE"
     | "BOUNDARY_EVIDENCE_REQUIRED"
     | "GRAPHIC_PROVENANCE_INCOMPLETE"
     | "GRAPHIC_PROVENANCE_MISMATCH"
@@ -3708,6 +3793,11 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_TOO_SHORT"
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
     | "TABLE_BUILD_UNAVAILABLE"
+    | "TABLE_TEMPLATE_MISSING"
+    | "TABLE_TEMPLATE_MISMATCH"
+    | "TABLE_TOO_SHORT"
+    | "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+    | "INTRO_OUTRO_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
     | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
     | "PAGE_SPOTLIGHT_UNAVAILABLE"
@@ -3832,7 +3922,7 @@ export interface AuthoringProjectSettingsV2 {
   projectId: string;
   version: number;
   settingsHash: string;
-  presenterStill?: PresenterStillReference2;
+  presenterStill?: PresenterStillReference3;
   visualOnlyStillDurationMs?: number;
   /**
    * Configured automatic image motion for new builds; older settings without this field retain legacy still behavior.
@@ -3885,11 +3975,18 @@ export interface AuthoringProjectSettingsV2 {
     dimPercent: number;
     featherPageUnits: number;
   };
+  /**
+   * Starting amounts for newly placed quote backgrounds; blur is a share of frame height and darken is an opacity.
+   */
+  graphicBackgroundAppearance?: {
+    blur: number;
+    darken: number;
+  };
   transitions?: ProjectTransitionsV2;
   renderPresets?: ProjectRenderPresetsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
-export interface PresenterStillReference2 {
+export interface PresenterStillReference3 {
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;

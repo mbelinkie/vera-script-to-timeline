@@ -71,7 +71,7 @@ export async function readRuntimePace(get, projectId) {
   return null;
 }
 
-function visualSeconds(visual, localFiles) {
+export function visualSeconds(visual, localFiles) {
   const timing = visual.visualOnlyTiming;
   if (!timing || !visual.payload || timing.matchAudioDuration || visual.payload.pictureKind === "unresolved_visual") return null;
   if (timing.placementDuration) {

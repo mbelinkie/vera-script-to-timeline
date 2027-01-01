@@ -9,6 +9,7 @@ import { applyVisualSequenceEditV2, projectPrimarySequenceV2 } from "@vera/contr
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { originalVisualCueV2 } from "../../contracts/src/authoring-v2-coverage.js";
 import { creditStill } from "./research-still-credit-fixture.js";
+import { researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { loggedRange, researchRangeFixture } from "./research-range-fixture.js";
 import { actAndHold, caret, interceptable, narration, place, prose, savedTexts, shows, studio, undoFocused, type Fixture, type Studio } from "./next-live-studio.js";
 import { shareChromium } from "./shared-chromium.js";
@@ -1540,6 +1541,152 @@ it("#2268 confirms populated deletion even when folded, preserves nesting and ID
   });
 }, 90_000);
 
+it("#2270 opens saved note text and saved row text, saves or cancels, and undoes without moving either", async () => {
+  await studio(["Script stays", "Saved row text", "Group first", "Group second"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved(), sectionId = randomUUID(), note = narration("A saved note");
+    let model = start.document;
+    const commands: Parameters<typeof applyRowEditV2>[2][] = [
+      { kind: "create_stash_section", sectionId, title: "Ideas" },
+      { kind: "create_stash_note", row: note, bundleId: randomUUID(), sectionId, parentRowId: null, afterRowId: null },
+      { kind: "set_stash_completion", rowId: note.id, completed: true },
+      { kind: "stash_group_rows", rowIds: [rows[2]!, rows[3]!], bundleId: randomUUID(), groupId: randomUUID(), sectionId, parentRowId: null, afterRowId: note.id },
+    ];
+    for (const command of commands) {
+      const result = applyRowEditV2(model, model.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      model = result.document;
+    }
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: model });
+    const page = await open("owner", "&panel=stash");
+    const rowId = rows[1]!;
+    await stashRow(page, rowId);
+    const before = (await saved()).document;
+    const savedRow = async (id: string) => (await saved()).document.stash?.flatMap(bundle => bundle.rows).find(row => row.id === id);
+    const body = (id: string) => page.locator('[data-cmt-stash] [data-open="' + id + '"]');
+    expect(await body(note.id).getAttribute("data-z44-unwired")).toBeNull();
+    await body(note.id).click();
+    const form = page.locator("[data-z44-edit-note]");
+    const input = form.getByRole("textbox");
+    expect(await input.inputValue()).toBe("A saved note");
+    await input.fill("Cancelled");
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await form.waitFor({ state: "detached" });
+    expect((await saved()).document).toEqual(before);
+    await body(note.id).press("Enter");
+    await input.fill("Edited [literal] note");
+    await form.getByRole("button", { name: "Save note" }).click();
+    await form.waitFor({ state: "detached" });
+    await expect.poll(() => savedRow(note.id)).toMatchObject({
+      id: note.id, text: "Edited [literal] note", plainDirection: true, stashChecklist: { completed: true, manualRevision: 1 },
+    });
+    expect((await saved()).document.stashOutline).toEqual(before.stashOutline);
+    expect((await saved()).document.activeDraft).toEqual(before.activeDraft);
+    await page.locator("[data-undo]").click();
+    await expect.poll(() => savedRow(note.id)).toEqual(before.stash?.flatMap(bundle => bundle.rows).find(row => row.id === note.id));
+    await body(rowId).click();
+    const editor = page.locator("dialog.stash-row-editor");
+    await editor.locator("[data-narration-editor]").first().press("End");
+    await page.keyboard.type(" revised");
+    await editor.locator(".stash-row-editor__save").click();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(() => savedRow(rowId)).toMatchObject({ id: rowId, text: "Saved row text revised" });
+    await body(rows[2]!).click();
+    await expect.poll(() => editor.locator("[data-narration-editor]").count()).toBe(2);
+    await editor.locator("[data-narration-editor]").first().press("End");
+    await page.keyboard.type(" revised");
+    await editor.locator(".stash-row-editor__save").click();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(() => savedRow(rows[2]!)).toMatchObject({ id: rows[2]!, text: "Group first revised" });
+    expect((await saved()).document.stashGroups).toEqual(before.stashGroups);
+    expect((await saved()).document.stashOutline).toEqual(before.stashOutline);
+    await page.reload({ waitUntil: "commit" });
+    await body(rowId).waitFor();
+    expect(await body(rowId).textContent()).toContain("Saved row text revised");
+    const viewer = await open("viewer", "&panel=stash");
+    expect(await viewer.locator("[data-cmt-stash] [data-open]").count()).toBe(0);
+    expect(await viewer.locator("[data-z44-readonly-content]").count()).toBeGreaterThanOrEqual(2);
+  });
+}, 90_000);
+
+it("#2270 a saved note or row opened over an unsaved new note stays open when that note saves", async () => {
+  await studio(["Script stays", "Saved row text"], async ({ h, rows, open }) => {
+    const saved = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!));
+    const start = await saved(), note = narration("A saved note");
+    const made = applyRowEditV2(start.document, start.document.rowEditRevision ?? 0,
+      { kind: "create_stash_note", row: note, bundleId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null });
+    expect(made.ok, JSON.stringify(made.diagnostics)).toBe(true);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: made.document });
+    const page = await open("owner", "&panel=stash");
+    await stashRow(page, rows[1]!);
+    const texts = async () => (await saved()).document.stash?.flatMap(bundle => bundle.rows)
+      .map(row => row.type === "narration" ? row.text : row.type) ?? [];
+    const body = (text: string) => page.locator("[data-cmt-stash] [data-open]", { hasText: text });
+    const write = async (text: string) => {
+      await page.locator("[data-addnote]").click();
+      await page.locator("[data-z44-new-note] [data-noteedit]").fill(text);
+    };
+    const input = page.locator("[data-z44-edit-note] textarea");
+    for (const key of ["mouse", "keyboard"]) {
+      await write("New by " + key);
+      if (key === "mouse") await body("A saved note").click();
+      else await body("A saved note").press("Enter");
+      await input.fill("Typed while saving by " + key);
+      await body("New by " + key).waitFor();
+      await expect.poll(texts).toContain("New by " + key);
+      // The save's redraw has replaced the panel, so the new note's box is gone.
+      await page.locator("[data-z44-new-note]").waitFor({ state: "detached" });
+      await expect.poll(() => input.inputValue()).toBe("Typed while saving by " + key);
+      expect(await input.evaluate(node => node === document.activeElement)).toBe(true);
+      await page.keyboard.press("Escape");
+      await input.waitFor({ state: "detached" });
+      expect(await texts()).toContain("A saved note");
+    }
+    await write("New before the row");
+    await body("Saved row text").click();
+    const editor = page.locator("dialog.stash-row-editor");
+    await body("New before the row").waitFor({ state: "attached" });
+    await page.locator("[data-z44-new-note]").waitFor({ state: "detached" });
+    await editor.locator("[data-narration-editor]").first().press("End");
+    await page.keyboard.type(" revised");
+    await editor.locator(".stash-row-editor__save").click();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(texts).toContain("Saved row text revised");
+  });
+}, 90_000);
+
+it("#2270 emptying a note keeps its footage as a clip, as r36 does, and one Undo restores the completed note", async () => {
+  await studio(["Script stays"], async ({ h, open }) => {
+    const saved = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!));
+    const start = await saved(), note = narration("Note with footage"), clip = researchStashFixture(false).clip;
+    let model = start.document;
+    for (const command of [
+      { kind: "create_stash_note", row: { ...note, attachedFootage: { clip } }, bundleId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null },
+      { kind: "set_stash_completion", rowId: note.id, completed: true },
+    ] as Parameters<typeof applyRowEditV2>[2][]) {
+      const result = applyRowEditV2(model, model.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      model = result.document;
+    }
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: model });
+    const stash = async () => { const { document } = await saved(); return { stash: document.stash, outline: document.stashOutline }; };
+    const before = await stash();
+    const page = await open("owner", "&panel=stash");
+    await page.locator(`[data-cmt-stash] [data-open="${note.id}"]`).click();
+    const form = page.locator("[data-z44-edit-note]");
+    await form.getByRole("textbox").fill("");
+    await form.getByRole("button", { name: "Save note" }).click();
+    await expect.poll(async () => (await stash()).outline).toEqual([
+      { rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null }]);
+    expect((await stash()).stash?.flatMap(bundle => bundle.rows).map(row => row.id)).toEqual([clip.id]);
+    await page.locator("[data-undo]").click();
+    await expect.poll(stash).toEqual(before);
+  });
+}, 90_000);
+
 it("#2269 completes and reopens saved notes, filters without deleting, reloads, undoes and refuses viewer edits", async () => {
   await sharedStudio(["Script stays"], async ({ h, open, errors }) => {
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
@@ -1672,4 +1819,278 @@ it("#2269 standalone logged clip completion preserves the clip identity and sour
     await browser.close();
     await f.stop();
   }
+}, 90_000);
+
+// #2581: preserve only the refusing writer's changed members, without replay.
+it.each(["same row", "different row", "group", "stale before typing", "late refusal"] as const)("#2581 recovers refused Stash words after reload (%s)", async scenario => {
+  await studio(["Owner row", "Editor row", "Second member", "Unchanged member", "Script stays"], async ({ h, rows, open }) => {
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const start = await saved();
+    const note = narration("Note with footage"), clip = researchStashFixture(false).clip;
+    const group = scenario === "group";
+    const same = scenario === "same row";
+    const late = scenario === "late refusal";
+    let model = start.document;
+    const commands: Parameters<typeof applyRowEditV2>[2][] = [
+      { kind: "stash_rows", rowIds: [rows[0]!], bundleId: randomUUID() },
+      group
+        ? { kind: "stash_group_rows", rowIds: rows.slice(1, 4), bundleId: randomUUID(), groupId: randomUUID(),
+          sectionId: null, parentRowId: null, afterRowId: rows[0]! }
+        : { kind: "stash_rows", rowIds: [rows[1]!], bundleId: randomUUID() },
+      { kind: "create_stash_note", row: { ...note, attachedFootage: { clip } }, bundleId: randomUUID(),
+        sectionId: null, parentRowId: null, afterRowId: null },
+    ];
+    for (const command of commands) {
+      const result = applyRowEditV2(model, model.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      model = result.document;
+    }
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: start.revision, clientMutationId: randomUUID(), document: model });
+    const before = (await saved()).document;
+    let peerRevision = -1;
+    const a = await open("owner", "&panel=stash");
+    const b = await open("editor", "&panel=stash", async page => {
+      // Playwright routing disables HTTP caching for the page. Only the
+      // deliberate late-command race needs it; ordinary reloads should not
+      // carry this unrelated fixture overhead.
+      if (late) await interceptable(page);
+      page.on("websocket", socket => {
+        if (new URL(socket.url()).pathname !== `/authoring/projects/${h.projectId}/collaboration`) return;
+        socket.on("framereceived", ({ payload }) => {
+          const message = typeof payload === "string" ? null : decodeMessage(payload);
+          if (message?.type === "status" && message.body.status.materialization === "current")
+            peerRevision = Math.max(peerRevision, message.body.status.documentRevision);
+        });
+      });
+    });
+    b.on("dialog", dialog => { void dialog.accept(); });
+    const editor = (page: Page) => page.locator("dialog.stash-row-editor");
+    const openRow = async (page: Page, id: string) => {
+      await page.locator(`[data-cmt-stash] [data-open="${id}"]`).click();
+      await editor(page).locator("[data-narration-editor]").first().waitFor();
+    };
+    const type = async (page: Page, index: number, suffix: string, staged = true) => {
+      const input = editor(page).locator("[data-narration-editor]").nth(index);
+      // Leaving the first member refreshes the detached group's projection
+      // and replaces all narration DOM nodes. Let that redraw finish before
+      // positioning the caret in the next member, not after pressing End.
+      if (index > 0) {
+        const previous = await input.elementHandle();
+        await input.focus();
+        await previous.waitForElementState("hidden");
+      }
+      const original = await input.textContent();
+      await input.press("End");
+      await expect.poll(() => input.evaluate(el => {
+        const selection = el.ownerDocument.getSelection();
+        if (el.ownerDocument.activeElement !== el || !selection?.isCollapsed ||
+            !el.contains(selection.anchorNode)) return null;
+        const range = el.ownerDocument.createRange();
+        range.selectNodeContents(el);
+        range.setEnd(selection.anchorNode!, selection.anchorOffset);
+        return range.toString().length;
+      })).toBe(original!.length);
+      await editor(page).locator(".stash-row-editor__status").evaluate(el => { el.textContent = ""; });
+      await page.keyboard.insertText(suffix);
+      await expect.poll(() => input.textContent()).toBe(original + suffix);
+      await expect.poll(() => editor(page).locator(".stash-row-editor__status").textContent())
+        .toContain(staged ? "staged. Save to keep the changes." : "Reopen them before continuing.");
+    };
+    const firstId = rows[0]!, secondId = same ? firstId : rows[1]!;
+    await openRow(a, firstId);
+    await openRow(b, secondId);
+    await type(a, 0, " LANTERN");
+    const stageLate = scenario === "stale before typing";
+    if (!stageLate) await type(b, 0, " HARBOUR");
+    if (group) await type(b, 1, " SECOND-HARBOUR");
+    // Hold the detached transform, not the writer's actual commit. The other
+    // writer wins after B passed its local Save guard.
+    const held = late ? await actAndHold(b, "command", "the saved-row transform", () =>
+      editor(b).locator(".stash-row-editor__save").click()) : null;
+    await editor(a).locator(".stash-row-editor__save").click();
+    await editor(a).waitFor({ state: "detached" });
+    const savedRow = (doc: ScriptDocumentV2, id: string) => doc.stash?.flatMap(bundle => bundle.rows).find(row => row.id === id);
+    await expect.poll(async () => savedRow((await saved()).document, firstId)).toMatchObject({ id: firstId, text: "Owner row LANTERN" });
+    const winner = await saved();
+    expect(winner.document.stashGroups).toEqual(before.stashGroups);
+    expect(winner.document.stashOutline).toEqual(before.stashOutline);
+    expect(winner.document.stashSections).toEqual(before.stashSections);
+    expect(winner.document.activeDraft).toEqual(before.activeDraft);
+    expect(savedRow(winner.document, note.id)).toEqual(savedRow(before, note.id));
+    expect(winner.document.stash?.map(bundle => [bundle.id, bundle.rows.map(row => row.id)]))
+      .toEqual(before.stash?.map(bundle => [bundle.id, bundle.rows.map(row => row.id)]));
+    // Wait for the real peer status, not for the deferred Stash DOM redraw.
+    await expect.poll(() => peerRevision, { timeout: 10_000 }).toBeGreaterThanOrEqual(winner.revision);
+    if (stageLate) await type(b, 0, " HARBOUR", false);
+    const pending = (same ? "Owner row" : "Editor row") + " HARBOUR" + (group ? "\nSecond member SECOND-HARBOUR" : "");
+    expect(await editor(b).locator("[data-narration-editor]").first().textContent()).toContain("HARBOUR");
+    const refuse = async () => {
+      // Require a new guard execution, not the status from the first click.
+      await editor(b).locator(".stash-row-editor__status").evaluate(el => { el.textContent = ""; });
+      await editor(b).locator(".stash-row-editor__save").click();
+      await expect.poll(() => editor(b).locator(".stash-row-editor__status").textContent())
+        .toBe("The saved rows changed while you were editing. Reopen them before saving.");
+    };
+    if (held) {
+      await held.continue();
+      // The only held command is released. Remove the test-only route before
+      // awaiting the refusal, so subsequent reloads use ordinary networking.
+      await b.unrouteAll({ behavior: "wait" });
+      await expect.poll(() => editor(b).locator(".stash-row-editor__status").textContent())
+        .toBe("The saved rows were not changed. Review the save status and try again.");
+    } else await refuse();
+    if (group) await refuse(); // same open session must not duplicate a version
+    let reloadCount = 0;
+    const navigationEvents: string[] = [];
+    const recordNavigation = (event: string) => {
+      navigationEvents.push(event);
+      if (navigationEvents.length > 40) navigationEvents.shift();
+    };
+    b.on("response", response => {
+      const path = new URL(response.url()).pathname;
+      if (path.startsWith("/authoring/") || response.request().isNavigationRequest())
+        recordNavigation(`${response.status()} ${path}`);
+    });
+    b.on("requestfailed", request => recordNavigation(`failed ${new URL(request.url()).pathname}: ${request.failure()?.errorText}`));
+    b.on("pageerror", error => recordNavigation(`pageerror: ${error.message}`));
+    const reload = async () => {
+      reloadCount++;
+      navigationEvents.length = 0;
+      const started = Date.now();
+      try {
+        const response = await b.reload({ waitUntil: "commit" });
+        expect(response?.status()).toBe(200);
+        await b.locator('#next-frame[data-state="ready"]').waitFor();
+      } catch (error) {
+        const frameState = await b.locator("#next-frame").getAttribute("data-state", { timeout: 500 }).catch(() => null);
+        const strip = await b.locator("#next-status").textContent({ timeout: 500 }).catch(() => null);
+        console.error("#2581 reload diagnostic", { scenario, reloadCount, elapsedMs: Date.now() - started,
+          frameState, strip, navigationEvents });
+        throw error;
+      }
+    };
+    const status = (page: Page) => page.locator("#next-status").textContent();
+    const offered = "Input not applied; copy your pending text here: ";
+    // A positive, same-scope marker proves asynchronous recovery loading
+    // completed before testing that no other scope/draft words were shown.
+    const seedScope = async (projectId: string, actorId: string, documentId: string, text: string) => {
+      await b.evaluate(scope => new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open("vera-authoring-waiting-edits");
+        request.onerror = () => reject(new Error(request.error?.message ?? "Could not open waiting edits database"));
+        request.onsuccess = () => {
+          const db = request.result, tx = db.transaction("edits", "readwrite");
+          tx.objectStore("edits").put({ projectId: scope.projectId, actorId: scope.actorId, documentId: scope.documentId,
+            id: crypto.randomUUID(), stamp: crypto.randomUUID(), refused: true, copyOnly: true, counted: true, items: [{ text: scope.text }] });
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onabort = () => { db.close(); reject(new Error(tx.error?.message ?? "Waiting edits transaction aborted")); };
+        };
+      }), { projectId, actorId, documentId, text });
+    };
+    // No wait for IDB or for the status strip before the first reload.
+    await reload();
+    for (let visit = 0; visit < 2; visit++) {
+      await expect.poll(() => status(b)).toBe(offered + pending);
+      expect(await status(a)).not.toContain("HARBOUR");
+      const actual = (await saved()).document;
+      expect(actual.stash).toEqual(winner.document.stash);
+      expect(actual.stashGroups).toEqual(winner.document.stashGroups);
+      expect(actual.stashOutline).toEqual(winner.document.stashOutline);
+      expect(actual.stashSections).toEqual(winner.document.stashSections);
+      expect(actual.activeDraft).toEqual(winner.document.activeDraft);
+      if (visit === 0) await reload();
+    }
+    if (group) {
+      // Reuse the same browser storage, with a different real synthetic actor.
+      const signIn = async (who: string) => {
+        await b.context().addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11),
+          url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+        await reload();
+      };
+      const ownerMarker = "OWNER-SCOPE-2581";
+      await seedScope(h.projectId, h.actors.owner!.principalId, winner.document.id, ownerMarker);
+      await signIn("owner");
+      await expect.poll(() => status(b)).toBe(offered + ownerMarker);
+      await signIn("editor");
+      await expect.poll(() => status(b)).toBe(offered + pending);
+
+      // Scope the actual persisted refusal to the original script, not just
+      // its project. Like #2503, seed a foreign script's copy-only record in
+      // the same account/project namespace; it must never join these words.
+      const actorId = h.actors.editor!.principalId, documentId = winner.document.id;
+      const records = await b.evaluate(({ projectId, actorId, documentId }) => new Promise<unknown[]>((resolve, reject) => {
+        const request = indexedDB.open("vera-authoring-waiting-edits");
+        request.onerror = () => reject(new Error(request.error?.message ?? "Could not open waiting edits database"));
+        request.onsuccess = () => {
+          const db = request.result, tx = db.transaction("edits", "readwrite"), store = tx.objectStore("edits");
+          const read = store.getAll(IDBKeyRange.bound([projectId, actorId], [projectId, actorId, []]));
+          read.onsuccess = () => store.put({ projectId, actorId, documentId: crypto.randomUUID(), id: crypto.randomUUID(),
+            stamp: crypto.randomUUID(), refused: true, copyOnly: true, counted: true, items: [{ text: "OTHER-SCRIPT-2581" }] });
+          tx.oncomplete = () => {
+            db.close();
+            const records: unknown[] = read.result;
+            resolve(records.filter(record => typeof record === "object" && record !== null &&
+              "documentId" in record && record.documentId === documentId));
+          };
+          tx.onabort = () => { db.close(); reject(new Error(tx.error?.message ?? "Waiting edits transaction aborted")); };
+        };
+      }), { projectId: h.projectId, actorId, documentId });
+      expect(records).toEqual([expect.objectContaining({ projectId: h.projectId, actorId, documentId,
+        refused: true, copyOnly: true, items: [{ text: pending }] })]);
+      await reload();
+      await expect.poll(() => status(b)).toBe(offered + pending);
+
+      // Navigate the same signed-in browser (and the same storage) to a
+      // different real project, then return to the originating script.
+      const otherProject = randomUUID(), originalUrl = b.url();
+      const otherDocument = { ...h.document, id: randomUUID(), projectId: otherProject, title: "Other script 2581" };
+      await h.documents.createProject(h.actors.owner!, { projectId: otherProject, title: otherDocument.title,
+        clientRequestId: randomUUID(), document: otherDocument });
+      await h.auth.changeMembership(otherProject, h.actors.owner!, actorId, "editor");
+      const projectMarker = "OTHER-PROJECT-2581";
+      await seedScope(otherProject, actorId, otherDocument.id, projectMarker);
+      await b.goto(`${h.origin}/next/?project=${otherProject}&panel=stash`);
+      await b.locator('#next-frame[data-state="ready"]').waitFor();
+      await expect.poll(() => status(b)).toBe(offered + projectMarker);
+      await b.goto(originalUrl);
+      await b.locator('#next-frame[data-state="ready"]').waitFor();
+      await expect.poll(() => status(b)).toBe(offered + pending);
+    }
+    await b.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.origin });
+    const copySuffix = async (words: string) => {
+      await b.locator("#next-status").evaluate((strip, words) => {
+        const text = strip.lastChild!, end = text.textContent!.length;
+        document.getSelection()!.setBaseAndExtent(text, end - words.length, text, end);
+      }, words);
+      await b.keyboard.press("Control+c");
+      await expect.poll(() => b.evaluate(() => navigator.clipboard.readText())).toBe(words);
+    };
+    await copySuffix("HARBOUR");
+    expect(await status(b)).toBe(offered + pending);
+    await copySuffix(pending);
+    await expect.poll(() => status(b)).not.toContain("HARBOUR");
+    const clearedMarker = "CLEARED-SCOPE-2581";
+    await seedScope(h.projectId, h.actors.editor!.principalId, winner.document.id, clearedMarker);
+    await reload();
+    await expect.poll(() => status(b)).toBe(offered + clearedMarker);
+    await copySuffix(clearedMarker);
+    await expect.poll(() => status(b)).not.toContain(clearedMarker);
+    // Explicit Cancel after stale input but before Save creates no refused record.
+    await openRow(b, secondId);
+    await openRow(a, firstId);
+    await type(a, 0, " SECOND-WINNER");
+    await editor(a).locator(".stash-row-editor__save").click();
+    await editor(a).waitFor({ state: "detached" });
+    await expect.poll(async () => savedRow((await saved()).document, firstId)).toMatchObject({ id: firstId, text: "Owner row LANTERN SECOND-WINNER" });
+    const afterCancelPeer = await saved();
+    await expect.poll(() => peerRevision, { timeout: 10_000 }).toBeGreaterThanOrEqual(afterCancelPeer.revision);
+    await type(b, 0, " CANCELLED-2581", false);
+    await editor(b).getByRole("button", { name: "Cancel", exact: true }).click();
+    await editor(b).waitFor({ state: "detached" });
+    const cancelMarker = "CANCEL-SCOPE-2581";
+    await seedScope(h.projectId, h.actors.editor!.principalId, winner.document.id, cancelMarker);
+    await reload();
+    await expect.poll(() => status(b)).toBe(offered + cancelMarker);
+    expect((await saved()).document).toEqual(afterCancelPeer.document);
+  });
 }, 90_000);

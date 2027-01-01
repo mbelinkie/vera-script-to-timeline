@@ -1,5 +1,7 @@
 import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
+import { introOutroRoute } from "./intro-outro-authoring.js";
+import { validIntroOutroCommandV2 } from "@vera/contracts/authoring-v2-intro-outro";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
@@ -24,6 +26,7 @@ import {
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, swishSettingsProblemV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePassageV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
@@ -52,7 +55,7 @@ import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { readAuthorizedAudioSelection, resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { acquireConfirmedTimedFootage, handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
@@ -91,6 +94,7 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
   ["/research-panel.js", ["research-panel.js", "text/javascript; charset=utf-8"]],
   ["/plain-research-card.js", ["plain-research-card.js", "text/javascript; charset=utf-8"]],
+  ["/contracts/browser/graphic-background-effect.js", ["../../contracts/browser/graphic-background-effect.js", "text/javascript; charset=utf-8"]],
   ["/contracts/browser/authoring-v2-json.js", ["../../contracts/browser/authoring-v2-json.js", "text/javascript; charset=utf-8"]],
   ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
   ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
@@ -607,7 +611,7 @@ const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_vi
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights", "edit_presenter_choices", "set_quote_passage_highlight", "rename_visual_placement",
+  "edit_table_highlights", "edit_presenter_choices", "set_quote_passage_highlight", "rename_visual_placement", "edit_intro_outro",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -755,6 +759,9 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
           !uuid(value.cueId) || !record(value.point) ||
           (value.endpoint !== "timelineIn" && value.endpoint !== "timelineOut") ||
           !Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return null;
+      break;
+    case "edit_intro_outro":
+      if (!validIntroOutroCommandV2(value)) return null;
       break;
     case "set_transition_menu":
       if (!validTransitionMenuCommand(value)) return null;
@@ -1251,6 +1258,15 @@ export function createAuthoringHandler(
     return view.settings?.schemaVersion === "authoring-project-settings/v2" ? view.settings.transitions : undefined;
   }
 
+  async function projectGraphicBackground(projectId: string) {
+    const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, { headers: { authorization } }));
+    if (response.status === 404) return { enabled: true, ...DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE };
+    if (!response.ok) throw new Error("Project graphic background settings are unavailable.");
+    const { settings } = await response.json() as { settings?: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 | null };
+    return { enabled: true, ...(settings?.schemaVersion === "authoring-project-settings/v2"
+      ? settings.graphicBackgroundAppearance ?? DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE : DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE) };
+  }
+
   async function projectVisualHoldMs(projectId: string): Promise<number> {
     const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, {
       headers: { authorization },
@@ -1429,7 +1445,7 @@ export function createAuthoringHandler(
     const restoreRoute = request.method === "POST" &&
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
-    const imageRoute = presenterImageRoute(path, request.method);
+    const imageRoute = presenterImageRoute(path, request.method) ?? introOutroRoute(path, request.method);
     const presenterMedia = isPresenterMediaRoute(path, request.method);
     const presenterVideo = isNativePresenterVideo(request, path, origin);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
@@ -1570,8 +1586,12 @@ export function createAuthoringHandler(
     }
     if (isScriptPreview) return preview ? preview.command(request) : researchResponse(404, { error: "preview_unconfigured" });
     if (researchRange) {
+      const credentials = research?.catalog.clipAudioCredentials;
       const response = await handleResearchRange(request, path, { origin, authorization, projects, media: researchMedia,
         authorizeEdit: authorizeTimelineProject && ((projectId) => authorizeTimelineProject(projectId, "edit_document")),
+        ...(credentials && researchMedia?.exportRoot && {
+          acquireTimedCut: (pin, signal) => acquireConfirmedTimedFootage(credentials, pin, signal),
+        }),
         saveUndo: saveFootageReplacement,
         signUndo: (...basis) => footageUndoProof(...basis).toString("hex"),
         verifyUndo: (proof, ...basis) => matchesProof(proof, footageUndoProof(...basis)) });
@@ -2575,7 +2595,8 @@ export function createAuthoringHandler(
             const current = await catalog.still(researchProjectId, item.still.itemId, item.still.itemVersion);
             if (!isDeepStrictEqual(current, item.still)) return researchResponse(409, { error: "research_still_changed" });
           }
-          result = consumeResearchStashItemV2(document, item.id, body.target);
+          result = consumeResearchStashItemV2(document, item.id, body.target,
+            item.kind === "quote" ? await projectGraphicBackground(body.timelineProjectId) : undefined);
         } else return researchResponse(400, { error: "invalid_research_stash" });
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
@@ -2606,7 +2627,8 @@ export function createAuthoringHandler(
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         const { quote, background } = await resolveResearchQuote(research.catalog, researchProjectId, quoteId, quoteVersion, () => projectQuotePin(body.timelineProjectId));
-        const result = placeResearchQuoteV2(document, quote, background, body.request);
+        const result = placeResearchQuoteV2(document, quote, background, body.request, undefined,
+          { backgroundEffect: await projectGraphicBackground(body.timelineProjectId) });
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
       } catch (error) {
@@ -2977,9 +2999,9 @@ export function createAuthoringHandler(
         const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
-        // Editing names an existing active Cross Dissolve at exactly this divider.
+        // Editing names an existing active Cross Dissolve or Swish at exactly this divider.
         const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
-        const editing = saved?.state === "active" && saved.effect === "Cross Dissolve" &&
+        const editing = saved?.state === "active" && (saved.effect === "Cross Dissolve" || saved.effect === "Swish") &&
           saved.fromRowId === divider?.fromRowId && saved.toRowId === divider?.toRowId ? saved : undefined;
         // Legacy settings may omit alignment or use rational seconds. Resolve
         // frames only from current verified timing; never guess a rate.
@@ -3004,7 +3026,11 @@ export function createAuthoringHandler(
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
         const editQualified = transitionEvidence?.resolveTarget !== undefined;
-        const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
+        const swishLengths: { durationFrames: number; alignment: "center" }[] = [];
+        if (editing?.effect === "Swish") for (let durationFrames: number = SWISH_FRAMES.longest; durationFrames >= SWISH_FRAMES.shortest; durationFrames -= 2) {
+          if (durationFrames !== editSettings?.durationFrames) swishLengths.push({ durationFrames, alignment: "center" });
+        }
+        const editRecoveries = editing?.effect === "Cross Dissolve" && editing.fromRowId && divider && inputs !== undefined
           ? (["center", "left", "right"] as const).flatMap(alignment => {
             const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
             for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
@@ -3054,7 +3080,7 @@ export function createAuthoringHandler(
           }),
           // Recovery buttons are offered only for exact settings that pass
           // the same final-candidate validator on the current saved basis.
-          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
+          recoveries: entry.id === SWISH_MENU_ID ? swishLengths : entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
             entry.id === CROSS_DISSOLVE_MENU_ID && !editing && target?.build === "21.1.1.10" &&
             selectedDivider?.fromRowId && inputs !== undefined ? (["center", "left", "right"] as const).flatMap(alignment => {
               const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
@@ -3290,7 +3316,7 @@ export function createAuthoringHandler(
               return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
             }
           }
-          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "set_quote_passage_highlight" ||
+          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "edit_intro_outro" || rowCommand.kind === "set_quote_passage_highlight" ||
               rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
             // Refuse preparation as well as persistence for a Viewer.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
