@@ -83,12 +83,13 @@ export default {
       const scroller = document.getElementById("next-page-scroller");
       const scroll = scroller?.scrollTop;
       const collapsed = mounted?.collapsed;
+      const previousWidth = mounted?.columnWidth();
       mounted?.dispose();
       mounted = undefined;
       chrome?.dispose();
       interaction.reconcile();
       chrome = mountSortChrome(document, ctx.viewport(), trialBarDelta(trial?.read(), interaction.selected()), actions);
-      if (measurable) mounted = mountSorting(document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed, interaction);
+      if (measurable) mounted = mountSorting(document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed, interaction, previousWidth);
       if (scroller && scroll !== undefined) scroller.scrollTop = scroll;
       if (focus) {
         const [marker, value] = focus;
