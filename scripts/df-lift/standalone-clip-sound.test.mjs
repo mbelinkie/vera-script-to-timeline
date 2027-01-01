@@ -4,7 +4,7 @@ import { createScriptWriter } from "../../packages/project-service-host/browser/
 
 const projectId = "11111111-2222-4333-8444-555555555555";
 const digest = revision => "sha256:" + revision.toString(16).padStart(64, "0");
-function fixture({ policy = "mute", shared = false, conflict = false, deny = false, pendingHead = false } = {}) {
+function fixture({ policy = "mute", shared = false, conflict = false, deny = false, pendingHead = false, evidenceRace = null } = {}) {
   const row = { id: "clip", type: "visual_only", version: 1,
     payload: { kind: "visual", payloadId: "payload", pictureKind: "clip", audioPolicy: policy,
       source: { kind: "media_reference", mediaReferenceId: "media" } },
@@ -49,7 +49,20 @@ function fixture({ policy = "mute", shared = false, conflict = false, deny = fal
         assert.equal(body.expectedRevision, head.revision);
         assert.equal(body.expectedDigest, head.digest);
         assert.equal(body.expectedRowEditRevision, head.document.rowEditRevision);
-        return Response.json({ audio: "audible", revision: head.revision, digest: head.digest });
+        const receipt = { audio: "audible", revision: head.revision, digest: head.digest };
+        if (evidenceRace) {
+          const race = evidenceRace;
+          evidenceRace = null;
+          if (race === "stale" || race === "late") editWords();
+          if (race === "owner") {
+            const changed = structuredClone(head.document);
+            changed.activeDraft.blocks[0].version++;
+            changed.rowEditRevision++;
+            advance(changed);
+          }
+          if (race !== "late") return Response.json({ error: "research_media_stale" }, { status: 409 });
+        }
+        return Response.json(receipt);
       }
       if (path === "/authoring/command") {
         if (conflict) {
@@ -137,3 +150,22 @@ test("standalone sound evidence waits for the shown saved head without accepting
   assert.equal(await f.writer.standaloneSoundEvidence(row, controller.signal), null);
   assert.equal(f.calls.length, 1);
 });
+
+for (const evidenceRace of ["stale", "late"]) {
+  test(`standalone sound evidence rechecks a newer saved head after peer typing (${evidenceRace})`, async () => {
+    const f = fixture({ shared: true, evidenceRace });
+    const row = structuredClone(f.head().document.activeDraft.blocks[0]);
+    assert.deepEqual(await f.writer.standaloneSoundEvidence(row), { audio: "audible", revision: 5, digest: digest(5) });
+    assert.deepEqual(f.calls.filter(call => call.path === "/authoring/research-media").map(call => call.body.expectedRevision), [4, 5]);
+    assert.equal(f.head().document.activeDraft.blocks[1].text, "Other editor's words");
+  });
+}
+
+for (const evidenceRace of ["owner", "same"]) {
+  test(`standalone sound evidence refuses without retrying an incompatible or unchanged head (${evidenceRace})`, async () => {
+    const f = fixture({ shared: true, evidenceRace });
+    const row = structuredClone(f.head().document.activeDraft.blocks[0]);
+    assert.equal(await f.writer.standaloneSoundEvidence(row), null);
+    assert.equal(f.calls.filter(call => call.path === "/authoring/research-media").length, 1);
+  });
+}

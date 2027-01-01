@@ -783,7 +783,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const rowAudioUnconfirmed = "The audio save could not be confirmed. Check the saved script.";
   const presenterChanged = "The script changed elsewhere. Choose the reading again.";
   const cueAt = (script, id) => script.rowAudioSpans?.find(cue => cue.id === id);
-  async function saveGuardedDocument(at, next, { stale, refused, unconfirmed, recover = false }) {
+  async function saveGuardedDocument(at, next, { stale, refused, unconfirmed, recover = false, confirmStale = false }) {
     const path = `/authoring/projects/${projectId}/document`;
     const clientMutationId = newId();
     const body = { expectedRevision: at.revision, clientMutationId, document: next,
@@ -812,8 +812,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         else if (response && !response.ok && response.status < 500 && response.status !== 408) {
           // After a lost answer, an intervening lock or a competing write can
           // refuse a resend. Check for a saved receipt before reporting it.
-          receipt = recover && delivery > 0 ? await recoverReceipt() : null;
+          receipt = (recover || confirmStale && response.status === 409) && delivery > 0 ? await recoverReceipt() : null;
           if (recover && delivery > 0 && response.status === 409 && !receipt) continue;
+          // A gap rebase creates a new mutation. After a lost answer, only
+          // the attempted revision can prove that the previous write did not land.
+          if (confirmStale && delivery > 0 && response.status === 409 && !receipt)
+            return refuse(unconfirmed, true);
           if (!matches(receipt)) return response.status === 409 ? staleResult() : refuse(limited(response, reply) ?? refused);
         } else continue;
       }
@@ -2777,24 +2781,37 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
     },
     async standaloneSoundEvidence(row, signal) {
-      // "Saved" can precede the shared head being shown. Verify only once that head settles.
-      if (signal?.aborted) return null;
-      await settleAudioHead();
-      const at = read();
-      const current = () => {
-        const now = read();
-        return !signal?.aborted && now.writable && now.settled && now.revision === at.revision && now.digest === at.digest &&
+      // "Saved" can precede the shared head being shown. Never use evidence
+      // from an earlier revision, even when only another row's words changed.
+      let previousRevision = -1;
+      for (let attempt = 0; attempt < (live ? 2 : 1); attempt++) {
+        if (signal?.aborted) return null;
+        await settleAudioHead();
+        const at = read();
+        const sameOwner = now => !signal?.aborted && now.writable &&
           same(soundOwner(now.document, row.id, row.payload.payloadId), row);
-      };
-      if (!current() || !savedDigest.test(at.digest)) return null;
-      const response = await send("/authoring/research-media", "POST", {
-        timelineProjectId: projectId, expectedRevision: at.revision, expectedDigest: at.digest,
-        expectedRowEditRevision: at.document.rowEditRevision ?? 0, clipRowId: row.id, action: "sound",
-      }, signal, 125_000);
-      if (!response.ok) return null;
-      const receipt = await response.json();
-      return current() && receipt.revision === at.revision && receipt.digest === at.digest &&
-        ["audible", "silent"].includes(receipt.audio) ? { audio: receipt.audio, revision: at.revision, digest: at.digest } : null;
+        const current = () => {
+          const now = read();
+          return sameOwner(now) && now.settled && now.revision === at.revision && now.digest === at.digest;
+        };
+        if (!current() || !savedDigest.test(at.digest) || at.revision <= previousRevision) return null;
+        const response = await send("/authoring/research-media", "POST", {
+          timelineProjectId: projectId, expectedRevision: at.revision, expectedDigest: at.digest,
+          expectedRowEditRevision: at.document.rowEditRevision ?? 0, clipRowId: row.id, action: "sound",
+        }, signal, 125_000);
+        const receipt = await response.json().catch(() => null);
+        if (response.ok) {
+          if (receipt?.revision !== at.revision || receipt.digest !== at.digest ||
+              !["audible", "silent"].includes(receipt.audio)) return null;
+          if (current()) return { audio: receipt.audio, revision: at.revision, digest: at.digest };
+        } else if (response.status !== 409 || receipt?.error !== "research_media_stale") return null;
+        // A peer edit can invalidate a protected read while its worker runs.
+        // Permit one new read only after observing a newer saved head and the
+        // identical clip owner. Refusals, changed owners and cancellations stay closed.
+        if (!live || attempt > 0 || !sameOwner(read()) || !await refreshPresenterHead()) return null;
+        previousRevision = at.revision;
+      }
+      return null;
     },
     async stashSourcePreview(state, rowId, signal) {
       const current = () => {
@@ -3734,10 +3751,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
               ...identity, placement,
             });
-            if (!read().writable || !current() || picker && blocked() || (sharedLibraryGap ? !same(latest(), before) : document !== before) ||
+            if (!read().writable || !current() || picker && blocked() || (!sharedLibraryGap && document !== before) ||
                 !resolveLibraryCard(before, libraryCatalog(), intent.source)) {
               return refuse("The footage changed before it was inserted. Choose it again.");
             }
+            if (sharedLibraryGap && !same(latest(), before)) throw scriptMoved;
             use = preparedLibraryUse(before, next, identity, placement);
             if (!use) return refuse("The prepared footage did not match the requested destination.");
             label = "Add footage";
@@ -3748,6 +3766,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             return refuse("The drop did not change the open script.");
           }
         } catch (error) {
+          if (error === scriptMoved) throw error;
           return refuse(error.message || "Card drop could not be applied.");
         }
         if (stillGap) {
@@ -3774,11 +3793,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           // The worker's verified binding is a saved-head write, not another
           // user's edit. Record the original placement through guarded history
           // rather than a Yjs insertion whose row a later binding changes.
-          if (!same(latest(), before)) return refuse("The script changed before the footage could be saved.");
+          if (!same(latest(), before)) throw scriptMoved;
           const saved = await saveGuardedDocument(at, next, {
-            stale: "The script changed before the footage could be saved.",
+            confirmStale: true, stale: "The script changed before the footage could be saved.",
             refused: "The footage could not be saved.", unconfirmed: "The footage save could not be confirmed.",
           });
+          if (saved.stale && await refreshPresenterHead().catch(() => null)) throw scriptMoved;
           if (!saved.ok) return saved;
           const history = { row: structuredClone(pendingRow), task: null };
           const transitions = (before.rowTransitions ?? []).filter(item => item.state === "active" &&

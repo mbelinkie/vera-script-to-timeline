@@ -3007,7 +3007,7 @@ test("article preview painter reuses sampled crop and repaints strongest overlap
   assert.deepEqual(calls.filter(c => c[0] === "fill" && c[1].startsWith("rgba")).map(c => c[1]), ["rgba(0,0,0,0.55)", "rgba(0,0,0,0.275)", "rgba(0,0,0,0)"]);
 });
 
-function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts = 0 } = {}) {
+function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts = 0, placementRace = null } = {}) {
   const f = dragFixture();
   const rowId = dragId(130), payloadId = dragId(131), mediaReferenceId = dragId(132);
   const pending = { id: rowId, type: "visual_only", version: 1, researchGapAudioDefaultPending: true,
@@ -3020,7 +3020,14 @@ function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts =
   const digestFor = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   let head = { document: f.document, revision: 4, digest: digestFor(4) };
   const advance = document => { const revision = head.revision + 1; head = { document: structuredClone(document), revision, digest: digestFor(revision) }; };
-  const calls = [], states = [], history = [];
+  const calls = [], states = [], history = [], inserts = [], puts = [];
+  let mutation = 150, attemptedReceipt;
+  const peerEdit = () => {
+    const typed = structuredClone(head.document);
+    typed.activeDraft.blocks[0].text = "Peer words during placement";
+    typed.rowEditRevision++;
+    advance(typed);
+  };
   let release, started;
   const gate = new Promise(resolve => { release = resolve; });
   const began = new Promise(resolve => { started = resolve; });
@@ -3029,25 +3036,39 @@ function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts =
     state: () => ({ ...head, settled: true, save: "saved", writable: true }),
     document: () => head.document, labels: () => [], acknowledged: async () => true,
     commit: (_entry, next) => { advance(next); return true; },
-    settledHead: async () => head, arrived: async revision => head.revision >= revision, close() {},
+    settledHead: async () => head, shownHead: async () => head, arrived: async revision => head.revision >= revision, close() {},
     recordSaved: (label, entry) => history.push({ label, ...entry }),
   } : undefined;
   const w = createScriptWriter({ projectId, head, live, headers: {}, libraryCatalog: f.catalog,
-    newId: () => dragId(150), onChange: state => states.push(state),
+    newId: () => dragId(mutation++), onChange: state => states.push(state),
     request: async (path, init) => {
       const body = init.body ? JSON.parse(init.body) : null;
       if (path === "/authoring/research-insert") {
+        inserts.push(body);
+        if (placementRace === "prepare") { placementRace = null; peerEdit(); }
         const next = structuredClone(body.document);
         next.activeDraft.blocks.splice(1, 0, structuredClone(pending));
         next.rowEditRevision++;
         return response(success(next));
       }
       if (init.method === "PUT") {
+        puts.push(body);
+        if (placementRace === "put") { placementRace = null; peerEdit(); return response({ error: "version_conflict" }, 409); }
+        if (placementRace === "unknown" || placementRace === "lost") {
+          if (placementRace === "lost") {
+            advance(body.document);
+            attemptedReceipt = { ...head, projectId, attribution: { clientMutationId: body.clientMutationId } };
+          }
+          placementRace = "redelivery";
+          throw Error("Lost reply");
+        }
+        if (placementRace === "redelivery") { placementRace = null; return response({ error: "version_conflict" }, 409); }
         assert.equal(body.expectedRevision, head.revision);
         advance(body.document);
         return response({ projectId, clientMutationId: body.clientMutationId, revision: head.revision, digest: head.digest });
       }
-      if (init.method === "GET") return response(head);
+      if (init.method === "GET") return path.includes("/history/") ?
+        (attemptedReceipt ? response(attemptedReceipt) : response({}, 404)) : response(head);
       assert.equal(path, "/authoring/research-media");
       calls.push(body);
       started(init.signal);
@@ -3072,7 +3093,7 @@ function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts =
       advance(next);
       return response({ projectId, revision: head.revision, digest: head.digest });
     } });
-  return { w, intent, rowId, payloadId, calls, states, history, began, release, advance, getHead: () => head };
+  return { w, intent, rowId, payloadId, calls, states, history, inserts, puts, began, release, advance, getHead: () => head };
 }
 
 test("#2569 acknowledged new gap binds exact saved owner once, refreshes, and is one undo", async () => {
@@ -3182,4 +3203,50 @@ test("#2569 local stale or failed automatic attachment leaves an unchanged saved
     assert.equal(f.w.read().save, "saved");
     assert.deepEqual(f.w.read().gapPreparation, [{ rowId: f.rowId, payloadId: f.payloadId, status: "failed" }]);
   }
+});
+
+for (const placementRace of ["prepare", "put"]) {
+  test(`#2569 shared gap re-prepares on peer typing during ${placementRace}`, async () => {
+    const f = automaticGapFixture({ sharedMode: true, placementRace });
+    const placed = await f.w.drag(f.intent);
+    assert.equal(placed.ok, true);
+    await f.began;
+    f.release();
+    assert.equal((await placed.preparation).ok, true);
+    assert.equal(f.inserts.length, 2);
+    assert.equal(f.puts.length, placementRace === "put" ? 2 : 1);
+    assert.equal(f.inserts[1].document.activeDraft.blocks[0].text, "Peer words during placement");
+    assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer words during placement");
+    assert.equal(f.getHead().document.activeDraft.blocks.filter(row => row.id === f.rowId).length, 1);
+    assert.equal(f.history.length, 1);
+    assert.equal((await f.history[0].replay("undo")).ok, true);
+    assert.ok(!f.getHead().document.activeDraft.blocks.some(row => row.id === f.rowId));
+    assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer words during placement");
+  });
+}
+
+test("#2569 gap retry never submits another mutation when the earlier save is unconfirmed", async () => {
+  const f = automaticGapFixture({ sharedMode: true, placementRace: "unknown" });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, false);
+  assert.match(placed.message, /could not be confirmed/);
+  assert.equal(f.inserts.length, 1);
+  assert.equal(f.puts.length, 2);
+  assert.deepEqual(f.puts[0], f.puts[1]);
+  assert.equal(f.history.length, 0);
+  assert.equal(f.calls.length, 0);
+});
+
+test("#2569 gap retry recognizes its own saved receipt after a lost reply, without duplicate placement", async () => {
+  const f = automaticGapFixture({ sharedMode: true, placementRace: "lost" });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal(f.inserts.length, 1);
+  assert.equal(f.puts.length, 2);
+  assert.deepEqual(f.puts[0], f.puts[1]);
+  assert.equal(f.history.length, 1);
+  assert.equal(f.getHead().document.activeDraft.blocks.filter(row => row.id === f.rowId).length, 1);
 });
