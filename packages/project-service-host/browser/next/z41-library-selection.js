@@ -172,6 +172,25 @@ export function clearLibraryPlacementWarning(button) {
   refusals.get(button.ownerDocument)?.delete(warningKey(button));
 }
 
+function libraryShortfallSeconds(document, model, card, held, wpm) {
+  const source = { projectId: card.getAttribute("data-z41-project"), clipId: card.getAttribute("data-z41-card"),
+    clipVersion: Number(card.getAttribute("data-z41-version")) };
+  const entry = trimEntry(document, model, source);
+  if (entry?.description) {
+    const { totalFrames, frameRate } = entry.description;
+    const point = entry.selected?.words === wordsIdentity(held) ? entry.selected : { edge: "start", frame: entry.normal.start };
+    const { shortfall } = selectedPointRange(point, totalFrames, held.tokens.length, wpm, frameRate);
+    return shortfall * frameRate.denominator / frameRate.numerator;
+  }
+  // Catalog timing can warn before a clip is opened. Only a verified player
+  // description can contribute frame pins to placement.
+  const start = card.getAttribute("data-z41-start-ms"), end = card.getAttribute("data-z41-end-ms");
+  if (!start?.trim() || !end?.trim()) return 0;
+  const loggedDuration = (Number(end) - Number(start)) / 1000;
+  return Number.isFinite(loggedDuration) && loggedDuration > 0
+    ? Math.max(0, held.tokens.length * 60 / wpm - loggedDuration) : 0;
+}
+
 export function refreshLibraryButtons(document, model, wpm) {
   const owner = trimOwners.get(document);
   if (owner && Number.isFinite(wpm) && wpm > 0) owner.wpm = wpm;
@@ -181,15 +200,8 @@ export function refreshLibraryButtons(document, model, wpm) {
     let text = held || stale ? "Add to selected words" : "Place in script…";
     const clip = button.closest("[data-z41-card]");
     if (held && clip && Number.isFinite(wpm) && wpm > 0) {
-      // Only display the precise warning once the clip geometry has been verified.
-      for (const [key, entry] of trimOwners.get(document)?.clips ?? []) {
-        const [project, doc, research, id, version] = JSON.parse(key);
-        if (project !== model.projectId || doc !== model.id || research !== clip.getAttribute("data-z41-project") || id !== clip.getAttribute("data-z41-card") || String(version) !== clip.getAttribute("data-z41-version") || !entry.description) continue;
-        const { totalFrames, frameRate } = entry.description;
-        const { shortfall } = selectedPointRange(entry.selected?.words === wordsIdentity(held) ? entry.selected : { edge: "start", frame: entry.normal.start }, totalFrames, held.tokens.length, wpm, frameRate);
-        if (shortfall) text = "⚠ Add · " + (shortfall * frameRate.denominator / frameRate.numerator).toFixed(1) + "s too short";
-        break;
-      }
+      const shortfall = libraryShortfallSeconds(document, model, clip, held, wpm);
+      if (shortfall) text = "⚠ Add · " + shortfall.toFixed(1) + "s too short";
     }
     const warnings = refusals.get(document), key = warningKey(button);
     const refusal = warnings?.get(key);

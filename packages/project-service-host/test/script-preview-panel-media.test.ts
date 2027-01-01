@@ -43,6 +43,14 @@ it("keeps a clip's sound playing when its file has been renewed", async () => {
   expect(read).toEqual(["/h1/sound", "/h2/sound"]);
 });
 
+it("leaves both video and sound on the plan's in point when the host offers whole-source media", async () => {
+  const { media } = service((_body, handle) => ({
+    handle, status: "ready", videoUrl: `/${handle}/video`, photoUrl: null, audioUrl: `/${handle}/sound`,
+  }));
+  expect(await media.picture({ picture: clip, signal })).not.toHaveProperty("startSeconds");
+  expect(await media.sound({ sound, picture: clip, signal })).not.toHaveProperty("startSeconds");
+});
+
 it("plays a clip from its original while its copy is made, and waits for the sound", async () => {
   vi.useFakeTimers();
   try {

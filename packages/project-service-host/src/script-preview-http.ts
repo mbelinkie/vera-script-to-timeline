@@ -74,7 +74,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string)
       audioUrl: artifacts?.["sound.wav"] ? url("sound") : null,
       sourceHash: h.source.original.contentHash,
       ...(clock ? { sourceFrameRate: { numerator: clock.rateNumerator, denominator: clock.rateDenominator },
-        startSeconds: clock.sourceInFrame * clock.rateDenominator / clock.rateNumerator } : {}) };
+        ...(clock.sourceInFrame !== undefined ? { startSeconds: clock.sourceInFrame * clock.rateDenominator / clock.rateNumerator } : {}) } : {}) };
   };
   return {
     close() { closed = true; queue.close(); handles.clear(); issuedSessions.clear(); },

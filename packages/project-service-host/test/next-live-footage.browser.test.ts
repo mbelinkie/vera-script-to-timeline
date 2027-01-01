@@ -711,6 +711,7 @@ for (const edge of ["in", "out"] as const) {
 }
 
 it("warns before placing too-short footage without moving any Library controls (#2476)", async () => {
+  const passage = "The entire passage is far longer than this logged clip even at the fastest available reading pace in the project.";
   await footage(true, async ({ h, rows, open }) => {
     const page = await open("owner", "&panel=library");
     const card = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
@@ -719,8 +720,8 @@ it("warns before placing too-short footage without moving any Library controls (
       .evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
     expect(await place.isVisible()).toBe(true);
     const before = await geometry();
-    await caret(page, rows[2]!, 0, 11);
-    await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
+    await caret(page, rows[2]!, 0, passage.length);
+    await expect.poll(() => place.innerText()).toMatch(/^⚠ Add · [\d.]+s too short$/u);
     expect(await geometry()).toEqual(before);
     await card.locator("[data-ftitle]").click();
     const player = page.getByRole("dialog", { name: "Clip player" });
@@ -749,6 +750,59 @@ it("warns before placing too-short footage without moving any Library controls (
         slot.payload.sourceUsage?.sourceInFrame === 1);
     }, { timeout: 20_000 }).toBe(true);
     expect(await geometry()).toEqual(before);
+  }, quoteText, false, document => {
+    const row = document.activeDraft.blocks[2]!;
+    document.activeDraft.blocks[2] = { ...narration(passage), id: row.id, orderKey: row.orderKey };
+  });
+}, 120_000);
+
+it("drags a pinned Library clip onto the exact retained words after Library search (#2476)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const clip = researchCandidate();
+    const card = page.locator(`[data-z41-card="${clip.id}"]`);
+    const { document: before } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = before.activeDraft.blocks.find(block => block.id === rows[2]);
+    if (row?.type !== "narration" || !row.tokens[1]) throw new Error("Missing fixture words");
+    const word = row.tokens[1];
+    await caret(page, row.id, word.startOffset, word.endOffset);
+    await card.locator("[data-ftitle]").click();
+    const player = page.getByRole("dialog", { name: "Clip player" });
+    await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+    await player.press("ArrowRight");
+    await expect.poll(() => player.getAttribute("data-z55-frame")).toBe("1");
+    await player.getByRole("button", { name: "Set out", exact: true }).click();
+    await expect.poll(() => player.getAttribute("data-z55-end-frame")).toBe("2");
+    await player.getByRole("button", { name: "Close the clip player" }).click();
+    await page.locator("[data-fp-q]").fill("Frozen");
+    await card.locator("[data-ftitle]").waitFor();
+    const source = await card.locator("[data-ftitle]").boundingBox();
+    const target = await page.evaluate(() => {
+      document.getSelection()?.removeAllRanges();
+      const range = CSS.highlights.get("vera-library-words")?.values().next().value;
+      const rect = range instanceof Range ? range.getClientRects()[0] : null;
+      return rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
+    });
+    if (!source || !target) throw new Error("Missing source card or retained highlight");
+    await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(target.x, target.y, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const placed = document.activeDraft.blocks.find(block => block.id === row.id);
+      if (placed?.type !== "narration") return null;
+      const slot = placed.primaryVisualSequence?.slots.find(candidate => candidate.kind === "content" &&
+        candidate.payload.kind === "visual" && candidate.payload.researchClip?.clipId === clip.id);
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") return null;
+      return {
+        sourceUsage: slot.payload.sourceUsage,
+        bracket: projectPrimarySequenceV2(document).rows.find(entry => entry.rowId === row.id)?.brackets.find(entry => entry.slotId === slot.id),
+      };
+    }, { timeout: 20_000 }).toMatchObject({
+      sourceUsage: { sourceOutFrame: 2 },
+      bracket: { startTokenId: word.id, lastTokenId: word.id },
+    });
   });
 }, 120_000);
 

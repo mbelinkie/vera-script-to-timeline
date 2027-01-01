@@ -190,6 +190,41 @@ describe("script preview descriptor delivery", () => {
 });
 
 describe("production saved source resolver", () => {
+  it("keeps the whole-source clock for an out-pinned narrated clip (#2476)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "script-preview-out-pin-"));
+    try {
+      const { document } = JSON.parse(await readFile(new URL(
+        "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks.find(block => block.type === "narration");
+      const slot = row?.primaryVisualSequence?.slots.find(item => item.kind === "content" && item.payload.kind === "visual");
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected a narrated fixture picture");
+      const mediaReferenceId = slot.id;
+      slot.payload = { ...slot.payload, pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId },
+        selectedSourceRange: { startFrame: 0, durationFrames: 180 }, sourceUsage: { sourceOutFrame: 180 } };
+      delete slot.payload.researchClip;
+      delete slot.payload.researchStill;
+      const original = join(dir, "original.mp4"), python = join(dir, "worker");
+      await writeFile(python, `#!${process.execPath}
+const fs = require("node:fs");
+JSON.parse(fs.readFileSync(0, "utf8"));
+console.log(JSON.stringify({path:${JSON.stringify(original)}, kind:"clip", content_hash:"sha256:"+"b".repeat(64), size_bytes:100, clock:{frame_count:240,rate:"24/1"}}));
+`, { mode: 0o700 });
+      const digest = "sha256:" + "c".repeat(64);
+      const port = createScriptPreviewPort({ projectId: document.projectId, cwd: dir, mediaRoot: dir,
+        cacheRoot: dir, python, protectedRoots: [dir],
+        localApproval: () => Promise.resolve({ approval: {}, stateRoot: dir }) }, undefined,
+      () => Promise.resolve(), () => Promise.resolve(Response.json({ document, revision: 2, digest })),
+      "http://127.0.0.1:38429", "Bearer synthetic");
+      const basis = { timelineProjectId: document.projectId, payloadId: slot.payload.payloadId,
+        expectedRevision: 2, expectedRowEditRevision: document.rowEditRevision ?? 0, expectedDigest: digest };
+      const signal = new AbortController().signal;
+      expect((await port.verify(basis, signal)).clock).toEqual({ frameCount: 240, rateNumerator: 24, rateDenominator: 1 });
+      slot.payload.sourceUsage = { sourceInFrame: 24 };
+      slot.payload.selectedSourceRange = { startFrame: 24, durationFrames: 156 };
+      expect((await port.verify(basis, signal)).clock).toEqual({ frameCount: 240, rateNumerator: 24, rateDenominator: 1, sourceInFrame: 24 });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it("does not consult the worker for a stale, waiting or forbidden occurrence and rechecks the catalog after resolution", async () => {
     const dir = await mkdtemp(join(tmpdir(), "script-preview-port-"));
     try {
