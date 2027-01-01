@@ -216,10 +216,14 @@ it("permits future safe basenames but refuses symlinked files and directories", 
     const root = pathToFileURL(temp + "/");
     await writeFile(join(temp, "frame.generated.js"), "export const frame = 1;");
     await symlink(join(temp, "frame.generated.js"), join(temp, "link.js"));
+    await writeFile(join(temp, "private.ttf"), "not a public font");
+    await symlink(join(temp, "private.ttf"), join(temp, "saira-extra-condensed-semibold.ttf"));
     await symlink(temp, join(temp, "linked"));
     const request = (name: string) => new Request(origin + "/next/" + name);
     expect(await (await serveNextAsset(request("frame.generated.js"), root))?.text()).toBe("export const frame = 1;");
     expect((await serveNextAsset(request("link.js"), root))?.status).toBe(404);
+    expect((await serveNextAsset(request("private.ttf"), root))?.status).toBe(404);
+    expect((await serveNextAsset(request("saira-extra-condensed-semibold.ttf"), root))?.status).toBe(404);
     expect((await serveNextAsset(request("frame.generated.js"), new URL("linked/", root)))?.status).toBe(404);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });
