@@ -56,7 +56,8 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
   }
   for (const [path, mime] of [["youtube-viewport.js", "text/javascript"],
-    ["youtube-viewport-model.js", "text/javascript"], ["youtube-viewport.css", "text/css"]]) {
+    ["youtube-viewport-model.js", "text/javascript"], ["youtube-viewport.css", "text/css"],
+    ["music-warnings.js", "text/javascript"], ["music-warnings-model.js", "text/javascript"]]) {
     const response = await get("/next/" + path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
