@@ -945,19 +945,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     stale: stillGapChanged, refused: "The script refused the still image save.",
     unconfirmed: "The still image save could not be confirmed. Reload the saved script.",
   });
-  async function replayStillGap(direction, row, target, transitions, researchGap = false) {
-    const at = await live.settledHead();
-    const name = researchGap ? "footage" : "still image";
+  async function replayGapAt(at, direction, row, target, transitions, researchHistory = null) {
+    const name = researchHistory ? "footage" : "still image";
     if (!at || !read().writable) return refuse("The script must be saved and editable to change the " + name + ".");
     const { activeDraft } = at.document;
     const blocks = activeDraft.blocks.slice();
     const index = blocks.findIndex(block => block.id === row.id);
+    const currentRow = blocks[index];
     if (direction === "undo") {
-      if (!same(blocks[index], row))
+      // Changing and then undoing clip sound restores the payload but advances
+      // its revision. Require every saved field other than that counter to
+      // still match, including the sound policy, placement and source range.
+      const restoredSound = researchHistory && row.frameBinding && currentRow?.version > row.version &&
+        same({ ...currentRow, version: row.version }, row);
+      if (!same(currentRow, row) && !restoredSound)
         return { ...refuse("The " + name + " row changed or was removed."), incompatible: true };
       blocks.splice(index, 1);
     } else {
-      const gap = (researchGap ? resolveLibraryPlacement(at.document, { kind: "library-gap", target }) : resolvePickerTarget(at.document, target))?.destination;
+      const gap = (researchHistory ? resolveLibraryPlacement(at.document, { kind: "library-gap", target }) : resolvePickerTarget(at.document, target))?.destination;
       if (!gap || index >= 0)
         return { ...refuse("The original gap is no longer available for the " + name + "."), incompatible: true };
       const insertAt = gap.beforeRowId !== null
@@ -965,7 +970,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         : blocks.findIndex(block => block.id === (gap.afterRowId ?? gap.sectionId)) + 1;
       blocks.splice(insertAt, 0, row);
     }
-    const next = { ...at.document, ...(researchGap && { rowEditRevision: (at.document.rowEditRevision ?? 0) + 1 }),
+    const next = { ...at.document, ...(researchHistory && { rowEditRevision: (at.document.rowEditRevision ?? 0) + 1 }),
       activeDraft: { ...activeDraft, blocks } };
     if (transitions.length && next.rowTransitions) {
       const undoing = direction === "undo";
@@ -977,10 +982,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return same(intent, original) ? reviewed : intent;
       });
     }
-    return researchGap ? saveGuardedDocument(at, next, {
-      stale: "The script changed before the footage could be restored.",
+    if (!researchHistory) return saveStillGap(at, next);
+    const result = await saveGuardedDocument(at, next, {
+      confirmStale: true, stale: "The script changed before the footage could be restored.",
       refused: "The footage change was refused.", unconfirmed: "The footage change could not be confirmed.",
-    }) : saveStillGap(at, next);
+    });
+    if (result.ok && direction === "undo") researchHistory.row = currentRow;
+    return result;
+  }
+  async function replayResearchGap(direction, history, target, transitions) {
+    let result;
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      const at = await live.settledHead();
+      result = await replayGapAt(at, direction, history.row, target, transitions, history);
+      if (!result.stale) return result;
+      const fresh = await refreshPresenterHead().catch(() => null);
+      if (!fresh || fresh.revision <= at.revision) break;
+    }
+    return result;
   }
   async function readPresenterHead() {
     const response = await send(`/authoring/projects/${projectId}/document`, "GET");
@@ -3816,7 +3835,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (live) {
             const transitions = (before.rowTransitions ?? []).filter(intent => intent.state === "active" &&
               next.rowTransitions?.some(item => same(item, { ...intent, state: "needs_review" })));
-            live.recordSaved(label, { focus, replay: direction => replayStillGap(direction, placedRow, picker.destination, transitions) });
+            live.recordSaved(label, { focus,
+              replay: async direction => replayGapAt(await live.settledHead(), direction, placedRow, picker.destination, transitions) });
           }
           else {
             undo.push({ document: before, label, focus });
@@ -3846,7 +3866,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               if (item?.status === "pending") item.controller.abort();
               await history.task;
             }
-            const result = await replayStillGap(direction, history.row, intent.target, transitions, true);
+            const result = await replayResearchGap(direction, history, intent.target, transitions);
             if (result.ok && direction === "redo" && history.row.researchGapAudioDefaultPending)
               history.task = prepareGap(latest(), use, history);
             return result;

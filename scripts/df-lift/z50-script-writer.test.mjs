@@ -3051,7 +3051,8 @@ test("article preview painter reuses sampled crop and repaints strongest overlap
   assert.deepEqual(calls.filter(c => c[0] === "fill" && c[1].startsWith("rgba")).map(c => c[1]), ["rgba(0,0,0,0.55)", "rgba(0,0,0,0.275)", "rgba(0,0,0,0)"]);
 });
 
-function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts = 0, placementRace = null } = {}) {
+function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts = 0,
+  placementRace = null, undoRace = false } = {}) {
   const f = dragFixture();
   const rowId = dragId(130), payloadId = dragId(131), mediaReferenceId = dragId(132);
   const pending = { id: rowId, type: "visual_only", version: 1, researchGapAudioDefaultPending: true,
@@ -3095,9 +3096,29 @@ function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts =
         next.rowEditRevision++;
         return response(success(next));
       }
+      if (path === "/authoring/command") {
+        const { command } = body;
+        assert.equal(command.kind, "set_visual_only_clip_audio_policy");
+        assert.equal(body.expectedRowEditRevision, head.document.rowEditRevision);
+        const next = structuredClone(body.document);
+        const row = next.activeDraft.blocks.find(block => block.id === command.rowId);
+        assert.equal(row.payload.payloadId, command.payloadId);
+        assert.equal(row.payload.audioPolicy, command.expectedPolicy);
+        assert.equal(row.version, command.expectedRowVersion);
+        row.payload.audioPolicy = command.policy;
+        row.version++;
+        next.rowEditRevision++;
+        return response(success(next));
+      }
       if (init.method === "PUT") {
         puts.push(body);
         if (placementRace === "put") { placementRace = null; peerEdit(); return response({ error: "version_conflict" }, 409); }
+        if (undoRace && !body.document.activeDraft.blocks.some(row => row.id === rowId)) {
+          undoRace = false;
+          peerEdit();
+          return response({ error: "version_conflict" }, 409);
+        }
+
         if (placementRace === "unknown" || placementRace === "lost") {
           if (placementRace === "lost") {
             advance(body.document);
@@ -3234,6 +3255,54 @@ test("#2569 continued typing through several saved revisions still binds and Und
   assert.equal((await f.history[0].replay("redo")).ok, true);
   assert.deepEqual(f.getHead().document.activeDraft.blocks[1], bound);
   assert.equal(f.calls.length, 4);
+});
+
+test("#2569 retries placement Undo on a newer saved head without losing concurrent narration", async () => {
+  const f = automaticGapFixture({ sharedMode: true, undoRace: true });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal((await f.history[0].replay("undo")).ok, true);
+  assert.ok(!f.getHead().document.activeDraft.blocks.some(row => row.id === f.rowId));
+  assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer words during placement");
+  assert.deepEqual(f.puts.map(write => write.expectedRevision), [4, 6, 7]);
+});
+
+test("#2569 Undo sound, then Undo and Redo placement, keep another writer's words", async () => {
+  const f = automaticGapFixture({ sharedMode: true });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  const rowNow = () => f.getHead().document.activeDraft.blocks.find(row => row.id === f.rowId);
+  const bound = rowNow();
+  assert.equal(bound.payload.audioPolicy, "full");
+  assert.equal((await f.w.visual(bound.id, { kind: "set_visual_only_clip_audio_policy",
+    rowId: bound.id, payloadId: bound.payload.payloadId, expectedRowVersion: bound.version,
+    expectedPolicy: "full", policy: "mute" }, "Change clip sound")).ok, true);
+  assert.equal(rowNow().payload.audioPolicy, "mute");
+
+  const peerDocument = structuredClone(f.getHead().document);
+  peerDocument.activeDraft.blocks[0].text = "Peer narration remains";
+  peerDocument.rowEditRevision++;
+  f.advance(peerDocument);
+  assert.deepEqual(f.history.map(({ label }) => label), ["Add footage", "Change clip sound"]);
+  assert.equal((await f.history[1].replay("undo")).ok, true);
+  assert.equal(rowNow().payload.audioPolicy, "full");
+  assert.equal(rowNow().version, bound.version + 2);
+  const restoredSound = rowNow();
+
+  assert.equal((await f.history[0].replay("undo")).ok, true);
+  assert.equal(rowNow(), undefined);
+  assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer narration remains");
+  assert.equal((await f.history[0].replay("redo")).ok, true);
+  assert.deepEqual(rowNow(), restoredSound);
+  assert.equal((await f.history[1].replay("redo")).ok, true);
+  assert.equal(rowNow().payload.audioPolicy, "mute");
+  assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer narration remains");
 });
 
 test("#2569 local stale or failed automatic attachment leaves an unchanged saved editor writable", async () => {
