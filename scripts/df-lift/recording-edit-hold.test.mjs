@@ -182,6 +182,26 @@ for (const change of ["peer", "access", "writable role change", "digest"]) {
     assert.equal(w.read().recordingHold,null);
   });
 }
+test("a peer editing another row keeps the private words but requires fresh consent on the new head", async () => {
+  const f = fixture(), w = f.writer;
+  await w.edit("r", before, "The new day.");
+  await until(() => f.requests.length === 1);
+  f.requests[0].resolve();
+  await until(() => w.read().recordingHold?.phase === "held");
+  const prior = w.read().recordingHold;
+  f.peer(doc(structuredClone(f.initial.activeDraft.blocks[0]), row("b", "Peer changed this.")));
+  assert.equal(w.continueRecording(prior.id, prior.version).ok, false);
+  assert.equal(w.read().recordingHold.draft.after, "The new day.");
+  await until(() => f.requests.length === 2);
+  assert.equal(f.requests[1].body.script.revision, 5);
+  f.requests[1].resolve();
+  await until(() => w.read().recordingHold?.phase === "held");
+  const next = w.read().recordingHold;
+  assert.ok(next.version > prior.version);
+  assert.equal(w.continueRecording(next.id, next.version).ok, true);
+  assert.deepEqual(f.document.activeDraft.blocks.map(row => row.text), ["The new day.", "Peer changed this."]);
+  assert.equal(f.commits.length, 1);
+});
 test("structural paste and more typing create only intended new rows in one commit",async()=>{
   const original="The second day.\n\nAlready a paragraph.";
   const f=fixture({initial:doc(row("r",original),row("b","Other row."))}), w=f.writer;
@@ -242,8 +262,11 @@ test("dispose aborts in-flight preview without committing",async()=>{
 test("fingerprint matches the service's canonical nested JSON ordering",async()=>{
   const data={z:[{b:2,a:3}],a:"日本語"};
   assert.equal(await recordingFingerprint(data),serverFingerprint(data));
+  assert.equal(await recordingFingerprint({ ...data, liveHeadSequence: 8, liveStateVector: "AQ==", liveContentHash: digest }),
+    serverFingerprint(data));
+  assert.notEqual(await recordingFingerprint({ ...data, rowEditRevision: 1 }),serverFingerprint(data));
 });
-test("recording status skips known unrecorded rows, not unknown or changed rows",async()=>{
+test("recording status keeps unchanged marks and lets only known unrecorded rows continue typing",async()=>{
   const document=doc(row("r",before),row("b","Other row."));
   const status={projectId,script:{documentId:"d",revision:4,digest},entries:[],sections:[],
     sentences:[{rowId:"r",state:"recorded"},{rowId:"b",state:"never_recorded"}],unreadableRowIds:[]};
@@ -253,5 +276,11 @@ test("recording status skips known unrecorded rows, not unknown or changed rows"
   await until(()=>read.status!==null);
   assert.equal(read.canSkip("r",state),false);
   assert.equal(read.canSkip("b",state),true);
-  assert.equal(read.canSkip("b",{...state,document:doc(document.activeDraft.blocks[0],row("b","Changed")),settled:false}),false);
+  const changed={...state,document:doc(structuredClone(document.activeDraft.blocks[0]),row("b","Changed")),settled:false};
+  assert.equal(read.canSkip("b",changed),true);
+  assert.deepEqual(read.sentencesFor(changed),[status.sentences[0]]);
+  const movedWord = row("b", "Other row.");
+  movedWord.tokens[0] = { ...movedWord.tokens[0], id: document.activeDraft.blocks[0].tokens[0].id };
+  assert.equal(read.canSkip("b",{...changed,document:doc(document.activeDraft.blocks[0],movedWord)}),false);
+  assert.equal(read.canSkip("unknown",changed),false);
 });

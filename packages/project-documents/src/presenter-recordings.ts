@@ -124,6 +124,13 @@ export interface PresenterEditPreviewView {
 const MAX_PREVIEW_COMMANDS = 32;
 const MAX_PREVIEW_INSERTED_TEXT = 64 * 1024;
 
+function recordingProposalDigest(document: ScriptDocumentV2): string {
+  // The saved head still authenticates its collaboration envelope. The
+  // proposal also exists in the live client, which does not have those stamps.
+  const liveFields = new Set(["liveHeadSequence", "liveStateVector", "liveContentHash"]);
+  return fingerprint(Object.fromEntries(Object.entries(document).filter(([key]) => !liveFields.has(key))));
+}
+
 function parsePresenterEditPreview(value: unknown): { script: PresenterStatusView["script"]; commands: RowEditCommandV2[] } {
   const exact = (value: unknown, keys: readonly string[]) => {
     const object = requireObject(value);
@@ -834,8 +841,8 @@ export class PresenterRecordingsService {
         throw new ProjectDocumentError("version_conflict", 409);
       }
     }, sessionId);
-    return { projectId, script, proposalDigest: fingerprint(proposed), touched,
-      retainedRemovals: retention.retained, retainedDigest: fingerprint(retention.document) };
+    return { projectId, script, proposalDigest: recordingProposalDigest(proposed), touched,
+      retainedRemovals: retention.retained, retainedDigest: recordingProposalDigest(retention.document) };
   }
 
   /** What is recorded, changed since or missing video in the saved script. Worked out each time, never stored. */

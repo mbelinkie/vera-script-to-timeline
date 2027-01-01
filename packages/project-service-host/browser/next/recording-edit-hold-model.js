@@ -1,8 +1,20 @@
+import { sameSavedContent, sameSavedScript, withoutLiveFields } from "./z62-history-visual-data.js";
+
 // A private edit is not a writer queue item. Only an exact, current preview
 // can be consumed, once, and late answers cannot authorize a newer draft.
 export function sameBasis(a, b) {
-  return !!a && !!b && a.projectId === b.projectId && a.document === b.document &&
+  return !!a && !!b && a.projectId === b.projectId && sameSavedScript(a.document, b.document) &&
     a.accessEpoch === b.accessEpoch && a.revision === b.revision && a.digest === b.digest && a.liveSequence === b.liveSequence;
+}
+
+export function sameRecordingTarget(a, b, draft) {
+  if (!a || !b || a.projectId !== b.projectId || a.document.id !== b.document.id || a.accessEpoch !== b.accessEpoch) return false;
+  const rowIds = draft.command?.kind === "delete_rows" ? draft.command.rowIds : [draft.rowId];
+  return rowIds.every(id => {
+    const prior = a.document.activeDraft.blocks.find(row => row.id === id);
+    const current = b.document.activeDraft.blocks.find(row => row.id === id);
+    return !!prior && sameSavedContent(prior, current);
+  });
 }
 
 export function heldWords(before, after) {
@@ -34,8 +46,6 @@ export function createRecordingHold({ basis, prepare, commit, changed, warningsE
   let serial = 0, current = null, abort, timer, composing = false;
   const publish = () => changed();
   const stop = () => { abort?.abort(); abort = undefined; if (timer !== undefined) cancelSchedule(timer); timer = undefined; };
-  const sameOpening = (a, b) => !!a && !!b && a.projectId === b.projectId &&
-    a.document === b.document && a.accessEpoch === b.accessEpoch;
   function invalidate(message = "The script or your access changed. Copy your draft or cancel and try again.") {
     if (!current || current.phase === "invalid") return false;
     stop();
@@ -43,8 +53,16 @@ export function createRecordingHold({ basis, prepare, commit, changed, warningsE
     return true;
   }
   function check() {
-    if (current && current.phase !== "invalid" && !sameOpening(current.base, basis())) return invalidate();
-    if (current?.phase === "held" && !sameBasis(current.preview.base, basis())) return invalidate();
+    if (!current || current.phase === "invalid") return false;
+    const latest = basis();
+    if (!sameRecordingTarget(current.base, latest, current.draft)) return invalidate();
+    if (!sameSavedScript(current.base.document, latest.document) ||
+        current.phase === "held" && !sameBasis(current.preview.base, latest)) {
+      // Keep only the draft. Recheck it on the new saved head before offering Continue.
+      current = { ...current, base: latest, version: current.version + 1, phase: "checking", preview: null };
+      ask(true);
+      return true;
+    }
     return false;
   }
   function accept(id, version, automatic = false) {
@@ -77,7 +95,8 @@ export function createRecordingHold({ basis, prepare, commit, changed, warningsE
     const request = abort = new AbortController(), item = current;
     void Promise.resolve().then(() => prepare(item, request.signal)).then(preview => {
       if (request.signal.aborted || current !== item) return;
-      if (!sameOpening(item.base, basis()) || !sameBasis(preview.base, basis())) {
+      if (check()) { publish(); return; }
+      if (!sameBasis(preview.base, basis())) {
         invalidate(); publish(); return;
       }
       current = { ...item, preview, lastTouched: preview.touched, phase: "held" };
@@ -85,6 +104,7 @@ export function createRecordingHold({ basis, prepare, commit, changed, warningsE
       else publish();
     }).catch(error => {
       if (request.signal.aborted || current !== item) return;
+      if (check()) { publish(); return; }
       invalidate(error.message || "Recording status could not be checked. Your draft has not been saved.");
       publish();
     });
@@ -133,7 +153,7 @@ export function createRecordingHold({ basis, prepare, commit, changed, warningsE
 export async function recordingFingerprint(value) {
   const canonical = v => Array.isArray(v) ? v.map(canonical) : v && typeof v === "object"
     ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v;
-  const bytes = new TextEncoder().encode(JSON.stringify(canonical(value)));
+  const bytes = new TextEncoder().encode(JSON.stringify(canonical(withoutLiveFields(value))));
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return "sha256:" + Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
 }

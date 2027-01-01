@@ -9,7 +9,7 @@ import { normalizeResearchStillPage } from "../research-still-panel.js";
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
-import { createRecordingHold, sameBasis, recordingFingerprint, retainPreviewRemovals } from "./recording-edit-hold-model.js";
+import { createRecordingHold, sameBasis, sameRecordingTarget, recordingFingerprint, retainPreviewRemovals } from "./recording-edit-hold-model.js";
 import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "./z44-research-capture.js";
 import { footageCatalogCards } from "./z41-library-data.js";
 import { graphicBackgroundCommand } from "./z33-graphic-background-action.js";
@@ -746,8 +746,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     signal.throwIfAborted();
     const saved = live ? await live.settledHead() : await acknowledged() ? headNow() : null;
     const base = recordingBasis(), draft = item.draft;
-    if (!saved || !base || saved.document !== item.base.document || base.document !== saved.document ||
-        base.accessEpoch !== item.base.accessEpoch || !savedDigest.test(saved.digest ?? ""))
+    if (!saved || !base || !sameRecordingTarget(item.base, base, draft) ||
+        !sameBasis(base, { ...base, ...saved }) || !savedDigest.test(saved.digest ?? ""))
       throw new Error("The script changed before the recording edit could be checked.");
     const exact = { ...base, revision: saved.revision, digest: saved.digest };
     const prior = saved.document;
