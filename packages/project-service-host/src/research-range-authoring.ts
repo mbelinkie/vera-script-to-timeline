@@ -214,7 +214,7 @@ export async function handleResearchRange(request: Request, path: string, ports:
 
   function mediaCode(error: unknown) {
     // Worker exit codes: 3 is a missing cut, 5 a refused one.
-    return record(error) || error instanceof Error ? (error as { code?: unknown }).code : undefined;
+    return record(error) ? error.code : undefined;
   }
 
   function mediaRefusal(error: unknown): Response {
@@ -336,11 +336,12 @@ export async function handleResearchRange(request: Request, path: string, ports:
     }
     if (use?.binding) try {
       if (media?.projectId !== projectId) return reply(404, { error: "research_media_unavailable" });
-      const resolve = (pin: ResearchClipSnapshotV2, materialize = false) => (ports.resolveMedia ?? resolveResearchMedia)(media, pin,
-        randomUUID(), randomUUID(), materialize, false, request.signal,
-        materialize ? { requireRevision: true } : undefined);
+      const resolve = (pin: ResearchClipSnapshotV2, options?: { materialize: boolean; requireRevision: boolean }) =>
+        (ports.resolveMedia ?? resolveResearchMedia)(media, pin, randomUUID(), randomUUID(), options?.materialize ?? false,
+          false, request.signal, options?.requireRevision ? { requireRevision: true } : undefined);
+      const replacement = { materialize: !!confirmation, requireRevision: !!(confirmation || ports.acquireTimedCut && view.footageConfirmation) };
       // The old cut proves what the saved frames mean.
-      const [resolvedNext, old] = await Promise.all([resolve(latest, !!confirmation).catch(error => {
+      const [resolvedNext, old] = await Promise.all([resolve(latest, replacement).catch(error => {
         if (confirmation && view.footageConfirmation && mediaCode(error) === 3) return undefined;
         throw error;
       }), resolve(pinned)]);
@@ -348,7 +349,7 @@ export async function handleResearchRange(request: Request, path: string, ports:
       let next = resolvedNext;
       if (!next) {
         await ports.acquireTimedCut!(latest, request.signal);
-        next = await resolve(latest, true);
+        next = await resolve(latest, { materialize: true, requireRevision: true });
       }
       const rate = (resolved: typeof next) => resolved.descriptor.sourceFrameMap.decodedPackageFrameRate;
       // A build would refuse the new cut's sound, so the footage that works stays until a person decides.
