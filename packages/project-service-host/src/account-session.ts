@@ -322,6 +322,7 @@ export function createAccountAuthoringHandler(
       if (previewCommand || previewBytes) {
         const own = await authoringFor?.(principal);
         if (!own?.scriptPreview) { dropPreview(session.sessionId); return reply(404, { error: "preview_unconfigured" }); }
+        const frontDoorSessionId = mode.previewUsesVerifiedFrontDoorSession ? session.sessionId : undefined;
         const now = Date.now();
         for (const [id, entry] of previews) if (entry.expires <= now) dropPreview(id);
         let cached = previews.get(session.sessionId);
@@ -334,12 +335,11 @@ export function createAccountAuthoringHandler(
           const port = own.scriptPreview(session.authorization);
           previewQueue ??= new ScriptPreviewQueue(port);
           cached = { authorization: session.authorization, actor: principal.principalId, catalog: own.research?.catalog,
-            expires: now + 10 * 60 * 1000, http: createScriptPreviewHttp(port, origin, previewQueue,
-              mode.previewUsesVerifiedFrontDoorSession ? session.sessionId : undefined) };
+            expires: now + 10 * 60 * 1000, http: createScriptPreviewHttp(port, origin, previewQueue, frontDoorSessionId) };
           previews.set(session.sessionId, cached);
         }
         cached.expires = now + 10 * 60 * 1000;
-        return await (previewCommand ? cached.http.command(request) : cached.http.media(request));
+        return await (previewCommand ? cached.http.command(request, frontDoorSessionId) : cached.http.media(request, frontDoorSessionId));
       }
       // Any member may report a problem, so like discussion it needs no write lease.
       const buildRoute = auth.sharedCatalog &&
