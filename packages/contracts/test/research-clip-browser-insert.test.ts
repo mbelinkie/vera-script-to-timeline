@@ -105,6 +105,49 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     expect(doc).toEqual(before);
   });
 
+  it("#2271 replaces only the exact standalone missing-source row, with new Research provenance and no old trim", () => {
+    const { doc, anchor, note, clip } = researchStashFixture();
+    delete note.attachedFootage;
+    delete clip.researchClip;
+    delete clip.frameBinding;
+    const original = structuredClone(clip);
+    const missingFileId = researchId(990010);
+    clip.payload.source = { kind: "media_reference", mediaReferenceId: missingFileId };
+    const bundleId = researchId(990011);
+    doc.stash!.push({ id: bundleId, rows: [clip], supportingItems: [] });
+    doc.stashOutline!.push({ rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null });
+    const before = structuredClone(doc);
+    const placement = { kind: "stash_replacement" as const, rowId: clip.id, expectedRowVersion: clip.version, missingFileId };
+    const candidate = researchCandidate();
+    const result = insertResearchClipBrowserV2(doc, candidate, request(placement), newIds(990100));
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const row = result.document.stash!.find(bundle => bundle.id === bundleId)!.rows[0];
+    expect(row).toMatchObject({ id: clip.id, version: clip.version + 1, orderKey: clip.orderKey,
+      researchClip: { clipId: candidate.id, clipVersion: candidate.version, loggedSelection: candidate.selection },
+      payload: { payloadId: researchId(990101), pictureKind: "unresolved_visual" }, visualOnlyTiming: { kind: "visual_only" } });
+    if (row.type !== "visual_only") throw Error("Expected clip");
+    expect(row.visualOnlyTiming.selectedSourceRange).toBeUndefined();
+    expect(row.frameBinding).toBeUndefined();
+    expect(row.payload.payloadId).not.toBe(original.payload.payloadId);
+    expect(result.document.stash!.slice(0, 2)).toEqual(before.stash!.slice(0, 2));
+    expect(result.document.stashOutline).toEqual(before.stashOutline);
+    expect(doc).toEqual(before);
+    for (const bad of [{ ...placement, rowId: anchor.id }, { ...placement, expectedRowVersion: clip.version + 1 },
+      { ...placement, missingFileId: researchId(990012) }]) {
+      const refused = insertResearchClipBrowserV2(doc, candidate, request(bad), newIds(990200));
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toEqual(before);
+    }
+    const binding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: researchId(990013), loggedStartFrame: 0, loggedEndFrame: 96 };
+    const refused = insertResearchClipBrowserV2(doc, candidate, { ...request(placement),
+      trim: { mediaReferenceId: binding.mediaReferenceId, startFrame: 12, endFrame: 48 },
+    }, newIds(990300), binding);
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics[0]?.code).toBe("RESEARCH_TRIM_STALE");
+    expect(refused.document).toBe(doc);
+  });
+
   it("#2267 inserts new top notes and clips first, but appends in the named section", () => {
     const { doc, anchor, note } = researchStashFixture(false);
     const sectionId = researchId(910000);

@@ -3,6 +3,7 @@
 import { savedStashCount } from "./z11-row2-data.js";
 import { hasApproximateTimes } from "./approximate-times.js";
 import { plainResearchCard } from "../plain-research-card.js";
+import { localVideoId } from "./z31-footage-model.js";
 
 const validId = id => typeof id === "string" && id.length > 0;
 const clipTitleText = (...values) => values.find(value => typeof value === "string" && value.trim().length > 0);
@@ -257,4 +258,13 @@ export function stashName(entry, max = 60) {
   if (entry.kind === "clip") return "Clip · " + clipPresentation(entry.row).title;
   if (entry.kind === "row") return rowName(entry, max);
   return entry.label;
+}
+
+/** A missing original is positive host evidence, not a missing thumbnail or an unresolved Research pin. */
+export function missingStashOriginal(entry, files) {
+  const row = entry?.row;
+  if (entry?.groupId || entry?.hasChildren || !["clip", "row"].includes(entry?.kind) ||
+      row?.type !== "visual_only" || row.additionalVisuals?.length || row.clearedNarration || row.payload?.youtubePresentation) return null;
+  const id = localVideoId(row);
+  return id ? files?.find(file => file.fileId === id && file.kind === "video" && file.original === "missing") ?? null : null;
 }

@@ -11,6 +11,7 @@ import { toNarratedPlacementV2, wordlessPlacementsV2 } from "./authoring-v2-word
 export type ResearchClipBrowserDestinationV2 =
   | { kind: "gap"; destination: RowGapV2 }
   | { kind: "stash"; sectionId: string | null; noteRowId: string | null; replace: boolean }
+  | { kind: "stash_replacement"; rowId: string; expectedRowVersion: number; missingFileId: string }
   | { kind: "unattached"; rowId: string; expectedRowVersion: number; expectedSequenceVersion: number }
   | { kind: "selected_words"; rowId: string; expectedRowVersion: number; expectedSequenceVersion: number;
       startTokenId: string; endTokenId: string };
@@ -65,14 +66,14 @@ export function insertResearchClipBrowserV2(
   }
   const placement = request.placement;
   const trim = request.trim;
-  if (trim && (!verifiedBinding || verifiedBinding.mediaReferenceId !== trim.mediaReferenceId ||
+  if (trim && (placement?.kind === "stash_replacement" || !verifiedBinding || verifiedBinding.mediaReferenceId !== trim.mediaReferenceId ||
       verifiedBinding.clipId !== request.clipId || verifiedBinding.clipVersion !== request.clipVersion ||
       !Number.isSafeInteger(trim.startFrame) || !Number.isSafeInteger(trim.endFrame) ||
       trim.startFrame < verifiedBinding.loggedStartFrame || trim.endFrame > verifiedBinding.loggedEndFrame ||
       trim.startFrame >= trim.endFrame ||
       (trim.anchor !== undefined && (trim.anchor !== "out" || placement?.kind !== "selected_words" ||
         trim.startFrame !== verifiedBinding.loggedStartFrame)))) return refused(document, "RESEARCH_TRIM_STALE", "The verified Library trim changed. Choose it again.");
-  if (!placement || !["gap", "stash", "unattached", "selected_words"].includes(placement.kind)) {
+  if (!placement || !["gap", "stash", "stash_replacement", "unattached", "selected_words"].includes(placement.kind)) {
     return refused(document, "RESEARCH_PLACEMENT_INVALID", "Choose a current script gap or narration row.");
   }
 
@@ -105,6 +106,26 @@ export function insertResearchClipBrowserV2(
       ...(trim && verifiedBinding ? { frameBinding: verifiedBinding,
         selectedRange: { startFrame: trim.startFrame, endFrame: trim.endFrame } } : {}),
     });
+    if (placement.kind === "stash_replacement") {
+      const current = (document.stash ?? []).flatMap(bundle => bundle.rows).find(item => item.id === placement.rowId);
+      const entry = document.stashOutline?.find(item => item.rowId === placement.rowId);
+      if (current?.type !== "visual_only" || current.version !== placement.expectedRowVersion ||
+          !Number.isSafeInteger(current.version + 1) || current.researchClip || current.frameBinding ||
+          current.additionalVisuals?.length || current.clearedNarration || current.payload.youtubePresentation ||
+          current.payload.pictureKind !== "clip" || current.payload.source.kind !== "media_reference" ||
+          current.payload.source.mediaReferenceId !== placement.missingFileId ||
+          (entry && entry.kind !== "row" && entry.kind !== "clip") ||
+          document.stashOutline?.some(item => item.parentRowId === current.id) ||
+          document.stashGroups?.some(group => group.rowIds.includes(current.id))) {
+        return refused(document, "STASH_SOURCE_CHANGED", "Choose the same missing standalone Stash clip again.");
+      }
+      // An explicit replacement gets its own source and logged selection. Never carry the old
+      // file's frame range, binding or placement payload ID onto the new Research source.
+      const replacement = { ...occurrence, id: current.id, orderKey: current.orderKey, version: current.version + 1,
+        ...(current.stashChecklist !== undefined ? { stashChecklist: current.stashChecklist } : {}) };
+      return applyRowEditV2(document, request.expectedDocumentRevision, { kind: "edit_row", rowId: current.id, row: replacement });
+    }
+
     if (placement.kind === "gap") {
       return applyRowEditV2(document, request.expectedDocumentRevision, {
         kind: "create_row", row: occurrence, destination: placement.destination,
