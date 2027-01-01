@@ -142,7 +142,7 @@ function appendStillCredit(document, root, card, role, edits, mounted) {
     pending = input.disabled = true;
     // The page owns the pointer gesture up to native change. Keep its blur
     // redraw deferred while we wait for the typing receipt and exact basis.
-    const release = edits.holdBlurRefresh();
+    const release = edits.holdBlurRefresh({ stillCredit: true });
     try {
       const current = await edits.stillCreditBasis(mounted, basis, choice);
       if (!root.isConnected || !writable()) return;

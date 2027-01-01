@@ -54,6 +54,48 @@ function card(payload, extra = {}) {
     rowName: "When the harbor… Its painted doors", rowWords: true, swappable: false, ...extra };
 }
 
+test("#2519 credit change keeps its own refresh hold until the exact receipt is resolved", async () => {
+  const basis = { credit: "Saved credit", show: false };
+  const mounted = {}, model = card(picked, { stillCredit: { show: false, basis } });
+  let finishBasis, held = false, writes = 0;
+  const edits = {
+    writable: true,
+    holdBlurRefresh(options) {
+      assert.deepEqual(options, { stillCredit: true });
+      held = true;
+      return async () => { held = false; };
+    },
+    stillCreditBasis(document, captured, choice) {
+      assert.equal(document, mounted);
+      assert.equal(captured, basis);
+      assert.equal(choice, true);
+      assert.equal(held, true);
+      return new Promise(resolve => { finishBasis = resolve; });
+    },
+    async visual(rowId, intent) {
+      assert.equal(held, true);
+      assert.equal(rowId, model.rowId);
+      assert.deepEqual(intent, { kind: "still_credit_intent", basis, show: true });
+      writes++;
+      return { ok: true };
+    },
+  };
+  const root = createZ32Card(mockDocument, model, "1280x800", "editor", edits, mounted);
+  root.isConnected = true;
+  const input = elements(root).find(creditInput);
+  assert.equal(input.disabled, false);
+  input.checked = true;
+  const change = input.events.change();
+  assert.equal(held, true);
+  assert.equal(input.disabled, true);
+  assert.equal(writes, 0);
+  finishBasis(basis);
+  await change;
+  assert.equal(writes, 1);
+  assert.equal(held, false);
+  assert.equal(input.checked, true);
+});
+
 test("every captured template binds every slot at both viewports; literal text and inert controls", () => {
   const cases = [
     [card(picked), "producer", "still-default"],

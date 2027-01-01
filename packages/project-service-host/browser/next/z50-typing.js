@@ -495,7 +495,7 @@ export function createEdits({ document, status, remount }) {
     onRefused(keep) { keepRefused = keep; },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
-      if (!writer || writing || composing || redraws) return;
+      if (!writer || writing || composing || redraws || edits.holdingStillCredit) return;
       // Nothing typed into a script that takes no edits is kept for later, as before the redraw.
       const rowId = edits.writable ? activeRow() : null;
       await runWriting(rowId ?? null, async () => {
@@ -558,6 +558,9 @@ export function createEdits({ document, status, remount }) {
     get sessionIdentity() { return sessionIdentity; },
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
+    // A credit label must survive its native activation and exact saved-head wait,
+    // including a collaboration refresh independent of the typing-blur refresh.
+    get holdingStillCredit() { return [...blurHolds].some(token => token.stillCredit); },
     state: () => writer?.read(),
     async retrySave(kind = "write") {
       const owner = writer;
@@ -831,8 +834,8 @@ export function createEdits({ document, status, remount }) {
     boundary() { writer?.boundary(); },
     settled: () => writer?.settled(),
     /** A mount-owned gesture token; releasing an obsolete token is harmless. */
-    holdBlurRefresh() {
-      const token = {};
+    holdBlurRefresh({ stillCredit = false } = {}) {
+      const token = { stillCredit };
       blurHolds.add(token);
       return async (focus) => {
         if (!blurHolds.delete(token)) return;
@@ -1389,11 +1392,12 @@ export function mountHistoryBlur(document, edits) {
     // awaits the blur redraw before opening its player on the new mount. A
     // second page hold would defer that redraw until after the player opens.
     if (edits.writable && event.target?.closest?.('[data-cmt-stash] button:is([data-clipopen], [data-footthumb], [data-foottitle])[data-z44-preview-row][data-z44-preview-identity]:not(:disabled):not([data-z44-unwired]):not([data-z44-readonly-content])')) return;
+    const stillCredit = !!event.target?.closest?.(".z32-still-credit");
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
         !wallControl(event.target) && !wallControl(document.activeElement) &&
         !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&
-        !event.target?.closest?.(".z32-page-capture") && !event.target?.closest?.(".z32-still-credit")) return;
-    gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
+        !event.target?.closest?.(".z32-page-capture") && !stillCredit) return;
+    gesture = { id: event.pointerId, release: edits.holdBlurRefresh({ stillCredit }) };
   };
   const pointerup = event => {
     if (gesture?.id === event.pointerId) afterGesture(gesture);

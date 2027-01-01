@@ -875,6 +875,27 @@ test("#2519 a native credit label press keeps the mounted card until its click",
   e.dispose();
 });
 
+test("#2519 independent live refresh cannot consume a credit gesture or its pending receipt", async () => {
+  const s = setup(), e = historyEvents(s);
+  const credit = { closest: selector => selector === ".z32-still-credit" ? {} : null };
+  await s.type();
+  e.emit("pointerdown", { target: credit });
+  await s.blur();
+  // An independent collaboration refresh is not the typing-blur refresh.
+  await s.edits.refresh(() => null);
+  assert.deepEqual(s.draws, [], "live refresh must not detach the native label");
+  e.emit("pointerup");
+  e.emit("click");
+  // Native change owns its own hold before the page gesture releases.
+  const finishCredit = s.edits.holdBlurRefresh({ stillCredit: true });
+  await e.tick();
+  await s.edits.refresh(() => null);
+  assert.deepEqual(s.draws, [], "live refresh must not detach the pending receipt owner");
+  await finishCredit();
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  e.dispose();
+});
+
 test("no dirty typing means no redraw; later focus change suppresses old Escape restoration", async () => {
   const s = setup();
   await s.edits.holdBlurRefresh()();
