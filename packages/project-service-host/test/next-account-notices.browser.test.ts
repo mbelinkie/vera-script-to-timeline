@@ -570,11 +570,25 @@ it("takes the words off a page left open when another account signs in, and save
     await expect.poll(async () => (await heldWords(b)).length).toBe(1);
     const session = h.sessions.get(h.cookies.editor!)!;
     h.sessions.delete(h.cookies.editor!);
-    await reconnect(b);
-    await expect.poll(() => status(b), { timeout: 45_000 }).toContain("Your access to this script changed");
-    expect(await texts(b)).toEqual(["one two private words more"]);
-    h.sessions.set(h.cookies.editor!, { ...session, sessionId: randomBytes(32).toString("hex"), csrfToken: randomBytes(32).toString("hex") });
-    await b.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    // The ended session's probe can still be on the wire when the writer returns.
+    let sawRefusal!: (status: number) => void;
+    let releaseRefusal!: () => void;
+    const refused = new Promise<number>(resolve => { sawRefusal = resolve; });
+    const deliverRefusal = new Promise<void>(resolve => { releaseRefusal = resolve; });
+    await b.route("**/authoring/account", async route => {
+      const response = await h.request("/authoring/account", "editor");
+      sawRefusal(response.status);
+      await deliverRefusal;
+      await route.fulfill({ status: response.status, json: await response.json() });
+    }, { times: 1 });
+    try {
+      await reconnect(b);
+      await expect.poll(() => status(b), { timeout: 45_000 }).toContain("Your access to this script changed");
+      expect(await texts(b)).toEqual(["one two private words more"]);
+      expect(await refused).toBe(401);
+      h.sessions.set(h.cookies.editor!, { ...session, sessionId: randomBytes(32).toString("hex"), csrfToken: randomBytes(32).toString("hex") });
+      await b.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    } finally { releaseRefusal(); }
     await expect.poll(() => kind(b).catch(() => null), { timeout: 20_000 }).toBe("saved");
     await expect.poll(() => savedTexts(h)).toEqual(["one two private words more"]);
   });

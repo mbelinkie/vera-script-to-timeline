@@ -347,7 +347,8 @@ export async function openLiveScript({ document, frame, edits, access, project, 
   // may only read now, offered in the notice. `copyIds`: kept records whose words the page offers to copy.
   const kept = waitingEdits(access.projectId, access.actorId, project.head.document.id);
   const notices = createAccountNotices({ document, frame, ready: () => connected && drawn(), drawing: () => drawing || edits.redrawing });
-  let waiting = null, earlier = [], lostAccess = null, keepTimer, handedOver = false, checkingAccount = false, unprovenIds = [];
+  let waiting = null, earlier = [], lostAccess = null, keepTimer, handedOver = false, unprovenIds = [];
+  let checkingAccount = false, checkAccountAgain = false;
   const copyIds = new Set();
   const refusedInput = keepRefusedInput(document, edits, kept, copyIds);
   const unapplied = { failed: new Map(), unconfirmed: new Map() };
@@ -658,8 +659,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
    * again, and what waits goes through. If it is somebody else, take the words off the screen first.
    */
   async function checkAccount() {
-    if (checkingAccount || handedOver || signal.aborted || !(ended || endedForGood)) return;
+    if (handedOver || signal.aborted || !(ended || endedForGood)) return;
     if (!waiting && !lostAccess?.items.length && !edits.hasRetainedInput()) return;
+    if (checkingAccount) {
+      // Returning after sign-in can race an account response from the ended session.
+      checkAccountAgain = true;
+      return;
+    }
     checkingAccount = true;
     try {
       const ask = async (path, more) => {
@@ -690,7 +696,13 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       handedOver = true;
       writer?.refresh();
       view.location.reload();
-    } catch { /* Asked again when the page is next looked at. */ } finally { checkingAccount = false; }
+    } catch { /* Asked again when the page is next looked at. */ } finally {
+      checkingAccount = false;
+      if (checkAccountAgain) {
+        checkAccountAgain = false;
+        void checkAccount();
+      }
+    }
   }
 
   // A lock got there first (#2046), or the host refused an update (#2274).
