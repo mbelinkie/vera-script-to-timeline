@@ -127,6 +127,14 @@ const initial: ScriptDocumentV2 = {
 await documents.createProject(first, { projectId, title: `Simulated ${mode} script`, clientRequestId: randomUUID(), document: initial });
 await auth.changeMembership(projectId, first, second.principalId, "editor");
 
+/** How long each save took, so storing a version differently can be compared (#2031). */
+const saves: number[] = [];
+async function timed<T>(save: () => Promise<T>): Promise<T> {
+  const started = performance.now();
+  try { return await save(); } finally { saves.push(performance.now() - started); }
+}
+const saveMs = (part: number): number => Math.round((saves.toSorted((a, b) => a - b)[Math.floor(saves.length * part)] ?? 0) * 10) / 10;
+
 const TABLES = ["stt_document_revisions", "stt_live_updates", "stt_live_materializations", "stt_live_heads", "stt_document_heads"];
 async function report(label: string, keys: number): Promise<void> {
   const sizes = await db.query<{ name: string; bytes: string; n: string }>(
@@ -135,7 +143,7 @@ async function report(label: string, keys: number): Promise<void> {
   const total = await db.query<{ bytes: string }>("SELECT pg_database_size(current_database())::text AS bytes");
   const script = await db.query<{ raw: string; stored: string }>("SELECT octet_length(document_json)::text AS raw," +
     " pg_column_size(document_json)::text AS stored FROM stt_document_heads");
-  process.stdout.write(JSON.stringify({ label, keys, databaseMB: Number(total.rows[0]!.bytes) / 1e6,
+  process.stdout.write(JSON.stringify({ label, keys, saves: saves.length, saveMs: { median: saveMs(0.5), slowest5Percent: saveMs(0.95) }, databaseMB: Number(total.rows[0]!.bytes) / 1e6,
     scriptKB: Number(script.rows[0]!.raw) / 1e3, scriptStoredKB: Number(script.rows[0]!.stored) / 1e3,
     tables: Object.fromEntries(sizes.rows.map((row) => [row.name, `${row.n} rows, ${(Number(row.bytes) / 1e6).toFixed(1)} MB`])) }) + "\n");
 }
@@ -162,7 +170,7 @@ if (mode === "live") {
       await client.whenSynced();
       if (saveAt === Infinity) saveAt = at + SAVE_EVERY_MS;
     }
-    if (at >= saveAt) { await collaboration.flush(projectId); saveAt = Infinity; }
+    if (at >= saveAt) { await timed(() => collaboration.flush(projectId)); saveAt = Infinity; }
     if ((at + 100) % REPORT_EVERY_MS === 0) await report(`${(at + 100) / 60_000} min`, keys());
   }
   await hub.close();
@@ -173,8 +181,9 @@ if (mode === "live") {
     const command = writers[0]!.step(document, at);
     if (command) {
       document = edited(document, command);
-      revision = (await documents.putDocument(projectId, first, { expectedRevision: revision,
-        clientMutationId: randomUUID(), document })).revision;
+      const next = document;
+      revision = (await timed(() => documents.putDocument(projectId, first, { expectedRevision: revision,
+        clientMutationId: randomUUID(), document: next }))).revision;
     }
     if ((at + 100) % REPORT_EVERY_MS === 0) await report(`${(at + 100) / 60_000} min`, keys());
   }
