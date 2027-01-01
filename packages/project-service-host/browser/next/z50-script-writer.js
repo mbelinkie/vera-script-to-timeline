@@ -1,3 +1,5 @@
+import { soundOwner } from "./z31-footage-model.js";
+import { gapRow, pendingGapRow } from "./gap-clip-preparation.js";
 import { normalizeResearchStillPage } from "../research-still-panel.js";
 // DF-50 (#1157): typing and Undo on /next/. The same local-mode write path the
 // classic editor uses (browser/app.js applyBrowserCommand, saveDocument, undo):
@@ -100,6 +102,22 @@ const movedMessage = "The script changed while that edit was being prepared. Try
 // How often a change against one saved revision is prepared again when someone else's save got in first.
 const savedAttempts = 6;
 const savedDigest = /^sha256:[0-9a-f]{64}$/u;
+
+// The gesture names the sole clip, not the Research pin shared by many uses.
+function soundIdentity(row) {
+  return row && { rowId: row.id, payloadId: row.payload.payloadId, source: row.payload.source,
+    pin: row.researchClip, binding: row.frameBinding, timing: row.visualOnlyTiming };
+}
+function soundCandidate(document, row, policy) {
+  const next = structuredClone(document);
+  const target = soundOwner(next, row.id, row.payload.payloadId);
+  target.payload.audioPolicy = policy;
+  target.version++;
+  if (target.stashOrigin) target.stashOrigin.returnEligible = false;
+  next.rowEditRevision = (document.rowEditRevision ?? 0) + 1;
+  return next;
+}
+
 
 /** Replay the changed records on a newer script, keeping other editors' records. */
 async function mergePresenterHistory(current, expected, desired, replayPictures) {
@@ -329,6 +347,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
+  const gapBindings = new Map();
   const recordedReattachments = new Set();
   let labelRefresh = 0;
   // A confirmed inverse restores the metadata at an earlier version. Only
@@ -388,14 +407,34 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   const unsaved = () => !!(queued || saving || dirty || pending || trustedPending || placementPending);
   // `settled`: the document is exactly the saved revision named beside it.
-  const read = () => ({ ...(live ? readLive() : ({
+  const readBase = () => live ? readLive() : ({
     document, settled: !failure && !unsaved(), revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (unsaved() ? "saving" : "saved"),
     message: blocked() ? blockedMessage() : failure === "failed" ? (saveRefused ? refusedSave : failedSave) : refusal,
     writable: !blocked() && !restoreLock && !sortingOwner,
     restoreLocked: !!restoreLock, restoreVerified,
-  })), recordingHold: recordingHold.read() });
-  const changed = () => { recordingHold.check(); onChange(read()); };
+  });
+  const read = () => {
+    const state = readBase();
+    const gapPreparation = [...gapBindings.values()].filter(item =>
+      same(pendingGapRow(state.document, item.row.id), item.row)).map(item => ({
+        rowId: item.row.id, payloadId: item.row.payload.payloadId, status: item.status,
+      }));
+    return { ...state, gapPreparation, recordingHold: recordingHold.read() };
+  };
+  const changed = () => {
+    recordingHold.check();
+    const state = read();
+    for (const item of gapBindings.values()) {
+      if (item.status !== "pending") {
+        if (!same(pendingGapRow(state.document, item.row.id), item.row)) gapBindings.delete(item.row.id);
+        continue;
+      }
+      if (!state.writable || !same(pendingGapRow(state.document, item.row.id), item.row) &&
+          !confirmedGap(state.document, item.row)) item.controller.abort();
+    }
+    onChange(state);
+  };
   const applyDocument = async (path, body, timeout, evidence) => {
     if (disposed) throw new Error("The script editor has closed.");
     const response = await send(path, "POST", body, undefined, timeout);
@@ -872,7 +911,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const rowAudioUnconfirmed = "The audio save could not be confirmed. Check the saved script.";
   const presenterChanged = "The script changed elsewhere. Choose the reading again.";
   const cueAt = (script, id) => script.rowAudioSpans?.find(cue => cue.id === id);
-  async function saveGuardedDocument(at, next, { stale, refused, unconfirmed, recover = false }) {
+  async function saveGuardedDocument(at, next, { stale, refused, unconfirmed, recover = false, confirmStale = false }) {
     const path = `/authoring/projects/${projectId}/document`;
     const clientMutationId = newId();
     const body = { expectedRevision: at.revision, clientMutationId, document: next,
@@ -901,8 +940,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         else if (response && !response.ok && response.status < 500 && response.status !== 408) {
           // After a lost answer, an intervening lock or a competing write can
           // refuse a resend. Check for a saved receipt before reporting it.
-          receipt = recover && delivery > 0 ? await recoverReceipt() : null;
+          receipt = (recover || confirmStale && response.status === 409) && delivery > 0 ? await recoverReceipt() : null;
           if (recover && delivery > 0 && response.status === 409 && !receipt) continue;
+          // A gap rebase creates a new mutation. After a lost answer, only
+          // the attempted revision can prove that the previous write did not land.
+          if (confirmStale && delivery > 0 && response.status === 409 && !receipt)
+            return refuse(unconfirmed, true);
           if (!matches(receipt)) return response.status === 409 ? staleResult() : refuse(limited(response, reply) ?? refused);
         } else continue;
       }
@@ -918,6 +961,75 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     }
     return refuse(unconfirmed, true);
   }
+  const soundChanged = "The saved clip changed. Open its menu again.";
+  async function writeStandaloneSound(intent, replay = false) {
+    for (let attempt = 0; attempt < (live ? savedAttempts : 1); attempt++) {
+      if (blocked() || !read().writable || !await (live ? takeSettledHead() : acknowledged()))
+        return refuse("Finish saving the script before changing clip sound.");
+      const at = live ? await live.settledHead() : headNow();
+      if (!at) return refuse(soundChanged);
+      const row = soundOwner(at.document, intent.rowId, intent.payloadId);
+      if (!row || row.payload.audioPolicy !== intent.expectedPolicy ||
+          (!replay && row.version !== intent.expectedRowVersion) ||
+          (intent.identity && !same(soundIdentity(row), intent.identity))) {
+        return { ...refuse(soundChanged), incompatible: true };
+      }
+      if (intent.policy === row.payload.audioPolicy) return { ok: true, noop: true };
+      const command = { kind: "set_visual_only_clip_audio_policy", rowId: row.id, payloadId: row.payload.payloadId,
+        expectedRowVersion: row.version, expectedPolicy: row.payload.audioPolicy, policy: intent.policy,
+        ...(intent.policy === "quiet" ? { historyRevision: intent.historyRevision } : {}) };
+      let response, result;
+      try {
+        response = await send("/authoring/command", "POST", { document: at.document, command,
+          expectedRowEditRevision: at.document.rowEditRevision ?? 0 }, undefined, 135_000);
+        result = await response.json();
+      } catch { return refuse("Verified clip sound is unavailable."); }
+      if (live && (result?.diagnostics?.[0]?.code === "CLIP_SOUND_STALE" || response.status === 409)) {
+        if (!await refreshPresenterHead()) break;
+        continue;
+      }
+      if (!response.ok || !result?.ok) return refuse(result?.diagnostics?.[0]?.message || "The clip sound change was refused.");
+      if (!read().writable || blocked()) return refuse("The script is no longer writable.");
+      if (!same(result.document, soundCandidate(at.document, row, intent.policy)))
+        return refuse("The prepared clip sound change could not be verified.");
+      const saved = await saveGuardedDocument(at, result.document, { stale: soundChanged,
+        refused: "The script refused the clip sound change.",
+        unconfirmed: "The clip sound save could not be confirmed. Reload the saved script." });
+      if (live && saved.stale) {
+        if (!await refreshPresenterHead()) break;
+        continue;
+      }
+      if (!saved.ok) return saved;
+      return { ok: true, history: { rowId: row.id, payloadId: row.payload.payloadId,
+        identity: soundIdentity(row), before: row.payload.audioPolicy, after: intent.policy, historyRevision: at.revision } };
+    }
+    return refuse(soundChanged);
+  }
+  async function replayStandaloneSound(entry, direction) {
+    const history = entry.sound;
+    const undoing = direction === "undo";
+    return writeStandaloneSound({ ...history, expectedPolicy: undoing ? history.after : history.before,
+      policy: undoing ? history.before : history.after }, true);
+  }
+  function changeStandaloneSound(rowId, command, label, focus) {
+    const intent = structuredClone(command);
+    const captured = soundOwner(live ? latest() : document, rowId, intent.payloadId);
+    if (captured) intent.identity = soundIdentity(captured);
+    return run(async () => {
+      group = null;
+      refusal = "";
+      if (!captured || intent.rowId !== rowId || !["full", "mute"].includes(intent.policy) || Object.hasOwn(intent, "historyRevision"))
+        return refuse("Choose Full sound or No sound on one standalone clip.");
+      const result = await writeStandaloneSound(intent);
+      if (!result.ok || result.noop) return result;
+      const entry = { sound: result.history, label, focus, reverseFocus: focus };
+      if (live) live.recordSaved(label, { ...entry, replay: direction => replayStandaloneSound(entry, direction) });
+      else { undo.push(entry); redo.length = 0; }
+      historyChanged();
+      changed();
+      return { ok: true, focus, undoToken: undoEpoch };
+    });
+  }
   const saveRowAudio = (at, next) => saveGuardedDocument(at, next, {
     stale: rowAudioChanged, refused: "The script refused the audio save.", unconfirmed: rowAudioUnconfirmed,
   });
@@ -930,26 +1042,28 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     stale: stillGapChanged, refused: "The script refused the still image save.",
     unconfirmed: "The still image save could not be confirmed. Reload the saved script.",
   });
-  async function replayStillGap(direction, row, target, transitions) {
+  async function replayStillGap(direction, row, target, transitions, researchGap = false) {
     const at = await live.settledHead();
-    if (!at || !read().writable) return refuse("The script must be saved and editable to change the still image.");
+    const name = researchGap ? "footage" : "still image";
+    if (!at || !read().writable) return refuse("The script must be saved and editable to change the " + name + ".");
     const { activeDraft } = at.document;
     const blocks = activeDraft.blocks.slice();
     const index = blocks.findIndex(block => block.id === row.id);
     if (direction === "undo") {
       if (!same(blocks[index], row))
-        return { ...refuse("The still image row changed or was removed."), incompatible: true };
+        return { ...refuse("The " + name + " row changed or was removed."), incompatible: true };
       blocks.splice(index, 1);
     } else {
-      const gap = resolvePickerTarget(at.document, target)?.destination;
+      const gap = (researchGap ? resolveLibraryPlacement(at.document, { kind: "library-gap", target }) : resolvePickerTarget(at.document, target))?.destination;
       if (!gap || index >= 0)
-        return { ...refuse("The original gap is no longer available for the still image."), incompatible: true };
+        return { ...refuse("The original gap is no longer available for the " + name + "."), incompatible: true };
       const insertAt = gap.beforeRowId !== null
         ? blocks.findIndex(block => block.id === gap.beforeRowId)
         : blocks.findIndex(block => block.id === (gap.afterRowId ?? gap.sectionId)) + 1;
       blocks.splice(insertAt, 0, row);
     }
-    const next = { ...at.document, activeDraft: { ...activeDraft, blocks } };
+    const next = { ...at.document, ...(researchGap && { rowEditRevision: (at.document.rowEditRevision ?? 0) + 1 }),
+      activeDraft: { ...activeDraft, blocks } };
     if (transitions.length && next.rowTransitions) {
       const undoing = direction === "undo";
       next.rowTransitions = next.rowTransitions.map(intent => {
@@ -960,7 +1074,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return same(intent, original) ? reviewed : intent;
       });
     }
-    return saveStillGap(at, next);
+    return researchGap ? saveGuardedDocument(at, next, {
+      stale: "The script changed before the footage could be restored.",
+      refused: "The footage change was refused.", unconfirmed: "The footage change could not be confirmed.",
+    }) : saveStillGap(at, next);
   }
   async function readPresenterHead() {
     const response = await send(`/authoring/projects/${projectId}/document`, "GET");
@@ -1697,6 +1814,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
   async function historyStep(from, to) {
     const entry = from.at(-1);
+    if (entry.sound) {
+      const result = await replayStandaloneSound(entry, from === undo ? "undo" : "redo");
+      if (result.ok) { from.pop(); to.push(entry); historyChanged(); changed(); }
+      return { ...result, focus: entry.focus };
+    }
     if (entry.shotReplacement) {
       if (!await acknowledged()) return refuse("Finish saving the script before changing shot history.");
       const { shotReplacement, label, focus } = entry;
@@ -1929,6 +2051,133 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return { ok: true };
     });
   };
+  function confirmedGap(script, chosen) {
+    const row = gapRow(script, chosen.id);
+    return !!row && row.payload?.payloadId === chosen.payload.payloadId &&
+      same(row.researchClip, chosen.researchClip) && !row.researchGapAudioDefaultPending &&
+      !!row.frameBinding && row.frameBinding.clipId === chosen.researchClip.clipId &&
+      row.frameBinding?.clipVersion === chosen.researchClip.clipVersion &&
+      row.payload.pictureKind === "clip" && row.payload.source?.kind === "media_reference" &&
+      row.payload.source.mediaReferenceId === row.frameBinding.mediaReferenceId &&
+      !!row.visualOnlyTiming?.selectedSourceRange;
+  }
+  function currentGap(item, script) {
+    return !item.controller.signal.aborted && !disposed && readBase().writable &&
+      same(pendingGapRow(script, item.row.id), item.row);
+  }
+  async function localBinding(basis, owner, focus, automatic = null) {
+    if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest ||
+        automatic && !currentGap(automatic, document))
+      return refuse("The saved script changed. Reopen this footage.");
+    trustedPending = true; changed();
+    const unconfirmed = async () => {
+      if (automatic && !disposed) {
+        try {
+          const head = await readPresenterHead();
+          if (head?.revision === revision && head.digest === digest && same(head.document, document))
+            return refuse("Binding was not confirmed.");
+        } catch { /* unknown saved state still needs protection */ }
+      }
+      return refuse("Binding could not be confirmed. Reload the saved script.", true);
+    };
+    try {
+      const response = await send("/authoring/research-media", "POST", {
+        timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest,
+        expectedRowEditRevision: document.rowEditRevision ?? 0, ...owner, action: "bind",
+      }, automatic?.controller.signal, 125_000);
+      if (disposed) return { ok: false };
+      if (!response.ok) {
+        if (automatic && response.status >= 500) return await unconfirmed();
+        return refuse("Binding was not confirmed.", ![400, 401, 403, 404, 422, ...(automatic ? [409] : [])].includes(response.status));
+      }
+      const receipt = await response.json();
+      if (receipt.bound && receipt.revision === revision && receipt.digest === digest) return { ok: !automatic };
+      const saved = await request(`/authoring/projects/${projectId}/document`, {
+        method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+        headers, signal: AbortSignal.timeout(12000),
+      });
+      const head = saved.ok && await saved.json();
+      if (disposed) return { ok: false };
+      if (receipt.projectId !== projectId || receipt.revision !== revision + 1 ||
+          !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) || head.revision !== receipt.revision ||
+          head.digest !== receipt.digest || head.document?.id !== document.id ||
+          head.document.projectId !== projectId || automatic && !confirmedGap(head.document, automatic.row)) return refuse("Binding could not be confirmed. Reload the saved script.", true);
+      if (automatic) {
+        // Binding is preparation of the insertion, not another Undo action.
+        // An earlier unrelated edit may have saved the exact unresolved row
+        // in its snapshot. Carry only this verified occurrence into it.
+        const bound = gapRow(head.document, automatic.row.id);
+        for (const entry of [...undo, ...redo]) {
+          if (same(pendingGapRow(entry.document, automatic.row.id), automatic.row)) {
+            entry.document = { ...entry.document, activeDraft: { ...entry.document.activeDraft,
+              blocks: entry.document.activeDraft.blocks.map(row => row.id === bound.id ? bound : row) } };
+          }
+        }
+      } else {
+        undo.push({ document, label: "Bind verified footage", focus }); redo.length = 0; historyChanged();
+      }
+      document = head.document; revision = head.revision; digest = head.digest;
+      return { ok: true };
+    } catch { return disposed ? { ok: false } : await unconfirmed(); }
+    finally { trustedPending = false; changed(); }
+  }
+  // Shared writers can continue typing while a protected worker prepares the cut.
+  // Each attempt takes a fresh saved basis and proves the original active owner;
+  // the host's re-read and CAS refuse changes made during materialization.
+  async function liveGapBinding(item) {
+    const signal = item.controller.signal;
+    for (let attempt = 0; attempt < savedAttempts; attempt++) {
+      const at = await live.settledHead();
+      if (!at || !currentGap(item, at.document) || !currentGap(item, latest())) return { ok: false };
+      try {
+        const response = await send("/authoring/research-media", "POST", {
+          timelineProjectId: projectId, expectedRevision: at.revision, expectedDigest: at.digest,
+          expectedRowEditRevision: at.document.rowEditRevision ?? 0, clipRowId: item.row.id, action: "bind",
+        }, signal, 125_000);
+        const receipt = await response.json();
+        if (response.status === 409 && ["research_media_stale", "version_conflict"].includes(receipt?.error)) continue;
+        if (!response.ok || receipt.projectId !== projectId || receipt.revision !== at.revision + 1 ||
+            !savedDigest.test(receipt.digest)) return { ok: false };
+        if (!await live.arrived(receipt.revision)) return { ok: false };
+        const saved = await live.settledHead();
+        const ok = !!saved && saved.revision >= receipt.revision &&
+          (saved.revision !== receipt.revision || saved.digest === receipt.digest) &&
+          confirmedGap(saved.document, item.row) && confirmedGap(latest(), item.row);
+        if (ok && item.history) {
+          // When another revision has already arrived, only the exact bind
+          // revision can prove which row belongs to our history entry.
+          const response = saved.revision === receipt.revision ? null :
+            await send(`/authoring/projects/${projectId}/history/${receipt.revision}`, "GET");
+          const boundHead = response ? response.ok && await response.json() : saved;
+          if (boundHead?.revision === receipt.revision && boundHead.digest === receipt.digest &&
+              confirmedGap(boundHead.document, item.row))
+            item.history.row = structuredClone(gapRow(boundHead.document, item.row.id));
+        }
+        return { ok };
+      } catch { return { ok: false }; }
+    }
+    return { ok: false };
+  }
+  function prepareGap(next, use, history = null) {
+    const row = use && pendingGapRow(next, use.rowId);
+    if (!row || use.placementId !== row.id || gapBindings.has(row.id)) return;
+    const item = { row: structuredClone(row), status: "pending", controller: new AbortController(), history };
+    gapBindings.set(row.id, item);
+    // Do not await a queued edit from inside the placement command. The local
+    // writer serializes its single saved-head mutation; the shared writer uses CAS.
+    const task = live ? Promise.resolve().then(() => liveGapBinding(item)) : run(async () => {
+      if (!await acknowledged() || !currentGap(item, document)) return { ok: false };
+      return localBinding(headNow(), { clipRowId: row.id }, null, item);
+    });
+    item.promise = task.catch(() => ({ ok: false })).then(result => {
+      item.status = result.ok ? "ready" : "failed";
+      if (result.ok || !same(pendingGapRow(latest(), row.id), item.row)) gapBindings.delete(row.id);
+      changed();
+      return result;
+    });
+    changed();
+    return item.promise;
+  }
   const liveTrim = (basis, command, focus) => {
     const { payloadId, clipRowId } = command, refused = "Trim was not applied.";
     return onSavedFootage(basis, { payloadId, clipRowId }, "/authoring/research-trim", { command }, refused, async result => {
@@ -2370,34 +2619,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     bindFootage(basis, owner, focus) {
+      const automatic = gapBindings.get(owner.clipRowId);
+      if (automatic?.status === "pending" && currentGap(automatic, latest())) return automatic.promise;
       return run(async () => {
         group = null;
         if (live) return liveBinding(basis, owner);
-        if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest)
-          return refuse("The saved script changed. Reopen this footage.");
-        trustedPending = true; changed();
-        try {
-          const response = await send("/authoring/research-media", "POST", {
-            timelineProjectId: projectId, expectedRevision: revision, expectedDigest: digest,
-            expectedRowEditRevision: document.rowEditRevision ?? 0, ...owner, action: "bind",
-          }, undefined, 125_000);
-          if (!response.ok) return refuse("Binding was not confirmed.", ![400, 401, 403, 404, 422].includes(response.status));
-          const receipt = await response.json();
-          if (receipt.bound && receipt.revision === revision && receipt.digest === digest) return { ok: true };
-          const saved = await request(`/authoring/projects/${projectId}/document`, {
-            method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
-            headers, signal: AbortSignal.timeout(12000),
-          });
-          const head = saved.ok && await saved.json();
-          if (receipt.projectId !== projectId || receipt.revision !== revision + 1 ||
-              !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) || head.revision !== receipt.revision ||
-              head.digest !== receipt.digest || head.document?.id !== document.id ||
-              head.document.projectId !== projectId) return refuse("Binding could not be confirmed. Reload the saved script.", true);
-          undo.push({ document, label: "Bind verified footage", focus }); redo.length = 0; historyChanged();
-          document = head.document; revision = head.revision; digest = head.digest;
-          return { ok: true };
-        } catch { return refuse("Binding could not be confirmed. Reload the saved script.", true); }
-        finally { trustedPending = false; changed(); }
+        return localBinding(basis, owner, focus);
       });
     },
     trim(basis, command, focus, onRetryAcknowledged) {
@@ -2716,6 +2943,39 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!Number.isSafeInteger(pin?.clipVersion) || pin.clipVersion < 1) return null;
       const clip = await this.stashCatalog(pin.researchProjectId, pin.clipId);
       return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
+    },
+    async standaloneSoundEvidence(row, signal) {
+      // "Saved" can precede the shared head being shown. Never use evidence
+      // from an earlier revision, even when only another row's words changed.
+      let previousRevision = -1;
+      for (let attempt = 0; attempt < (live ? 2 : 1); attempt++) {
+        if (signal?.aborted) return null;
+        await settleAudioHead();
+        const at = read();
+        const sameOwner = now => !signal?.aborted && now.writable &&
+          same(soundOwner(now.document, row.id, row.payload.payloadId), row);
+        const current = () => {
+          const now = read();
+          return sameOwner(now) && now.settled && now.revision === at.revision && now.digest === at.digest;
+        };
+        if (!current() || !savedDigest.test(at.digest) || at.revision <= previousRevision) return null;
+        const response = await send("/authoring/research-media", "POST", {
+          timelineProjectId: projectId, expectedRevision: at.revision, expectedDigest: at.digest,
+          expectedRowEditRevision: at.document.rowEditRevision ?? 0, clipRowId: row.id, action: "sound",
+        }, signal, 125_000);
+        const receipt = await response.json().catch(() => null);
+        if (response.ok) {
+          if (receipt?.revision !== at.revision || receipt.digest !== at.digest ||
+              !["audible", "silent"].includes(receipt.audio)) return null;
+          if (current()) return { audio: receipt.audio, revision: at.revision, digest: at.digest };
+        } else if (response.status !== 409 || receipt?.error !== "research_media_stale") return null;
+        // A peer edit can invalidate a protected read while its worker runs.
+        // Permit one new read only after observing a newer saved head and the
+        // identical clip owner. Refusals, changed owners and cancellations stay closed.
+        if (!live || attempt > 0 || !sameOwner(read()) || !await refreshPresenterHead()) return null;
+        previousRevision = at.revision;
+      }
+      return null;
     },
     async stashSourcePreview(state, rowId, signal) {
       const current = () => {
@@ -3281,6 +3541,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * (no blockId) against the script's row-edit revision (classic applyBrowserCommand).
      */
     visual(rowId, command, label, focus, expectedCopy) {
+      if (command?.kind === "set_visual_only_clip_audio_policy") return changeStandaloneSound(rowId, command, label, focus);
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
@@ -3619,10 +3880,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (picker && blocked()) return refuse("Finish saving the script before choosing a visual.");
         if (picker && !stillGap && live && latest() !== document) throw scriptMoved;
         if (live && intent?.kind === "library-replace") return replaceFootage(intent, focus);
-        const at = stillGap ? (live ? await live.settledHead() : headNow()) : null;
-        if (stillGap && (!at || !Number.isSafeInteger(at.revision) || at.revision < 0 || !savedDigest.test(at.digest)))
+        const sharedLibraryGap = !!live && intent?.kind === "library-gap";
+        const at = stillGap || sharedLibraryGap ? (live ? await live.settledHead() : headNow()) : null;
+        if ((stillGap || sharedLibraryGap) && (!at || !Number.isSafeInteger(at.revision) || at.revision < 0 || !savedDigest.test(at.digest)))
           return refuse("Finish saving the script before choosing a gap.");
-        if (stillGap && (!read().writable || !current())) return refuse("The card placement is no longer current.");
+        if ((stillGap || sharedLibraryGap) && (!read().writable || !current())) return refuse("The card placement is no longer current.");
         const before = at?.document ?? document;
         let next, label, use;
         try {
@@ -3664,10 +3926,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
               ...identity, placement,
             });
-            if (!read().writable || !current() || picker && blocked() || document !== before ||
+            if (!read().writable || !current() || picker && blocked() || (!sharedLibraryGap && document !== before) ||
                 !resolveLibraryCard(before, libraryCatalog(), intent.source)) {
               return refuse("The footage changed before it was inserted. Choose it again.");
             }
+            if (sharedLibraryGap && !same(latest(), before)) throw scriptMoved;
             use = preparedLibraryUse(before, next, identity, placement);
             if (!use) return refuse("The prepared footage did not match the requested destination.");
             label = "Add footage";
@@ -3678,6 +3941,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             return refuse("The drop did not change the open script.");
           }
         } catch (error) {
+          if (error === scriptMoved) throw error;
           return refuse(error.message || "Card drop could not be applied.");
         }
         if (stillGap) {
@@ -3699,10 +3963,44 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           historyChanged();
           return { ok: true, focus, undoToken: undoEpoch };
         }
+        const pendingRow = sharedLibraryGap && use && pendingGapRow(next, use.rowId);
+        if (pendingRow) {
+          // The worker's verified binding is a saved-head write, not another
+          // user's edit. Record the original placement through guarded history
+          // rather than a Yjs insertion whose row a later binding changes.
+          if (!same(latest(), before)) throw scriptMoved;
+          const saved = await saveGuardedDocument(at, next, {
+            confirmStale: true, stale: "The script changed before the footage could be saved.",
+            refused: "The footage could not be saved.", unconfirmed: "The footage save could not be confirmed.",
+          });
+          if (saved.stale && await refreshPresenterHead().catch(() => null)) throw scriptMoved;
+          if (!saved.ok) return saved;
+          const history = { row: structuredClone(pendingRow), task: null };
+          const transitions = (before.rowTransitions ?? []).filter(item => item.state === "active" &&
+            next.rowTransitions?.some(updated => same(updated, { ...item, state: "needs_review" })));
+          live.recordSaved(label, { focus, replay: async direction => {
+            if (direction === "undo" && history.task) {
+              const item = gapBindings.get(history.row.id);
+              if (item?.status === "pending") item.controller.abort();
+              await history.task;
+            }
+            const result = await replayStillGap(direction, history.row, intent.target, transitions, true);
+            if (result.ok && direction === "redo" && history.row.researchGapAudioDefaultPending)
+              history.task = prepareGap(latest(), use, history);
+            return result;
+          } });
+          historyChanged();
+          history.task = prepareGap(latest(), use, history);
+          changed();
+          return { ok: true, focus, use, undoToken: undoEpoch,
+            ...(history.task ? { preparation: history.task } : {}) };
+        }
         commit({ document: before, label, focus }, next);
         changed();
         if ((library || picker) && !await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
-        return { ok: true, focus, ...(library ? { use } : {}), ...(library || picker ? { undoToken: undoEpoch } : {}) };
+        const preparation = intent?.kind === "library-gap" ? prepareGap(next, use) : undefined;
+        return { ok: true, focus, ...(library ? { use } : {}), ...(library || picker ? { undoToken: undoEpoch } : {}),
+          ...(preparation ? { preparation } : {}) };
       });
     },
     /** A label is shared Research state, not a change to the ScriptDocument. */
@@ -3733,7 +4031,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const index = undo.length - steps;
         if (index < 0 || steps < 1 || blocked()) return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
-        if (!undo.slice(index).some(entry => entry.presentation || entry.range || entry.labelEdit || entry.page || entry.shotReplacement))
+        if (!undo.slice(index).some(entry => entry.presentation || entry.range || entry.labelEdit || entry.page || entry.shotReplacement || entry.sound))
           return swap(undo, redo, index);
         let result;
         const redoStart = redo.length, priorRefresh = labelRefresh;
@@ -3793,7 +4091,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return shot ? retry.then(() => ({ redraw: document === shot })) : retry;
     },
     cancelWallCopy,
-    dispose() { recordingHold.dispose(); disposed = true; pendingTrim = null; clearRetry(); live?.close(); },
+    dispose() {
+      recordingHold.dispose();
+      disposed = true;
+      for (const item of gapBindings.values()) item.controller.abort();
+      gapBindings.clear();
+      pendingTrim = null;
+      clearRetry();
+      live?.close();
+    },
     /** The shared script or its save state changed without a command here. */
     refresh() { if (!queued) document = latest(); changed(); },
     /** Resolves once every queued edit has run and no save is in flight. */

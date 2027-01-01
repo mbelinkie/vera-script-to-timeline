@@ -17,7 +17,7 @@ import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, t
   transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { editIntroOutroV2, validIntroOutroCommandV2, type IntroOutroCommandV2 } from "./authoring-v2-intro-outro.js";
-import { rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
+import { standaloneClipSoundTransitionReasonV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -134,7 +134,7 @@ function restoreClearedNarration(
     const { selectedSourceRange } = visual.visualOnlyTiming;
     // A frozen system default can be discarded when the visual waits for words;
     // custom timing and active music matching cannot.
-    if (!slot || audioPolicy === "full" || visual.visualOnlyTiming.matchAudioDuration ||
+    if (!slot || (audioPolicy === "full" && pictureKind !== "clip") || visual.visualOnlyTiming.matchAudioDuration ||
         hasNondefaultAuthoredHoldV2(visual.visualOnlyTiming)) {
       return diagnostic("RANGE_SEQUENCE_UNRESOLVED", "Review this row’s picture timing and audio before adding narration.");
     }
@@ -142,7 +142,7 @@ function restoreClearedNarration(
       ...visual.payload,
       pictureKind,
       source,
-      audioPolicy,
+      audioPolicy: audioPolicy === "full" ? "mute" : audioPolicy,
       sourceUsage: selectedSourceRange ? { sourceInFrame: selectedSourceRange.startFrame } : null,
       ...(selectedSourceRange ? { selectedSourceRange } : {}),
       ...(visual.researchClip ? { researchClip: visual.researchClip } : {}),
@@ -351,6 +351,7 @@ export type RowEditCommandV2 =
   | { kind: "rename_visual_placement"; rowId: string; payloadId: string; name: string }
   /** Reorder the first and additional visuals together without changing their metadata. */
   | { kind: "reorder_visual_only"; rowId: string; payloadIds: string[] }
+  | StandaloneClipSoundCommandV2
   | { kind: "set_visual_only_hold"; rowId: string; payloadId: string; holdSeconds: number }
   /** Add a new source-free picture or promote an empty narration row, in one saved revision. */
   | { kind: "add_visual_to_wordless_row"; rowId: string; payloadId: string; slotId: string; visualType: "onscreen_placeholder" | "need_to_find" | "wall_of_text" | "web_capture" }
@@ -377,6 +378,59 @@ export type RowEditCommandV2 =
   | SplitRowCommandV2
   | JoinRowsCommandV2
   | StageDirectionEditCommandV2;
+
+/** A menu gesture addresses one exact saved clip, never another use of its source.
+ * Quiet is accepted only for an authorized replay of a previously saved Quiet policy. */
+export type StandaloneClipSoundCommandV2 = {
+  kind: "set_visual_only_clip_audio_policy";
+  rowId: string;
+  payloadId: string;
+  expectedRowVersion: number;
+  expectedPolicy: "full" | "quiet" | "mute";
+  policy: "full" | "mute";
+} | {
+  kind: "set_visual_only_clip_audio_policy";
+  rowId: string;
+  payloadId: string;
+  expectedRowVersion: number;
+  expectedPolicy: "full" | "quiet" | "mute";
+  policy: "quiet";
+  historyRevision: number;
+};
+
+export function validStandaloneClipSoundCommandV2(value: unknown): value is StandaloneClipSoundCommandV2 {
+  if (!plainObject(value) || !isJsonValue(value) || value.kind !== "set_visual_only_clip_audio_policy") return false;
+  const quiet = value.policy === "quiet";
+  return exactKeys(value, ["kind", "rowId", "payloadId", "expectedRowVersion", "expectedPolicy", "policy",
+      ...(quiet ? ["historyRevision"] : [])]) &&
+    uuid(value.rowId) && uuid(value.payloadId) &&
+    Number.isSafeInteger(value.expectedRowVersion) && Number(value.expectedRowVersion) > 0 &&
+    (value.expectedPolicy === "full" || value.expectedPolicy === "quiet" || value.expectedPolicy === "mute") &&
+    (value.policy === "full" || value.policy === "mute" ||
+      quiet && Number.isSafeInteger(value.historyRevision) && Number(value.historyRevision) >= 0);
+}
+
+/** Only a single bound clip in its own Draft row is a sound-switch owner. */
+export function standaloneClipSoundOwnerV2(document: ScriptDocumentV2, rowId: string, payloadId: string): VisualOnlyBlockV2 | undefined {
+  const matches = document.activeDraft.blocks.filter(block => block.id === rowId);
+  const row = matches[0];
+  if (matches.length !== 1 || row?.type !== "visual_only" || row.additionalVisuals?.length ||
+      row.clearedNarration || row.researchGapAudioDefaultPending || row.payload.payloadId !== payloadId ||
+      row.payload.kind !== "visual" || row.payload.pictureKind !== "clip" ||
+      row.payload.source.kind !== "media_reference" || !row.visualOnlyTiming.selectedSourceRange ||
+      row.visualOnlyTiming.matchAudioDuration || row.visualOnlyTiming.placementDuration) return undefined;
+  if (row.researchClip && (!row.frameBinding ||
+      row.frameBinding.mediaReferenceId !== row.payload.source.mediaReferenceId ||
+      row.frameBinding.clipId !== row.researchClip.clipId || row.frameBinding.clipVersion !== row.researchClip.clipVersion)) return undefined;
+  return row;
+}
+
+/** Trusted only when supplied by the authorized host, not by command JSON. */
+export interface TrustedStandaloneClipSoundV2 {
+  row: VisualOnlyBlockV2;
+  audio: "audible" | "silent";
+  quietHistoryRevision?: number;
+}
 
 /** Public bounded Stash ownership commands, used through applyRowEditV2. */
 export type StashFootageCommandV2 = Extract<RowEditCommandV2, {
@@ -1419,19 +1473,31 @@ function mirroredAttachmentPayload(noteId: string, clip: VisualOnlyBlockV2, slot
   };
 }
 
+/** Explicit transfer into narrated ownership consumes the pending default and mutes full clips.
+ * Non-clip Full remains unsupported; a refused edit discards its working clone. */
+function normalizeAttachedClipAudioV2(clip: VisualOnlyBlockV2): boolean {
+  if (clip.payload.audioPolicy === "full") {
+    if (clip.payload.pictureKind !== "clip" || !Number.isSafeInteger(clip.version + 1)) return false;
+    clip.payload.audioPolicy = "mute";
+    clip.version++;
+  }
+  delete clip.researchGapAudioDefaultPending;
+  return true;
+}
+
 /** Active representation mirrors the owned clip in one primary visual slot; no second clip row is created. */
-export function presentAttachedFootageForSortingV2(note: NarrationBlockV2): boolean {
+export function presentAttachedFootageForSortingV2(note: NarrationBlockV2, normalizeFullClip = false): boolean {
   const clip = note.attachedFootage?.clip;
   if (!clip) return true;
-  // A narration visual cannot represent independent full-source audio. Never mute it implicitly.
-  if (clip.payload.audioPolicy === "full") return false;
+  // Read/re-presentation callers remain strict. Only an actual narrated transfer may mute Full.
+  if (clip.payload.audioPolicy === "full" && !normalizeFullClip) return false;
   const sequence = note.primaryVisualSequence;
   const slot = sequence?.slots.length === 1 ? sequence.slots[0] : undefined;
   if (!slot || slot.kind !== "content" || slot.relation.kind !== "base" ||
     slot.boundaryBefore.kind !== "row_start" || slot.playoutPolicy !== "match_structural_interval" ||
     slot.payload.kind !== "on_camera" || slot.payload.presenterChoiceId !== null) return false;
   const mirror = mirroredAttachmentPayload(note.id, clip, slot.id);
-  if (!mirror) return false;
+  if (!mirror || (normalizeFullClip && !normalizeAttachedClipAudioV2(clip))) return false;
   slot.payload = mirror;
   return true;
 }
@@ -2321,6 +2387,7 @@ export function applyRowEditV2(
   // Exact previously saved intent, proved by the authorized document service.
   // Never sourced from a row command or browser-provided evidence.
   trustedYouTubeHistory?: YouTubePresentationV2,
+  trustedStandaloneClipSound?: TrustedStandaloneClipSoundV2,
 ): RowEditResultV2 {
   if (!plainObject(command)) return refused(document, "ROW_COMMAND_INVALID", "Provide a row edit command.");
   try {
@@ -2329,6 +2396,9 @@ export function applyRowEditV2(
     }
     if ((command.kind === "move_stash_research_item" || command.kind === "delete_stash_research_item") &&
         (!isJsonValue(command) || !isResearchStashCommandV2(command))) return refused(document, "ROW_COMMAND_INVALID", "Provide an exact saved Research occurrence and location.");
+    if (command.kind === "set_visual_only_clip_audio_policy" && !validStandaloneClipSoundCommandV2(command)) {
+      return refused(document, "ROW_COMMAND_INVALID", "Choose one exact standalone clip and sound policy.");
+    }
     if (command.kind === "edit_intro_outro" && !validIntroOutroCommandV2(command)) {
       return refused(document, "ROW_COMMAND_INVALID", "Provide one exact Intro or Outro change.");
     }
@@ -2685,7 +2755,8 @@ export function applyRowEditV2(
       const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ||
         command.kind === "edit_row_transition" && transitions[selectedIndex]?.effect === "Swish" ? "Swish" : undefined;
       if (!transitionRowShapeForEffectV2(divider.to, swish) || divider.from && !transitionRowShapeForEffectV2(divider.from, swish)) {
-        return refused(document, "ROW_TRANSITION_INELIGIBLE", swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition.");
+        return refused(document, "ROW_TRANSITION_INELIGIBLE", (command.kind === "add_row_transition" ? fullSoundTransitionReasonV2(divider, swish) : undefined) ??
+          (swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition."));
       }
       const fromId = divider.from?.id;
       const toId = divider.to.id;
@@ -2840,7 +2911,7 @@ export function applyRowEditV2(
     const newIds = copy.tokens.map((token) => token.id);
     let picture: { id: string; payload: NarratedVisualPayloadV2; version: number } | undefined;
     if (source.attachedFootage) {
-      if (!presentAttachedFootageForSortingV2(copy)) {
+      if (!presentAttachedFootageForSortingV2(copy, true)) {
         return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The attached footage needs one unambiguous source slot and quiet or muted audio.");
       }
       const slot = copy.primaryVisualSequence?.slots[0];
@@ -2969,6 +3040,11 @@ export function applyRowEditV2(
     const rows = selectedRows(blocks, command.rowIds);
     if (!rows) return refused(document, "ROW_SELECTION_INVALID", "Select an ordered contiguous run within one section.");
     moved = rows;
+    // Reordering a Draft row retains the exact pending occurrence. Stashing it
+    // changes ownership and must cancel the automatic default.
+    if (command.kind !== "move_rows") {
+      for (const row of rows) if (row.type === "visual_only") delete row.researchGapAudioDefaultPending;
+    }
     const from = blocks.findIndex((block) => block.id === rows[0]!.id);
     if (command.kind === "move_rows") {
       const index = gapIndex(blocks, command.destination);
@@ -3043,6 +3119,7 @@ export function applyRowEditV2(
           }
           const attached = structuredClone(row);
           delete attached.stashOrigin;
+          if (!normalizeAttachedClipAudioV2(attached)) return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The attached footage cannot be represented safely.");
           owner.attachedFootage = { clip: attached };
           reattached.add(row.id);
           continue;
@@ -3142,7 +3219,7 @@ export function applyRowEditV2(
       const row = stashRowById(working, rowId)!;
       row.stashOrigin = { kind: "row", parentRowId: entry.parentRowId, sectionId: entry.sectionId,
         ...anchors, returnEligible: true };
-      if (row.type === "narration" && !presentAttachedFootageForSortingV2(row)) {
+      if (row.type === "narration" && !presentAttachedFootageForSortingV2(row, true)) {
         return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The attached footage cannot be represented safely in the active row's visual slot.");
       }
     }
@@ -3469,6 +3546,27 @@ export function applyRowEditV2(
     markStashOriginEditedV2(source);
     const changedTarget = blocks[destinationIndex];
     if (changedTarget && changedTarget.type !== "section") markStashOriginEditedV2(changedTarget);
+  } else if (command.kind === "set_visual_only_clip_audio_policy") {
+    const row = standaloneClipSoundOwnerV2(working, command.rowId, command.payloadId);
+    if (!row || row.version !== command.expectedRowVersion || row.payload.audioPolicy !== command.expectedPolicy ||
+        !Number.isSafeInteger(row.version + 1) || grouped.has(command.rowId)) {
+      return refused(document, "CLIP_SOUND_STALE", "The saved clip changed. Open its menu again.");
+    }
+    if (row.payload.audioPolicy === command.policy) return refused(document, "ROW_EDIT_NO_CHANGE", "The clip already has that sound policy.");
+    if (command.policy !== "mute") {
+      const transitionReason = standaloneClipSoundTransitionReasonV2(document, row.id);
+      if (transitionReason) return refused(document, "CLIP_SOUND_TRANSITION", transitionReason);
+      if (!trustedStandaloneClipSound || !sameAuthoringJsonV2(trustedStandaloneClipSound.row, row)) {
+        return refused(document, "CLIP_SOUND_UNVERIFIED", "Verified clip audio is unavailable.");
+      }
+      if (trustedStandaloneClipSound.audio !== "audible") return refused(document, "CLIP_SOUND_NO_AUDIO", "This clip has no audio.");
+      if (command.policy === "quiet" && command.historyRevision !== trustedStandaloneClipSound.quietHistoryRevision) {
+        return refused(document, "CLIP_SOUND_HISTORY", "Quiet sound can only be restored from the saved history of this clip.");
+      }
+    }
+    row.payload.audioPolicy = command.policy;
+    row.version++;
+    markStashOriginEditedV2(row);
   } else if (command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match") {
     const candidates = command.kind === "set_visual_only_audio_match" && command.cueId === null
       ? [...blocks, ...(working.stash ?? []).flatMap((bundle) => bundle.rows)]
@@ -3799,6 +3897,7 @@ export function applyRowEditV2(
           return refused(document, "STASH_ATTACHMENT_BUNDLE_INVALID", "Choose an unused bundle ID for the released footage.");
         }
       }
+      if (!normalizeAttachedClipAudioV2(clip)) return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The attached footage cannot be represented safely.");
       note.attachedFootage = { clip };
     } else if (attachmentCommand.kind === "detach_stash_footage") {
       if (!note.attachedFootage) return refused(document, "STASH_ATTACHMENT_SLOT_EMPTY", "This note has no footage to detach.");
@@ -4118,7 +4217,7 @@ export function applyRowEditV2(
           completionCaused: firstCheck,
           completionManualRevision: checklist.manualRevision,
         };
-        if (!presentAttachedFootageForSortingV2(copied)) {
+        if (!presentAttachedFootageForSortingV2(copied, true)) {
           return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The copied note needs one safe visual slot for its owned footage.");
         }
         if (firstCheck) row.stashChecklist = {
@@ -4130,7 +4229,7 @@ export function applyRowEditV2(
       } else if (row) {
         row.stashOrigin = origins.get(entry.rowId)!;
         if (row.type === "visual_only") delete row.stashChecklist;
-        if (row.type === "narration" && !presentAttachedFootageForSortingV2(row)) {
+        if (row.type === "narration" && !presentAttachedFootageForSortingV2(row, true)) {
           return refused(document, "STASH_ATTACHMENT_VISUAL_CONFLICT", "The note needs an unambiguous primary visual slot and footage with an explicitly muted or quiet source-audio policy.");
         }
       }
@@ -4211,7 +4310,7 @@ export function applyRowEditV2(
     ...(stashWordPlacements.length ? { stashWordPlacements } : {}),
     ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
   };
-  if (transitionOnly || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "set_quote_passage_highlight" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
+  if (transitionOnly || command.kind === "set_visual_only_clip_audio_policy" || command.kind === "edit_presenter_choices" || command.kind === "edit_youtube_presentation" || command.kind === "edit_table_highlights" || command.kind === "place_direct_clip_audio" || command.kind === "place_row_audio" || command.kind === "edit_row" || command.kind === "edit_narration_text" || command.kind === "stash_selected_words" || command.kind === "insert_stash_note_words" || command.kind === "set_quote_passage_highlight" || command.kind === "rename_visual_placement" || command.kind === "reorder_visual_only" || command.kind === "set_visual_only_hold" || command.kind === "set_visual_only_audio_match" || command.kind === "add_visual_to_wordless_row" || command.kind === "set_wall_of_text_copy" || command.kind === "move_wordless_visual" || command.kind === "create_row_audio_span" || command.kind === "delete_row_audio_span" || command.kind === "create_row" || command.kind === "delete_rows" || command.kind === "save_stash_group" ||
     command.kind === "split_row" || command.kind === "join_rows" || command.kind === "create_section" ||
     command.kind === "rename_section" || command.kind === "delete_section_break") {
     const saved = serializedDocument(working);

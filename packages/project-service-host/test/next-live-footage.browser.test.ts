@@ -887,6 +887,47 @@ it("binds verified footage for both people", async () => {
   });
 }, 120_000);
 
+it("#2569/#2570 changes verified standalone sound for two signed-in writers without undoing the other writer's words", async () => {
+  await footage(true, async ({ h, rows, open, errors }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const selector = `[data-z31-footage][data-z31-placement="${rows[1]}"]`;
+    const sound = (page: Page) => page.locator(selector).locator("[data-z31-sound]").innerText();
+    const trigger = (page: Page) => page.locator(selector).locator("[data-vmore]");
+    const choose = async (page: Page, name: "Full sound" | "No sound") => {
+      await page.locator(selector).hover();
+      await trigger(page).click();
+      const menu = page.locator("[data-menu-pop]");
+      const choice = menu.getByRole("menuitemradio", { name, exact: true });
+      await expect.poll(() => choice.getAttribute("aria-disabled"), { timeout: 30_000 }).not.toBe("true");
+      await choice.click();
+      await menu.waitFor({ state: "hidden" });
+    };
+    const policy = async () => (await saved(h)).payload.audioPolicy;
+    expect(await policy()).toBe("full");
+    await choose(a, "No sound");
+    await expect.poll(policy, { timeout: 20_000 }).toBe("mute");
+    await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("No sound");
+    // Change the clip back while another signed-in writer edits a different row.
+    await caret(b, rows[0]!, 0);
+    await Promise.all([choose(a, "Full sound"), b.keyboard.type("Oh ")]);
+    await expect.poll(policy, { timeout: 30_000 }).toBe("full");
+    await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("Full sound");
+    await expect.poll(async () => (await savedTexts(h))[0], { timeout: 20_000 }).toMatch(/^Oh /u);
+    await a.locator("[data-undo]").click();
+    await expect.poll(policy, { timeout: 30_000 }).toBe("mute");
+    await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("No sound");
+    await expect.poll(async () => (await savedTexts(h))[0], { timeout: 20_000 }).toMatch(/^Oh /u);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(policy, { timeout: 30_000 }).toBe("full");
+    await b.reload();
+    await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("Full sound");
+    const viewer = await open("viewer");
+    await expect.poll(() => sound(viewer), { timeout: 20_000 }).toBe("Full sound");
+    expect(await trigger(viewer).count()).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
 it("turns the YouTube presentation on and off for both people, with Undo and Redo", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);

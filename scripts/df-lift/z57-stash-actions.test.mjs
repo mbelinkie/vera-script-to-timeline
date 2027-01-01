@@ -1013,6 +1013,7 @@ test("#2226 one compatible Stash visual can return to an exact narrated row, wit
   const clip = model.stash[0].rows.find(row => row.id === "clip");
   clip.payload = { kind: "visual", pictureKind: "clip", payloadId: "placed", source: { kind: "media_reference" } };
   clip.visualOnlyTiming = { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 30 } };
+  clip.payload.audioPolicy = "full";
   const chooser = createPlacementChooser(model, "clip");
   const choice = chooser.choices.find(choice => choice.intent.kind === "stash_insert_intent");
   assert.match(choice.label, /attach to words later/);
