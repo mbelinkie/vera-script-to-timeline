@@ -839,9 +839,15 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         package.manifest["events"].append(music_event)
     if combined or scenario in {"intro-only", "outro-only"}:
         root_event = package.view["events"][0]["v2Event"]
+        manifest_event = next(
+            event
+            for event in package.manifest["events"]
+            if event["eventId"] == root_event["eventId"]
+        )
         root_event["provenance"].update(
             blockId="video-row", sequenceId="video-sequence"
         )
+        manifest_event["provenance"].update(root_event["provenance"])
         show_items = [
             {"kind": kind, "rowId": kind + "-row"}
             for kind in ("intro", "outro")
@@ -907,7 +913,11 @@ def test_quote_background_build_uses_the_measured_profile_or_warns(
         assert adapter.mutations == 0
         assert not placements
         return
-    assert result["status"] == "verified", result
+    assert result["status"] == "verified", (
+        result.get("failureStage"),
+        result.get("failureType"),
+        result.get("discrepancies"),
+    )
     assert adapter.calls.count("place_event") == len(package.view["events"])
     if combined or scenario == "swish-music":
         assert adapter.calls.count("apply_v2_transition") == 1
