@@ -48,6 +48,14 @@ function script(seed: ScriptDocumentV2): ScriptDocumentV2 {
   const narrated = researchNestedNote(762000), slot = narrated.primaryVisualSequence!.slots[0]!;
   if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing narrated footage");
   for (const payload of [slot.payload, narrated.overlayEvents[0]!.payload]) payload.researchClip = snapshotResearchCandidateV2(cue);
+  const closer = narrated.tokens[1]!;
+  narrated.primaryVisualSequence!.slots.push({
+    id: researchId(762099), kind: "content", version: 1, relation: { kind: "sequential" },
+    boundaryBefore: { kind: "spoken_word", anchor: { blockId: narrated.id, tokenId: closer.id,
+      affinity: "before", quotedWord: closer.value, anchorVersion: narrated.version } },
+    payload: { kind: "on_camera", presenterChoiceId: null, framing: "wide" },
+    playoutPolicy: "match_structural_interval",
+  });
   seed.activeDraft.blocks = [narration!, bound, ...clips.slice(1).map((item, i) => occurrence(760100 + i * 10, item)),
     { ...occurrence(760900, word), id: PLAYER_ROW }, narrated];
   const stashed = [...[...clips, long].map((item, i) => occurrence(761100 + i * 10, item)), { ...occurrence(761900, word), id: PLAYER_STASH }];
@@ -312,6 +320,35 @@ describe.each(views)("for a signed-in %s at %i x %i", (role, width, height) => {
   }, 60_000);
 });
 
+async function tipBesideMark(mark: Locator, width: number) {
+  const tip = mark.locator("[data-approximate-times-tip]");
+  await tip.waitFor();
+  const [m, t] = [(await mark.boundingBox())!, (await tip.boundingBox())!];
+  // Its left edge is the mark's, moved in only as far as the window needs.
+  expect(Math.abs(t.x - Math.max(8, Math.min(m.x, width - t.width - 8)))).toBeLessThanOrEqual(1);
+  expect(Math.min(Math.abs(t.y - (m.y + m.height + 3)), Math.abs(t.y + t.height + 3 - m.y))).toBeLessThanOrEqual(1);
+}
+
+it("keeps the approximate tooltip beside footage sharing a desktop row with a Wide placeholder", async () => {
+  const { page, close } = await open("editor", 1280, 800);
+  try {
+    const row = page.locator("#z20-script [data-rowband]").filter({
+      has: page.locator('[data-z30-framing="wide"] [data-view-thumbnail="design"]:empty'),
+    }).filter({ has: page.locator(MARK) });
+    await expect.poll(() => row.count()).toBe(1);
+    const mark = row.locator('[data-z31-kind="primary"] ' + MARK);
+    await mark.hover();
+    await tipBesideMark(mark, 1280);
+    await page.mouse.move(2, 2);
+    await mark.focus();
+    await tipBesideMark(mark, 1280);
+    await page.keyboard.press("Escape");
+    await mark.locator("[data-approximate-times-tip]").waitFor({ state: "detached" });
+  } finally {
+    await close();
+  }
+}, 60_000);
+
 it.each(sizes)("#2228: keeps the sentence beside its mark at every text size, at %i x %i", async (width, height) => {
   const { page, close } = await open("editor", width, height, "&panel=stash");
   const slide = async (selector: string, key: string) => {
@@ -323,14 +360,9 @@ it.each(sizes)("#2228: keeps the sentence beside its mark at every text size, at
   const beside = async (mark: Locator) => {
     await mark.scrollIntoViewIfNeeded();
     await mark.focus();
-    const tip = mark.locator("[data-approximate-times-tip]");
-    await tip.waitFor();
-    const [m, t] = [(await mark.boundingBox())!, (await tip.boundingBox())!];
-    // Its left edge is the mark's, moved in only as far as the window needs.
-    expect(Math.abs(t.x - Math.max(8, Math.min(m.x, width - t.width - 8)))).toBeLessThanOrEqual(1);
-    expect(Math.min(Math.abs(t.y - (m.y + m.height + 3)), Math.abs(t.y + t.height + 3 - m.y))).toBeLessThanOrEqual(1);
+    await tipBesideMark(mark, width);
     await page.keyboard.press("Escape");
-    await tip.waitFor({ state: "detached" });
+    await mark.locator("[data-approximate-times-tip]").waitFor({ state: "detached" });
   };
   for (const key of ["Home", "End"]) {
     await slide("[data-topaa]", key);
