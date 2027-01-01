@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { about, createPaidRequests, directStart, lastMinute, length, month, paidRefusal, providerLine, readPaidEstimate, readPaidRequestList,
-  readPaidRun, readPaidSpending, sentText, when, wholeMoney, type PaidRequest } from "../browser/next/paid-requests.js";
+  readPaidJobLookup, readPaidRun, readPaidSpending, sentText, when, wholeMoney, type PaidRequest } from "../browser/next/paid-requests.js";
 
 const projectId = randomUUID(), person = { userId: randomUUID(), displayName: "Wren Okafor" };
 const request = (next: Partial<PaidRequest> = {}): PaidRequest => ({ id: randomUUID(), projectId, source: { id: randomUUID(), title: "Interview" },
@@ -25,6 +25,15 @@ describe("what the page believes about paid requests (#1170)", () => {
     expect(readPaidSpending({ spentMicros: 1, heldMicros: 0, limitMicros: null, remainingMicros: null })).toBeNull();
     expect(readPaidRun({ batch: { id: projectId }, items: [{ status: "ready", state: "blocked" }] }).phase).toBe("stopped");
     expect(() => readPaidRun({ batch: { id: projectId }, items: [] })).toThrow();
+    const sourceId = randomUUID();
+    const receipt = { id: randomUUID(), batchId: projectId, catalogVideoId: sourceId, status: "ready", state: "queued", createdAt: "2026-12-07T10:42:00.000Z" };
+    expect(readPaidJobLookup({ blocksStart: true, job: receipt }, sourceId)).toMatchObject({ blocksStart: true, job: { batchId: projectId, phase: "running" } });
+    expect(readPaidJobLookup({ blocksStart: false, job: null }, sourceId)).toEqual({ blocksStart: false, job: null });
+    expect(readPaidJobLookup({ blocksStart: true, job: { ...receipt, state: "failed" } }, sourceId)).toMatchObject({ blocksStart: true, job: { phase: "stopped" } });
+    for (const invalid of [{ blocksStart: true, job: null }, { blocksStart: false }, { blocksStart: false, job: { ...receipt, catalogVideoId: randomUUID() } },
+      { blocksStart: false, job: { ...receipt, state: "unknown" } }, { blocksStart: false, job: { ...receipt, status: "duplicate" } }]) {
+      expect(() => readPaidJobLookup(invalid, sourceId)).toThrow();
+    }
   });
 
   it("says amounts, lengths and times plainly", () => {
