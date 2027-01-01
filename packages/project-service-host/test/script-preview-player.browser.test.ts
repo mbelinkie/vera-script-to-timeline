@@ -207,7 +207,9 @@ it("plays and scrubs the same article camera and highlights under the quote back
     preview.player.pause();
     return seen;
   }, { start, end });
-  const selected = [played.find(sample => sample.frame < start + 10), played.find(sample => sample.frame >= start + 25 && sample.frame < start + 40), played.find(sample => sample.frame >= start + 64)];
+  // The quote envelope starts two frames after its range begins, then eases in over
+  // twelve frames. Sample the fully held effect, not its intentionally clear lead-in.
+  const selected = [played.find(sample => sample.frame < start + 10), played.find(sample => sample.frame >= start + 38 && sample.frame < start + 50), played.find(sample => sample.frame >= start + 64)];
   for (const sample of selected) {
     expect(sample).toBeDefined();
     await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), sample!.frame);
@@ -220,6 +222,10 @@ it("plays and scrubs the same article camera and highlights under the quote back
   expect(selected[1]!.filter).toContain("blur(");
   expect(selected[2]!.filter).toBe("none");
   expect(await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL())).not.toBe(wide);
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), quote.startFrame + 1);
+  expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toBe("none");
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), quote.startFrame + 14);
+  expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toContain("blur(");
   await load(plan);
   await expect.poll(() => canvas.isVisible()).toBe(false);
   expect(errors).toEqual([]);
