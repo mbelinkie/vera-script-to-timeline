@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import { createRowEditSessionV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { compileTimelineV2, planWallCountdownsV2 } from "../src/compiler-core-v2.js";
 import { EV24_SETTING_HASH } from "../src/ev24-identity.js";
 import { readEv24AutomaticText } from "../src/ev24-lower-third.js";
+import { graphicBackgroundAt } from "../browser/graphic-background-effect.js";
 import type {
   CompilerDependenciesV2, ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2, NarrationTokenTimingMapV2, OverlayEventV2, RowAudioSpanIntentV2,
   ScriptDocumentV2, TimelineManifestV2, VisualOnlyBlockV2,
@@ -265,6 +266,36 @@ describe("preview plan against the build compiler", () => {
       expect(plan.pictures.at(-1)).toMatchObject({ kind: "wall_of_text", status: "available", source: { text: "Read this" } });
     }
   });
+
+  it("does not schedule a countdown over a known offline preceding clip", () => {
+    const { document, dependencies } = JSON.parse(readFileSync(new URL("issue_173/compiler/flat.input.golden.json", data), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    const id = freshIds(77100);
+    const wall = wordless(id, "z0", { kind: "visual", payloadId: id(), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Read this" }, audioPolicy: "mute" }, { durationOverrideMs: 4000 });
+    document.activeDraft.blocks.push(wall);
+    const base = { ...inputFor(document, dependencies), countdownAssetFrames: 72 };
+    const unchecked = buildPreviewPlanV2(base);
+    const countdown = unchecked.graphics.find(item => item.id === `countdown:${wall.payload.payloadId}`);
+    if (countdown?.kind !== "countdown") throw new Error("Expected preceding clip countdown in fixture");
+    const clip = unchecked.pictures.find(item => item.id === countdown.pictureId);
+    if (!clip?.mediaReferenceId) throw new Error("Expected a media reference on preceding clip");
+    const mediaReferenceId = clip.mediaReferenceId;
+    expect(clip.status).toBe("unchecked");
+
+    const available = buildPreviewPlanV2({ ...base, media: [{ mediaReferenceId, status: "available" }] });
+    expect(available.pictures.find(item => item.id === clip.id)?.status).toBe("available");
+    expect(available.graphics.find(item => item.id === countdown.id)).toEqual(countdown);
+
+    const offline = buildPreviewPlanV2({ ...base, media: [{ mediaReferenceId, status: "offline" }] });
+    expect(offline.graphics).toEqual(unchecked.graphics.filter(item => item.id !== countdown.id));
+    expect(offline.pictures.find(item => item.id === clip.id)).toMatchObject({
+      status: "offline", card: `Media offline: ${clip.name}`, startFrame: clip.startFrame, endFrame: clip.endFrame,
+    });
+    expect(offline.pictures.find(item => item.id === wall.payload.payloadId)).toEqual(unchecked.pictures.find(item => item.id === wall.payload.payloadId));
+    expect(offline.shots).toEqual(unchecked.shots);
+    expect(offline.rows).toEqual(unchecked.rows);
+    expect(offline.durationFrames).toBe(unchecked.durationFrames);
+    expectSound(offline, document);
+  });
 });
 
 /** A short script as it looks half way through writing: every gap the player must survive. */
@@ -334,6 +365,34 @@ describe("preview plan for an unfinished script", () => {
     expect(plan.sounds.filter((sound) => sound.kind === "narration").map((sound) => sound.rowId)).toEqual([plan.rows[0]!.rowId]);
   });
 
+  it.each(["", "[Show harbor]"])("marks a default picture hold estimated in a no-spoken-words row (%j)", text => {
+    const id = freshIds(77200);
+    const empty = narration(id, "", "a");
+    const held = narration(id, text, "b", visual(id, 1));
+    const next = narration(id, "Then the harbor calms.", "c");
+    const document = documentOf(id, [empty, held, next]);
+    const holdMs = 3000;
+    const frames = Math.ceil(holdMs / 1000 * RATE.numerator / RATE.denominator);
+    const plan = buildPreviewPlanV2({ document, frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: holdMs });
+    expect(plan.rows[0]).toMatchObject({
+      rowId: empty.id, startFrame: 0, endFrame: 0, timing: "measured",
+      wordTiming: null, narration: "none", voice: "silent", words: [],
+    });
+    expect(plan.rows[1]).toMatchObject({
+      rowId: held.id, startFrame: 0, endFrame: frames, timing: "estimated",
+      wordTiming: null, narration: "none", voice: "silent", words: [],
+    });
+    expect(plan.pictures.find(item => item.id === baseId(held))).toMatchObject({
+      rowId: held.id, startFrame: 0, endFrame: frames, timing: "estimated",
+    });
+    expect(plan.rows[1]!.notices).toContain("Nothing is spoken here; the picture is held for the default time.");
+    expect(plan.sounds.some(sound => sound.rowId === held.id)).toBe(false);
+    expect(plan.rows[2]).toMatchObject({ rowId: next.id, startFrame: frames,
+      endFrame: frames + Math.ceil(4 * 60 / 150 * RATE.numerator / RATE.denominator),
+      timing: "estimated", narration: "missing", voice: "silent", wordTiming: "estimated" });
+    expectSound(plan, document);
+  });
+
   it("stacks pictures, returns from a cutaway, and carries one picture over a row boundary", () => {
     const { input, rows, mapPicture, spanning } = unfinished();
     const plan = buildPreviewPlanV2(input);
@@ -359,17 +418,90 @@ describe("preview plan for an unfinished script", () => {
     const { id, input, rows } = unfinished();
     const slot = rows.last.primaryVisualSequence!.slots[0] as ContentSlot;
     slot.payload = { ...visual(id, 1), displayName: "Calm", showResearchStillCredit: true, researchStill: { title: "Calm", credit: " Photo: A. Keeper " } } as NarratedVisualPayloadV2;
-    const quote = { ...overlay(id, rows.last, 0, 1), quoteBox: { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4", italicSpan: null, templateRevision: digest("t"), backgroundPayloadId: id() } };
-    const table = { ...overlay(id, rows.last, 2, 3), table: { templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274" as const,
+    const quote = { ...overlay(id, rows.last, 0, 1), backgroundEffect: { enabled: true, blur: .015, darken: .4 }, quoteBox: { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4", italicSpan: null, templateRevision: digest("t"), backgroundPayloadId: id() } };
+    const table = { ...overlay(id, rows.last, 2, 3), backgroundEffect: { enabled: false, blur: .02, darken: .5 }, table: { templateRevision: "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274" as const,
       values: { title: "Tides", tableData: [["Day", "High"], ["Mon", "4.1"]] as [[string, string], [string, string]], layout: "auto" as const, highlightRows: [1], tableTextSize: 60, shrinkToFit: false, highlightWord: wordAnchor(rows.last, 3) } } };
     // Overlapping graphics are kept too, although the build would ask for a change.
     rows.last.overlayEvents.push(quote, table, overlay(id, rows.last, 1, 2, { ...visual(id, 1), displayName: "Over the photo" }));
     const plan = buildPreviewPlanV2(input);
     const last = plan.rows.at(-1)!;
     expect(plan.graphics.find((item) => item.kind === "quote_box")).toMatchObject({ quote: "It rang twice.", speaker: "Ada", speakerTitle: "Keeper", citation: "Log, p. 4", startFrame: last.startFrame });
-    expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, highlightFrame: last.words[3]!.startFrame });
+    expect(plan.graphics.find((item) => item.kind === "quote_box")?.backgroundEffect).toEqual(quote.backgroundEffect);
+    expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, backgroundEffect: table.backgroundEffect, highlightFrame: last.words[3]!.startFrame });
     // The credit leaves when another picture covers the photo.
     expect(plan.graphics.filter((item) => item.kind === "photo_credit")).toEqual([expect.objectContaining({ text: "Photo: A. Keeper", startFrame: last.startFrame, endFrame: last.words[1]!.startFrame })]);
+  });
+
+  it("moves the background effect when the graphic's first or last word changes, and Undo puts both back", () => {
+    const id = freshIds(2549_000);
+    const row = narration(id, "One ferry leaves at dawn and nine more follow it before the harbor bell rings twice at noon.", "r0");
+    const quoteBox = { researchQuoteId: id(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4",
+      italicSpan: null, templateRevision: digest("quote"), backgroundPayloadId: id() };
+    row.overlayEvents.push({ ...overlay(id, row, 2, 14), quoteBox, backgroundEffect: { enabled: true, blur: .015, darken: .4 } });
+    const session = createRowEditSessionV2(documentOf(id, [row]));
+    const look = () => {
+      const plan = buildPreviewPlanV2({ document: session.document, frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000 });
+      const { startFrame, endFrame } = plan.graphics.find((item) => item.kind === "quote_box")!;
+      return { startFrame, endFrame, words: plan.rows[0]!.words, darken: Array.from({ length: plan.durationFrames }, (_, frame) => graphicBackgroundAt(frame, plan.graphics, RATE).darken) };
+    };
+    const move = (from: number, to: number) => {
+      const now = narrationRows(session.document)[0]!, event = now.overlayEvents[0]!;
+      const result = session.apply({ kind: "edit_row", rowId: now.id, row: { ...now, overlayEvents: [{ ...event, version: event.version + 1, timing: overlay(id, now, from, to).timing }] } });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    };
+    const expectOn = ({ startFrame, endFrame, words, darken }: ReturnType<typeof look>, first: number) => {
+      expect(startFrame).toBe(words[first]!.startFrame);
+      expect(darken.findIndex(Boolean)).toBe(startFrame + 3);
+      expect(darken[startFrame + 14]).toBeCloseTo(.4, 9);
+      expect(darken[endFrame - 10]).toBeCloseTo(.4, 9);
+      expect(darken.slice(endFrame - 1).every((value) => value === 0)).toBe(true);
+    };
+    const before = look();
+    expectOn(before, 2);
+    move(6, 14);
+    const later = look();
+    expectOn(later, 6);
+    expect(later.endFrame).toBe(before.endFrame);
+    move(6, 10);
+    const shorter = look();
+    expectOn(shorter, 6);
+    expect(shorter.endFrame).toBeLessThan(later.endFrame);
+    expect(session.undo().ok).toBe(true);
+    expect(look()).toEqual(later);
+    expect(session.undo().ok).toBe(true);
+    expect(look()).toEqual(before);
+  });
+
+  it("gives a still the build's slow zoom, and none where the build holds it", () => {
+    const id = freshIds(2549_500), row = narration(id, "One ferry leaves at dawn.", "r0"), slot = row.primaryVisualSequence!.slots[0] as ContentSlot;
+    const automatic = { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .5, focusY: .5, scale: 1.2 } };
+    const picture = (change: object, more: Partial<PreviewPlanInputV2> = {}) => {
+      const payload = { ...visual(id, 1), imageMotion: undefined, ...change } as unknown as NarratedVisualPayloadV2;
+      for (const key of ["framingPolicy", "imageMotion"] as const) if (payload[key] === undefined) delete payload[key];
+      slot.payload = payload;
+      const { framingPolicy, zoom } = buildPreviewPlanV2({ document: documentOf(freshIds(2549_800), [row]), frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000, ...more }).pictures[0]!;
+      return { framingPolicy, zoom };
+    };
+    const own = { mode: "native_dynamic_zoom" as const, start: { focusX: .5, focusY: .5, scale: 1 }, end: { focusX: .5, focusY: .5, scale: 1.1 }, easing: "linear" as const };
+    expect(picture({ framingPolicy: undefined })).toEqual({ framingPolicy: "cover", zoom: automatic });
+    expect(picture({ framingPolicy: "contain" })).toEqual({ framingPolicy: "contain", zoom: undefined });
+    expect(picture({ framingPolicy: "contain", imageMotion: own }).zoom).toEqual({ start: own.start, end: own.end });
+    expect(picture({ framingPolicy: "contain" }, { imageMotionDefault: own }).zoom).toEqual({ start: own.start, end: own.end });
+    expect(picture({ framingPolicy: undefined }, { imageMotionDefault: { mode: "none" } })).toEqual({ framingPolicy: "cover", zoom: undefined });
+    expect(picture({ framingPolicy: undefined, imageMotion: own }, { imageMotionDefault: { mode: "none" } })).toEqual({ framingPolicy: "cover", zoom: { start: own.start, end: own.end } });
+    expect(picture({ framingPolicy: "contain", imageMotion: { mode: "none" } }, { imageMotionDefault: own })).toEqual({ framingPolicy: "contain", zoom: undefined });
+    expect(picture({ pictureKind: "graphic", framingPolicy: "contain" }, { imageMotionDefault: own })).toEqual({ framingPolicy: "contain", zoom: { start: own.start, end: own.end } });
+    expect(picture({ pictureKind: "graphic", framingPolicy: "contain" })).toEqual({ framingPolicy: "contain", zoom: undefined });
+    // A page fills the frame to zoom, unless its zoom is off or it is held.
+    const page = { pictureKind: "capture", framingPolicy: "contain" };
+    expect(picture(page)).toEqual({ framingPolicy: "cover", zoom: automatic });
+    expect(picture({ ...page, imageMotion: { mode: "none" } })).toEqual({ framingPolicy: "contain", zoom: undefined });
+    expect(picture({ ...page, pageFraming: { target: { kind: "auto" }, startPercent: 0, endPercent: 0 } }, { imageMotionDefault: own }).zoom).toBeUndefined();
+    expect(picture({ ...page, articlePresentation: {} }).zoom).toBeUndefined();
+    const { input } = unfinished();
+    const unchangedKinds = new Set(["clip", "on_camera"]);
+    const unchanged = (plan: PreviewPlanV2) => plan.pictures.filter(item => unchangedKinds.has(item.kind));
+    expect(unchanged(buildPreviewPlanV2({ ...input, imageMotionDefault: own }))).toEqual(unchanged(buildPreviewPlanV2(input)));
   });
 
   it("plays music across rows, past an empty one, and says when the file is missing", () => {

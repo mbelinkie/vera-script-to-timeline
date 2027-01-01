@@ -11,6 +11,7 @@ from typing import Any
 
 from .build_jobs import NeedsAction
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
+from .graphic_background_native import enabled_graphics, is_copy
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import (
     LATER_FRAMING,
@@ -61,6 +62,7 @@ def _read_items(
     stamps_by_event: Mapping[str, str],
     *,
     allow_copies: bool = False,
+    has_backgrounds: bool = False,
 ) -> dict[str, dict[str, Any]]:
     copied_events = {stamp: event for event, stamp in stamps_by_event.items()}
     current: dict[str, dict[str, Any]] = {}
@@ -85,6 +87,14 @@ def _read_items(
                     continue
                 before = saved_items.get(uid)
                 stamps = _vera_stamps(item)
+                if (
+                    has_backgrounds
+                    and kind == "video"
+                    and before is None
+                    and not stamps
+                    and is_copy(item)
+                ):
+                    continue  # VERA's blurred picture, not a clip an editor added.
                 copy_of = None
                 if allow_copies and before is None and len(stamps) == 1:
                     copy_of = copied_events.get(stamps[0])
@@ -356,7 +366,13 @@ def observe_current(
         project_uid=saved["resolveProjectId"],
         timeline_uid=saved["timelineId"],
     )
-    current = _read_items(timeline, saved_items, stamps, allow_copies=allow_copies)
+    current = _read_items(
+        timeline,
+        saved_items,
+        stamps,
+        allow_copies=allow_copies,
+        has_backgrounds=bool(enabled_graphics(view)),
+    )
     transitions = _observe_transitions(timeline)
     _assert_readback_target(manager, project_uid, timeline_uid)
 

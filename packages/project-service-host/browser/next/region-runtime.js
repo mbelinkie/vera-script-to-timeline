@@ -206,6 +206,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   // Each mount owns its cleanup stack. On a script-only redraw the header
   // keeps its live DOM, listeners and resize subscription; other owners do not.
   const disposals = new Map();
+  const unsavedChanges = new Set();
   // #1979: what a script redraw must not take away. An owner that stays registers
   // how it follows the new script; one that is replaced leaves its view for its successor.
   const redraws = new Map(), carries = new Map();
@@ -240,6 +241,10 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       if (typeof dispose !== "function") throw new Error("Expected region cleanup");
       if (!owner) throw new Error("Cleanup must be registered during region mount");
       disposals.get(owner).push(dispose);
+    },
+    trackUnsavedChanges(isDirty) {
+      ctx.defer(() => unsavedChanges.delete(isDirty));
+      unsavedChanges.add(isDirty);
     },
     /** For an owner kept mounted by a script redraw: runs in its place in the mount order. */
     onScriptRedraw(update) {
@@ -361,6 +366,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     if (errors.length) throw new AggregateError(errors, "Region release failed");
   }
   return {
+    hasUnsavedChanges: () => [...unsavedChanges].some(isDirty => isDirty()),
     prepare() {
       allStyles = orderedStyles(regions);
       for (const region of regions) region.prepare?.(ctx);
@@ -368,14 +374,16 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     },
     // Ordered pre-reads supply data needed by state styles and early mounts.
     // The shared scope is temporary for this load; neither it nor get enters the receipt.
-    async readRegions(savedProject, get) {
-      ctx.savedProject = savedProject;
+    async readRegions(savedProject, get, { background } = {}) {
+      // Startup catalog reads may outlive the first mount and script redraws.
+      const reading = Object.create(ctx, { savedProject: { value: savedProject } });
       const scope = new Map();
       try {
-        for (const region of regions) await region.read?.(ctx, get, scope);
+        for (const region of regions) {
+          if (background === undefined || Boolean(region.backgroundRead) === background) await region.read?.(reading, get, scope);
+        }
       } finally {
         scope.clear();
-        ctx.savedProject = undefined;
       }
     },
     /** A dedicated saved command can refresh a region-owned read without a

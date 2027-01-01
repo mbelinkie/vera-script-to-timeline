@@ -14,6 +14,8 @@ test("r36 clamps narrated headlines only, in both lifted role variants", async (
   assert.deepEqual(rule[1].trim().split(/;\s*/u).filter(Boolean), [
     "display: -webkit-box", "-webkit-box-orient: vertical", "-webkit-line-clamp: 2", "line-clamp: 2",
   ]);
+  assert.equal(css.match(/(?:^|[;{])\s*(?:-webkit-)?line-clamp\s*:/gu)?.length, 2,
+    "no additional clamp rule for Sorting inspection or other templates");
   for (const state of states) {
     const { variants } = await import(new URL("z31-footage-" + state + ".generated.js", directory));
     for (const { tree, slots } of Object.values(variants)) {

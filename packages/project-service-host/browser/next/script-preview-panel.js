@@ -90,6 +90,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   function draw() {
     if (closed) return;
     const state = player.state(), empty = !plan?.durationFrames, active = busy();
+    root.dataset.youtubePlaying = String(active);
     const label = active ? "Pause" : "Play";
     if (verb.data !== label) { verb.data = label; symbol.textContent = active ? "❚❚" : "▶"; }
     for (const element of [play, only]) element.disabled = empty && problem !== messages.failed;
@@ -277,6 +278,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     },
     dispose() {
       closed = true;
+      delete root.dataset.youtubePlaying;
       view.clearTimeout(timer);
       if (clockTimer !== null) view.clearInterval(clockTimer);
       asking?.abort();

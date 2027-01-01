@@ -217,6 +217,11 @@ describe("#800 / #961 logged clip audio intent", () => {
       state.workerExit = 5;
       await setWorker();
       expect((await post("prepare"))?.status).toBe(403);
+      state.workerExit = 7;
+      await setWorker();
+      const busy = await post("prepare");
+      expect(busy?.status).toBe(503);
+      expect(await busy!.json()).toEqual({ error: "Research is busy. Try again shortly." });
       state.workerExit = 4;
       await setWorker();
       expect((await post("prepare"))?.status).toBe(422);

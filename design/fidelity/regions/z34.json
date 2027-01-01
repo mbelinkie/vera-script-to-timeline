@@ -46,7 +46,7 @@
           {
             "action": "focus",
             "target": {
-              "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]"
+              "selector": "#z20-script [data-prose=\"5f3effa5-d8d8-5842-9810-252582cf134b\"]"
             }
           }
         ]
@@ -98,7 +98,7 @@
           {
             "action": "focus",
             "target": {
-              "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]"
+              "selector": "#z20-script [data-prose=\"5f3effa5-d8d8-5842-9810-252582cf134b\"]"
             }
           }
         ]

@@ -1,3 +1,4 @@
+import { condition, identifyUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { instantiate } from "./z62-history.generated.js";
 import { instantiate as checkpointLabel } from "./z62-checkpoint-label.generated.js";
 import { instantiate as checkpointControls } from "./z62-checkpoint-controls.generated.js";
@@ -71,6 +72,10 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
   const readOnly = isAuthoringRole(role) && isAuthoringReadOnly(role);
   const root = part("0", true);
   root.setAttribute("data-z62-history", view.updating ? (available ? "stale" : "loading") : result.status);
+  root.setAttribute("data-audit-restore-pending", String(!!view.restorePending));
+  root.setAttribute("data-audit-restore-busy", String(!!view.restoreBusy));
+  root.setAttribute("data-audit-can-page", String(!!view.canPage));
+  root.setAttribute("data-audit-can-reload", String(!!view.canReload));
   const currentLine = part("0.1");
   currentLine.setAttribute("title", values["0.1.0.0:text"]);
   root.append(part("0.0"), currentLine);
@@ -239,7 +244,15 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
       control.setAttribute("disabled", "");
       control.setAttribute("aria-disabled", "true");
       control.setAttribute("tabindex", "-1");
-      control.setAttribute("title", isName || isSave || isCompare || isApprove || isRestore || isConfirm ? "An acknowledged saved revision is required" : "Not available yet");
+      if (isName || isSave || isCompare || isApprove || isRestore || isConfirm) control.setAttribute("title", "An acknowledged saved revision is required");
+      else {
+        identifyUnavailable(control, controlDescriptor(control, {
+          "data-r32hist-close": condition("history.close.restore-pending"),
+          "data-z62-restore-cancel": condition("history.cancel.restore-busy"),
+          "data-z62-more": condition("history.page.no-result")
+        }));
+        control.setAttribute("title", "Not available yet");
+      }
     }
   }
   return root;
@@ -257,6 +270,13 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
   }
   const { session, restore, approval } = entry;
   const state = () => ctx.edits?.state();
+  // Use only the acknowledged revision for History reads and Restore. Other
+  // actions still see the failed save and cannot checkpoint the live merge.
+  const historyState = () => {
+    const writer = state();
+    return writer?.recoveryHead && ctx.edits.live && mounted.headerContext?.role === "producer"
+      ? { ...writer, ...writer.recoveryHead, save: "saved" } : writer;
+  };
   const request = (path, options) => ctx.document.defaultView.fetch(path, options);
   let basis = mounted, activeBasis = null, resultBasis = null, pendingRead = null, basisEpoch = 0;
   let arriving = takeArrival(ctx.document.defaultView, "history");
@@ -310,7 +330,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     clear();
   });
   const exact = (saved, epoch) => {
-    const writer = state();
+    const writer = historyState();
     return current() && activeBasis === saved && epoch === basisEpoch &&
       (!hadWriter || !!writer) && !!comparisonBasis(saved, writer);
   };
@@ -359,11 +379,11 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
   const drawable = () => {
     const writer = state();
     return [activeBasis, resultBasis, result, pendingRead, waiting, writer?.save, writer?.writable,
-      writer?.revision, writer?.digest, ctx.edits?.live, basis.headerContext?.role];
+      writer?.revision, writer?.digest, writer?.recoveryHead?.liveSequence, ctx.edits?.live, basis.headerContext?.role];
   };
   function sync() {
     if (!current()) { cancelRead(); cancelComparison(); clear(); return; }
-    const writer = state();
+    const writer = historyState();
     hadWriter ||= !!writer;
     const next = hadWriter && !writer ? null : acknowledgedHistoryBasis(basis, writer);
     waiting = !!writer && writer.save !== "saved" &&
@@ -458,8 +478,8 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const restoreState = restore.snapshot();
     const approvalState = approval.snapshot();
     const canCreate = available() && !restoreState.pending && !approvalState.busy && !!restoreBasis(saved, state(), ctx.edits?.live);
-    const canApprove = available() && !restoreState.pending && !approvalState.busy && !mutation.busy;
-    const canRestore = available() && !approvalState.busy && !restoreState.pending && !!restoreBasis(saved, state(), ctx.edits?.live) && !!ctx.edits?.beginRestore && !!ctx.edits?.completeRestore && !mutation.busy && !mutation.pending;
+    const canApprove = available() && !state()?.recoveryHead && !restoreState.pending && !approvalState.busy && !mutation.busy;
+    const canRestore = available() && !approvalState.busy && !restoreState.pending && !!restoreBasis(saved, historyState(), ctx.edits?.live) && !!ctx.edits?.beginRestore && !!ctx.edits?.completeRestore && !mutation.busy && !mutation.pending;
     // Someone else's save is still being read. Typing a name writes nothing, so it goes on.
     const refreshing = waiting || !!pendingRead;
     const canName = refreshing && !restoreState.pending && !approvalState.busy && mayNameCheckpoint(saved, state(), ctx.edits?.live);
@@ -587,7 +607,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     for (const [i, control] of Array.from(root.querySelectorAll("[data-r32cp-restore]")).entries()) {
       const checkpoint = result.checkpoints[i];
       control.addEventListener("click", () => {
-        if (!canAct() || !canRestore || !restoreBasis(saved, state(), ctx.edits?.live)) return;
+        if (!canAct() || !canRestore || !restoreBasis(saved, historyState(), ctx.edits?.live)) return;
         restoreSelection = checkpoint;
         notice = "";
         render();
@@ -600,7 +620,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     root.querySelector("[data-z62-restore-confirm]")?.addEventListener("click", async () => {
       const selected = restore.snapshot().pending?.checkpoint ?? restoreSelection;
       if (!selected || !attached() || !actionCurrent() || (!restore.snapshot().pending && !available()) || session.snapshot().busy || session.snapshot().pending) return;
-      await restore.submit({ saved, state, checkpoint: selected, request, signal: controller.signal, current: actionCurrent,
+      await restore.submit({ saved, state: historyState, checkpoint: selected, request, signal: controller.signal, current: actionCurrent,
         edits: ctx.edits, reload: () => ctx.document.defaultView.location.reload() });
       if (!restore.snapshot().pending) { restoreSelection = undefined; if (current()) render(); }
     });

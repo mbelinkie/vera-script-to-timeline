@@ -1,7 +1,7 @@
 /** Pure, one-revision bridge from an authorized Research candidate to a script picture. */
 import { randomUUID } from "node:crypto";
 
-import type { RowGapV2, ScriptDocumentV2 } from "./generated/contracts-v2.js";
+import type { ResearchPlainClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "./generated/contracts-v2.js";
 import { createResearchClipOccurrenceV2, type ResearchLoggedCandidateInputV2 } from "./authoring-v2-research-snapshot.js";
 import { isCoverageRefusalV2 } from "./authoring-v2-coverage.js";
 import { applyRowEditV2, type RowEditCommandV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
@@ -11,6 +11,7 @@ import { toNarratedPlacementV2, wordlessPlacementsV2 } from "./authoring-v2-word
 export type ResearchClipBrowserDestinationV2 =
   | { kind: "gap"; destination: RowGapV2 }
   | { kind: "stash"; sectionId: string | null; noteRowId: string | null; replace: boolean }
+  | { kind: "stash_replacement"; rowId: string; expectedRowVersion: number; missingFileId: string }
   | { kind: "unattached"; rowId: string; expectedRowVersion: number; expectedSequenceVersion: number }
   | { kind: "selected_words"; rowId: string; expectedRowVersion: number; expectedSequenceVersion: number;
       startTokenId: string; endTokenId: string };
@@ -21,6 +22,7 @@ export interface ResearchClipBrowserInsertV2 {
   researchProjectId: string;
   clipId: string;
   clipVersion: number;
+  form?: ResearchPlainClipSnapshotV2["form"];
   placement: ResearchClipBrowserDestinationV2;
 }
 
@@ -41,14 +43,18 @@ function reservedIds(value: unknown, ids = new Set<string>()): Set<string> {
 /** A refused insertion returns the exact original document object, never a partially edited clone. */
 export function insertResearchClipBrowserV2(
   document: ScriptDocumentV2,
-  candidate: ResearchLoggedCandidateInputV2,
+  candidate: ResearchLoggedCandidateInputV2 | ResearchPlainClipSnapshotV2,
   request: ResearchClipBrowserInsertV2,
   makeId: () => string = randomUUID,
 ): RowEditResultV2 & { rowCommands?: RowEditCommandV2[] } {
-  if (!request || !candidate || !uuid.test(request.researchProjectId ?? "") ||
+  const identity = candidate && ("transcriptEvidence" in candidate
+    ? { projectId: candidate.researchProjectId, id: candidate.clipId, version: candidate.clipVersion, form: candidate.form }
+    : candidate);
+  if (!request || !identity || !uuid.test(request.researchProjectId ?? "") ||
       !uuid.test(request.clipId ?? "") || !Number.isSafeInteger(request.clipVersion) || request.clipVersion < 1 ||
-      request.researchProjectId.toLowerCase() !== candidate.projectId?.toLowerCase() ||
-      request.clipId.toLowerCase() !== candidate.id?.toLowerCase() || request.clipVersion !== candidate.version) {
+      request.researchProjectId.toLowerCase() !== identity.projectId?.toLowerCase() ||
+      request.clipId.toLowerCase() !== identity.id?.toLowerCase() || request.clipVersion !== identity.version ||
+      request.form !== ("form" in identity ? identity.form : undefined)) {
     return refused(document, "RESEARCH_CLIP_STALE", "The authorized Research clip identity, project or version has changed.");
   }
   if (!Number.isSafeInteger(request.expectedDocumentRevision) ||
@@ -57,7 +63,7 @@ export function insertResearchClipBrowserV2(
     return refused(document, "ROW_REVISION_STALE", "The script changed before this clip was chosen.");
   }
   const placement = request.placement;
-  if (!placement || !["gap", "stash", "unattached", "selected_words"].includes(placement.kind)) {
+  if (!placement || !["gap", "stash", "stash_replacement", "unattached", "selected_words"].includes(placement.kind)) {
     return refused(document, "RESEARCH_PLACEMENT_INVALID", "Choose a current script gap or narration row.");
   }
 
@@ -88,6 +94,26 @@ export function insertResearchClipBrowserV2(
       rowId: nextId(), payloadId: nextId(), orderKey: `research-${nextId()}`, candidate,
       // No frameBinding or selectedRange: logged milliseconds are not media frames.
     });
+    if (placement.kind === "stash_replacement") {
+      const current = (document.stash ?? []).flatMap(bundle => bundle.rows).find(item => item.id === placement.rowId);
+      const entry = document.stashOutline?.find(item => item.rowId === placement.rowId);
+      if (current?.type !== "visual_only" || current.version !== placement.expectedRowVersion ||
+          !Number.isSafeInteger(current.version + 1) || current.researchClip || current.frameBinding ||
+          current.additionalVisuals?.length || current.clearedNarration || current.payload.youtubePresentation ||
+          current.payload.pictureKind !== "clip" || current.payload.source.kind !== "media_reference" ||
+          current.payload.source.mediaReferenceId !== placement.missingFileId ||
+          (entry && entry.kind !== "row" && entry.kind !== "clip") ||
+          document.stashOutline?.some(item => item.parentRowId === current.id) ||
+          document.stashGroups?.some(group => group.rowIds.includes(current.id))) {
+        return refused(document, "STASH_SOURCE_CHANGED", "Choose the same missing standalone Stash clip again.");
+      }
+      // An explicit replacement gets its own source and logged selection. Never carry the old
+      // file's frame range, binding or placement payload ID onto the new Research source.
+      const replacement = { ...occurrence, id: current.id, orderKey: current.orderKey, version: current.version + 1,
+        ...(current.stashChecklist !== undefined ? { stashChecklist: current.stashChecklist } : {}) };
+      return applyRowEditV2(document, request.expectedDocumentRevision, { kind: "edit_row", rowId: current.id, row: replacement });
+    }
+
     if (placement.kind === "gap") {
       return applyRowEditV2(document, request.expectedDocumentRevision, {
         kind: "create_row", row: occurrence, destination: placement.destination,
@@ -104,7 +130,8 @@ export function insertResearchClipBrowserV2(
       }
       const create: RowEditCommandV2 = {
         kind: "create_stash_clip", row: occurrence, bundleId: nextId(),
-        sectionId: placement.sectionId, parentRowId: null, afterRowId: null, atStart: true,
+        sectionId: placement.sectionId, parentRowId: null, afterRowId: null,
+        ...(placement.sectionId === null || note ? { atStart: true as const } : {}),
       };
       const added = applyRowEditV2(document, request.expectedDocumentRevision, create);
       if (!added.ok) return added;

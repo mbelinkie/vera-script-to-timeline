@@ -127,6 +127,66 @@ function savedFixture() {
   };
 }
 
+test("#2430 shared player derives each saved occurrence's own range without modifying the catalog clip", async () => {
+  const { playedClip } = await import("../../packages/project-service-host/browser/next/z57-stash-placement.js");
+  const clip = { id: "source", selection: { exportStartMs: 24000, exportEndMs: 32000, transcriptStartMs: 24000 } };
+  const before = structuredClone(clip);
+  const row = { researchClip: { loggedSelection: clip.selection },
+    frameBinding: { loggedStartFrame: 0, loggedEndFrame: 192 } };
+  for (const [startFrame, durationFrames, start, end] of [[48, 96, 26000, 30000], [96, 72, 28000, 31000]]) {
+    const result = playedClip(clip, { ...row, visualOnlyTiming: { selectedSourceRange: { startFrame, durationFrames } } });
+    assert.deepEqual(result.selection, { ...clip.selection, exportStartMs: start, exportEndMs: end });
+  }
+  assert.deepEqual(playedClip(clip, row), before);
+  assert.deepEqual(clip, before);
+});
+
+test("#2430 resolves exact saved preview occurrences and rejects stale or unverified targets", () => {
+  const model = savedFixture();
+  const rows = model.stash[0].rows;
+  const standalone = rows.find(row => row.id === "clip");
+  const note = rows.find(row => row.id === "note");
+  const attachment = note.attachedFootage.clip;
+  const pin = { researchProjectId: projectId, clipId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    clipVersion: 3, loggedSelection: { exportStartMs: 24000, exportEndMs: 32000 } };
+  standalone.researchClip = structuredClone(pin);
+  attachment.researchClip = structuredClone(pin);
+  const { stashPreviewRow: resolve, stashPreviewIdentity: identity } = placementModel;
+  const intent = identity(attachment);
+  const before = structuredClone(model);
+  assert.equal(resolve(model, "clip", "clip", "clip", identity(standalone)), standalone);
+  assert.equal(resolve(model, "clip", "clip"), standalone);
+  assert.equal(resolve(model, "note", "attachment", "attached", intent), attachment);
+  for (const args of [
+    ["note", "clip"], ["clip", "attachment"], ["attached", "attachment"],
+    ["note", "attachment", "clip"], ["note", "attachment", null], ["missing", "clip"],
+    ["note", "unknown"], ["note", "attachment", "attached", null],
+    ["note", "attachment", "attached", identity(standalone)],
+  ]) assert.equal(resolve(model, ...args), null, JSON.stringify(args));
+  assert.deepEqual(model, before);
+  for (const clipVersion of [undefined, "3", 0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    attachment.researchClip.clipVersion = clipVersion;
+    assert.equal(resolve(model, "note", "attachment"), null);
+  }
+  attachment.researchClip.clipVersion = 4;
+  assert.equal(resolve(model, "note", "attachment", "attached", intent), null);
+  attachment.researchClip = structuredClone(pin);
+  for (const clipId of [null, "", "bad", [pin.clipId]]) {
+    attachment.researchClip.clipId = clipId;
+    assert.equal(resolve(model, "note", "attachment"), null);
+  }
+  attachment.researchClip = structuredClone(pin);
+  attachment.visualOnlyTiming = { selectedSourceRange: { startFrame: 24, durationFrames: 48 } };
+  assert.equal(resolve(model, "note", "attachment", "attached", intent), null);
+  delete attachment.visualOnlyTiming;
+  note.attachedFootage.clip = { ...attachment, id: "replacement" };
+  assert.equal(resolve(model, "note", "attachment", "attached", intent), null);
+  note.attachedFootage.clip = { ...attachment, id: "clip" };
+  assert.equal(resolve(model, "note", "attachment"), null); // invalid saved ownership
+  delete note.attachedFootage;
+  assert.equal(resolve(model, "note", "attachment"), null);
+});
+
 test("saved source actions match r36 variants; group operations are whole-group only", () => {
   const model = savedFixture();
   const items = (id, writable) => stashMenuItems(model, id, writable);
@@ -144,6 +204,25 @@ test("saved source actions match r36 variants; group operations are whole-group 
   assert.equal(createPlacementChooser(model, "checked"), null);
   assert.equal(createPlacementChooser(model, "note", true), null);
   assert.equal(createPlacementChooser(model, "missing"), null);
+});
+
+test("#2343 a stashed Research still is named by its title and only goes back onto a row with words", () => {
+  const model = savedFixture();
+  const slots = [{ id: "s", kind: "content", payload: { kind: "visual", payloadId: "p", pictureKind: "image",
+    researchStill: { itemId: "item", itemVersion: 3, title: "Harbor at dawn", credit: "Archive" } } }];
+  model.stash[0].rows[0] = row("saved", "", { plainDirection: true, tokens: [], primaryVisualSequence: { id: "q", version: 1, slots } });
+  Object.assign(model.activeDraft.blocks[0], { version: 1, tokens: [{ id: "t", value: "First" }] });
+  const entry = projectZ44(model).sections.flatMap(section => section.entries).find(item => item.rowId === "saved");
+  assert.equal(entry.label, "Harbor at dawn");
+  const chooser = createPlacementChooser(model, "saved");
+  assert.ok(chooser.choices.length > 0);
+  assert.ok(chooser.choices.every(choice => choice.intent.kind === "stash_insert_intent"));
+  assert.equal(stashMenuItems(model, "saved").find(item => item.key === "copy").wired, false);
+  assert.equal(createPlacementChooser(model, "saved", true), null);
+  assert.equal(stashInsertFor(model, chooser.choices[0].intent, () => "new-slot")?.kind, "insert_stash_visual");
+  // An ordinary empty direction, with no still in it, keeps its row destinations.
+  slots[0].payload = { kind: "on_camera" };
+  assert.ok(createPlacementChooser(model, "saved").choices.some(choice => choice.intent.kind !== "stash_insert_intent"));
 });
 
 test("exact gaps include the boundaries of every section and empty headings; filtering never confirms a hidden gap", () => {
@@ -262,7 +341,7 @@ test("plain direction and visual-only row still use the ordinary action order an
   }
 });
 
-import { renderPlacementDialog, renderStashMenu, mountStashPlacement, restoreExtra } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
+import { renderPlacementDialog, renderStashMenu, mountStashPlacement, restoreExtra, rehomeStashNoteEditor, retainSavedRowText } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
 
 // Lightweight DOM double: these tests exercise the real generated template
 // binders and event handlers without a browser or pixel comparison.
@@ -956,4 +1035,131 @@ test("#2226 one compatible Stash visual can return to an exact narrated row, wit
     mutate(changed);
     assert.equal(stashInsertFor(changed, intent, () => assert.fail("stale placement allocated ID")), null);
   }
+});
+
+test("#2270 note body uses the exact note edit, preserves attachment and completion, and never writes cancelled or stale drafts", async () => {
+  const { documentStashSnapshot } = await import("../../packages/project-service-host/browser/stash-actions.js");
+  const document = fakeDOM(), model = savedFixture(), frame = node(document, "main");
+  const note = model.stash[0].rows.find(row => row.id === "note");
+  Object.assign(note, { plainDirection: true, version: 1, stashChecklist: { completed: true, manualRevision: 1 } });
+  let current = structuredClone(model);
+  const commands = [], retained = [];
+  const edits = { writable: true, state: () => ({ document: current }), retain: text => retained.push(text),
+    async stashCommand(resolve, label, focus, basis, research, after, beforeRedraw) {
+      if (documentStashSnapshot(current) !== documentStashSnapshot(basis)) return { ok: false };
+      commands.push({ command: resolve(current), label, focus, after });
+      await beforeRedraw?.();
+      return { ok: true };
+    } };
+  const makePanel = () => {
+    const stash = node(document, "div", { "data-cmt-stash": "1" });
+    const row = node(document, "div", { "data-sitem": "note" });
+    const body = node(document, "button", { "data-open": "note" });
+    row.append(body); stash.append(row); frame.append(stash);
+    return { stash, body };
+  };
+  let { stash, body } = makePanel();
+  const dispose = mountStashPlacement({ host: frame, frame, edits, viewport: () => "1280x800", onResize() {} });
+  const click = () => frame.fire("click", { target: body });
+  const form = () => frame.querySelector("[data-z44-edit-note]");
+  const wait = () => new Promise(resolve => globalThis.setImmediate(resolve));
+  edits.writable = false; click(); assert.equal(form(), null); edits.writable = true;
+  body.setAttribute("data-z44-unwired", "1"); click(); assert.equal(form(), null); body.removeAttribute("data-z44-unwired");
+  body.setAttribute("data-open", "done"); click(); assert.equal(form(), null); body.setAttribute("data-open", "note");
+  click(); assert.equal(form().querySelector("textarea").value, "A note");
+  form().querySelector("textarea").value = "Cancelled";
+  form().querySelectorAll("button").find(button => button.textContent === "Cancel").fire("click");
+  assert.equal(form(), null); assert.equal(document.activeElement, body); assert.equal(commands.length, 0);
+  click(); form().fire("submit"); await wait(); assert.equal(form(), null); assert.equal(commands.length, 0);
+  click();
+  const editing = form(), input = editing.querySelector("textarea");
+  input.value = "Edited [literal] note";
+  const prior = stash;
+  ({ stash, body } = makePanel());
+  rehomeStashNoteEditor(edits, stash); prior.remove();
+  assert.equal(form(), editing); assert.equal(document.activeElement, input); assert.equal(body.hidden, true);
+  editing.fire("submit"); editing.fire("submit"); await wait();
+  assert.equal(commands.length, 1); assert.equal(form(), null);
+  const { command, focus } = commands[0];
+  assert.equal(command.kind, "edit_row"); assert.equal(command.rowId, "note");
+  assert.equal(command.row.id, note.id); assert.equal(command.row.version, 2);
+  assert.equal(command.row.text, "Edited [literal] note");
+  assert.deepEqual(command.row.attachedFootage, note.attachedFootage);
+  assert.deepEqual(command.row.stashChecklist, note.stashChecklist);
+  assert.ok(command.row.tokens.every(token => token.spoken === false));
+  assert.equal(focus.selector, '[data-open="note"]');
+  assert.equal(document.activeElement, body); assert.deepEqual(retained, []);
+  click(); form().querySelector("textarea").value = "Stale draft";
+  current.stash[0].rows.find(row => row.id === "note").text = "Peer edit";
+  form().fire("submit"); await wait();
+  assert.equal(commands.length, 1); assert.equal(form().querySelector("textarea").value, "Stale draft");
+  assert.match(form().querySelector('[role="status"]').textContent, /not saved/);
+  dispose(); assert.deepEqual(retained, ["Stale draft"]); assert.equal(form(), null);
+});
+
+test("#2270 deferred body activation refuses changed identity, permission, saved text, or focus", async () => {
+  const document = fakeDOM(), frame = node(document, "main");
+  const stash = node(document, "div", { "data-cmt-stash": "1" });
+  const row = node(document, "div", { "data-sitem": "note" });
+  const body = node(document, "button", { "data-open": "note" });
+  row.append(body); stash.append(row); frame.append(stash);
+  const initial = savedFixture();
+  let current = structuredClone(initial), finish;
+  const edits = { writable: true, state: () => ({ document: current }),
+    holdBlurRefresh: () => () => new Promise(resolve => { finish = resolve; }),
+    stashCommand() { assert.fail("opening a note cannot write"); } };
+  const dispose = mountStashPlacement({ host: frame, frame, edits, viewport: () => "1280x800", onResize() {} });
+  const form = () => frame.querySelector("[data-z44-edit-note]");
+  const wait = () => new Promise(resolve => globalThis.setImmediate(resolve));
+  const gesture = async change => {
+    current = structuredClone(initial); edits.writable = true;
+    document.fire("pointerdown", { target: body, button: 0, pointerId: 1, isPrimary: true });
+    frame.fire("click", { target: body });
+    assert.equal(typeof finish, "function");
+    assert.equal(form(), null);
+    change(); finish(); finish = undefined; await wait();
+  };
+  for (const change of [
+    () => { current.id = "other-document"; },
+    () => { current.projectId = "other-project"; },
+    () => { current.stash[0].rows.find(item => item.id === "note").text = "Peer edit"; },
+    () => { edits.writable = false; },
+    () => { frame.focus(); },
+  ]) {
+    await gesture(change); assert.equal(form(), null);
+  }
+  await gesture(() => {}); assert.ok(form());
+  edits.writable = false;
+  form().querySelector("textarea").value = "Refused after opening";
+  form().fire("submit"); await wait(); assert.ok(form());
+  dispose();
+});
+
+test("#2581 retains refused row words synchronously only for the originating live editor scope", () => {
+  const identity = {}, calls = [];
+  let current = true;
+  const model = { projectId: "project", id: "document" };
+  const edits = { sessionIdentity: identity, writable: true, state: () => ({ document: model }),
+    retain: text => calls.push(text) };
+  const retain = () => retainSavedRowText(edits, identity, "project", "document", () => current, "HARBOUR");
+  assert.equal(retain(), true);
+  assert.deepEqual(calls, ["HARBOUR"]);
+  edits.sessionIdentity = {};
+  assert.equal(retain(), false);
+  edits.sessionIdentity = identity;
+  edits.writable = false;
+  assert.equal(retain(), true); // copy-only recovery is not a canonical write
+  edits.writable = true;
+  model.projectId = "other";
+  assert.equal(retain(), false);
+  model.projectId = "project";
+  model.id = "other";
+  assert.equal(retain(), false);
+  model.id = "document";
+  current = false;
+  assert.equal(retain(), false);
+  current = true;
+  delete edits.retain;
+  assert.equal(retain(), false);
+  assert.deepEqual(calls, ["HARBOUR", "HARBOUR"]);
 });

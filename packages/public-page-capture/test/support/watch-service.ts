@@ -5,7 +5,7 @@ import { PGlite } from "@electric-sql/pglite";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import { PNG } from "pngjs";
 
-import type { ProjectAuthorizationPort } from "../../src/authorization.js";
+import type { AuthoringReferencePort, ProjectAuthorizationPort } from "../../src/authorization.js";
 import { CapabilitySigner, sha256 } from "../../src/crypto.js";
 import { applyPdfRepresentationMigration, applyPublicCaptureMigration, SingleClientCaptureDatabase } from "../../src/database.js";
 import { RestrictedRequestCipher } from "../../src/envelope.js";
@@ -14,7 +14,7 @@ import type { PdfObservationQualification } from "../../src/pdf-observation.js";
 import { PublicEgressGuard, type PinnedTransport } from "../../src/policy.js";
 import { YOUTUBE_WATCH_CAPTURE_PROFILE } from "../../src/profile.js";
 import { CaptureService } from "../../src/service.js";
-import { LocalPublicPageCaptureWorker } from "../../src/worker.js";
+import { LocalPublicPageCaptureWorker, type LocalCaptureWorkerDependencies } from "../../src/worker.js";
 
 export const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 export const PRINCIPAL: PrincipalRef = { principalKind: "user", principalId: "33333333-3333-4333-8333-333333333333" };
@@ -45,14 +45,14 @@ export function watchPage(options: { css?: string; title?: string; player?: stri
 }
 
 /** Serves the page and its comment data. Nothing opens a socket. */
-export function watchTransport(html: string): PinnedTransport & { readonly requested: string[] } {
+export function watchTransport(html: string, pageStatus = 200): PinnedTransport & { readonly requested: string[] } {
   const requested: string[] = [];
   return { requested, request: (request) => {
     requested.push(request.url.pathname);
     const page = request.url.href === watchUrl && request.method === "GET";
     const comment = request.url.pathname === "/youtubei/v1/next" && request.method === "POST";
     return Promise.resolve({
-      status: page || comment ? 200 : 404,
+      status: page ? pageStatus : comment ? 200 : 404,
       headers: { "content-type": page ? "text/html; charset=utf-8" : "application/json" },
       body: Buffer.from(page ? html : JSON.stringify({ comment: "Top public comment." })),
       remoteAddress: request.pinnedAddress,
@@ -70,7 +70,9 @@ export interface WatchServiceOptions {
   readonly inspect?: PdfObservationQualification["inspect"];
   /** False leaves out the opt-in representation migration. */
   readonly representation?: boolean;
+  readonly youtubeWatchCaptureEnabled?: boolean;
   readonly authorization?: ProjectAuthorizationPort;
+  readonly references?: AuthoringReferencePort;
 }
 
 const everyone: ProjectAuthorizationPort = {
@@ -90,42 +92,45 @@ export async function watchService(options: WatchServiceOptions = {}) {
   const objects = options.objects ?? new MemoryImmutableObjectStore();
   const service = new CaptureService({
     authorization: options.authorization ?? everyone,
+    youtubeWatchCaptureEnabled: options.youtubeWatchCaptureEnabled ?? true,
     ...(options.inspect && { inspectQualifiedPdf: options.inspect }),
     capabilities: new CapabilitySigner(Buffer.alloc(32, 2)),
     cipher: new RestrictedRequestCipher(Buffer.alloc(32, 1)),
     database: new SingleClientCaptureDatabase(db),
     denialFingerprintKey: Buffer.alloc(32, 3),
     objects,
-    references: { validate: () => Promise.resolve() },
+    references: options.references ?? { validate: () => Promise.resolve() },
     workerAuthorization: { authorize: () => Promise.resolve() },
   });
   return { db, objects, service };
 }
 
-export async function requestWatchCapture(service: CaptureService): Promise<string> {
+export async function requestWatchCapture(service: CaptureService, projectId = PROJECT_ID, principal = PRINCIPAL): Promise<string> {
   const { capture } = await service.createCapture({
-    schemaVersion: "public-page-capture-api/v1", messageType: "create_capture", projectId: PROJECT_ID,
+    schemaVersion: "public-page-capture-api/v1", messageType: "create_capture", projectId,
     clientRequestId: randomUUID(), idempotencyKey: randomUUID(), requestedUrl: watchUrl,
     regionIntent: { kind: "full_viewport" }, acquisitionPolicy: { kind: "now" },
     captureProfileId: YOUTUBE_WATCH_CAPTURE_PROFILE.profileId,
     captureProfileVersion: YOUTUBE_WATCH_CAPTURE_PROFILE.profileVersion,
-  }, PRINCIPAL);
+  }, principal);
   await service.requestCaptureJob({
-    schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job", projectId: PROJECT_ID,
+    schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job", projectId,
     captureId: capture.captureId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
     expectedCaptureRowVersion: capture.rowVersion,
     trigger: { kind: "now", commandId: randomUUID(), selectionIntent: { kind: "none" } },
-  }, PRINCIPAL);
+  }, principal);
   return capture.captureId;
 }
 
 /** The real leased worker, in Chromium, with the synthetic transport. */
 export function watchWorker(service: CaptureService, transport: PinnedTransport,
   youtubePdfQualification?: PdfObservationQualification,
-  settle: () => Promise<void> = () => Promise.resolve()): LocalPublicPageCaptureWorker {
+  settle: () => Promise<void> = () => Promise.resolve(),
+  browserType?: LocalCaptureWorkerDependencies["browserType"]): LocalPublicPageCaptureWorker {
   return new LocalPublicPageCaptureWorker({
     protocol: service,
     ...(youtubePdfQualification && { youtubePdfQualification }),
+    ...(browserType && { browserType }),
     guardFactory: (profile) => new PublicEgressGuard(
       { resolve: () => Promise.resolve([{ address: "8.8.8.8", family: 4 }]) }, transport, {
         maxDnsAnswers: profile.limits.dnsAnswers, maxRedirects: profile.limits.redirects,

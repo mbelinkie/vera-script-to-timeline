@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import { chromium, type Browser, type Page, type Route } from "playwright";
+import { chromium, type Page, type Route } from "playwright";
 import { expect } from "vitest";
 import { accountFixture } from "./account-fixture.js";
+import { shareChromium, type ContextBrowser } from "./shared-chromium.js";
 
 // #1979: two signed-in people with the same script open on /next/, each in their
 // own Chromium against the real host, its real live service and its real database.
@@ -22,36 +23,34 @@ export function narration(text: string): NarrationBlockV2 {
 export interface Studio { h: Fixture; rows: string[]; open: (who: string, query?: string, beforeLoad?: (page: Page) => Promise<void>) => Promise<Page>; errors: string[] }
 
 /** A saved script of plain rows, and one browser process for each person who opens it. */
-export async function studio(texts: string[], work: (s: Studio) => Promise<void>, started?: Fixture) {
+export async function studio(texts: string[], work: (s: Studio) => Promise<void>, started?: Fixture, launch?: () => Promise<ContextBrowser>) {
   const h = started ?? await accountFixture();
   const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
   const document = structuredClone(saved.document);
   document.activeDraft.blocks = texts.map(narration);
   await h.documents.putDocument(h.projectId, h.actors.owner!, {
     expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
-  await opened(h, work);
+  await opened(h, work, launch);
+}
+
+/** Opt in per case when it does not depend on a separate browser process. */
+export function shareStudio() {
+  const launch = shareChromium();
+  return (texts: string[], work: (s: Studio) => Promise<void>) => studio(texts, work, undefined, launch);
 }
 
 /** The same for a fixture whose script is already as the test needs it. */
-export async function opened(h: Fixture, work: (s: Studio) => Promise<void>) {
-  const browsers: Browser[] = [], errors: string[] = [];
+export async function opened(h: Fixture, work: (s: Studio) => Promise<void>, launch: () => Promise<ContextBrowser> = () => chromium.launch()) {
+  const browsers: ContextBrowser[] = [], errors: string[] = [];
   try {
     const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
     await work({ h, errors, rows: document.activeDraft.blocks.map(row => row.id), async open(who, query = "", beforeLoad) {
-      const browser = await chromium.launch();
+      const browser = await launch();
       browsers.push(browser);
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
       await context.addCookies([{ name: "qa_account", value: h.cookies[who]!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      await context.addInitScript(() => {
-        const Native = window.WebSocket;
-        window.WebSocket = class extends Native {
-          constructor(url: string | URL, protocols?: string | string[]) {
-            super(url, protocols);
-            window.addEventListener("test-cut-sockets", () => { this.close(); });
-          }
-        };
-      });
       const page = await context.newPage();
+      await watchSockets(page);
       page.setDefaultTimeout(10_000);
       page.on("pageerror", error => errors.push(who + ": " + error.message));
       await beforeLoad?.(page);
@@ -64,6 +63,20 @@ export async function opened(h: Fixture, work: (s: Studio) => Promise<void>) {
     await Promise.all(browsers.map(browser => browser.close()));
     await h.stop();
   }
+}
+
+export async function watchSockets(page: Page) {
+  await page.addInitScript(() => {
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        const cut = () => { this.close(); };
+      window.addEventListener("test-cut-sockets", cut);
+      this.addEventListener("close", () => { window.removeEventListener("test-cut-sockets", cut); }, { once: true });
+      }
+    };
+  });
 }
 
 export const prose = (page: Page, rowId: string) => page.locator(`[data-prose="${rowId}"]`);

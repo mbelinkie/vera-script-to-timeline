@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import { selectText } from "./df-lift/select-text.mjs";
 import { assertApprovedRevisionFrame, clipBreakerMeasurementFailures, isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
 import { revealWhole } from "./df-lift/measure-region.mjs";
+import { AppSession, seedId, startHost } from "./seed-design-script.mjs";
 
 import {
   REPOSITORY_ROOT,
@@ -191,7 +192,8 @@ export async function startSeededApp(seedRun, { viewer: wantViewer = false, edit
 /** Which app hosts the selected regions need: the classic app at / or the seeded /next/. */
 export function appHostsFor(regions) {
   const states = regions.filter((region) => region.app).map((region) => region.app.state);
-  return { classic: states.some((state) => state !== "next-project"), next: states.includes("next-project") };
+  return { classic: states.some((state) => state !== "next-project" && state !== "youtube-presentation"),
+    next: states.includes("next-project"), ...(states.includes("youtube-presentation") ? { youtube: true } : {}) };
 }
 
 export { nextProjectUrl };
@@ -312,9 +314,25 @@ function wholePixelClip(box) {
   return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
 }
 
-export async function screenshotRegion(page, selector, { alignPageY = false } = {}) {
+export async function screenshotRegion(page, selector, { alignPageY = false, viewportOnly = false } = {}) {
   const options = { animations: "disabled", caret: "hide", scale: "css" };
   if (!selector) return page.screenshot(options);
+  if (viewportOnly) {
+    // Chromium's captureBeyondViewport can briefly resize the window to 1x1.
+    // A live Clip Breaker dialog rebuilds its wall on that resize, losing the
+    // actual play we just performed. Capture the visible modal in viewport
+    // coordinates instead; never silently truncate an offscreen region.
+    invariant(!alignPageY, "viewport-only capture does not support page Y alignment");
+    const { box, width, height } = await regionLocator(page, selector).evaluate(element => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { box: { x, y, width, height }, width: window.innerWidth, height: window.innerHeight };
+    });
+    const clip = wholePixelClip(box);
+    invariant(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height &&
+      clip.width > 0 && clip.height > 0 && clip.x >= 0 && clip.y >= 0 &&
+      clip.x + clip.width <= width && clip.y + clip.height <= height, `region ${selector} does not fit the viewport`);
+    return page.screenshot({ ...options, clip });
+  }
   const box = await regionBox(page, selector);
   const offset = Math.round(box.y) - box.y;
   const capture = (bounds) => page.screenshot({ ...options, clip: wholePixelClip(bounds), fullPage: true });
@@ -460,10 +478,11 @@ async function ariaSnapshot(page, selector) {
 }
 
 /** One side (design or app) in the requested state: base capture, then each interaction route. */
-async function captureSide(page, region, side, viewport, advance) {
+export async function captureSide(page, region, side, viewport, advance) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
-  const options = { alignPageY: region.alignPageY === true, ...(advance ? { advance } : {}) };
+  const viewportOnly = side === "app" && isClipBreakerState(region.app.state) && region.app.state !== "clip-breaker-offer";
+  const options = { alignPageY: region.alignPageY === true, viewportOnly, ...(advance ? { advance } : {}) };
   const settled = await settle(page, selector, options);
   const base = {
     stable: settled.stable,
@@ -803,6 +822,9 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     await page.locator("#new-project-title").fill(region.app.title);
     await page.locator("#new-project-form button[type=submit]").click();
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
+  } else if (region.app.state === "youtube-presentation") {
+    await page.goto(nextProjectUrl(app, undefined, "/"), { waitUntil: "load" });
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: NEXT_READY_TIMEOUT_MS });
   } else if (region.app.state === "next-project") {
     await page.goto(nextProjectUrl(app, plan?.query, region.app.entryPath), { waitUntil: "load" });
     await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: NEXT_READY_TIMEOUT_MS });
@@ -849,6 +871,29 @@ async function enrollAppStorage(browser, app) {
     const page = await context.newPage();
     await page.goto(`${app.origin}/#launch=${app.launchCode}`);
     await page.waitForFunction(() => localStorage.getItem("vera.authoring.sessionProof")?.length === 64, null, { timeout: 60_000 });
+    if (app.presentationHighlights) {
+      const document = app.presentationDocument;
+      const { projectId, title } = document;
+      const row = document.activeDraft.blocks.find(block => block.type === "visual_only");
+      const session = new AppSession(page, app.origin);
+      await session.request("/authoring/projects", "POST", {
+        projectId, title, clientRequestId: seedId("youtube-presentation-create", projectId), document,
+      });
+      // Project creation cannot supply authored presentation state. Use the trusted
+      // save route to pin the capture and validate the saved geometry and timing.
+      for (const edit of [{ kind: "set_enabled", enabled: true },
+        { kind: "set_authored", frames: [], groups: app.presentationHighlights }]) {
+        const head = await session.request(`/authoring/projects/${projectId}/document`);
+        const savedRow = head.document.activeDraft.blocks.find(block => block.id === row.id);
+        await session.request("/authoring/youtube-presentation", "POST", {
+          timelineProjectId: projectId, clientMutationId: seedId(edit.kind, projectId),
+          expectedRevision: head.revision, expectedDigest: head.digest,
+          expectedRowEditRevision: head.document.rowEditRevision ?? 0,
+          command: { kind: "edit_youtube_presentation", rowId: row.id, payloadId: row.payload.payloadId, expectedRowVersion: savedRow.version,
+            expectedSequenceVersion: null, expectedSlotVersion: null, edit },
+        });
+      }
+    }
     return await context.storageState();
   } finally {
     await context.close();
@@ -1168,14 +1213,53 @@ export function appHostsForWork(work, skipApp = false) {
   return appHostsFor(skipApp ? [] : work.flatMap(({ groups }) => groups.flatMap(({ regions }) => regions)));
 }
 
+export function youtubeMeasurementFailures(work, results, skipApp = false) {
+  if (skipApp) return [];
+  const failures = [];
+  for (const { viewportName, groups } of work) {
+    for (const region of groups.flatMap(group => group.regions)) {
+      if (region.app?.state !== "youtube-presentation") continue;
+      const app = results.find(result => result.region === region.id && result.viewport === viewportName)?.app;
+      if (!app?.measured) failures.push(`${region.id} at ${viewportName}: ${app?.reason ?? "YouTube app capture missing"}`);
+    }
+  }
+  return failures;
+}
+
+async function verifyYouTubeCapture(page, region) {
+  const lane = page.locator('[aria-label="Highlight lane"]');
+  const fades = region.id === "s16-youtube.highlight-fades";
+  const expected = [
+    lane.getByRole("button", { name: /^A(?: ·|$)/u, ...(fades ? { pressed: true } : {}) }),
+    lane.getByRole("button", { name: /^B(?: ·|$)/u }),
+    ...(fades ? [
+      page.getByText("Fade in: 0.1 s", { exact: true }),
+      page.getByText("Fade out: 0.1 s", { exact: true }),
+      page.getByRole("button", { name: "Increase fade in", exact: true }),
+      page.getByRole("button", { name: "Increase fade out", exact: true }),
+    ] : [page.locator(".yt-viewport__draft:not([hidden])")]),
+  ];
+  for (const locator of expected) {
+    const inView = await locator.evaluate(element => new Promise(resolve => {
+      const observer = new window.IntersectionObserver(([entry]) => {
+        observer.disconnect();
+        resolve(entry.intersectionRatio >= 0.99 && element.checkVisibility({ visibilityProperty: true }));
+      });
+      observer.observe(element);
+    }), undefined, { timeout: 5_000 });
+    assert.ok(inView, `${region.id}: ${locator} is clipped or hidden`);
+  }
+}
+
 export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewports, skipApp = false, shard,
   workers = Number(process.env.FIDELITY_WORKERS ?? 2) }) {
   const { references, states: book, regions, exceptions } = await loadFidelityInputs();
   const verification = await verifyReferences(references);
   await rm(evidencePath, { recursive: true, force: true });
+  invariant(verification.pass, `locked design references failed their hash check:\n${verification.problems.join("\n")}`);
   await mkdir(evidencePath, { recursive: true });
   const selfRenderRetries = [];
-  const failures = verification.pass ? [] : verification.problems.map((problem) => `reference hash check: ${problem}`);
+  const failures = [];
   const selectedRegions = regions.regions.filter((region) => (!onlyRegions || onlyRegions.includes(region.id)) &&
     (!onlyStates || onlyStates.includes(region.state)));
   const selectedStates = book.states.filter((state) => onlyStates ? onlyStates.includes(state.id) :
@@ -1184,19 +1268,19 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
 
   const work = planRenderWork(selectedStates, selectedRegions, book, { onlyViewports, shard });
   const staged = new Map();
-  if (verification.pass) {
-    await rm(STAGING_ROOT, { recursive: true, force: true });
-    const ids = new Set([...selectedRegions.map((region) => region.reference.design), ...selectedStates.map((state) => state.design)]);
-    for (const id of ids) {
-      const design = references.designs.find((candidate) => candidate.id === id);
-      staged.set(id, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
-    }
+  await rm(STAGING_ROOT, { recursive: true, force: true });
+  const ids = new Set([...selectedRegions.map((region) => region.reference.design), ...selectedStates.map((state) => state.design)]);
+  for (const id of ids) {
+    const design = references.designs.find((candidate) => candidate.id === id);
+    staged.set(id, await stageDesign(design, { stagingRoot: STAGING_ROOT }));
   }
 
   const server = await startStaticServer(REPOSITORY_ROOT);
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   let app;
   let appStorage;
+  let youtubeApp;
+  let youtubeStorage;
   let nextApp;
   let nextStorage;
   let twoBedApp;
@@ -1209,12 +1293,17 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     const font = await fontCheck(browser);
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
     const hosts = appHostsForWork(work, skipApp);
-    if (verification.pass && hosts.classic) {
+    if (hosts.classic) {
       app = await startAppHost({ clipBreaker: work.some(({ groups }) => groups.some(group =>
         group.regions.some(region => isClipBreakerState(region.app?.state)))) });
       appStorage = await enrollAppStorage(browser, app);
     }
-    if (verification.pass && hosts.next) {
+    if (hosts.youtube) {
+      youtubeApp = await startHost({ VERA_FIDELITY_YOUTUBE_PRESENTATION: "highlights" });
+      youtubeApp.projectId = youtubeApp.presentationDocument.projectId;
+      youtubeStorage = await enrollAppStorage(browser, youtubeApp);
+    }
+    if (hosts.next) {
       const { requestedRoleAccounts, withF19Seed } = await import("./df-lift/measure-seed.mjs");
       const { isF19Capture } = await import("./df-lift/z36-range-update.measure-state.mjs");
       const selected = work.flatMap(({ groups }) => groups.flatMap(group => group.regions));
@@ -1235,7 +1324,6 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
     }
     for (const { viewportName, groups } of work) {
-      if (!verification.pass) break;
       const viewportPath = path.join(evidencePath, viewportName);
       const grouped = await pool(groups, workers, (group) => runGroup(group, viewportName, viewportPath));
       const viewportResults = grouped.flatMap((outcome) => outcome.regions);
@@ -1248,6 +1336,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     }
     failures.push(...blockingFailures(results));
     failures.push(...clipBreakerMeasurementFailures(work, results, skipApp));
+    failures.push(...youtubeMeasurementFailures(work, results, skipApp));
     // Pending F19 differences remain report-only, but a missing capture is
     // not a successful evidence run.
     const { f19MeasurementFailures } = await import("./df-lift/z36-range-update.measure-state.mjs");
@@ -1275,6 +1364,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   } finally {
     await browser.close();
     await app?.stop();
+    await youtubeApp?.stop();
     await nextApp?.stop();
     await twoBedApp?.stop();
     await f19App?.stop();
@@ -1399,7 +1489,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       const onNext = region.app?.state === "next-project";
       const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
       const { isF19Capture } = await import("./df-lift/z36-range-update.measure-state.mjs");
-      const [regionApp, regionStorage] = !onNext ? [app, appStorage]
+      const [regionApp, regionStorage] = region.app?.state === "youtube-presentation" ? [youtubeApp, youtubeStorage]
+        : !onNext ? [app, appStorage]
         : isF19Capture(region) ? [f19App, f19Storage]
         : isZ23AudioVisualOnly(region) ? [twoBedApp, twoBedStorage] : [nextApp, nextStorage];
       let appResult;
@@ -1415,6 +1506,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           const member = requiredRoleAccount(region) !== null;
           if (member) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
           appCapture = await captureSide(opened.page, region, "app", viewportName, opened.clipBreaker?.advance);
+          if (region.app.state === "youtube-presentation") await verifyYouTubeCapture(opened.page, region);
           await opened.clipBreaker?.verify();
           if (opened.selected) {
             await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);

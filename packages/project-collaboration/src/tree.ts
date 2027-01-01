@@ -27,7 +27,7 @@ export type JsonObject = { [key: string]: Json };
 export type Shape =
   | { readonly kind: "map"; readonly fields: ShapeFields }
   | { readonly kind: "list"; readonly element: ShapeFields; readonly retainRemoved?: boolean }
-  | { readonly kind: "entries" }
+  | { readonly kind: "entries"; readonly element?: ShapeFields; readonly anyType?: boolean }
   | { readonly kind: "text" }
   | { readonly kind: "tokens" };
 export type ShapeFields = Readonly<Record<string, Shape>>;
@@ -46,6 +46,9 @@ const ROW: ShapeFields = {
   presenterRemoved: ENTRIES,
 };
 const list = (element: ShapeFields): Shape => ({ kind: "list", element });
+// Kept beside the script's own fields, so two people adding the first Intro and the first Outro
+// at once keep both. Each picture setting merges by itself (#2558).
+const INTRO_OUTRO: Shape = { kind: "entries", anyType: true, element: { placement: { kind: "map", fields: {} } } };
 
 const DOCUMENT: ShapeFields = {
   activeDraft: { kind: "map", fields: { blocks: list(ROW), supportingItems: list(ENTITY) } },
@@ -56,6 +59,7 @@ const DOCUMENT: ShapeFields = {
   // stashResearchItems is ordinary JSON: keep its frozen payload and section/note
   // coordinates together rather than merging independently editable snapshot fields.
   rowTransitions: list(ENTITY),
+  introOutro: INTRO_OUTRO,
   rowAudioSpans: list(ENTITY),
   rowReferences: list(ENTITY),
 };
@@ -430,7 +434,7 @@ function writeValue(parent: YMap, key: string, value: Json, shape: Shape | undef
     value.forEach((element, index) => { writeElement(listMap, element, positions[index]!, shape.element); });
   } else if (shape?.kind === "entries" && keyable(value)) {
     const positions = initialPositions(value.length);
-    value.forEach((element, index) => { writeElement(parent, element, positions[index]!, ENTITY, entryPrefix(key)); });
+    value.forEach((element, index) => { writeElement(parent, element, positions[index]!, shape.element ?? ENTITY, entryPrefix(key)); });
   } else if (shape?.kind === "map" && isObject(value)) {
     const map: YMap = new Y.Map();
     parent.set(key, map);
@@ -480,12 +484,10 @@ function readFields(map: YMap, fields: ShapeFields): JsonObject {
   }
   // Only a narration row can hold these. If a concurrent edit left the row
   // without words, they wait unseen and return with the narration.
-  if (map.get("type") === "narration") {
-    for (const [field, shape] of Object.entries(fields)) {
-      if (shape.kind !== "entries" || Object.hasOwn(out, field)) continue;
-      const items = orderedEntries(map, entryPrefix(field)).map(([id, element]) => ({ ...readFields(element, ENTITY), id }));
-      if (items.length) out[field] = items;
-    }
+  for (const [field, shape] of Object.entries(fields)) {
+    if (shape.kind !== "entries" || Object.hasOwn(out, field) || !shape.anyType && map.get("type") !== "narration") continue;
+    const items = orderedEntries(map, entryPrefix(field)).map(([id, element]) => ({ ...readFields(element, shape.element ?? ENTITY), id }));
+    if (items.length) out[field] = items;
   }
   const text = map.get("text");
   if (fields.tokens && text instanceof Y.Text && map.get(TOKEN_SEEDS) instanceof Y.Map) {
@@ -502,24 +504,231 @@ export function readRoot(doc: Y.Doc): JsonObject {
   return projectRows(readFields(doc.getMap(ROOT_KEY), ROOT_SHAPE));
 }
 
-function findDraftRow(doc: Y.Doc, rowId: string): YMap | undefined {
+function savedRows(doc: Y.Doc): YMap | undefined {
   let node: unknown = doc.getMap(ROOT_KEY);
-  for (const key of ["document", "activeDraft", "blocks", rowId]) {
+  for (const key of ["document", "activeDraft", "blocks"]) {
     node = node instanceof Y.Map ? (node as YMap).get(key) : undefined;
   }
+  return node instanceof Y.Map ? node as YMap : undefined;
+}
+
+function findDraftRow(doc: Y.Doc, rowId: string): YMap | undefined {
+  const node = savedRows(doc)?.get(rowId);
   if (!(node instanceof Y.Map) || node.has(STASH_BUNDLE)) return undefined;
   return node as YMap;
 }
 
-export function findDraftRowText(doc: Y.Doc, rowId: string): Y.Text | undefined {
-  const text = findDraftRow(doc, rowId)?.get("text");
+export function findDraftRowText(doc: Y.Doc, rowId: string, field: "text" | "title" = "text"): Y.Text | undefined {
+  const text = findDraftRow(doc, rowId)?.get(field);
   return text instanceof Y.Text ? text : undefined;
 }
 
+/** Only a tail moved into a new row invalidates an append. A character
+ * deleted in place (for example punctuation) still has a useful position. */
+function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefined): void {
+  if (!isObject(before) || !isObject(after) || !isObject(before.activeDraft) || !isObject(after.activeDraft)) return;
+  const old = before.activeDraft.blocks, next = after.activeDraft.blocks;
+  if (!Array.isArray(old) || !Array.isArray(next) || next.length <= old.length || !keyable(old) || !keyable(next)) return;
+  const byId = new Map(old.map(row => [row.id, row]));
+  const added = next.filter(row => row.type === "narration" && !byId.has(row.id));
+  for (const row of next) {
+    const source = byId.get(row.id)?.text, head = row.text;
+    if (typeof source !== "string" || typeof head !== "string" || !source.startsWith(head)) continue;
+    const tail = source.slice(head.length).trim();
+    if (!tail || !added.some(part => typeof part.text === "string" && part.text.trim() === tail)) continue;
+    const text = findDraftRowText(doc, row.id as string);
+    const anchor = text && characterKey(text, source.length - 1);
+    if (anchor) doc.getMap("vera-splits").set(anchor, true);
+    // An append can follow a previously backspaced character past the visible end.
+    let last = text?._start;
+    while (last?.right) last = last.right;
+    if (last?.deleted) doc.getMap("vera-splits").set(idKey(last.lastId), true);
+  }
+}
+
+const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
+
+type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
+// Outside the Undo scope. Each action keeps its own receipt even if another
+// action restores and removes the same row before the next reconnect.
+export function guardRemoval(doc: Y.Doc, rows: string[]): void {
+  if (!rows.length) return;
+  const key = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
+  const target = rows.length === 1 ? { rowId: rows[0]! } : { rowIds: rows };
+  doc.getMap("vera-remove-row").set(key, { ...target, seen: Y.encodeStateVector(doc) });
+}
+
+export function undoRemovalRow(doc: Y.Doc, item: Y.Item): string | undefined {
+  if (item.parentSub && !item.deleted && item.parent === savedRows(doc)) return item.parentSub;
+}
+
+function* visibleCharacters(row: YMap) {
+  for (const field of ["text", "title"]) {
+    const text = row.get(field);
+    if (!(text instanceof Y.Text)) continue;
+    for (let item = text._start; item; item = item.right) {
+      if (!item.deleted && item.countable) yield item.lastId;
+    }
+  }
+}
+
+// Check the locked, pre-merge text, including transient removals (Join then
+// Undo) and the destination shortened by Undo Join. Clocks are exclusive.
+export function checkRowRemovals(doc: Y.Doc, update: DecodedUpdate): () => Set<number> {
+  const rows = savedRows(doc);
+  const checked = new Set<string>();
+  for (const item of update.structs) {
+    if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-remove-row" ||
+        item.id.clock < Y.getState(doc.store, item.id.client)) continue;
+    const guard: unknown = item.content.getContent()[0];
+    if (!isObject(guard) || !(guard.seen instanceof Uint8Array)) {
+      throw new Error("Missing removal state vector");
+    }
+    const rowIds: unknown[] = Array.isArray(guard.rowIds) ? guard.rowIds : [guard.rowId];
+    const seen = Y.decodeStateVector(guard.seen);
+    for (const rowId of rowIds) {
+      if (typeof rowId !== "string") throw new Error("Missing removal row ID");
+      const row = rows?.get(rowId);
+      if (!(row instanceof Y.Map)) continue;
+      for (const id of visibleCharacters(row)) {
+        if (id.clock >= (seen.get(id.client) ?? 0)) throw new Error("Unseen writing in removed row");
+      }
+      checked.add(rowId);
+    }
+  }
+
+  // A legacy or incomplete update can omit a receipt. Preserve authors
+  // before Yjs collects deleted text, then compare actual membership.
+  // Stash moves retain the same entry in the shared blocks map.
+  const unguarded = new Map<string, Set<number>>();
+  if (update.ds.clients.size) rows?.forEach((row, key) => {
+    if (checked.has(key) || !(row instanceof Y.Map)) return;
+    const writers = new Set<number>();
+    for (const id of visibleCharacters(row)) writers.add(id.client);
+    if (writers.size) unguarded.set(key, writers);
+  });
+  return () => {
+    const remaining = savedRows(doc);
+    const missing = new Set<number>();
+    for (const [key, writers] of unguarded) {
+      if (!remaining?.has(key)) for (const client of writers) missing.add(client);
+    }
+    return missing;
+  };
+}
+
+export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate): boolean {
+  const splits = doc.getMap("vera-splits");
+  if (!incoming && !splits.size) return false;
+  const backspaced = new Map<string, Y.Item>();
+  const intentional = new Set<string>();
+  for (const part of update.structs) {
+    if (!(part instanceof Y.Item)) continue;
+    if ((part.parent as unknown) === "vera-after-split" && part.parentSub) intentional.add(part.parentSub);
+    if (part.origin && !part.rightOrigin && Y.isDeleted(update.ds, part.id)) backspaced.set(idKey(part.lastId), part);
+  }
+  return update.structs.some(item => {
+    if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
+        item.rightOrigin || Y.isDeleted(update.ds, item.id)) return false;
+    if (!incoming && item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+    // Follow a run of offline typos back to the shared end of the row.
+    let append = item;
+    while (append.origin && !intentional.has(idKey(append.id))) {
+      const key = idKey(append.origin);
+      if (incoming ? incoming.structs.some(marker => marker instanceof Y.Item &&
+          (marker.parent as unknown) === "vera-splits" && marker.parentSub === key)
+        : splits.has(key) && append.origin.clock < Y.getState(doc.store, append.origin.client) &&
+          Y.getItem(doc.store, append.origin).deleted) return true;
+      const earlier = backspaced.get(key);
+      if (!earlier || earlier.id.client !== append.id.client || earlier.id.clock >= append.id.clock) break;
+      append = earlier;
+    }
+    return false;
+  });
+}
+
+/** Record the deleted row incarnation and the exact paragraph revision in the
+ * shared state. A delayed second Join still names both even after more typing.
+ * The receiving row's current wording is deliberately not part of the key. */
+export function discardRepeatedJoin(doc: Y.Doc, previous: Json | undefined, id: Y.ID,
+  deleted: ReturnType<typeof Y.createDeleteSet>): void {
+  if (Y.getState(doc.store, id.client) <= id.clock) return;
+  const item = Y.getItem(doc.store, id);
+  if (!(item instanceof Y.Item) || item.deleted || item.id.clock !== id.clock ||
+      !(item.content instanceof Y.ContentString) || !(item.parent instanceof Y.Text)) return;
+  const text = item.parent, row = text.parent;
+  if (!(row instanceof Y.Map) || row.get("type") !== "narration" || row.get("text") !== text) return;
+  const seeds: unknown = row.get(TOKEN_SEEDS);
+  if (!(seeds instanceof Y.Map)) return;
+  // Typing inside the moved paragraph splits the original insertion in
+  // document order. Its pieces still occupy consecutive client clocks.
+  let insert = item.content.str;
+  while (id.clock + insert.length < Y.getState(doc.store, id.client)) {
+    const piece = Y.getItem(doc.store, Y.createID(id.client, id.clock + insert.length));
+    if (!(piece instanceof Y.Item) || piece.parent !== text || piece.deleted ||
+        !(piece.content instanceof Y.ContentString) || piece.origin?.client !== id.client ||
+        piece.origin.clock !== piece.id.clock - 1) break;
+    insert += piece.content.str;
+  }
+  const first = insert.search(/[^\s[\]]/u);
+  if (first < 0) return;
+  const seed = (offset: number): unknown => seeds.get(`${id.client}:${id.clock + offset}`);
+  const tokenId = seed(first);
+  if (typeof tokenId !== "string" || !isObject(previous) || !isObject(previous.activeDraft) ||
+      !keyable(previous.activeDraft.blocks)) return;
+  const joins = doc.getMap<{ source: string; client: number; clock: number; start: Y.ID }>("vera-joins");
+  const key = derivedUuid(JSON.stringify([row.get("id"), tokenId, insert]));
+  const prior = joins.get(key);
+  const blocks = row.parent;
+  if (!(blocks instanceof Y.Map)) return;
+  // A saved split can reuse every token ID. Prefer the row being
+  // removed now over any historical deletion carried by a reconnect.
+  const source = previous.activeDraft.blocks.find(block => block.type === "narration" &&
+    typeof block.text === "string" && insert.trim() === block.text.trim() &&
+    consistentTokens(block.text, block.tokens) && block.tokens[0]?.id === tokenId);
+  if (source && typeof source.id === "string") {
+    const removed = blocks._map.get(source.id);
+    if (removed && removed.deleted && Y.isDeleted(deleted, removed.id))
+      joins.set(key, { source: source.id, client: removed.id.client, clock: removed.id.clock, start: id });
+    return;
+  }
+  const original = prior && blocks._map.get(prior.source);
+  if (!prior || original?.id.client !== prior.client || original.id.clock !== prior.clock || !Y.isDeleted(deleted, original.id)) return;
+  const before = previous.activeDraft.blocks.find(block => block.id === row.get("id"));
+  if (!before || typeof before.text !== "string") return;
+  const position = (start: Y.ID) =>
+    Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, start), doc);
+  const live = text.toJSON();
+  function visible(start: Y.ID, value: string) {
+    const at = position(start);
+    if (at?.type !== text || live.slice(at.index, at.index + value.length) !== value ||
+        characterKey(text, at.index) !== idKey(start) ||
+        characterKey(text, at.index + value.length - 1) !== idKey(Y.createID(start.client, start.clock + value.length - 1))) return;
+    return at.index;
+  }
+  const old = visible(prior.start, insert);
+  const added = visible(id, insert);
+  if (added !== undefined && live.slice(0, added) + live.slice(added + insert.length) === before.text) {
+    if (old === undefined) throw new Error("The previously joined paragraph changed.");
+    text.delete(added, insert.length);
+  } else if (old !== undefined) {
+    // Keep extra typing, even between the separator and the first word.
+    // If the paragraph itself changed, leave both versions visible.
+    const paragraph = insert.trimStart();
+    if (visible(Y.createID(id.client, id.clock + insert.length - paragraph.length), paragraph) === undefined) return;
+    text.delete(old, insert.length);
+    joins.set(key, { ...prior, start: id });
+  }
+}
+
 /** Observe the visible Draft row affected by the current Yjs transaction. */
-export function observeDraftRowEdit(doc: Y.Doc, edited: (rowId: string) => void): () => void {
+export function observeDraftRowEdit(doc: Y.Doc, edited: (rowId: string) => void, stashChanged: () => void): () => void {
   const root = doc.getMap(ROOT_KEY);
   const observe = (events: Y.YEvent<Y.AbstractType<unknown>>[]): void => {
+    if (events.some(event => event.path[0] === "document" &&
+        (event.path[1] === "stash" || (event.path.length === 1 && event.changes.keys.has("stash"))))) {
+      stashChanged();
+    }
     for (const event of events) {
       const [document, draft, blocks, rowId] = event.path;
       if (document !== "document" || draft !== "activeDraft" || blocks !== "blocks") continue;
@@ -599,6 +808,18 @@ function textEdits(before: string, after: string): TextEdit[] {
   return edits.reverse();
 }
 
+function insertText(text: Y.Text, at: number, value: string): void {
+  const doc = text.doc;
+  const clock = doc && at === text.length ? Y.getState(doc.store, doc.clientID) : undefined;
+  text.insert(at, value);
+  if (!doc || clock === undefined) return;
+  // Yjs can use the deleted tail as the left neighbour even when the writer
+  // saw the split and deliberately typed at the end of the shorter row.
+  const origin = Y.getItem(doc.store, Y.createID(doc.clientID, clock)).origin;
+  if (origin && doc.getMap("vera-splits").has(`${origin.client}:${origin.clock}`))
+    doc.getMap("vera-after-split").set(`${doc.clientID}:${clock}`, true);
+}
+
 /**
  * Apply the edits that turn `before` into `after`. If the live text has moved
  * on from `before` (a save made against an older copy), the new characters
@@ -612,7 +833,7 @@ function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTe
     if (before.slice(0, startOffset) + insertedText + before.slice(endOffset) === after) {
       // Preserve positions inside repeated text, as supplied by the editor.
       if (endOffset > startOffset) text.delete(startOffset, endOffset - startOffset);
-      if (insertedText) text.insert(startOffset, insertedText);
+      if (insertedText) insertText(text, startOffset, insertedText);
       return;
     }
   }
@@ -626,7 +847,7 @@ function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTe
       remove = 0;
     }
     if (remove) text.delete(at, remove);
-    if (edit.insert) text.insert(at, edit.insert);
+    if (edit.insert) insertText(text, at, edit.insert);
   }
 }
 
@@ -642,7 +863,7 @@ function applyFields(map: YMap, before: JsonObject, after: JsonObject, fields: S
     const current = map.get(key);
     if (shape?.kind === "entries" && !map.has(key) && (next === undefined || keyable(next)) &&
         (previous === undefined || keyable(previous))) {
-      applyList(map, previous ?? [], next ?? [], { kind: "list", element: ENTITY }, undefined, entryPrefix(key));
+      applyList(map, previous ?? [], next ?? [], { kind: "list", element: shape.element ?? ENTITY }, undefined, entryPrefix(key));
     } else if (next === undefined) {
       map.delete(key);
     } else if (shape?.kind === "text" && typeof next === "string" && typeof previous === "string" &&
@@ -671,7 +892,9 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
   // Keep bundle metadata available when a concurrent update sends a row back
   // to a bundle that another update just emptied. Empty bundles are not shown.
   if (!shape.retainRemoved) {
-    for (const id of beforeById.keys()) if (!afterIds.has(id)) listMap.delete(prefix + id);
+    const removed = [...beforeById.keys()].filter(id => !afterIds.has(id));
+    if (shape.element === ROW && listMap.doc) guardRemoval(listMap.doc, removed);
+    for (const id of removed) listMap.delete(prefix + id);
   }
 
   const beforeOrder = before.map((item) => item.id as string).filter((id) => afterIds.has(id));
@@ -741,6 +964,7 @@ function longestIncreasing(positions: (string | undefined)[]): Set<number> {
  */
 export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObject, draftEdit?: DraftTextEdit): void {
   upgradeRows(doc);
+  recordSplit(doc, before.document, after.document);
   const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
   applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
     draftEdit && target ? { ...draftEdit, target } : undefined);

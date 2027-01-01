@@ -13,6 +13,7 @@ export const REPORT_PATH = "/api/problem-reports";
 // No build version reaches the browser yet; the server requires a non-empty value.
 export const APP_VERSION = "authoring-next";
 const SENT_CLOSE_MS = 2600;
+const PENDING_REPORT = "vera.authoring.pendingProblemReport";
 const panels = { empty, typing, sending, sent, failed, offline };
 export const reportTemplates = Object.values(panels);
 
@@ -99,8 +100,18 @@ export function createReportController({ document, context, request = fetch, nav
   let wrap = null;
   let viewport = "1280x800";
   let token = 0;
+  let submission = null;
   let shownState = null;
   let aim = null;
+
+  try { submission = JSON.parse(globalThis.sessionStorage.getItem(PENDING_REPORT)); } catch { /* Storage may be blocked. */ }
+  function rememberSubmission(pending) {
+    submission = pending;
+    try {
+      if (pending) globalThis.sessionStorage.setItem(PENDING_REPORT, JSON.stringify(pending));
+      else globalThis.sessionStorage.removeItem(PENDING_REPORT);
+    } catch { /* Retries still work in this controller when storage is blocked. */ }
+  }
 
   const button = () => wrap?.querySelector("[data-report]");
   const panel = () => wrap?.querySelector('[data-pop="report"]');
@@ -144,10 +155,13 @@ export function createReportController({ document, context, request = fetch, nav
   }
 
   function close(focusButton) {
-    token += 1;
     const patch = { open: false, tip: false };
     // Cancel discards the text; a sent report starts afresh next time.
-    if (focusButton === "cancel" || data.phase === "sent") Object.assign(patch, { text: "", phase: "idle" });
+    if (focusButton === "cancel" || data.phase === "sent") {
+      token += 1;
+      rememberSubmission(null);
+      Object.assign(patch, { text: "", phase: "idle" });
+    }
     set(patch, focusButton ? "button" : undefined);
   }
 
@@ -158,16 +172,25 @@ export function createReportController({ document, context, request = fetch, nav
     let ok = false;
     try {
       const { projectId, headers } = context();
+      const description = data.text;
+      const input = new TextEncoder().encode(JSON.stringify([projectId, description]));
+      const digest = await crypto.subtle.digest("SHA-256", input);
+      if (mine !== token) return;
+      const fingerprint = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+      if (submission?.fingerprint !== fingerprint || typeof submission.submissionId !== "string") {
+        rememberSubmission({ fingerprint, submissionId: crypto.randomUUID() });
+      }
       const response = await request(REPORT_PATH, {
         method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error",
         headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({ projectId, description: data.text,
+        body: JSON.stringify({ projectId, description, submissionId: submission.submissionId,
           context: { mode: "authoring", page: location.pathname + location.search, appVersion: APP_VERSION } }),
       });
       ok = response.status === 201;
     } catch { ok = false; }
     if (mine !== token || data.phase !== "sending") return;
     if (!ok) { set({ phase: "failed" }, "box"); return; }
+    rememberSubmission(null);
     set({ phase: "sent" }, "busy");
     timers.setTimeout(() => {
       if (mine !== token || data.phase !== "sent") return;

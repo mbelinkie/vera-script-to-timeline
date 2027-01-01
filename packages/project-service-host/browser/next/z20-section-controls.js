@@ -30,8 +30,7 @@ export function sectionMenuItems(blocks, sectionId) {
 }
 
 /** The control the writer is on now, in terms that still find it after the script is redrawn. */
-function focusNow(document) {
-  const active = document.activeElement;
+export function focusNow(document, active = document.activeElement) {
   if (active?.id) return { selector: "#" + CSS.escape(active.id) };
   const named = element => [...element.attributes].filter(({ name }) => name.startsWith("data-") && !name.startsWith("data-df-"))
     .map(({ name, value }) => attr(name, value)).join("");
@@ -221,6 +220,7 @@ export function mountSectionControls(root, savedDocument, edits, role, newId = (
   // The ⋯ on each heading.
   function wireHeading(trigger) {
     const id = trigger.getAttribute("data-secmore");
+    trigger.setAttribute("data-audit-controller", "true");
     trigger.removeAttribute("data-z20-unwired");
     listen(trigger, "click", () => {
       if (menu?.trigger === trigger) { closeMenu(true); return; }

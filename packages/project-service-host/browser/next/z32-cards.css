@@ -1,7 +1,7 @@
 /* r36 cardStyle indents every cutaway: 30 px, or 22 px at 1024 x 768. These lifts were
    captured from main-level cards, so a cutaway adds the margin here. */
-#z20-script [data-z32-cutaway] { margin-left: 30px; }
-#z20-script [data-z32-cutaway][data-df-variant="1024x768"] { margin-left: 22px; }
+:is(#z20-script, [data-z56-detail]) [data-z32-cutaway] { margin-left: 30px; }
+:is(#z20-script, [data-z56-detail]) [data-z32-cutaway][data-df-variant="1024x768"] { margin-left: 22px; }
 
 /* r36's hover and focus rules for the Still Image, Web Capture, Onscreen Placeholder, Need to
    Find and Visual Undefined cards (S03 Integrated Authoring r36). The card's ⋯ rests at opacity 0
@@ -59,10 +59,10 @@
 
 /* r36 clamps the title beside the picture to two lines (display: -webkit-box, which Chromium
    reports as flow-root). The lift's property list has no line-clamp, so it is restated here. */
-#z20-script [data-z32-kind]:is([data-df-lift="z32-still-default"], [data-df-lift="z32-still-viewer"], [data-df-lift="z32-capture"],
+:is(#z20-script, [data-z56-detail]) [data-z32-kind]:is([data-df-lift="z32-still-default"], [data-df-lift="z32-still-viewer"], [data-df-lift="z32-capture"],
   [data-df-lift="z32-placeholder"], [data-df-lift="z32-need-to-find"]) [data-df-node="0.1.1.0"],
-#z20-script [data-df-lift="z32-still-standalone"] [data-df-node="0.2.1.0"],
-#z20-script [data-df-lift="z32-undefined"] [data-df-node="0.1.0.0"] {
+:is(#z20-script, [data-z56-detail]) [data-df-lift="z32-still-standalone"] [data-df-node="0.2.1.0"],
+:is(#z20-script, [data-z56-detail]) [data-df-lift="z32-undefined"] [data-df-node="0.1.0.0"] {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -70,8 +70,8 @@
 
 /* r36 centres the picture's words with translateY(-50%); the lift froze that as pixels for the
    sample title's line count, so restate it for titles of any length. */
-#z20-script [data-z32-kind]:not([data-df-lift="z32-still-standalone"], [data-df-lift="z32-undefined"]) > [data-df-node="0.1"] > [data-df-node="0.1.0"] > [data-df-node="0.1.0.0"],
-#z20-script [data-df-lift="z32-still-standalone"] [data-df-node="0.2.0.0"] {
+:is(#z20-script, [data-z56-detail]) [data-z32-kind]:not([data-df-lift="z32-still-standalone"], [data-df-lift="z32-undefined"]) > [data-df-node="0.1"] > [data-df-node="0.1.0"] > [data-df-node="0.1.0.0"],
+:is(#z20-script, [data-z56-detail]) [data-df-lift="z32-still-standalone"] [data-df-node="0.2.0.0"] {
   transform: translateY(-50%);
 }
 
@@ -201,3 +201,9 @@
 #z20-script [data-z32-kind="wall-of-text"]:is(:hover, :focus-within)::after,
 #z20-script [data-z32-kind]:has([data-holdin]:not([data-z32-unwired]):is(:hover, :focus))::after,
 #z20-script [data-z32-kind]:has(.z32-page-capture:is(:hover, :focus-within))::after { display: none; }
+
+.article-shot-player { width: min(90vw, 960px); max-height: 90vh; color: #eef1f7; background: #202733; border: 1px solid #758298; border-radius: 8px; }
+.article-shot-player canvas { display: block; width: 100%; height: auto; }
+.article-shot-player button { margin: 8px 8px 0 0; }
+
+.z32-quote-picture { display: block; width: 100%; height: 100%; object-fit: contain; }

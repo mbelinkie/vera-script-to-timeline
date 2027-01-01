@@ -1,14 +1,17 @@
 import type { ContentSlot, NarratedVisualPayloadV2, NarrationBlockV2 } from "./generated/contracts-v2.js";
 import {
   attachVisualV2,
+  cutsToCameraV2,
+  normalizeCoverageV2,
   replaceRangeWithCameraV2,
   derivedCoverageIdV2,
+  hasVisualWordRangeV2,
   isCoverageRefusalV2,
   removeVisualV2,
   type CoverageRefusalV2,
 } from "./authoring-v2-coverage.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
-import { retypeVisualPayloadV2 } from "./authoring-v2-visual-type.js";
+import { droppedVisualDetailsV2, retypeVisualPayloadV2 } from "./authoring-v2-visual-type.js";
 import type { DroppedVisualDetailV2, VisualSequenceEditCommandV2, VisualTypeChangeV2 } from "./authoring-v2.js";
 
 /**
@@ -31,6 +34,18 @@ export interface VisualLifecycleOutcomeV2 {
 }
 
 export type VisualLifecycleResultV2 = VisualLifecycleOutcomeV2 | CoverageRefusalV2;
+type SelectionType = Extract<VisualSequenceEditCommandV2, { kind: "add_visual_on_selection" }>["visualType"];
+type ReplaceResearchClip = Extract<VisualSequenceEditCommandV2, { kind: "replace_research_clip" }>;
+const selectionTypes = ["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture", "on_camera"];
+
+function sourceFreePayload(payloadId: string, type: Exclude<SelectionType, "on_camera">, description?: string) {
+  const initial = { kind: "undefined" as const, payloadId, description: "No visual has been chosen for these words." };
+  if (type === "visual_undefined") return initial;
+  const result = retypeVisualPayloadV2(initial, type === "need_to_find" && description !== undefined
+    ? { type, description }
+    : { type });
+  return result.ok ? result.payload : null;
+}
 
 function refusal(code: string, message: string, entityId?: string): CoverageRefusalV2 {
   return { code, message, ...(entityId ? { entityId } : {}) };
@@ -133,8 +148,9 @@ export function attachVisualToWordsV2(
   slotId: string,
   startTokenId: string,
   endTokenId: string,
+  restoreCutaways?: { startTokenId: string; endTokenId: string }[],
 ): VisualLifecycleResultV2 {
-  const attached = attachVisualV2(row, slotId, startTokenId, endTokenId);
+  const attached = attachVisualV2(row, slotId, startTokenId, endTokenId, restoreCutaways);
   if (isCoverageRefusalV2(attached)) return attached;
   row.primaryVisualSequence!.slots = attached.slots;
   dropWaiting(row, slotId);
@@ -174,12 +190,13 @@ export function addVisualOnSelectionV2(
   payloadId: string,
   startTokenId: string,
   endTokenId: string,
-  visualType: Extract<VisualSequenceEditCommandV2, { kind: "add_visual_on_selection" }>["visualType"],
+  visualType: SelectionType,
+  description?: string,
 ): VisualLifecycleResultV2 {
   const version = row.primaryVisualSequence?.version;
   if (version === undefined) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no picture sequence.", row.id);
   // A command from JSON is not guaranteed to respect its TypeScript discriminant.
-  if (!["onscreen_placeholder", "need_to_find", "visual_undefined", "web_capture", "on_camera"].includes(visualType)) {
+  if (!selectionTypes.includes(visualType)) {
     return refusal("ADD_VISUAL_TYPE_INVALID", "Choose an available source-free visual type.", slotId);
   }
   if (version >= Number.MAX_SAFE_INTEGER) {
@@ -204,15 +221,11 @@ export function addVisualOnSelectionV2(
   // The existing Attach/Change functions mutate rows on success; never expose
   // their intermediate changes or version bumps to the caller on failure.
   const scratch = structuredClone(row);
-  const source = { kind: "undefined" as const, payloadId, description: "No visual has been chosen for these words." };
-  const initial = retypeVisualPayloadV2(source, {
-    type: visualType === "visual_undefined" ? "need_to_find" : visualType,
-  });
-  if (!initial.ok) return refusal(initial.code, initial.message, slotId);
-  if (initial.payload.kind !== "visual") {
+  const initial = sourceFreePayload(payloadId, visualType === "visual_undefined" ? "need_to_find" : visualType, description);
+  if (initial?.kind !== "visual") {
     return refusal("VISUAL_ADD_SOURCE_MISSING", "The new visual cannot be placed on words.", slotId);
   }
-  scratch.unattachedVisuals = [...(scratch.unattachedVisuals ?? []), { slotId, payload: initial.payload, version: 1 }];
+  scratch.unattachedVisuals = [...(scratch.unattachedVisuals ?? []), { slotId, payload: initial, version: 1 }];
   const attached = attachVisualToWordsV2(scratch, slotId, startTokenId, endTokenId);
   if (isCoverageRefusalV2(attached)) return attached;
 
@@ -234,8 +247,55 @@ export function addVisualOnSelectionV2(
   return outcome;
 }
 
+/** Replace the interval's visual without making its neighbours give up and retake words. */
+export function replaceResearchClipV2(row: NarrationBlockV2, command: ReplaceResearchClip): VisualLifecycleResultV2 {
+  const { slotId, payloadId, visualType } = command;
+  const sequence = row.primaryVisualSequence;
+  const slot = placedSlot(row, slotId);
+  const old = slot?.payload;
+  if (row.state !== "active" || row.plainDirection || row.attachedFootage || !sequence ||
+      row.version >= Number.MAX_SAFE_INTEGER || sequence.version >= Number.MAX_SAFE_INTEGER ||
+      !slot || old?.kind !== "visual" || !old.researchClip || old.youtubePresentation ||
+      old.payloadId !== payloadId || !hasVisualWordRangeV2(row, slotId)) {
+    return refusal("RESEARCH_CLIP_REPLACEMENT_UNAVAILABLE", "Choose the current Research clip on spoken words in an editable row.", slotId);
+  }
+  if (!selectionTypes.includes(visualType)) {
+    return refusal("RESEARCH_CLIP_REPLACEMENT_TYPE", "Still Image, Graphic and Footage need a source picked. Choose a type that needs no source.", slotId);
+  }
+  const dropped = droppedVisualDetailsV2(old, { type: visualType });
+  if (visualType === "on_camera") {
+    if (slot.relation.kind === "cutaway") {
+      return refusal("RESEARCH_CLIP_CAMERA_CUTAWAY", "On Camera cannot replace a cutaway here.", slotId);
+    }
+    const removed = unplace(row, slotId);
+    if (isCoverageRefusalV2(removed)) return removed;
+    row.version += 1;
+    return { ...removed, dropped };
+  }
+
+  const { newSlotId, newPayloadId } = command;
+  const payload = sourceFreePayload(newPayloadId, visualType);
+  if (!payload) return refusal("RESEARCH_CLIP_REPLACEMENT_TYPE", "Choose a type that needs no source.", slotId);
+  const changedSlotIds = [slotId, newSlotId];
+  sequence.slots = sequence.slots.map(item => {
+    if (item === slot) return { ...slot, id: newSlotId, payload, version: 1 };
+    if (item.kind === "return" && item.parentSlotId === slotId) {
+      changedSlotIds.push(item.id);
+      return { ...item, parentSlotId: newSlotId, version: item.version + 1 };
+    }
+    if (item.kind === "content" && item.relation.kind === "cutaway" && item.relation.parentSlotId === slotId) {
+      changedSlotIds.push(item.id);
+      return { ...item, relation: { ...item.relation, parentSlotId: newSlotId }, version: item.version + 1 };
+    }
+    return item;
+  });
+  bump(row);
+  row.version += 1;
+  return { slotIds: changedSlotIds, payloadIds: [payloadId, newPayloadId], dropped };
+}
+
 /** Delete (D100): On Camera fills the words; the row's last visual leaves Visual Undefined on them instead. */
-export function deleteVisualV2(row: NarrationBlockV2, slotId: string): VisualLifecycleResultV2 {
+export function deleteVisualV2(row: NarrationBlockV2, slotId: string, restoreCamera = false): VisualLifecycleResultV2 {
   const waiting = (row.unattachedVisuals ?? []).find((item) => item.slotId === slotId);
   if (waiting) {
     dropWaiting(row, slotId);
@@ -245,13 +305,15 @@ export function deleteVisualV2(row: NarrationBlockV2, slotId: string): VisualLif
   const sequence = row.primaryVisualSequence;
   const slot = placedSlot(row, slotId);
   if (!sequence || !slot) return refusal("VISUAL_SLOT_MISSING", "Choose a visual that is in this row.", slotId);
+  // In the middle of a visual, deleting On Camera gives its words back to that visual.
+  if (slot.payload.kind === "on_camera" && cutsToCameraV2(sequence.slots, slot)) return unplace(row, slotId);
   if (slot.payload.kind === "on_camera") {
     return refusal("ON_CAMERA_NOT_A_VISUAL", "On Camera fills the words no visual covers, so it cannot be deleted. Put a visual on those words instead.", slotId);
   }
   const others = sequence.slots.some((candidate) =>
     candidate.kind === "content" && candidate.id !== slotId && candidate.payload.kind !== "on_camera") ||
     (row.unattachedVisuals ?? []).length > 0;
-  if (others) return unplace(row, slotId);
+  if (others || restoreCamera) return unplace(row, slotId);
   if (slot.payload.kind === "undefined") {
     return refusal("VISUAL_UNDEFINED_LAST", "This row's only card is already Visual Undefined, so there is nothing left to delete.", slotId);
   }
@@ -287,6 +349,14 @@ export function changeVisualTypeV2(row: NarrationBlockV2, slotId: string, to: Vi
     }];
     if (waiting) {
       dropWaiting(row, slotId);
+      bump(row);
+      return { slotIds: [slotId], payloadIds: [current.payloadId], dropped };
+    }
+    // A cutaway's words would go back to the visual underneath, so its slot becomes On Camera instead.
+    const camera: ContentSlot = { ...slot!, payload: { kind: "on_camera", presenterChoiceId: null }, version: slot!.version + 1 };
+    if (cutsToCameraV2(row.primaryVisualSequence!.slots, camera)) {
+      row.primaryVisualSequence!.slots = row.primaryVisualSequence!.slots.map((item) => item.id === slotId ? camera : item);
+      row.primaryVisualSequence!.slots = normalizeCoverageV2(row) ?? row.primaryVisualSequence!.slots;
       bump(row);
       return { slotIds: [slotId], payloadIds: [current.payloadId], dropped };
     }

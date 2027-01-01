@@ -6,6 +6,7 @@ import {
   deserializeAuthoringDocumentV2,
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
 import { DEFAULT_HIGHLIGHT_APPEARANCE, resolveHighlightAppearance } from "@vera/contracts/highlight-appearance";
 import { TRANSITION_DEFAULT_LABELS } from "@vera/contracts/transition-menu-v2";
 import type { QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
@@ -124,8 +125,8 @@ const validSettingsV2 = ajv.compile<AuthoringProjectSettingsV2>(settingsV2Schema
 export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2;
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
-  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
-  "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb",
+  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "graphicBackgroundAppearance", "wallOfTextCountdown",
+  "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb", "quoteTemplateProjectRevisionId", "renderPresets",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -170,6 +171,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   videoFormat: DEFAULT_VIDEO_FORMAT,
   imageBackground: Object.freeze({ mode: "black" } as const),
   highlightAppearance: DEFAULT_HIGHLIGHT_APPEARANCE,
+  graphicBackgroundAppearance: DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE,
   wallOfTextCountdown: null,
   allowJumpCuts: false,
   rowAudioLowAttenuationDb: -15,
@@ -180,7 +182,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
 });
 
 export type EffectiveProjectSettings = Required<Pick<V2,
-  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance" | "allowJumpCuts" | "rowAudioLowAttenuationDb">> & {
+  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance" | "graphicBackgroundAppearance" | "allowJumpCuts" | "rowAudioLowAttenuationDb">> & {
   wallOfTextCountdown: NonNullable<V2["wallOfTextCountdown"]> | null;
   framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
 };
@@ -206,6 +208,7 @@ export function effectiveSettings(doc: ProjectSettings | null): EffectiveProject
     videoFormat: v2?.videoFormat ?? PROJECT_SETTINGS_DEFAULTS.videoFormat,
     imageBackground: v2?.imageBackground ?? PROJECT_SETTINGS_DEFAULTS.imageBackground,
     highlightAppearance: resolveHighlightAppearance(v2?.highlightAppearance),
+    graphicBackgroundAppearance: v2?.graphicBackgroundAppearance ?? PROJECT_SETTINGS_DEFAULTS.graphicBackgroundAppearance,
     wallOfTextCountdown: v2?.wallOfTextCountdown ?? null,
     allowJumpCuts: v2?.allowJumpCuts ?? PROJECT_SETTINGS_DEFAULTS.allowJumpCuts,
     rowAudioLowAttenuationDb: v2?.rowAudioLowAttenuationDb ?? PROJECT_SETTINGS_DEFAULTS.rowAudioLowAttenuationDb,
@@ -227,7 +230,8 @@ export function settingValue(doc: ProjectSettings | null, key: ProjectSettingKey
     });
   }
   if (doc.schemaVersion === "authoring-project-settings/v1") {
-    return key === "visualOnlyStillDurationMs" || key === "imageMotionDefault" || key === "hideEncodedBars"
+    return key === "visualOnlyStillDurationMs" || key === "imageMotionDefault" || key === "hideEncodedBars" ||
+      key === "quoteTemplateProjectRevisionId"
       ? structuredClone(doc[key] ?? null) : null;
   }
   return structuredClone(doc[key] ?? null);
@@ -238,8 +242,9 @@ export function sameSettingValue(a: ProjectSettings | null, b: ProjectSettings |
 }
 
 export class SettingConflictError extends ProjectDocumentError {
-  constructor(setting: ProjectSettingKey, currentValue: ProjectSettingValue, currentSettingsRevision: number) {
-    super("setting_conflict", 409, { setting, currentValue, currentSettingsRevision });
+  constructor(setting: ProjectSettingKey, currentValue: ProjectSettingValue, currentSettingsRevision: number,
+    attribution?: { currentChangedBy: string | null; currentChangedAt: string }) {
+    super("setting_conflict", 409, { setting, currentValue, currentSettingsRevision, ...attribution });
   }
 }
 
@@ -292,6 +297,14 @@ function checkSettingsSemantics(settings: V2, qualify: boolean): void {
     const ids = new Set(settings.transitions.entries.map(entry => entry.id));
     if (ids.size !== settings.transitions.entries.length) throw new ProjectDocumentInputError("Transition entries must be unique.");
     refuseMissingTransitionDefaults(settings.transitions.defaults, ids);
+  }
+  if (settings.renderPresets) {
+    const { entries, defaultId } = settings.renderPresets;
+    const ids = new Set(entries.map(entry => entry.id));
+    if (ids.size !== entries.length) throw new ProjectDocumentInputError("Render preset entries must be unique.");
+    if (defaultId !== null && !ids.has(defaultId)) {
+      throw new ProjectDocumentInputError("The default render preset must be in the project list.");
+    }
   }
   const measured = settings.narrationPace?.measured;
   if (measured && measured.wordsPerMinute !== Math.round(measured.spokenWords / (measured.durationMs / 60000))) {
@@ -487,6 +500,9 @@ export function youtubePresentationOwnerFingerprint(document: ScriptDocumentV2, 
 export async function assertFrozenYouTubePresentationsOnPut(
   previous: ScriptDocumentV2, next: ScriptDocumentV2,
   lastSavedOwner: (payloadId: string) => Promise<string | undefined>,
+  // Only the server's duplicate operation may supply the IDs it just allocated.
+  // Its canonical result is the proposed document; raw PUT/live callers have no such proof.
+  serverGeneratedCopyIds?: ReadonlySet<string>,
 ): Promise<void> {
   const before = presentationOwners(previous);
   const after = presentationOwners(next);
@@ -510,7 +526,8 @@ export async function assertFrozenYouTubePresentationsOnPut(
       // placement's copy fingerprint authorize replacing its historical state.
       if (historical !== undefined) {
         if (historical !== fingerprint(owner)) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
-      } else if (!copies.has(presentationCopyFingerprint(owner.state, owner.source))) {
+      } else if (!serverGeneratedCopyIds?.has(id) &&
+          !copies.has(presentationCopyFingerprint(owner.state, owner.source))) {
         refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
       }
     }

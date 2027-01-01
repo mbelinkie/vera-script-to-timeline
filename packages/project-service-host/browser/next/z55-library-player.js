@@ -1,3 +1,4 @@
+import { appendImportMark } from "./library-import-mark.js";
 import { mountFootagePlayer, savedYoutubeRange } from "../footage-player.js";
 import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
@@ -59,7 +60,9 @@ export function positionClipPlayer({ frame, panel, header, resize, viewport, anc
     const left = Math.max(0, bounds.left) + 8, top = Math.max(0, bounds.top) + 8;
     const right = Math.min(view.innerWidth, bounds.right) - 8;
     const footer = doc.getElementById("next-footer")?.getBoundingClientRect();
-    const bottom = Math.min(view.innerHeight, bounds.bottom, footer?.top ?? view.innerHeight) - 8;
+    // #793: its trim controls stay clear of the Show contributions bar too.
+    const bar = frame.querySelector("[data-cxbar]")?.getBoundingClientRect();
+    const bottom = Math.min(view.innerHeight, bounds.bottom, footer?.top ?? view.innerHeight, bar?.height ? bar.top : view.innerHeight) - 8;
     const width = Math.min(Math.max(280, geometry.width), right - left);
     const frameHeight = Math.max(120, bottom - top);
     panel.style.maxHeight = Math.min(frameHeight, (!customWidth && trimHeight()) || frameHeight) + "px";
@@ -89,13 +92,15 @@ export function positionClipPlayer({ frame, panel, header, resize, viewport, anc
     if (!["ArrowLeft","ArrowRight"].includes(event.key)) return;
     event.preventDefault(); customWidth = true; geometry.width += event.key === "ArrowRight" ? 24 : -24; clamp();
   });
+  const barMoved = () => { if (alive()) clamp(); else frame.removeEventListener("vera-contributions-bar", barMoved); };
+  frame.addEventListener("vera-contributions-bar", barMoved);
   clamp();
   return { clamp, resize: () => { if (!customWidth) geometry.width = defaultWidth(); clamp(); } };
 }
 
 // A Stash pin is a saved row use, not a Library personal trim preference.
 // Keep the existing authorized, version-checked saved-range transport here.
-export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip, onClose, title, picture }) {
+export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip, onClose, title, picture, prepareTrim }) {
   const doc = frame.ownerDocument;
   const { panel, node, button, header, heading, closer } = clipPlayerShell(doc, title, null);
   panel.setAttribute("data-z55-stash-player", "");
@@ -122,24 +127,101 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
   status.setAttribute("data-footage-player-status", "");
   const controls = node("div", "z55-controls");
   const tools = node("div", "z55-actions", undefined, controls);
-  for (const label of ["Set in", "Set out", "Clear out"]) {
-    const control = button(label, tools, null);
-    control.disabled = true;
-    control.title = "Saving Stash trims is tracked by #2282";
+  controls.hidden = true;
+  const draftLabel = node("span", "z55-readout", "", controls);
+  const setIn = button("Set in", tools, () => setEdge("startFrame", presented));
+  const setOut = button("Set out", tools, () => setEdge("endFrame", presented));
+  const clearOut = button("Clear out", tools, () => setEdge("endFrame", trim.binding.loggedEndFrame));
+  const save = button("Save trim", tools, saveTrim);
+  const cancel = button("Cancel", tools, close);
+  let saving = false, presented, lastTime, trim, draft;
+  const frameTime = frame => {
+    const { logged, binding } = trim;
+    return (logged.exportStartMs + (frame - binding.loggedStartFrame) * (logged.exportEndMs - logged.exportStartMs) /
+      (binding.loggedEndFrame - binding.loggedStartFrame)) / 1000;
+  };
+  function controlsChanged() {
+    if (!draft || controls.hidden) return;
+    const changed = draft.startFrame !== trim.range.startFrame ||
+      draft.endFrame !== trim.range.startFrame + trim.range.durationFrames;
+    setIn.disabled = saving || presented === undefined || presented >= draft.endFrame;
+    setOut.disabled = saving || presented === undefined || presented <= draft.startFrame;
+    clearOut.disabled = saving || draft.endFrame === trim.binding.loggedEndFrame;
+    save.disabled = saving || !changed;
+    cancel.disabled = closer.disabled = saving;
+    draftLabel.textContent = changed ?
+      "Trim: " + frameTime(draft.startFrame).toFixed(3) + "–" + frameTime(draft.endFrame).toFixed(3) + " s" : "";
   }
-  node("span", "z55-muted", "Saving Stash trims is not available yet (#2282).", controls);
+  function setEdge(edge, frame) {
+    draft[edge] = frame;
+    controlsChanged();
+    geometry.clamp();
+  }
+  function close() {
+    if (!saving) onClose();
+  }
+  const saveStatus = node("div", "z55-status");
+  saveStatus.setAttribute("role", "status");
+  async function loadTrim() {
+    saveStatus.textContent = "Checking frame evidence…";
+    const prepared = await prepareTrim().catch(() => null);
+    if (!alive()) return;
+    if (!prepared) {
+      saveStatus.textContent = "Trim is unavailable without verified frames for this saved clip.";
+      geometry.clamp();
+      return;
+    }
+    trim = prepared;
+    draft = { startFrame: trim.range.startFrame, endFrame: trim.range.startFrame + trim.range.durationFrames };
+    if (lastTime !== undefined) showTime(lastTime);
+    saveStatus.textContent = "";
+    controls.hidden = false;
+    controlsChanged();
+    geometry.clamp();
+  }
+  async function saveTrim() {
+    if (save.disabled) return;
+    saving = true;
+    controlsChanged();
+    saveStatus.textContent = "Saving trim…";
+    try {
+      const result = await trim.save({ ...draft });
+      if (!alive()) return;
+      if (result?.ok) { onClose(); return; }
+      saveStatus.textContent = result?.message || "The saved clip trim could not be confirmed.";
+    } catch {
+      if (alive()) saveStatus.textContent = "The saved clip trim could not be confirmed.";
+    } finally {
+      saving = false;
+      if (alive()) { controlsChanged(); geometry.clamp(); }
+    }
+  }
   const resize = button("⤡", panel, () => {}, "Resize the clip player; arrow keys adjust width");
   resize.className = "z55-resize";
   let disposed = false, range;
   const alive = () => !disposed && panel.isConnected;
-  const player = mountFootagePlayer(panel, { onClose, onTime(seconds) {
+  function showTime(seconds) {
     if (!alive() || !range) return;
+    lastTime = seconds;
     const ms = Math.max(range.startMs, Math.min(range.endMs, seconds * 1000));
     stamp.textContent = (ms / 1000).toFixed(1) + "s";
     bar.style.width = (100 * (ms - range.startMs) / (range.endMs - range.startMs)) + "%";
-  } });
+    if (draft) {
+      const { binding, logged } = trim;
+      presented = binding.loggedStartFrame + Math.round((ms - logged.exportStartMs) *
+        (binding.loggedEndFrame - binding.loggedStartFrame) / (logged.exportEndMs - logged.exportStartMs));
+      controlsChanged();
+    }
+  }
+  // Loading the embed temporarily disables Play. Keep keyboard focus inside
+  // the Stash player instead of letting the browser drop it onto <body>, where
+  // Escape would no longer reach the panel. Do not steal focus on replay.
+  play.addEventListener("click", () => {
+    if (doc.activeElement === play && !media.querySelector("iframe")) panel.focus({ preventScroll: true });
+  }, true);
+  const player = mountFootagePlayer(panel, { onClose: close, onTime: showTime });
   panel.addEventListener("keydown", event => {
-    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
   });
   frame.append(panel);
   const geometry = positionClipPlayer({ frame, panel, header, resize, viewport, anchor, opener, alive });
@@ -148,11 +230,16 @@ export function mountStashClipPlayer({ frame, viewport, anchor, opener, loadClip
     if (!alive()) return;
     if (!clip) { status.textContent = "The saved clip version is unavailable from Research."; return; }
     range = savedYoutubeRange(clip);
+    // Showing a clip hides the panel for a moment, which drops focus onto
+    // <body>, where Escape would no longer reach the player.
+    const focused = panel.contains(doc.activeElement) ? doc.activeElement : null;
     player.show(clip);
+    if (focused && doc.activeElement !== focused) focused.focus({ preventScroll: true });
     play.hidden = false;
+    if (range && prepareTrim) void loadTrim();
     geometry.clamp();
   }).catch(() => { if (alive()) status.textContent = "Research could not load this saved clip."; });
-  return { resize: geometry.resize, destroy() { disposed = true; player.hide(); panel.remove(); } };
+  return { resize: geometry.resize, saving: () => saving, destroy() { disposed = true; player.hide(); panel.remove(); } };
 }
 
 // The same logged clip at the same range, however often the script now uses it.
@@ -212,7 +299,8 @@ export function mountLibraryPlayer(ctx) {
     current = state;
     const read = createLibraryMediaRead({ requestHeaders: saved.requestHeaders, actorId: saved.actorId, role: saved.headerContext?.role, projectId, card });
     const alive = () => current === state && !state.abort.signal.aborted;
-    node("span", "z55-muted", "Library · Logged clip");
+    const meta = node("span", "z55-muted", "Library · Logged clip");
+    appendImportMark(doc, meta, card.importMark);
     if (card.approximateTimes) {
       const approximate = node("div", "z55-approximate");
       node("span", "", "⚠\uFE0E", approximate).setAttribute("aria-hidden", "true");
@@ -326,7 +414,7 @@ export function mountLibraryPlayer(ctx) {
       read(action, fields, AbortSignal.any([signal, state.abort.signal])),
       frame => { if (!alive()) return; presented = frame; if (frame !== null) position = frame; draw(); },
       message => { if (alive()) status.textContent = message; },
-      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } },
+      playing => { if (alive()) { media.dataset.youtubePlaying = String(playing); play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } },
       // Playback keeps reading while a finished trim is verified. That check
       // reads fresh authority and media itself, then loads a frame or fails.
       () => { if (!pending) fail(); });

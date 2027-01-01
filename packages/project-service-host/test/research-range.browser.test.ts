@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
 import { caret, opened as signedIn, savedTexts, status, type Studio } from "./next-live-studio.js";
-import { changedRange, researchRangeFixture } from "./research-range-fixture.js";
+import { changedRange, loggedRange, researchRangeFixture, timedRange } from "./research-range-fixture.js";
 
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 60_000 });
 type Fixture = Awaited<ReturnType<typeof researchRangeFixture>>;
@@ -21,8 +21,8 @@ const cardFocused = (page: Page, f: Fixture) => page.waitForFunction(row =>
   document.activeElement?.getAttribute("data-z31-row") === row, f.rowId);
 
 async function opened(viewport: { width: number; height: number }, run: (page: Page, f: Fixture) => Promise<void>,
-  before?: (f: Fixture) => unknown) {
-  const f = await researchRangeFixture();
+  before?: (f: Fixture) => unknown, options?: Parameters<typeof researchRangeFixture>[0]) {
+  const f = await researchRangeFixture(options);
   const page = await browser.newPage({ viewport });
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -127,6 +127,151 @@ describe.each(sizes)("changed Research range at $width×$height", size => {
     });
   });
 });
+
+it("takes up a version that only timed the words without asking, and still asks when a trim would move", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const versions = async () => (await f.head()).document.activeDraft.blocks.flatMap(row => row.type === "visual_only"
+      ? [transcriptResearchClipV2(row.researchClip)?.clipVersion] : row.type === "narration"
+        ? (row.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.payload.kind === "visual"
+          ? [transcriptResearchClipV2(slot.payload.researchClip)?.clipVersion] : []) : []);
+    await expect.poll(versions, { timeout: 20_000 }).toEqual([4, 4]);
+    expect(await page.locator(flag).count()).toBe(0);
+    expect(await page.locator(dialog).count()).toBe(0);
+    expect((await f.head()).revision).toBe(3);
+  }, f => f.change(timedRange()));
+  await opened(sizes[0]!, async (page, f) => {
+    await card(page, f).locator(flag).waitFor();
+    expect((await f.head()).revision).toBe(1);
+  }, f => f.change(timedRange(24_100, 31_900)));
+});
+
+async function confirmTimedFootage(page: Page, f: Fixture) {
+  expect(await pinned(f)).toEqual([3, 96]);
+  expect(f.cutRequests).toEqual([]);
+  const update = page.getByRole("button", { name: "Use this range" });
+  expect(await update.isEnabled()).toBe(false);
+  await page.getByRole("checkbox", { name: "I confirm I am authorized to process this exact YouTube source for export." }).check();
+  const saved = page.waitForResponse(response => response.url().endsWith("/timed"), { timeout: 20_000 });
+  await update.click();
+  const response = await saved;
+  expect(response.status(), JSON.stringify(await response.json())).toBe(200);
+  await expect.poll(() => pinned(f)).toEqual([4, 96]);
+  await card(page, f).locator('[data-z36-message="ok"]').waitFor({ timeout: 20_000 });
+  expect(f.cutRequests).toHaveLength(1);
+}
+
+it("confirms missing timed footage after a rights-basis change with the Footage panel open", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const before = await f.head();
+    await card(page, f).locator(flag).waitFor();
+    await card(page, f).click();
+    const panel = page.locator("[data-next-occurrence-footage]");
+    await panel.waitFor();
+    await compare(page, f);
+    expect(await panel.count()).toBe(1);
+    await confirmTimedFootage(page, f);
+    expect((await f.head()).revision).toBe(before.revision + 1);
+  }, async f => {
+    f.change(timedRange(), "rights_basis_changed");
+    await f.media("missing");
+  }, { confirmFootage: true, singleUse: true });
+});
+
+it("a signed-in editor can confirm pre-record footage once for both uses of the same timed clip", async () => {
+  const f = await researchRangeFixture({ signedIn: true, confirmFootage: true });
+  f.change(timedRange(), "confirmation_missing");
+  await f.media("missing");
+  await signedIn({ ...f.host, stop: () => f.stop() }, async ({ open }) => {
+    const page = await open("editor", "", page => {
+      page.setDefaultTimeout(30_000);
+      return Promise.resolve();
+    });
+    const other = page.locator(`[data-z31-row="${f.otherId}"] ${flag}`);
+    await other.waitFor();
+    await compare(page, f);
+    await confirmTimedFootage(page, f);
+    await expect.poll(async () => (await f.head()).document.activeDraft.blocks.at(-1), { timeout: 15_000 }).toMatchObject({
+      id: f.otherId, researchClip: { clipVersion: 4 }, frameBinding: { clipVersion: 4 },
+    });
+    expect(await other.count()).toBe(0);
+    expect(f.cutRequests).toHaveLength(1);
+  });
+});
+
+it("takes up timed words for a clip placed without footage, while the one with footage waits for its cut", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    await expect.poll(async () => (await f.head()).document.activeDraft.blocks.at(-1), { timeout: 20_000 })
+      .toMatchObject({ id: f.otherId, researchClip: { clipVersion: 4 } });
+    expect(await pinned(f)).toEqual([3, 96]);
+    expect(await page.locator(flag).count()).toBe(0);
+  }, async f => { f.change(timedRange()); await f.media("missing"); }, { noFootage: true });
+});
+
+it("doesn't tell a viewer about a version that only timed the words", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const listed = page.waitForResponse(response => response.url().endsWith("/research-choices"));
+    await page.reload();
+    await listed;
+    await card(page, f).waitFor();
+    await page.waitForTimeout(500);
+    expect(await page.locator(flag).count()).toBe(0);
+    expect((await f.head()).revision).toBe(1);
+  }, async f => {
+    f.change(timedRange(), "rights_basis_changed");
+    await f.media("missing");
+    await f.setRole("viewer");
+  }, { confirmFootage: true });
+});
+
+it("asks for no timed footage while a local script has Undo steps", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    let prepared = 0;
+    page.on("request", request => { if (request.url().endsWith("/prepare")) prepared++; });
+    await caret(page, (await f.head()).document.activeDraft.blocks[1]!.id, 0);
+    await page.keyboard.type("Truly, ", { delay: 40 });
+    await expect.poll(async () => (await f.head()).revision, { timeout: 10_000 }).toBeGreaterThan(1);
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    f.change(timedRange());
+    const listed = page.waitForResponse(response => response.url().endsWith("/research-choices"));
+    await page.waitForTimeout(5100);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    expect(await (await listed).json()).toMatchObject({ occurrences: [{ timed: true }, { timed: true }] });
+    await page.waitForTimeout(1500);
+    expect(prepared).toBe(0);
+    expect(await pinned(f)).toEqual([3, 96]);
+  }, f => f.change(loggedRange));
+}, 60_000);
+
+it("waits to take up timed words while someone is typing in a local script", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    const row = (await f.head()).document.activeDraft.blocks[1]!.id;
+    await caret(page, row, 0);
+    f.change(timedRange());
+    // Coming back to the page reads Research again, with the caret still in the row.
+    const listed = page.waitForResponse(response => response.url().endsWith("/research-choices"));
+    await page.waitForTimeout(5100);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await listed;
+    await page.keyboard.type("Truly, ", { delay: 40 });
+    await expect.poll(async () => (await f.head()).document.activeDraft.blocks[1], { timeout: 10_000 })
+      .toMatchObject({ text: expect.stringMatching(/^Truly, Crews/u) as unknown });
+    expect(await pinned(f)).toEqual([3, 96]);
+  }, f => f.change(loggedRange));
+}, 60_000);
+
+it("takes up timed words by itself once the caret leaves a local script", async () => {
+  await opened(sizes[0]!, async (page, f) => {
+    await caret(page, (await f.head()).document.activeDraft.blocks[1]!.id, 0);
+    f.change(timedRange());
+    const listed = page.waitForResponse(response => response.url().endsWith("/research-choices"));
+    await page.waitForTimeout(5100);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await listed;
+    expect(await pinned(f)).toEqual([3, 96]);
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await expect.poll(() => pinned(f), { timeout: 30_000 }).toEqual([4, 96]);
+  }, f => f.change(loggedRange));
+}, 60_000);
 
 it("leaves the saved use alone when access is lost or the range changes again", async () => {
   await opened(sizes[0]!, async (page, f) => {
@@ -469,6 +614,20 @@ it("compares, previews, uses, undoes and redoes a changed range in a shared scri
     expect([await status(a), refused]).toEqual(["", []]);
   });
 }, 150_000);
+
+it("takes up timed words once in a shared script two people have open, and keeps what they type", async () => {
+  await together(async (f, { h, rows, open }) => {
+    f.change(timedRange());
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await caret(b, rows[1]!, 0);
+    await b.keyboard.type("Truly, ", { delay: 40 });
+    await expect.poll(() => pinned(f), { timeout: 30_000 }).toEqual([4, 96]);
+    await expect.poll(async () => (await savedTexts(h))[1], { timeout: 10_000 }).toMatch(/^Truly, Crews/u);
+    expect([await a.locator(flag).count(), await b.locator(flag).count(), await status(a), await status(b)]).toEqual([0, 0, "", ""]);
+    // Nobody made this change, so nobody has it to undo.
+    expect(await undoButton(a).getAttribute("aria-disabled")).toBe("true");
+  });
+}, 90_000);
 
 it("says why a changed range over the usage limit was refused, and keeps the saved range", async () => {
   await together(async (f, { open }) => {

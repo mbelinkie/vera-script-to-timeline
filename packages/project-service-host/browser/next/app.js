@@ -18,13 +18,20 @@ import { createRegionRuntime } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
-import { openLiveScript } from "./live-script.js";
+import { holdWallActionPlace, holdWallReaders, openLiveScript } from "./live-script.js";
 import { mountBuildHandoff } from "./build-handoff.js";
+import { mountBuildMessages } from "./build-messages.js";
+import { keepRefusedInput, waitingEdits } from "./waiting-edits.js";
 import { keepStatusOffTyping } from "./status-place.js";
 import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./library-badge-read.js";
 import { createRecordingWarnings } from "./recording-warning-preference.js";
 import { keepRecordingRead, startRecordingRead } from "./recording-read.js";
+import { createLibraryImportCapability } from "./library-import-target.js";
 import { veraLogo } from "./vera-logo.js";
+import { mountClipBreaker } from "../clip-breaker.js";
+import { mountYouTubeComments } from "./youtube-comments.js";
+import { createYouTubeCommentsSettings } from "./youtube-comments-settings.js";
+import { readRuntimePace } from "./footer.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -51,9 +58,19 @@ let recordingWarnings;
 let membershipVersion;
 let admissionGeneration;
 let commentAccount;
+let youtubeComments;
+let youtubeCommentsSettings;
+let youtubeCommentsEnabled = true;
+let youtubeCommentsEnded = false;
+addEventListener("pagehide", event => {
+  youtubeCommentsSettings?.close(false);
+  if (!event.persisted) { youtubeCommentsEnded = true; youtubeCommentsSettings?.dispose(); }
+});
 // What other people changed since this person last reviewed it (#793). Undefined where the host has it off.
 let catchUp;
 let sessionGet;
+let sharedLibrary = false;
+const libraryImportOperations = new Map();
 let badgeGet;
 let activeLoad;
 let openingComment = false;
@@ -62,13 +79,16 @@ let sortTrial;
 let scriptWriter;
 let liveScript;
 let buildHandoff;
+let syncClipBreaker;
+const clipBreakerLifetime = new AbortController();
 // Whether the first load has been drawn; a view opened since does not hold back the live script.
 let opened = false;
 let startSorting = () => null;
+const redrawView = () => edits.state() ? edits.show() : remount(savedProject.head.document, async () => {}).then(() => true);
 const views = createViewSwitch({ view: window, frame, params, runtime, edits, page: {
   project: () => savedProject, receipt: () => mountedReceipt, trial: () => sortTrial, get: () => sessionGet, ready: showReady,
   // Without a writer nothing else redraws the page, so there is nothing to wait for.
-  redraw: () => edits.state() ? edits.show() : remount(savedProject.head.document, async () => {}).then(() => true),
+  redraw: redrawView,
   sorting(open) {
     if (open && sortTrial && !sortTrial.read().accepted) return true;
     sortTrial?.dispose();
@@ -152,6 +172,9 @@ function leaveProject(left) {
     { kind: own.kind === "delete" ? "deleted" : "archived", name: left.name }));
   let stayed;
   leaving = new Promise(resolve => { stayed = resolve; });
+  youtubeComments?.dispose();
+  youtubeCommentsSettings?.dispose();
+  clipBreakerLifetime.abort();
   const say = staying => {
     // Kept words follow this in the same narrow line, so nothing more goes in front of them.
     // They can also come back after this, so each redraw asks again.
@@ -191,7 +214,7 @@ let mountedReceipt;
 let redrawing;
 function regionReceipt(project) {
   const receipt = mountedReceipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
-    projectSettings, sortTrial, commentAccount, recordingWarnings, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
+    projectSettings, youtubeCommentsSettings, sortTrial, commentAccount, recordingWarnings, catchUp, openComment, captureReattachment, ...(liveScript && { submitReattachment }), openView: views.open, showCommentDestination, openBuild: buildHandoff?.open,
     observeBuild: buildHandoff?.observe,
     // The page supplies current writer and navigation capabilities; regions own their choices.
     scriptActions: {
@@ -208,7 +231,11 @@ function regionReceipt(project) {
     accessEnded() {
       // Leave the comment in place so any unposted text can still be copied.
       commentAccount?.dispose();
-      if (projectSettings?.canManageMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
+      youtubeCommentsEnded = true;
+      youtubeComments?.dispose();
+      youtubeCommentsSettings?.dispose();
+      clipBreakerLifetime.abort();
+      if (projectSettings?.canManageMembers || projectSettings?.canManageCatalogMembers) projectSettings.setAccess({ headers: requestHeaders, role: null });
       void explainEnd();
     },
     refreshPresenceAccess(fresh) {
@@ -247,31 +274,57 @@ function regionReceipt(project) {
       if (!left && commentAccount?.setArchived(fresh.archived === true, fresh.role)) frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       return left;
     } };
+  if (sharedLibrary) receipt.libraryImport = createLibraryImportCapability({
+    operations: libraryImportOperations,
+    project: () => savedProject,
+    receipt: () => mountedReceipt,
+    session: () => sessionGet,
+    state: () => edits.state(),
+    access: () => ({ actorId, membershipVersion, admissionGeneration }),
+    redrawing: () => redrawing,
+    async redraw(doc) {
+      if (edits.state()) await edits.show();
+      else await remount(doc, async () => {});
+    },
+  });
   if (liveScript) Object.assign(receipt, { freshComment: capture => liveScript.freshComment(capture, commentAccount),
     showsRevision: liveScript.showsRevision, keepComments: liveScript.keepComments });
   return receipt;
 }
 
-async function remount(scriptDocument, restore) {
+async function remount(scriptDocument, restore, wallAction) {
   if (!savedProject) return;
   const scroller = document.getElementById("next-page-scroller");
   const view = views.take();
   const scrollTop = view?.scrollTop ?? scroller?.scrollTop ?? 0;
+  const samePanel = !view?.changed.has("panel");
+  const library = samePanel && activeLoad?.library;
   const { revision, digest } = edits.state() ?? savedProject.head;
-  const project = { ...(view?.project ?? savedProject), head: { ...savedProject.head, document: scriptDocument, revision, digest } };
-  const load = view ? beginView(project) : activeLoad;
+  const project = { ...(view?.project ?? savedProject), ...(library || {}),
+    head: { ...savedProject.head, document: scriptDocument, revision, digest } };
+  // History and Sorting keep the Library's initial read when the sidebar stays open.
+  const newViewLoad = view && !(samePanel && savedProject.libraryPending);
+  const load = newViewLoad ? beginView(project) : activeLoad;
   redrawing = project;
+  let restoreWall, restoreReaders;
   try {
     await liveScript?.withComments(project);
     load?.badge?.checkDocument(scriptDocument);
     const restorePanel = view?.changed.has("panel") ? () => {} : holdPanelPlace(document);
-    const redraw = runtime.remount(regionReceipt(project), view?.changed);
+    restoreReaders = holdWallReaders(document);
+    if (wallAction) restoreWall = holdWallActionPlace(document, wallAction);
+    // Keep the Library controls in place while the catalog's card owners redraw.
+    const redraw = runtime.remount(regionReceipt(project), view?.changed ?? (library ? new Set() : undefined));
     if (load) load.redraw = redraw;
     const { settled } = await redraw;
     if (activeLoad !== load) return;
     savedProject = project;
+    if (library) {
+      load.library = undefined;
+      load.libraryMounted = settled;
+    }
     restorePanel();
-    if (view) void finishLoad(load, settled).catch(() => { if (activeLoad === load) failProject(); });
+    if (newViewLoad) void finishLoad(load, settled).catch(() => { if (activeLoad === load) failProject(); });
   } catch {
     // The address already names the view: load it, as before #1982.
     if (view) location.reload();
@@ -281,12 +334,28 @@ async function remount(scriptDocument, restore) {
     if (load) load.redraw = undefined;
     redrawing = undefined;
   }
+  restoreReaders();
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
+  if (restoreWall) restoreWall();
+  else if (!document.activeElement?.closest?.('dialog, [role="dialog"], [role="alertdialog"], #next-z10-header')) await restore();
   if (view) { views.focus(view); view.shown(); }
+}
+
+async function finishInitialLibrary(load, read, accessAtOpen) {
+  const catalog = await read;
+  if (activeLoad !== load) return;
+  // A read started under a different admission must not publish here.
+  const current = accessAtOpen.membershipVersion === membershipVersion &&
+    accessAtOpen.admissionGeneration === admissionGeneration &&
+    accessAtOpen.csrfToken === requestHeaders?.["X-VERA-CSRF"];
+  load.library = { ...(current && catalog), libraryPending: false };
+  while (activeLoad === load && load.library) {
+    if (!await redrawView()) await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  await load.libraryMounted;
 }
 
 // Read-only, page-owned jump. Recheck the current receipt immediately before
@@ -367,8 +436,10 @@ function openComment(anchor, threadId, keepCaret = false, cardAnchor) {
   const card = cardAnchor ?? (anchor?.kind === "card" ? anchor : null);
   if (!showingComments()) {
     if (anchor?.kind === "block") rememberOpener("comments", "#z20-script [data-cmt-addrow=" + JSON.stringify(anchor.blockId) + "]");
-    else rememberOpener(card ? "comments" : null, ...["data-cmt-marker", "data-vmore"].map(name =>
-      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(card?.cardId) + "]"));
+    else rememberOpener(card ? "comments" : null, ...[["data-cmt-marker", card?.cardId], ["data-vmore", card?.cardId],
+      // The first card of a row without words has the row's own ID on its ⋯.
+      ["data-vmore", card?.blockId]].map(([name, id]) =>
+      "#z20-script [data-rowid=" + JSON.stringify(card?.blockId) + "] [" + name + "=" + JSON.stringify(id) + "]"));
   }
   openingComment = true;
   let project = savedProject;
@@ -407,6 +478,37 @@ async function showComments(project, event, detail) {
   frame.dispatchEvent(new CustomEvent(event, {detail}));
 }
 
+function startClipBreaker(projectId, initialHead) {
+  const read = (path, signal) => fetch(path, {
+    method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error",
+    headers: requestHeaders, signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+  });
+  const game = mountClipBreaker({
+    dialog: document.getElementById("clip-breaker"), status: document.getElementById("clip-breaker-status"), heading: status,
+    async readBuild(id, signal) {
+      const response = await read(`/authoring/projects/${id}/builds/latest-display`, signal);
+      if (!response.ok) throw Object.assign(new Error("Build display unavailable"), { status: response.status });
+      return response.json();
+    },
+    readPace: (id, signal) => readRuntimePace(path => read(path, signal), id),
+    openResult(build, result) {
+      const where = build.mode === "studio" ? "Verified timeline. View it in Resolve." : "Verified import package. Import it in Resolve.";
+      result.textContent = `${where} Build ${build.jobId} · Target ${build.targetId}`;
+      result.hidden = false;
+      result.focus();
+    },
+  });
+  const snapshot = state => {
+    if (!liveScript && state && !state.settled) return null;
+    const head = liveScript ? liveScript.clipBreakerHead() : state ?? initialHead;
+    return head && { ...head, projectId };
+  };
+  const resume = () => game.start(snapshot(edits.state()), clipBreakerLifetime.signal);
+  addEventListener("pageshow", event => { if (event.persisted) resume(); }, { signal: clipBreakerLifetime.signal });
+  resume();
+  return state => game.setSaved(snapshot(state));
+}
+
 async function start() {
   const projectId = params.get("project");
   // A private launch link connects this browser on the home page, which then opens the script.
@@ -430,12 +532,13 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess, sharedCatalog, contributions, youtubeComments: commentsSupported } = await sessionRead;
     sessionGet = badgeGet = get;
     recordingWarnings?.dispose();
     recordingWarnings = createRecordingWarnings(window, verifiedActor, projectId);
     const recording = startRecordingRead(get, projectId);
     keepRecordingRead(project, recording);
+    sharedLibrary = sharedCatalog === true;
     async function refreshLibraryCatalog(scriptDocument) {
       const owner = scriptWriter, actor = actorId, admission = admissionGeneration;
       const current = () => scriptWriter === owner && actorId === actor && admissionGeneration === admission &&
@@ -454,6 +557,7 @@ async function start() {
         activeLoad?.badge?.checkDocument(state.document);
         frame.dataset.revision = String(state.revision);
         frame.dataset.save = state.save;
+        syncClipBreaker?.(state);
         edits.changed();
       } });
     addEventListener("pagehide", event => { if (!event.persisted) { scriptWriter?.dispose(); recordingWarnings?.dispose(); } });
@@ -470,7 +574,17 @@ async function start() {
       }
     }
     const load = beginLoad(project);
-    await runtime.readRegions(project, sessionGet);
+    const libraryRead = shouldMountLibrary({ savedProject: project, params }) && (async () => {
+      // Keep only the fields added by the reads when merging into a later script.
+      const catalog = Object.create(project);
+      await runtime.readRegions(catalog, sessionGet, { background: true });
+      return { ...catalog };
+    })();
+    if (libraryRead) {
+      project.libraryPending = true;
+      void libraryRead.catch(() => {});
+    }
+    await runtime.readRegions(project, sessionGet, { background: false });
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
@@ -492,6 +606,11 @@ async function start() {
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = writeScript();
+      if (actorId) {
+        const kept = waitingEdits(projectId, actorId, project.head.document.id);
+        const refused = keepRefusedInput(document, edits, kept);
+        void kept.load().then(refused.show).catch(() => {});
+      }
       startSorting = head => createSortingTrial({ projectId, head, context, headers: pictureHeaders, writer,
         onAccepted: head => { activeLoad?.badge?.checkDocument(head.document); savedProject = { ...savedProject, head }; } });
       if (params.get("z56-state") === "sorting") {
@@ -499,12 +618,12 @@ async function start() {
         if (sortTrial) edits.attach(writer);
       } else edits.attach(writer);
     }
-    // Guard the provisional trial as well as ordinary unsaved typing, even
-    // while optional region reads are still settling.
+    // Guard pending work even while optional region reads are still settling.
     addEventListener("beforeunload", event => {
       const writing = edits.state(), trial = sortTrial?.read();
       warnForUnsentComments(event, commentAccount, savedProject?.commentDiscussions?.view);
-      if (projectSettings?.hasUnsavedName() || (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+      if (runtime.hasUnsavedChanges() || projectSettings?.hasUnsavedName() ||
+          (writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
         event.preventDefault();
         event.returnValue = "";
       }
@@ -514,21 +633,46 @@ async function start() {
     if (liveScript && context) {
       const live = liveScript;
       buildHandoff = mountBuildHandoff(frame, { projectId, headers: () => requestHeaders,
-        role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
+        role: () => context.archived ? null : context.role, shownHead: live.shownHead, scriptDocument: live.scriptDocument, onGuard: live.guardHandoff });
       addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
     }
     // The region runtime loads browser-local view preferences only from the
     // verified actor in this receipt, never from the address or a pending read.
+    const commentsCurrent = () => !youtubeCommentsEnded && actorId === verifiedActor && !!savedProject && !leaving && frame.dataset.state !== "error";
+    if (commentsSupported === true && verifiedActor && accountAccess) {
+      youtubeCommentsSettings = createYouTubeCommentsSettings({ document, actorId: verifiedActor, current: commentsCurrent,
+        onConfirmed(value) { youtubeCommentsEnabled = value; youtubeComments?.setEnabled(value); },
+        onDispose() { youtubeCommentsEnded = true; youtubeComments?.dispose(); } });
+    }
     const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
+    syncClipBreaker = startClipBreaker(projectId, project.head);
     syncSpelling(project);
     if (location.pathname === "/") document.title = `${project.project.title} · VERA Authoring`;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
-    // The writer is already attached and mounted. Only the full-data signal
-    // waits for the optional hidden count; never reset a newer writer message.
-    if (load.badge && status.textContent === "Loading project…") status.textContent = "";
-    void finishLoad(load, settled).catch(() => {
+    // The live writer may redraw as soon as the script is mounted. Optional
+    // Library reads still contribute to the full-data readiness signal.
+    opened = true;
+    if (commentsSupported === true && verifiedActor && accountAccess) {
+      // Optional styling must load before the first notification; failure is silent.
+      const sheet = document.createElement("link");
+      sheet.rel = "stylesheet"; sheet.href = "/next/youtube-comments.css";
+      sheet.addEventListener("load", () => {
+        if (commentsCurrent()) {
+          youtubeComments = mountYouTubeComments({ document, actorId: verifiedActor, current: commentsCurrent });
+          youtubeComments.setEnabled(youtubeCommentsEnabled);
+        }
+      }, { once: true });
+      document.head.append(sheet);
+    }
+    if (status.textContent === "Loading project…") status.textContent = "";
+    const catalogMounted = libraryRead && finishInitialLibrary(load, libraryRead, {
+      membershipVersion: verifiedMembershipVersion,
+      admissionGeneration: accountAccess?.admissionGeneration,
+      csrfToken: pictureHeaders["X-VERA-CSRF"],
+    });
+    void finishLoad(load, Promise.all([settled, catalogMounted])).catch(() => {
       if (activeLoad === load) failProject();
     });
     // Keep unsaved typing from being lost to a reload or a closed tab.
@@ -569,6 +713,12 @@ function signInButton() {
 }
 
 function failProject(reason, memberCode) {
+  youtubeCommentsEnded = true;
+  youtubeComments?.dispose();
+  youtubeCommentsSettings?.dispose();
+  youtubeComments = undefined;
+  youtubeCommentsSettings = undefined;
+  clipBreakerLifetime.abort();
   buildHandoff?.stop();
   buildHandoff = undefined;
   spelling.setAccess(null);
@@ -614,4 +764,8 @@ function failProject(reason, memberCode) {
     status.append("\n", code);
   }
 }
-void start();
+void start().then(() => {
+  if (savedProject?.headerContext?.mode !== "local") {
+    mountBuildMessages(frame, () => buildHandoff && savedProject?.project.projectId);
+  }
+});

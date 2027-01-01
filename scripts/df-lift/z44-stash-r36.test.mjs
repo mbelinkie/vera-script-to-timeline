@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as populated from "../../packages/project-service-host/browser/next/z44-stash-populated.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
-import { projectZ44, stashBreakdown, stashName, clipPresentation } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
+import { projectZ44, stashBreakdown, stashName, clipPresentation, visibleZ44Entries } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
 import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { renderZ44Shell, z44Elements } from "../../packages/project-service-host/browser/next/z44-stash.js";
@@ -12,7 +12,9 @@ import { renderZ44Shell, z44Elements } from "../../packages/project-service-host
 class Element {
   constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; this.style = {}; }
   get localName() { return this.tag; }
+  focus() { dom.activeElement = this; }
   get textContent() { return this.text + this.nodes.map(child => child.textContent).join(""); }
+  set textContent(value) { this.text = value; this.nodes = []; }
   setAttribute(name, value) { this.attrs[name] = String(value); }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
@@ -131,7 +133,7 @@ test("sections and items carry r36's labels and text at both sizes", () => {
       "Collapse items under “Open on the long harbor wall at first light before the bell.”");
     assert.deepEqual(root.querySelectorAll("[data-open]").map(open => open.getAttribute("title")), Array(5).fill("Edit note"));
     const foot = root.one("[data-foot]");
-    assert.equal(foot.getAttribute("title"), "Attached footage. Open it to preview.");
+    assert.equal(foot.getAttribute("title"), "Clip preview is unavailable in this read-only session.");
     assert.equal(foot.one("[data-footthumb]").getAttribute("aria-label"), "Open the attached footage harbor-wall.mov in the clip player");
     assert.ok(foot.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
     assert.equal(foot.one("[data-foottitle]").textContent, "harbor-wall.mov0:08 · logged 0:06–0:14");
@@ -166,6 +168,13 @@ test("only the Stash size is live; unrelated controls retain their inert behavio
     const controls = [...root.querySelectorAll("button"), ...root.querySelectorAll("input")];
     assert.ok(controls.length > 4);
     for (const control of controls) {
+      const preview = ["data-clipopen", "data-footthumb", "data-foottitle"].some(marker => control.hasAttribute(marker));
+      if (preview) {
+        assert.equal(control.hasAttribute("disabled"), true);
+        assert.match(control.getAttribute("title"), /read-only session/);
+        assert.equal(control.hasAttribute("data-z44-unwired"), false);
+        continue;
+      }
       for (const name of ["aria-disabled", "disabled", "tabindex"]) assert.equal(control.getAttribute(name), null, name);
       const inert = !control.hasAttribute("data-strel");
       assert.equal(control.hasAttribute("data-z44-unwired"), inert);
@@ -244,7 +253,7 @@ test("saved row names cap long tokens and cue-only titles without changing saved
       const item = root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === entry.rowId);
       assert.equal(item.getAttribute("aria-label"), "Saved row: " + char.repeat(79) + "…");
       assert.equal(item.one("[data-open]").textContent, "Saved group row · " + char.repeat(79) + "…");
-      assert.equal(item.one("[data-done]").getAttribute("aria-label"), "Not completed: " + char.repeat(49) + "…");
+      assert.equal(item.querySelectorAll("[data-done]").length, 0);
       assert.equal(item.one("[data-more]").getAttribute("aria-label"), "Actions for saved row “" + char.repeat(39) + "…”");
       assert.equal(item.getAttribute("data-z44-group-id"), "g");
     }
@@ -318,7 +327,9 @@ test("authorized pictures and saved titles render at both sizes; missing or unsa
     assert.equal(thumb.style.backgroundImage, 'url("' + picture + '")');
     assert.equal(thumb.nodes[0].style.backgroundImage, undefined, "not painted on the overlay");
     assert.equal(rowThumb(root, "root-clip").style.backgroundImage, undefined);
-    assert.equal(clips[0].fire("click").defaultPrevented, true);
+    assert.equal(clips[0].fire("click").defaultPrevented, false);
+    assert.equal(clips[0].hasAttribute("data-z44-unwired"), false);
+    assert.equal(root.one("[data-foot]").getAttribute("title"), "Attached footage. Open it to preview.");
     const items = root.querySelectorAll("[data-sitem]");
     assert.deepEqual(items.map(item => item.getAttribute("data-sitem")),
       ["top-a", "top-b", "parent", "child", "grandchild", "nested-clip", "root-clip"]);
@@ -530,4 +541,137 @@ test("mounted Stash reflects actor preferences without replacing its slider or t
   h.dispose();
   prefs.set("stash", 150);
   assert.equal(current.one("[data-strel]").value, "90", "disposed owner unsubscribed");
+});
+
+test("#2429 validated preorder folds strict descendants at real depth, retaining sibling groups and saved counts", () => {
+  const saved = sample(), doc = saved.head.document;
+  const additions = [
+    ["deep", "note", "grandchild"], ["deeper", "note", "deep"],
+    ["deep-row-1", "row", "deep"], ["deep-row-2", "row", "deep"],
+    ["deep-sibling", "note", "grandchild"],
+    ["branch-row-1", "row", "parent"], ["branch-row-2", "row", "parent"],
+  ];
+  doc.stash[0].rows.push(...additions.map(([id]) => note(id, "Duplicate words")));
+  const outline = additions.map(([rowId, kind, parentRowId]) => ({ rowId, kind, sectionId: "s1", parentRowId }));
+  doc.stashOutline.splice(5, 0, ...outline.slice(0, 5));
+  doc.stashOutline.splice(11, 0, ...outline.slice(5));
+  doc.stashGroups = [{ id: "deep-group", rowIds: ["deep-row-1", "deep-row-2"] },
+    { id: "branch-group", rowIds: ["branch-row-1", "branch-row-2"] }];
+  const original = structuredClone(saved);
+  const projection = projectZ44(doc);
+  assert.ok(projection);
+  const entries = projection.sections[1].entries;
+  const ids = entries => entries.map(entry => entry.rowId);
+  assert.deepEqual(ids(visibleZ44Entries(entries, new Set(["deep", "root-clip", "missing"]))),
+    ["parent", "child", "grandchild", "deep", "deep-sibling", "nested-clip", "branch-row-1", "branch-row-2", "root-clip"]);
+  assert.deepEqual(ids(visibleZ44Entries(entries, new Set(["child", "deep"]))),
+    ["parent", "child", "nested-clip", "branch-row-1", "branch-row-2", "root-clip"]);
+  assert.deepEqual(ids(visibleZ44Entries(entries, new Set(["parent", "deep"]))), ["parent", "root-clip"]);
+  const foldedNotes = new Set(["parent", "deep"]), folded = new Set(["branch-group"]);
+  const toggled = [];
+  const folding = { foldedNotes, folded, toggleNote: id => toggled.push(id), toggle: () => {} };
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, false, new Map(), undefined, folding);
+    const items = root.querySelectorAll("[data-sitem]");
+    assert.deepEqual(items.map(item => item.getAttribute("data-sitem")), ["top-a", "top-b", "parent", "root-clip"]);
+    const parent = items[2], button = parent.one("[data-z44-note-fold]");
+    assert.equal(parent.getAttribute("aria-expanded"), "false");
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    assert.equal(button.getAttribute("aria-label"), "Expand items under “Open on the long harbor wall at first light before the bell.”");
+    assert.equal(button.textContent, "▸");
+    assert.equal(button.getAttribute("type"), "button");
+    assert.equal(button.hasAttribute("data-z44-unwired"), false);
+    assert.equal(button.fire("click").defaultPrevented, false);
+    assert.equal(parent.one("[data-foot]").one("[data-foottitle]").textContent, "harbor-wall.mov0:08 · logged 0:06–0:14");
+    assert.equal(root.one("[data-breakdown]").textContent, stashBreakdown(projection));
+    assert.equal(root.querySelectorAll("[data-z44-group]").length, 0);
+    assert.equal(items[3].getAttribute("aria-expanded"), null);
+    assert.equal(items[3].querySelectorAll("[data-z44-note-fold]").length, 0);
+  }
+  assert.deepEqual(toggled, ["parent", "parent"]);
+  foldedNotes.delete("parent");
+  const reopened = renderZ44Shell(dom, sizes[0], saved, populated, false, new Map(), undefined, folding);
+  assert.deepEqual(reopened.querySelectorAll("[data-sitem]").map(item => item.getAttribute("data-sitem")),
+    ["top-a", "top-b", "parent", "child", "grandchild", "deep", "deep-sibling", "nested-clip", "branch-row-1", "root-clip"]);
+  assert.equal(reopened.querySelectorAll("[data-z44-group]").length, 1);
+  assert.deepEqual(saved, original);
+});
+
+test("#2429 folding during a pending picture read keeps the note picture and caches hidden descendant pictures", async () => {
+  const saved = pictureSample(), calls = [], pending = new Map();
+  saved.pictures = { loadClipPicture: url => {
+    calls.push(url);
+    return new Promise(resolve => pending.set(url, resolve));
+  } };
+  const h = mountContext(saved), settled = region.mount(h.ctx);
+  const root = () => mountedBody(h.slot);
+  const parent = () => root().querySelectorAll("[data-z44-note-fold]")
+    .find(node => node.getAttribute("data-z44-note-fold") === "parent");
+  parent().fire("click");
+  assert.equal(rowThumb(root(), "nested-clip"), undefined);
+  pending.get(path + "2")(picture);
+  pending.get(path + "3")(picture);
+  await settled;
+  assert.equal(rowThumb(root(), "attached").style.backgroundImage, 'url("' + picture + '")');
+  assert.equal(rowThumb(root(), "nested-clip"), undefined);
+  h.resize(sizes[1]);
+  parent().fire("click");
+  assert.equal(rowThumb(root(), "nested-clip").style.backgroundImage, 'url("' + picture + '")');
+  assert.deepEqual(calls, [path + "2", path + "3"]);
+  h.dispose();
+});
+
+test("#2269 completion projection retains unfinished descendants and groups without changing saved data", () => {
+  const saved = sample(), document = saved.head.document;
+  for (const id of ["top-a", "parent", "root-clip", "nested-clip"]) {
+    document.stash[0].rows.find(row => row.id === id).stashChecklist = { completed: true };
+  }
+  for (const id of ["r1", "r2"]) {
+    document.stash[0].rows.push(note(id, id));
+    document.stashOutline.push({ rowId: id, kind: "row", sectionId: "s1", parentRowId: null });
+  }
+  document.stashGroups = [{ id: "g", rowIds: ["r1", "r2"] }];
+  const original = structuredClone(document);
+  const projection = projectZ44(document);
+  const ids = entries => entries.map(entry => entry.rowId);
+  assert.deepEqual(ids(visibleZ44Entries(projection.sections[0].entries, null, true)), ["top-b"]);
+  const section = projection.sections[1];
+  assert.deepEqual(ids(visibleZ44Entries(section.entries, null, true)), ["parent", "child", "grandchild", "r1", "r2"]);
+  assert.deepEqual(ids(visibleZ44Entries(section.entries, new Set(["parent"]), true)), ["parent", "r1", "r2"]);
+  assert.equal(section.entries.find(entry => entry.rowId === "root-clip").completed, true);
+  assert.equal(section.entries.find(entry => entry.rowId === "parent").attachment.row.id, "attached");
+  assert.equal(stashBreakdown(projection), "5 notes · 3 clips · 2 rows (2 in 1 group)");
+  assert.deepEqual(document, original);
+});
+
+test("#2269 live checkbox intent uses exact saved identity and does not pretend to save", () => {
+  const saved = sample(), calls = [];
+  const checklist = { hideCompleted: false, setHideCompleted: value => calls.push(["filter", value]),
+    complete: (entry, value) => calls.push([entry.rowId, value]) };
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, true, undefined, undefined, null, undefined, undefined, checklist);
+    const box = id => root.querySelectorAll("[data-done]").find(node => node.getAttribute("data-done") === id);
+    for (const [id, next] of [["top-a", true], ["child", false], ["root-clip", true]]) {
+      const input = box(id);
+      assert.equal(input.hasAttribute("data-z44-unwired"), false);
+      assert.equal(input.hasAttribute("disabled"), false);
+      assert.equal(input.getAttribute("type"), "checkbox");
+      input.checked = next;
+      input.fire("change");
+      assert.deepEqual(calls.pop(), [id, next]);
+      assert.equal(input.checked, !next, "until acknowledged");
+    }
+    const hide = root.one("[data-hidedone]");
+    assert.equal(hide.hasAttribute("data-z44-unwired"), false);
+    assert.equal(hide.hasAttribute("disabled"), false);
+    assert.equal(hide.getAttribute("type"), "checkbox");
+    hide.checked = true;
+    hide.fire("change");
+    assert.deepEqual(calls.pop(), ["filter", true]);
+    const restricted = renderZ44Shell(dom, viewport, { ...saved, headerContext: { role: "viewer" } }, populated,
+      true, undefined, undefined, null, undefined, undefined, checklist);
+    assert.equal(restricted.querySelectorAll("[data-done]").length, 0);
+    assert.equal(restricted.one("[data-hidedone]").hasAttribute("data-z44-unwired"), false);
+  }
+  assert.deepEqual(calls, []);
 });

@@ -25,6 +25,7 @@ import {
   applyProjectSubtitleCopiesMigration,
   PROJECT_COMMENT_DELETION_MIGRATION,
   PROJECT_COMMENT_DELETION_MIGRATION_DIGEST,
+  STASH_WORD_PLACEMENTS_MIGRATION, STASH_WORD_PLACEMENTS_DIGEST,
   applyProjectDictionaryMigration,
   PROJECT_COMMENTS_MIGRATION,
   PROJECT_COMMENTS_MIGRATION_DIGEST,
@@ -38,6 +39,10 @@ import {
   PROJECT_IDEAS_MIGRATION_DIGEST,
   PROJECT_PRESENTER_RECORDINGS_MIGRATION,
   PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST,
+  PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION,
+  PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION_DIGEST,
+  PROJECT_PROMPTER_EXPORTS_MIGRATION,
+  PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST,
   PROJECT_SUBTITLE_COPIES_MIGRATION,
   PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST,
   PROJECT_VERSION_STORAGE_MIGRATION,
@@ -60,6 +65,10 @@ import {
   PROJECT_BUILDS_MIGRATION_DIGEST,
   RESOLVE_INVENTORY_MIGRATION, RESOLVE_INVENTORY_MIGRATION_DIGEST,
   BUILD_REQUESTS_MIGRATION, BUILD_REQUESTS_MIGRATION_DIGEST,
+  BUILD_REQUEST_EMAIL_MIGRATION, BUILD_REQUEST_EMAIL_MIGRATION_DIGEST,
+  UPDATE_PLANS_MIGRATION, UPDATE_PLANS_MIGRATION_DIGEST,
+  UPDATE_APPLY_MIGRATION, UPDATE_APPLY_MIGRATION_DIGEST,
+  PARTIAL_PROJECT_NAME_MIGRATION, PARTIAL_PROJECT_NAME_MIGRATION_DIGEST,
 } from "@vera/project-builds";
 
 import {
@@ -90,6 +99,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_settings_revisions",
   "stt_project_title_mutations",
   "stt_comment_heads",
+  "stt_stash_word_placements",
   "stt_comment_events",
   "stt_document_checkpoints",
   "stt_checkpoint_approvals",
@@ -106,6 +116,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_presenter_analysis_recordings",
   "stt_presenter_takes",
   "stt_presenter_readings",
+  "stt_prompter_exports",
   "stt_project_dictionary_words",
   "stt_build_pairing_offers",
   "stt_project_build_agents",
@@ -115,6 +126,8 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_build_events",
   "stt_build_evidence",
   "stt_build_requests",
+  "stt_update_plans",
+  "stt_update_plan_observations",
   "stt_build_preflight_refusals",
   "stt_project_latest_music_warnings",
   "stt_build_bar_results",
@@ -135,11 +148,14 @@ export const EXPECTED_MIGRATIONS = [
   { name: PROJECT_VERSION_STORAGE_MIGRATION, version: 9, checksum: PROJECT_VERSION_STORAGE_MIGRATION_DIGEST },
   { name: PROJECT_COMMENTS_MIGRATION, version: 2, checksum: PROJECT_COMMENTS_MIGRATION_DIGEST },
   { name: PROJECT_COMMENT_DELETION_MIGRATION, version: 10, checksum: PROJECT_COMMENT_DELETION_MIGRATION_DIGEST },
+  { name: STASH_WORD_PLACEMENTS_MIGRATION, version: 11, checksum: STASH_WORD_PLACEMENTS_DIGEST },
   { name: PROJECT_HISTORY_MIGRATION, version: 3, checksum: PROJECT_HISTORY_MIGRATION_DIGEST },
   { name: PROJECT_IDEAS_MIGRATION, version: 4, checksum: PROJECT_IDEAS_MIGRATION_DIGEST },
   { name: PROJECT_SUBTITLE_COPIES_MIGRATION, version: 5, checksum: PROJECT_SUBTITLE_COPIES_MIGRATION_DIGEST },
   { name: PROJECT_CONTRIBUTION_REVIEW_MIGRATION, version: 6, checksum: PROJECT_CONTRIBUTION_REVIEW_MIGRATION_DIGEST },
   { name: PROJECT_PRESENTER_RECORDINGS_MIGRATION, version: 7, checksum: PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST },
+  { name: PROJECT_PROMPTER_EXPORTS_MIGRATION, version: 11, checksum: PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST },
+  { name: PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION, version: 12, checksum: PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION_DIGEST },
   { name: PROJECT_DICTIONARY_MIGRATION, version: 8, checksum: PROJECT_DICTIONARY_MIGRATION_DIGEST },
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
@@ -151,6 +167,10 @@ export const EXPECTED_MIGRATIONS = [
   { name: RESOLVE_INVENTORY_MIGRATION, version: 1, checksum: RESOLVE_INVENTORY_MIGRATION_DIGEST },
   { name: PRODUCTION_NOTES_MIGRATION, version: 1, checksum: PRODUCTION_NOTES_MIGRATION_DIGEST },
   { name: BUILD_REQUESTS_MIGRATION, version: 1, checksum: BUILD_REQUESTS_MIGRATION_DIGEST },
+  { name: BUILD_REQUEST_EMAIL_MIGRATION, version: 1, checksum: BUILD_REQUEST_EMAIL_MIGRATION_DIGEST },
+  { name: UPDATE_PLANS_MIGRATION, version: 1, checksum: UPDATE_PLANS_MIGRATION_DIGEST },
+  { name: UPDATE_APPLY_MIGRATION, version: 1, checksum: UPDATE_APPLY_MIGRATION_DIGEST },
+  { name: PARTIAL_PROJECT_NAME_MIGRATION, version: 1, checksum: PARTIAL_PROJECT_NAME_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
   { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ] as const;
@@ -268,6 +288,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_project_title_mutations: APPEND,
   stt_comment_heads: HEAD,
   stt_comment_events: COMMENT_LOG,
+  stt_stash_word_placements: ["SELECT", "INSERT", "DELETE"],
   stt_document_checkpoints: APPEND,
   stt_checkpoint_approvals: APPEND,
   stt_document_restores: APPEND,
@@ -283,6 +304,7 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_presenter_analysis_recordings: APPEND,
   stt_presenter_takes: APPEND,
   stt_presenter_readings: APPEND,
+  stt_prompter_exports: APPEND,
   stt_project_dictionary_words: ["SELECT", "INSERT", "DELETE"],
   stt_build_pairing_offers: HEAD,
   stt_project_build_agents: HEAD,
@@ -292,6 +314,8 @@ export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
   stt_build_events: APPEND,
   stt_build_evidence: APPEND,
   stt_build_requests: HEAD,
+  stt_update_plans: APPEND,
+  stt_update_plan_observations: HEAD,
   stt_build_preflight_refusals: APPEND,
   stt_project_latest_music_warnings: HEAD,
   stt_build_bar_results: APPEND,
@@ -455,10 +479,26 @@ export async function applySharedAuthoringMigrations(db: SqlClient): Promise<rea
 async function applySharedRuntimeGrants(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
+    // Shared catalog 003 predates this table. Install its guards on upgrades too.
+    await db.query("CREATE OR REPLACE TRIGGER vera_shared_project_archive_guard BEFORE INSERT OR UPDATE OR DELETE " +
+      "ON stt_authoring.stt_prompter_exports FOR EACH ROW " +
+      "EXECUTE FUNCTION stt_authoring.vera_shared_project_archive_guard('project_id')");
+    await db.query("CREATE OR REPLACE TRIGGER vera_shared_no_truncate BEFORE TRUNCATE " +
+      "ON stt_authoring.stt_prompter_exports FOR EACH STATEMENT " +
+      "EXECUTE FUNCTION stt_authoring.vera_shared_archive_immutable()");
     await db.query("REVOKE ALL ON SCHEMA stt_authoring FROM PUBLIC");
     await db.query("REVOKE ALL ON ALL TABLES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
     await db.query("REVOKE ALL ON ALL SEQUENCES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
     await db.query("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    // Shared catalog 003 predates Update plans. Guard fresh installs and upgrades.
+    for (const table of ["stt_update_plans", "stt_update_plan_observations"]) {
+      await db.query("CREATE OR REPLACE TRIGGER vera_shared_project_archive_guard BEFORE INSERT OR UPDATE OR DELETE " +
+        "ON stt_authoring." + table + " FOR EACH ROW " +
+        "EXECUTE FUNCTION stt_authoring.vera_shared_project_archive_guard('project_id')");
+      await db.query("CREATE OR REPLACE TRIGGER vera_shared_no_truncate BEFORE TRUNCATE " +
+        "ON stt_authoring." + table + " FOR EACH STATEMENT " +
+        "EXECUTE FUNCTION stt_authoring.vera_shared_archive_immutable()");
+    }
     await db.query("GRANT USAGE ON SCHEMA stt_authoring TO vera_authoring_runtime");
     for (const [table, grants] of Object.entries(SHARED_RUNTIME_GRANTS)) {
       await db.query("GRANT " + grants.join(",") + " ON stt_authoring." + table + " TO vera_authoring_runtime");

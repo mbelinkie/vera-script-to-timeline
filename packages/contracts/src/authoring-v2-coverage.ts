@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import type {
   ContentSlot,
   NarrationBlockV2,
+  NarratedVisualPayloadV2,
+  OriginalVisualCueV2,
   ReturnSlot,
   UnattachedVisualV2,
   WordInpointAnchor,
@@ -21,10 +23,10 @@ import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
  * whole sequence back in one canonical shape:
  *
  * - every spoken word is covered by exactly one visible slot;
- * - adjacent On Camera coverage is one slot per framing: a passage nobody
- *   framed joins its neighbour, and only two explicit, different framings stay
- *   apart (TL#1963);
- * - a return exists only where its parent really resumes with words.
+ * - adjacent On Camera passages keep their framing and ownership boundaries;
+ * - a return exists only where its parent really resumes with words;
+ * - On Camera chosen in the middle of a visual is a cutaway of that visual, in
+ *   the form any other cutaway uses, so the visual resumes after it (#2330).
  *
  * Slots that an edit does not affect keep their ID, boundary anchor, relation
  * and version, so rebuilding an already canonical row is byte-stable.
@@ -60,6 +62,8 @@ interface PlacedVisual {
   parentId: string | null;
   /** Stored as a cutaway over On Camera; kept when the new sequence still allows it. */
   cameraCutaway: boolean;
+  /** The second half of a divided On Camera cutaway: it needs an ID of its own. */
+  divided?: boolean;
 }
 
 interface Passage {
@@ -103,6 +107,12 @@ export function isCoverageRefusalV2(value: unknown): value is CoverageRefusalV2 
   return typeof value === "object" && value !== null && !Array.isArray(value) && "code" in value && "message" in value;
 }
 
+/** The occurrence resolves to a nonempty interval of spoken words. */
+export function hasVisualWordRangeV2(row: NarrationBlockV2, slotId: string): boolean {
+  const layout = readLayout(row);
+  return !isCoverageRefusalV2(layout) && layout.visuals.some(visual => visual.slot.id === slotId);
+}
+
 /**
  * Give one placed visual the whole selection (D113, D145, D192). The visual
  * before it ends where the selection begins, one that starts inside it starts
@@ -133,7 +143,12 @@ export function setVisualRangeV2(
   if (last < first) return refusal("RANGE_REVERSED", "The selection's last word comes before its first word.", slotId);
   const layout = readLayout(row);
   if (isCoverageRefusalV2(layout)) return layout;
-  const moved = moveRange(layout, slotId, first, last + 1);
+  // Choosing a visual's own words again gives it back the ones On Camera took in the middle.
+  const camera = layout.visuals.filter((visual) => isCamera(visual) && visual.parentId === slotId);
+  const same = layout.visuals.some((visual) => visual.slot.id === slotId && visual.start === first && visual.end === last + 1);
+  const moved = camera.length > 0 && same
+    ? { visuals: layout.visuals.filter((visual) => !camera.includes(visual)), unattached: [] }
+    : moveRange(layout, slotId, first, last + 1);
   if (isCoverageRefusalV2(moved)) return moved;
   const slots = buildSlots(row, layout, moved.visuals);
   if (isCoverageRefusalV2(slots)) return slots;
@@ -159,6 +174,7 @@ export function attachVisualV2(
   slotId: string,
   startTokenId: string,
   endTokenId: string,
+  restoreCutaways?: { startTokenId: string; endTokenId: string }[],
 ): CoverageEditOutcomeV2 | CoverageRefusalV2 {
   const sequence = row.primaryVisualSequence;
   if (!sequence) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no primary visual sequence.");
@@ -182,6 +198,43 @@ export function attachVisualV2(
     payload: waiting.payload, playoutPolicy: "match_structural_interval", version: waiting.version,
   };
   const container = layout.visuals.find((visual) => !visual.parentId && visual.start < start && end < visual.end);
+  // Exact Stash Restore is not a new selection: surviving interior pictures
+  // must still show on their words, with the restored picture resuming after.
+  // Camera cutaways need historical boundaries because lifting their parent
+  // coalesces them with the camera words freed by the lift.
+  if (restoreCutaways !== undefined && container &&
+      (restoreCutaways.length || layout.visuals.some(visual => visual !== container && visual.start < end && start < visual.end &&
+        // On Camera beside these words grew over them when they were stashed. It only gives them back.
+        !(isCamera(visual) && (visual.start < start || end < visual.end))))) {
+    return refusal("RESTORE_CUTAWAY_CHANGED", "The pictures on these words have changed. Choose a destination in Sorting.", slotId);
+  }
+  if (restoreCutaways !== undefined && !container) {
+    const children = layout.visuals.filter(visual => start < visual.start && visual.end < end);
+    const overlaps = layout.visuals.filter(visual => visual.start < end && start < visual.end);
+    const cannotRestore = () => refusal("RESTORE_CUTAWAY_CHANGED",
+      "The pictures on these words have changed. Choose a destination in Sorting.", slotId);
+    if (overlaps.some(visual => !children.includes(visual)) ||
+        children.some(visual => visual.parentId !== null)) return cannotRestore();
+    const kept = layout.visuals.map(visual => children.includes(visual)
+      ? { ...visual, parentId: slotId, cameraCutaway: false } : visual);
+    let previousEnd = start;
+    for (const range of restoreCutaways) {
+      const from = tokens.findIndex(token => token.id === range.startTokenId);
+      const to = tokens.findIndex(token => token.id === range.endTokenId) + 1;
+      const run = rowCameraRuns(layout).find(run => run.start <= from && to <= run.end);
+      if (from <= start || to <= from || to >= end || from < previousEnd || !run?.identity ||
+          children.some(child => child.start < to && from < child.end)) return cannotRestore();
+      previousEnd = to;
+      const payload: OnCameraPayload = { kind: "on_camera", presenterChoiceId: run.presenterChoiceId,
+        ...(run.chosen ? { framing: run.framing } : {}), ...(run.chosen === "vera" ? { framingBy: "vera" } : {}) };
+      kept.push({ slot: { ...run.identity.slot, payload }, start: from, end: to, parentId: slotId,
+        cameraCutaway: false, divided: true });
+    }
+    const arriving: PlacedVisual = { slot, start, end, parentId: null, cameraCutaway: false };
+    const restored = buildSlots(row, layout, [...kept, arriving]);
+    if (isCoverageRefusalV2(restored)) return restored;
+    return outcome(sequence.slots, restored, [], []);
+  }
   const insidePassage = layout.passages.some((passage) => passage.start < start && end < passage.end);
   let displaced: PlacedVisual[] = [];
   const place = (parentId: string | null): Slot[] | CoverageRefusalV2 => {
@@ -192,8 +245,11 @@ export function attachVisualV2(
     return buildSlots(row, layout, moved.visuals);
   };
   let slots = container ? place(container.slot.id) : place(null);
+  if (container && isCoverageRefusalV2(slots) && layout.visuals.some((visual) => visual.parentId === container.slot.id && isCamera(visual))) {
+    return refusal("RANGE_RETURN_ORPHANED", "This visual already cuts to On Camera elsewhere, and it can only resume once. Choose words next to that On Camera, or shorten the visual first.", slotId);
+  }
   // Where a cutaway cannot be stored (the parent's other cutaways are elsewhere), the visual before simply ends at the selection.
-  if (container && isCoverageRefusalV2(slots)) slots = place(null);
+  if (container && isCoverageRefusalV2(slots) && restoreCutaways === undefined) slots = place(null);
   if (isCoverageRefusalV2(slots)) return slots;
   const unattached = displaced.flatMap((visual): UnattachedVisualV2[] =>
     visual.slot.payload.kind === "visual"
@@ -216,11 +272,14 @@ export function replaceRangeWithCameraV2(
   const layout = readLayout(row);
   if (isCoverageRefusalV2(layout)) return layout;
   const overlaps = layout.visuals.filter(visual => visual.start < end && start < visual.end);
-  if (!overlaps.length) return refusal("RANGE_UNCHANGED", "These words are already On Camera.", slotId);
-  // A single primary picture cannot occupy two independent intervals in this
-  // model. Refuse an interior gap rather than erase the unselected tail.
-  if (overlaps.some(visual => visual.start < start && end < visual.end))
-    return refusal("CAMERA_INTERIOR_RANGE_UNSUPPORTED", "Choose a range reaching an edge of the existing visual.", slotId);
+  const shown = (at: number) => overlaps.filter(visual => visual.start <= at && at < visual.end)
+    .sort((left, right) => Number(!!right.parentId) - Number(!!left.parentId))[0];
+  if (tokens.slice(start, end).every((_, index) => { const visual = shown(start + index); return !visual || isCamera(visual); }))
+    return refusal("RANGE_UNCHANGED", "These words are already On Camera.", slotId);
+  if (overlaps.some(visual => visual.parentId && visual.start < start && end < visual.end))
+    return refusal("CAMERA_INTERIOR_RANGE_UNSUPPORTED", "These words are in the middle of a cutaway, which cannot resume after On Camera. Choose words that reach the cutaway's start or end.", slotId);
+  const container = overlaps.find(visual => !visual.parentId && visual.start < start && end < visual.end);
+  if (container) return cutToCamera(row, layout, container, slotId, start, end);
   const exemplar = overlaps[0]!.slot;
   const arriving: PlacedVisual = { slot: { ...exemplar, id: slotId }, start: -1, end: -1, parentId: null, cameraCutaway: false };
   const moved = moveRange({ ...layout, visuals: [...layout.visuals, arriving] }, slotId, start, end);
@@ -232,16 +291,88 @@ export function replaceRangeWithCameraV2(
   return outcome(sequence.slots, slots, moved.unattached, unattached);
 }
 
+/** A single visible visual covering every selected word, without a cutaway. */
+export function coveringVisualV2(
+  row: NarrationBlockV2, startTokenId: string, endTokenId: string,
+): NarratedVisualPayloadV2 | null {
+  const words = spokenTokensV2(row);
+  const start = words.findIndex(word => word.id === startTokenId);
+  const last = words.findIndex(word => word.id === endTokenId);
+  if (start < 0 || last < start) return null;
+  const layout = readLayout(row);
+  if (isCoverageRefusalV2(layout)) return null;
+  const covering = layout.visuals.filter(visual => visual.start <= start && visual.end > last)
+    .sort((a, b) => Number(!!b.parentId) - Number(!!a.parentId));
+  const visual = covering[0];
+  if (!visual || visual.slot.payload.kind !== "visual" ||
+      layout.visuals.some(child => child.parentId === visual.slot.id && child.start <= last && child.end > start)) return null;
+  return visual.slot.payload;
+}
+
+/** Read the authored interval before lifting a visual; never infer a cue for a waiting item. */
+export function originalVisualCueV2(
+  row: NarrationBlockV2, slotId: string, sectionId: string | null,
+): OriginalVisualCueV2 | undefined {
+  if (row.unattachedVisuals?.some(item => item.slotId === slotId)) return undefined;
+  const layout = readLayout(row);
+  if (isCoverageRefusalV2(layout)) return undefined;
+  const visual = layout.visuals.find(item => item.slot.id === slotId && item.slot.payload.kind === "visual");
+  if (!visual) return undefined;
+  const words = spokenTokensV2(row).slice(visual.start, visual.end);
+  const first = words[0];
+  const last = words.at(-1);
+  if (!first || !last) return undefined;
+  const tokens = spokenTokensV2(row);
+  const cameraCutaways = layout.visuals.filter(child => child.parentId === slotId && isCamera(child))
+    .sort((left, right) => left.start - right.start)
+    .map(child => ({ startTokenId: tokens[child.start]!.id, endTokenId: tokens[child.end - 1]!.id }));
+  const [firstCamera, ...otherCameras] = cameraCutaways;
+  return { rowId: row.id, sectionId, startTokenId: first.id, endTokenId: last.id,
+    tokenIds: [first.id, ...words.slice(1).map(word => word.id)],
+    ...(firstCamera ? { cameraCutaways: [firstCamera, ...otherCameras] } : {}) };
+}
+
+/** On Camera strictly inside one visual: its cutaway, so the visual resumes with the same source and trim. */
+function cutToCamera(
+  row: NarrationBlockV2, layout: RowLayout, container: PlacedVisual, slotId: string, start: number, end: number,
+): CoverageEditOutcomeV2 | CoverageRefusalV2 {
+  // On Camera already touching these words grows, keeping its identity, framing and comments.
+  const current = layout.visuals.find(visual => visual.parentId === container.slot.id && isCamera(visual) &&
+    visual.start <= end && start <= visual.end);
+  let moved;
+  if (current) {
+    moved = moveRange(layout, current.slot.id, Math.min(start, current.start), Math.max(end, current.end));
+  } else {
+    // Like freed words, it returns to the shot already used in this row: the nearest earlier one, else the next.
+    const shots = [...rowCameraRuns(layout), ...layout.visuals.filter(isCamera).map(visual => ({ start: visual.start, ...cameraShot(visual.slot) }))]
+      .sort((left, right) => left.start - right.start);
+    const shot = shots.filter(item => item.start < start).at(-1) ?? shots[0];
+    const payload: OnCameraPayload = { kind: "on_camera", presenterChoiceId: null,
+      ...(shot?.framing === "tight" ? { framing: "tight" as const, ...(shot.chosen === "vera" ? { framingBy: "vera" as const } : {}) } : {}) };
+    const arriving: PlacedVisual = { slot: { ...container.slot, id: slotId, payload }, start: -1, end: -1,
+      parentId: container.slot.id, cameraCutaway: false };
+    moved = moveRange({ ...layout, visuals: [...layout.visuals, arriving] }, slotId, start, end);
+  }
+  if (isCoverageRefusalV2(moved)) return moved;
+  const slots = buildSlots(row, layout, moved.visuals);
+  if (isCoverageRefusalV2(slots)) return slots.code !== "RANGE_RETURN_ORPHANED" ? slots
+    : refusal("CAMERA_INTERIOR_RANGE_UNSUPPORTED", "This visual already has a cutaway elsewhere, and it can only resume once. Choose words next to that cutaway, or words that reach the visual's start or end.", slotId);
+  const unattached = moved.unattached.flatMap((visual): UnattachedVisualV2[] =>
+    visual.slot.payload.kind === "visual" ? [{ slotId: visual.slot.id, payload: visual.slot.payload, version: 1 }] : []);
+  return outcome(row.primaryVisualSequence!.slots, slots, moved.unattached, unattached);
+}
+
 /**
  * Take one placed visual off its words (move to another row, Stash, Delete).
  * On Camera fills the words it leaves (D193); a cutaway inside it stands on
  * its own. A row with no spoken words goes back to its single On Camera card.
+ * On Camera in the middle of a visual can be taken off too: the visual fills it.
  */
 export function removeVisualV2(row: NarrationBlockV2, slotId: string): CoverageEditOutcomeV2 | CoverageRefusalV2 {
   const sequence = row.primaryVisualSequence;
   if (!sequence) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no primary visual sequence.");
   const target = sequence.slots.find((slot) => slot.id === slotId);
-  if (!target || target.kind !== "content" || target.payload.kind === "on_camera") {
+  if (!target || target.kind !== "content" || target.payload.kind === "on_camera" && !cutsToCameraV2(sequence.slots, target)) {
     return refusal("VISUAL_SLOT_MISSING", "Choose a visual that is placed in this row.", slotId);
   }
   const gone: PlacedVisual = { slot: target, start: 0, end: 0, parentId: null, cameraCutaway: false };
@@ -256,6 +387,7 @@ export function removeVisualV2(row: NarrationBlockV2, slotId: string): CoverageE
   const visuals = layout.visuals
     .filter((visual) => visual.slot.id !== slotId)
     .map((visual) => ({ ...visual, parentId: visual.parentId === slotId ? null : visual.parentId }));
+  returnToCamera(visuals, layout.visuals.find((visual) => visual.slot.id === slotId)!);
   const slots = buildSlots(row, layout, visuals);
   if (isCoverageRefusalV2(slots)) return slots;
   return outcome(sequence.slots, slots, [gone], []);
@@ -275,12 +407,21 @@ export function setOnCameraFramingV2(
   }
   const unchanged = refusal("FRAMING_UNCHANGED", `This On Camera passage is already ${framing === "wide" ? "Wide" : "Tight"}.`, slotId);
   const layout = readLayout(row);
-  if (!isCoverageRefusalV2(layout)) {
+  const cutaway = isCoverageRefusalV2(layout) ? undefined : layout.visuals.find((visual) => visual.slot.id === slotId);
+  if (!isCoverageRefusalV2(layout) && !cutaway) {
     // The control sits on the whole passage the page shows, whatever slots store it.
     const runs = rowCameraRuns(layout);
-    const shown = runs.filter((run) => run.members.some((passage) => passage.slot.id === slotId));
-    if (shown.length > 0 && shown.every((run) => run.framing === framing && run.chosen !== "vera")) return unchanged;
-    const passages = runs.map((run): Passage => runPassage(run, shown.includes(run) ? { framing, chosen: "hand" } : {}));
+    const shown = new Set<CameraRun>();
+    for (const [index, run] of runs.entries()) {
+      // One slot can appear both before and after a cutaway.
+      if (!run.members.some(passage => passage.slot.id === slotId)) continue;
+      let first = index, last = index;
+      while (runs[first - 1]?.framing === run.framing && runs[first - 1]!.end === runs[first]!.start) first--;
+      while (runs[last + 1]?.framing === run.framing && runs[last + 1]!.start === runs[last]!.end) last++;
+      for (const adjacent of runs.slice(first, last + 1)) shown.add(adjacent);
+    }
+    if (shown.size > 0 && [...shown].every((run) => run.framing === framing && run.chosen !== "vera")) return unchanged;
+    const passages = runs.map((run): Passage => runPassage(run, shown.has(run) ? { framing, chosen: "hand" } : {}));
     const slots = buildSlots(row, { ...layout, passages }, layout.visuals);
     if (!isCoverageRefusalV2(slots)) return outcome(sequence.slots, slots, [], []);
   } else if (onCameraFramingV2(target.payload) === framing && target.payload.framingBy !== "vera") {
@@ -304,6 +445,7 @@ export function setOnCameraFramingRangeV2(
   endTokenId: string,
   framing: OnCameraFramingV2,
   framingBy?: "vera",
+  releaseHand = false,
 ): CoverageEditOutcomeV2 | CoverageRefusalV2 {
   const sequence = row.primaryVisualSequence;
   if (!sequence) return refusal("PRIMARY_SEQUENCE_MISSING", "The row has no primary visual sequence.");
@@ -317,28 +459,45 @@ export function setOnCameraFramingRangeV2(
   const chosen: FramingChoice = framingBy ?? "hand";
   const runs = rowCameraRuns(layout);
   const selected = runs.filter((run) => run.start <= last && run.end > first);
-  if (selected.length === 0) {
+  // On Camera in the middle of a visual is divided the same way, and stays that visual's cutaway.
+  const cutaways = layout.visuals.filter((visual) => isCamera(visual) && visual.start <= last && visual.end > first)
+    .map((visual) => ({ visual, ...cameraShot(visual.slot) }));
+  if (selected.length === 0 && cutaways.length === 0) {
     return refusal("FRAMING_NO_CAMERA_WORDS", "A visual covers all of the selected words. Choose words that are On Camera.");
   }
-  const changing = selected.filter((run) => run.framing !== framing || (chosen === "hand" && run.chosen !== "hand"));
-  if (changing.length === 0) {
+  const differs = (shot: { framing: OnCameraFramingV2; chosen: FramingChoice }) =>
+    shot.framing !== framing || (chosen === "hand" && shot.chosen !== "hand") || (releaseHand && shot.chosen === "hand");
+  const changing = selected.filter(differs);
+  const recut = cutaways.filter(differs);
+  if (changing.length === 0 && recut.length === 0) {
     return refusal("FRAMING_UNCHANGED", `These words are already ${framing === "wide" ? "Wide" : "Tight"}.`);
   }
-  if (chosen === "vera" && changing.some((run) => run.chosen === "hand")) {
+  if (chosen === "vera" && !releaseHand && [...changing, ...recut].some((shot) => shot.chosen === "hand")) {
     return refusal("FRAMING_SET_BY_HAND", "The framing of these words was set by hand, so VERA leaves it alone.");
   }
   const passages = runs.flatMap((run): Passage[] => {
     if (!changing.includes(run)) return [runPassage(run)];
     const start = Math.max(run.start, first);
     const end = Math.min(run.end, last + 1);
-    const rest = { chosen: run.chosen ?? "vera" as const };
+    const rest = { chosen: run.chosen ?? (run.framing === framing ? null : "vera" as const) };
     return [
       ...(run.start < start ? [runPassage(run, { ...rest, end: start })] : []),
       runPassage(run, { start, end, framing, chosen }),
       ...(end < run.end ? [runPassage(run, { ...rest, start: end })] : []),
     ];
   });
-  const slots = buildSlots(row, { ...layout, passages }, layout.visuals);
+  const visuals = layout.visuals.flatMap((visual): PlacedVisual[] => {
+    const shot = recut.find((item) => item.visual === visual);
+    if (!shot) return [visual];
+    const start = Math.max(visual.start, first), end = Math.min(visual.end, last + 1);
+    const piece = (from: number, to: number, look: OnCameraFramingV2, by: FramingChoice): PlacedVisual[] => from >= to ? [] : [{
+      ...visual, start: from, end: to, ...(from > visual.start ? { divided: true } : {}),
+      slot: { ...visual.slot, payload: { kind: "on_camera", presenterChoiceId: shot.presenterChoiceId, framing: look, ...(by === "vera" ? { framingBy: by } : {}) } },
+    }];
+    const by = shot.chosen ?? "vera";
+    return [...piece(visual.start, start, shot.framing, by), ...piece(start, end, framing, chosen), ...piece(end, visual.end, shot.framing, by)];
+  });
+  const slots = buildSlots(row, { ...layout, passages }, visuals);
   return isCoverageRefusalV2(slots) ? slots : outcome(sequence.slots, slots, [], []);
 }
 
@@ -350,6 +509,81 @@ export function setOnCameraFramingRangeV2(
  */
 export function normalizeCoverageV2(row: NarrationBlockV2): Slot[] | null {
   return normalizeSlots(row);
+}
+
+/** Replay a presenter's picture changes against newer word coverage. Slot
+ * boundaries can move even when two edits affect different words. */
+export function replayCoverCoverageV2(row: NarrationBlockV2, expected: NarrationBlockV2, desired: NarrationBlockV2): boolean {
+  const sequence = row.primaryVisualSequence;
+  if (!sequence || sequence.version >= Number.MAX_SAFE_INTEGER ||
+      sequence.id !== expected.primaryVisualSequence?.id || sequence.id !== desired.primaryVisualSequence?.id ||
+      !sameAuthoringJsonV2(row.tokens, expected.tokens) || !sameAuthoringJsonV2(row.tokens, desired.tokens)) return false;
+  const live = readLayout(row), before = readLayout(expected), after = readLayout(desired);
+  if (isCoverageRefusalV2(live) || isCoverageRefusalV2(before) || isCoverageRefusalV2(after)) return false;
+  const byId = (layout: RowLayout) => new Map(layout.visuals.map(visual => [visual.slot.id, visual]));
+  const current = byId(live), old = byId(before), replacement = byId(after);
+  const shape = (visual: PlacedVisual | undefined) => visual && {
+    start: visual.start, end: visual.end, parentId: visual.parentId, payload: visual.slot.payload,
+  };
+  for (const id of new Set([...old.keys(), ...replacement.keys()])) {
+    const from = shape(old.get(id)), to = shape(replacement.get(id));
+    if (sameAuthoringJsonV2(from, to)) continue;
+    if (!sameAuthoringJsonV2(shape(current.get(id)), from)) return false;
+    const target = replacement.get(id);
+    if (target) current.set(id, target);
+    else current.delete(id);
+  }
+  const waiting = new Map((row.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  const oldWaiting = new Map((expected.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  const newWaiting = new Map((desired.unattachedVisuals ?? []).map(item => [item.slotId, item]));
+  for (const id of new Set([...oldWaiting.keys(), ...newWaiting.keys()])) {
+    const from = oldWaiting.get(id), to = newWaiting.get(id);
+    if (sameAuthoringJsonV2(from, to)) continue;
+    if (!sameAuthoringJsonV2(waiting.get(id), from)) return false;
+    if (to) waiting.set(id, to);
+    else waiting.delete(id);
+  }
+  const words = (layout: RowLayout) => {
+    const passages = Array<Passage | undefined>(layout.wordCount).fill(undefined);
+    // Read the effective shots, including implicit slots that inherit a legacy framing.
+    for (const run of rowCameraRuns(layout)) passages.fill(runPassage(run), run.start, run.end);
+    return passages;
+  };
+  const framing = (passage: Passage | undefined) => passage && {
+    look: passage.framing, byHand: passage.chosen === "hand", presenterChoiceId: passage.presenterChoiceId,
+  };
+  const oldWords = words(before), newWords = words(after), currentWords = words(live);
+  const passages: Passage[] = [];
+  let previous: Passage | undefined;
+  for (const [index, currentWord] of currentWords.entries()) {
+    const from = oldWords[index], to = newWords[index];
+    // Tight can make the surrounding default Wide explicit without editing those words.
+    const changed = !sameAuthoringJsonV2(framing(from), framing(to));
+    if (changed && !sameAuthoringJsonV2(framing(currentWord), framing(from))) return false;
+    const word = changed ? to : currentWord;
+    if (word && word === previous) passages.at(-1)!.end++;
+    else if (word) passages.push({ ...word, start: index, end: index + 1 });
+    previous = word;
+  }
+  const visuals = [...current.values()];
+  // A peer's new picture must not consume words restored by this inverse.
+  if (visuals.some(visual => passages.some(passage => visual.start < passage.end && passage.start < visual.end))) return false;
+  // Keep default Wide from inheriting Tight when independent shots are joined.
+  if (passages.some(passage => passage.framing === "tight")) {
+    for (const passage of passages) {
+      if (passage.chosen === null) {
+        passage.chosen = "vera";
+        passage.authored = true;
+      }
+    }
+  }
+  const slots = buildSlots(row, { ...live, passages }, visuals);
+  if (isCoverageRefusalV2(slots)) return false;
+  sequence.slots = slots;
+  sequence.version++;
+  if (waiting.size) row.unattachedVisuals = [...waiting.values()];
+  else delete row.unattachedVisuals;
+  return true;
 }
 
 /** A stable identity derived from existing ones, so replaying an edit writes the same document. */
@@ -456,8 +690,15 @@ export function reconcileNarrationTextCoverageV2(
     // the parent is represented as one continuous range in the layout.
     ...source.visuals.filter((visual) => visual.parentId !== null).map((visual) => visual.end),
     ...source.passages.map((passage) => passage.start)].sort((a, b) => a - b);
+  // On Camera in the middle of a visual gives way like any other On Camera: it follows its surviving
+  // words, and neither it nor the word its visual resumes on can hold up an edit.
+  const flexible = new Set(source.visuals.filter((visual) => visual.parentId).map((visual) => visual.parentId!));
+  for (const visual of source.visuals) if (visual.parentId && !isCamera(visual)) flexible.delete(visual.parentId);
   for (const visual of source.visuals) {
-    const start = firstPosition(oldWords[visual.start]!.id);
+    const start = isCamera(visual)
+      ? oldWords.slice(visual.start, visual.end).map((word) => firstPosition(word.id)).find((at) => at !== undefined && !claimedStarts.has(at))
+      : firstPosition(oldWords[visual.start]!.id);
+    if (start === undefined && isCamera(visual)) continue;
     // A join can collapse two starts onto one word. Keep the earlier card
     // placed and retain the other card, with its own identity, for reattachment.
     if (start === undefined || claimedStarts.has(start)) {
@@ -481,12 +722,15 @@ export function reconcileNarrationTextCoverageV2(
     visuals.push({ ...visual, start, end });
   }
 
+  for (const visual of visuals) {
+    if (visual.parentId && lost.has(visual.parentId) && flexible.has(visual.parentId)) visual.parentId = null;
+  }
   if (visuals.some((visual) => visual.parentId && lost.has(visual.parentId))) {
     return unresolved("A cutaway's parent lost its cue word; preserve the cutaway by revising the edit.");
   }
   // A return cannot be silently rebound to a different spoken word.
   for (const slot of sequence.slots) {
-    if (slot.kind === "return" && slot.inpoint && firstPosition(slot.inpoint.tokenId) === undefined) {
+    if (slot.kind === "return" && !flexible.has(slot.parentSlotId) && slot.inpoint && firstPosition(slot.inpoint.tokenId) === undefined) {
       return unresolved("The word where a cutaway returns was deleted.", slot.id);
     }
   }
@@ -501,7 +745,7 @@ export function reconcileNarrationTextCoverageV2(
   // A reflow that silently changes a cutaway's return cue is not a safe
   // splice, even when the original cue token still happens to exist.
   for (const prior of sequence.slots) {
-    if (prior.kind !== "return") continue;
+    if (prior.kind !== "return" || flexible.has(prior.parentSlotId)) continue;
     const rebuilt = slots.find((slot) => slot.id === prior.id);
     const expected = prior.inpoint ? newWords[firstPosition(prior.inpoint.tokenId) ?? -1]?.id : undefined;
     if (rebuilt?.kind !== "return" || rebuilt.inpoint?.tokenId !== expected) {
@@ -579,6 +823,15 @@ export function redistributeCoverageV2(
         slot = { ...slot, payload: { ...payload, pageCues } };
       }
       moved.push({ target: placed.target, visual: { ...visual, slot, start: placed.start, end: placed.start + placed.count } });
+      // On Camera words that part company with the cutaway's first word stay On Camera, with its framing.
+      for (let cursor = visual.start + placed.count; isCamera(visual) && cursor < visual.end;) {
+        const rest = place(cursor, visual.end);
+        if (!rest) return lost();
+        const sequenceId = targets[rest.target]!.primaryVisualSequence?.id ?? targets[rest.target]!.id;
+        layouts[rest.target]!.passages.push(cameraPassageOf({ ...visual, start: rest.start, end: rest.start + rest.count,
+          slot: { ...slot, id: derivedCoverageIdV2(`${sequenceId}:carried:${slot.id}`) } }));
+        cursor += rest.count;
+      }
     }
     for (const { visual, target } of moved) {
       // A cutaway whose parent went to the other row stands on its own.
@@ -699,9 +952,6 @@ function readLayout(row: NarrationBlockV2): RowLayout | CoverageRefusalV2 {
       const child = slots[cursor]!;
       if (child.kind !== "content" || child.relation.kind !== "cutaway") break;
       if (child.relation.parentSlotId !== root.id) return unresolved("A cutaway names a visual it does not sit inside.", child.id);
-      if (child.payload.kind === "on_camera") {
-        return unresolved("On Camera is stored here as a cutaway inside another visual, which this edit cannot recalculate.", child.id);
-      }
       const childStart = slotStart(child, row);
       if (childStart === null) return unresolved("A cutaway's first word is missing or out of date.", child.id);
       children.push({ slot: child, start: childStart });
@@ -760,7 +1010,73 @@ function readLayout(row: NarrationBlockV2): RowLayout | CoverageRefusalV2 {
       slot: child.slot, start: child.start, end: childEnd(childIndex), parentId: resumes ? group.root.id : null, cameraCutaway: false,
     }));
   }
-  return { wordCount, visuals, passages };
+  return { wordCount, visuals: releaseCamera(visuals, passages), passages };
+}
+
+function isCamera(visual: PlacedVisual): boolean {
+  return visual.slot.payload.kind === "on_camera";
+}
+
+/** Whether this stored slot is On Camera in the middle of a visual, which resumes after it. */
+export function cutsToCameraV2(slots: Slot[], slot: ContentSlot): boolean {
+  const relation = slot.relation;
+  if (slot.payload.kind !== "on_camera" || relation.kind !== "cutaway") return false;
+  const parent = slots.find((item) => item.id === relation.parentSlotId);
+  return parent?.kind === "content" && parent.payload.kind !== "on_camera";
+}
+
+function cameraShot(slot: ContentSlot): { framing: OnCameraFramingV2; chosen: FramingChoice; presenterChoiceId: string | null } {
+  const payload = slot.payload as OnCameraPayload;
+  return { framing: onCameraFramingV2(payload)!, chosen: payload.framing === undefined ? null : payload.framingBy ?? "hand",
+    presenterChoiceId: payload.presenterChoiceId };
+}
+
+function cameraPassageOf({ slot, start, end }: PlacedVisual): Passage {
+  const shot = cameraShot(slot);
+  return { ...shot, slot, start, end, authored: shot.chosen !== null || shot.presenterChoiceId !== null };
+}
+
+/** On Camera that no longer sits inside a visual is an ordinary passage. Returns the visuals that are left. */
+function releaseCamera(visuals: PlacedVisual[], passages: Passage[]): PlacedVisual[] {
+  const free = visuals.filter((visual) => isCamera(visual) && !visual.parentId);
+  passages.push(...free.map(cameraPassageOf));
+  return free.length ? visuals.filter((visual) => !free.includes(visual)) : visuals;
+}
+
+/** Words a cutaway leaves between two others go back to the On Camera beside them, not to the visual underneath. */
+function returnToCamera(visuals: PlacedVisual[], left: { parentId: string | null; start: number; end: number }): void {
+  if (!left.parentId) return;
+  const siblings = visuals.filter((visual) => visual.parentId === left.parentId).sort((one, two) => one.start - two.start);
+  for (const [index, next] of siblings.entries()) {
+    const before = siblings[index - 1];
+    if (!before || before.end >= next.start || before.end < left.start || next.start > left.end) continue;
+    if (isCamera(before)) before.end = next.start;
+    else if (isCamera(next)) next.start = before.end;
+  }
+}
+
+/** Neighbouring On Camera cutaways of one visual are one shot unless two chosen framings differ, as in `cameraRuns`. */
+function joinCameraCutaways(visuals: PlacedVisual[], stored: ReadonlySet<string>): PlacedVisual[] {
+  const gone = new Set<PlacedVisual>();
+  let before: PlacedVisual | undefined;
+  for (const visual of visuals.filter((item) => isCamera(item) && item.parentId).sort((left, right) => left.start - right.start)) {
+    const one = before && cameraShot(before.slot), two = cameraShot(visual.slot);
+    if (!before || !one || before.parentId !== visual.parentId || before.end !== visual.start ||
+        one.presenterChoiceId !== two.presenterChoiceId || (one.framing === two.framing
+          ? one.chosen !== two.chosen : one.chosen && two.chosen)) {
+      before = visual;
+      continue;
+    }
+    const chosen = one.chosen === "hand" || two.chosen === "hand" ? "hand" : one.chosen ?? two.chosen;
+    // Comments follow the stored card, so a stored identity outlives a new one.
+    const keep = !before.divided && stored.has(before.slot.id) || visual.divided || !stored.has(visual.slot.id) ? before : visual;
+    before.slot = { ...keep.slot, payload: { kind: "on_camera", presenterChoiceId: one.presenterChoiceId,
+      ...(chosen ? { framing: one.chosen ? one.framing : two.framing } : {}), ...(chosen === "vera" ? { framingBy: chosen } : {}) } };
+    if (keep === visual) delete before.divided;
+    before.end = visual.end;
+    gone.add(visual);
+  }
+  return visuals.filter((visual) => !gone.has(visual));
 }
 
 /** Apply the make-room rule for one visual's new range [start, end). */
@@ -779,6 +1095,7 @@ function moveRange(
   const parent = target.parentId ? visuals.find((visual) => visual.slot.id === target.parentId) : undefined;
   // A cutaway stays a cutaway only while its parent still shows on both sides of it.
   const keepsParent = parent !== undefined && parent.start < start && end < parent.end;
+  const left = { parentId: target.parentId, start: target.start, end: target.end };
   target.start = start;
   target.end = end;
   if (!keepsParent) target.parentId = null;
@@ -801,6 +1118,8 @@ function moveRange(
     if (visual.end <= start || visual.start >= end) {
       kept.push(visual);
     } else if (visual.start < start) {
+      // On Camera returns after a cutaway placed in the middle of it.
+      if (isCamera(visual) && visual.end > end) kept.push({ ...visual, start: end, divided: true });
       visual.end = start;
       kept.push(visual);
     } else if (visual.end > end) {
@@ -810,6 +1129,7 @@ function moveRange(
       unattached.push(visual);
     }
   }
+  returnToCamera(kept, left);
   return { visuals: kept, unattached };
 }
 
@@ -841,26 +1161,28 @@ function settleNesting(visuals: PlacedVisual[]): CoverageRefusalV2 | null {
 }
 
 /**
- * The shots in one stretch of On Camera words. A new run starts only where an
- * explicit framing meets a different explicit one; a passage with no framing,
- * and words a removed visual left behind, stay with the run before them. The
- * projection and the script page apply this same rule.
+ * The shots in one stretch of On Camera words. Keep stored framing and ownership
+ * boundaries. Words a removed visual left behind stay with the run before them.
  */
 function cameraRuns(passages: Passage[], start: number, end: number): CameraRun[] {
   const groups: { start: number; members: Passage[] }[] = [{ start, members: [] }];
-  let framing: OnCameraFramingV2 | null = null;
   let reached = start;
   const covering = passages.filter((passage) => passage.start < end && passage.end > start)
     .sort((left, right) => left.start - right.start);
+  let framing: OnCameraFramingV2 = covering.find(passage => passage.chosen)?.framing ?? "wide";
+  let owner: FramingChoice | undefined;
   for (const passage of covering) {
-    if (passage.chosen && framing && passage.framing !== framing) {
+    // An implicit Wide may already belong to a Tight appearance in a legacy row.
+    const look = passage.chosen ? passage.framing : framing;
+    const by: FramingChoice = passage.chosen ?? (look === "wide" ? null : owner ?? null);
+    if (owner !== undefined && (look !== framing || by !== owner && (look === "wide" || by !== null && owner !== null))) {
       // Joining words can leave two passages on one word; the earlier keeps it.
       const cut = Math.max(passage.start, reached);
       if (cut >= Math.min(passage.end, end)) continue;
       groups.push({ start: cut, members: [] });
-      framing = null;
     }
-    if (passage.chosen) framing = passage.framing;
+    framing = look;
+    owner = by;
     groups.at(-1)!.members.push(passage);
     reached = Math.max(reached, passage.end);
   }
@@ -903,11 +1225,13 @@ function runPassage(run: CameraRun, change: Partial<Pick<Passage, "start" | "end
 }
 
 /** Write the whole sequence for a layout: roots tile the row, On Camera fills the gaps. */
-function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVisual[]): Slot[] | CoverageRefusalV2 {
+function buildSlots(row: NarrationBlockV2, layout: RowLayout, placed: PlacedVisual[]): Slot[] | CoverageRefusalV2 {
   const sequence = row.primaryVisualSequence!;
   const tokens = spokenTokensV2(row);
-  const settled = settleNesting(visuals);
+  const settled = settleNesting(placed);
   if (settled) return settled;
+  const passages = [...layout.passages];
+  const visuals = joinCameraCutaways(releaseCamera(placed, passages), new Set(sequence.slots.map((slot) => slot.id)));
 
   const top = visuals.filter((visual) => !visual.parentId).sort((left, right) => left.start - right.start);
   const childrenOf = new Map<string, PlacedVisual[]>();
@@ -941,7 +1265,7 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVis
   const segments: Segment[] = [];
   const addCamera = (start: number, end: number): void => {
     if (start >= end) return;
-    for (const run of cameraRuns(layout.passages, start, end)) segments.push({ kind: "camera", ...run });
+    for (const run of cameraRuns(passages, start, end)) segments.push({ kind: "camera", ...run });
   };
   let covered = 0;
   for (const visual of top) {
@@ -1036,7 +1360,7 @@ function buildSlots(row: NarrationBlockV2, layout: RowLayout, visuals: PlacedVis
       emitContent(visual.slot.id, visual.start, rootRelation(), visual.slot.payload);
       const children = childrenOf.get(visual.slot.id) ?? [];
       for (const child of children) {
-        emitContent(child.slot.id, child.start, { kind: "cutaway", parentSlotId: visual.slot.id }, child.slot.payload);
+        emitContent(child.divided ? derive(`on_camera:${tokens[child.start]!.id}`) : child.slot.id, child.start, { kind: "cutaway", parentSlotId: visual.slot.id }, child.slot.payload);
       }
       if (children.length > 0) emitReturn(visual.slot.id, children.at(-1)!.end);
       index += 1;

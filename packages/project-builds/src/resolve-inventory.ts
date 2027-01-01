@@ -1,7 +1,9 @@
 import { transitionMenuAvailabilityV2, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
-import type { ProjectAuthorizationService, SqlClient } from "@vera/project-authorization";
+import { ProjectAuthError, type ProjectAuthorizationService, type SqlClient } from "@vera/project-authorization";
+import type { RenderPresetInventory } from "@vera/project-documents";
 
-import type { AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
+import { isCurrentAgentPairing, type AgentPairingRow, type AgentCredentialInput,
+  type ProjectAgentAuthenticationService } from "./agent-auth.js";
 import { type BuildClock, tokenDigest, validProjectUuid } from "./pairing.js";
 
 type UserPrincipal = Parameters<ProjectAuthorizationService["authorizeRequest"]>[1];
@@ -176,6 +178,8 @@ const REASONS: Readonly<Record<string, string>> = {
   preset_not_loaded: "Resolve didn't load this preset.",
   render_failed: "The test render didn't finish.",
   not_mp4: "The test render wasn't an MP4 file.",
+  no_paired_computer: "Pair a computer with this project to check Resolve for render presets.",
+  inventory_not_checked: "Check Resolve for render presets on the paired computer.",
 };
 const FIELD_LABELS: Readonly<Record<string, string>> = {
   quote: "quote", citation: "citation", speakerName: "speaker name", speakerTitle: "speaker title",
@@ -210,8 +214,7 @@ function buildPlaces(id: string, version: string): boolean {
     directCompositionQualified: true, edgeWipeCompositionQualified: true }).available;
 }
 
-/** The single rule for "did this pass here, and could Build use it?". Null means
- * yes. It is reported only: the transition menu and saving do not read it. */
+/** The single rule for "did this pass here, and could Build use it?". Null means yes. */
 function blocked(item: ItemRow, version: string): ResolveReason | null {
   if (item.missing_since !== null) return reason("missing");
   if (item.unsupported) return reason(item.unsupported.code, item.unsupported.missing);
@@ -221,11 +224,59 @@ function blocked(item: ItemRow, version: string): ResolveReason | null {
   if (test.resolveVersion !== version) return reason("resolve_changed");
   if (test.fingerprint !== item.fingerprint) return reason("item_changed");
   if (test.outcome === "failed") return reason(test.reason ?? "not_accepted");
+  // A render preset pass verifies MP4. A matching fingerprint also proves its settings are unchanged.
+  if (item.kind === "render_preset" && item.fingerprint === null) return reason("preset_unreadable");
   if (item.kind === "builtin_transition" || item.kind === "fusion_transition") {
     if (!transitionMenuDescriptorV2(item.item_id)) return reason("no_build_route");
     if (!buildPlaces(item.item_id, version)) return reason("build_not_cleared");
   }
   return null;
+}
+
+/** Read one computer and its presets in the caller's settings transaction. */
+export async function readRenderPresetInventory(
+  db: SqlClient, projectId: string, authorization: ProjectAuthorizationService,
+): Promise<RenderPresetInventory> {
+  const { rows } = await db.query<Omit<ComputerRow, "agent_label"> & AgentPairingRow>(
+      "SELECT a.id AS agent_id,c.last_attempt_outcome,c.last_check_at,c.resolve_version,c.lists," +
+      "o.created_by,a.revoked_at,a.protocol_version,a.catalog_generation,a.admission_generation::text," +
+      "o.catalog_generation AS offer_generation,o.admission_generation::text AS offer_admission " +
+      "FROM stt_project_build_agents a LEFT JOIN stt_resolve_computers c ON c.project_id=a.project_id AND c.agent_id=a.id " +
+      "JOIN stt_build_pairing_offers o ON o.project_id=a.project_id AND o.id=a.pairing_offer_id " +
+      "WHERE a.project_id=$1 AND a.revoked_at IS NULL " +
+      "ORDER BY c.last_check_at DESC NULLS LAST,c.last_attempt_at DESC NULLS LAST,a.id",
+    [projectId],
+  );
+  let computer;
+  for (const row of rows) {
+    try {
+      const decision = await authorization.authorizeInTransaction(db, projectId,
+        { principalKind: "user", principalId: row.created_by }, "manage_settings");
+      if (isCurrentAgentPairing(authorization, row, decision)) {
+        computer = row;
+        break;
+      }
+    } catch (error) {
+      if (!(error instanceof ProjectAuthError && (error.status === 403 || error.code === "project_archived"))) throw error;
+    }
+  }
+  const list = computer?.lists?.render_preset;
+  const attempt = computer?.last_attempt_outcome;
+  const absentReason = !computer ? reason("no_paired_computer") :
+    list ? reason(list.reason ?? "missing") :
+    attempt && attempt !== "checked" ? attemptReason(attempt, false) : reason("inventory_not_checked");
+  const version = computer?.resolve_version;
+  const checkedAt = computer?.last_check_at;
+  const items = computer && version && checkedAt ? (await db.query<ItemRow>(
+    "SELECT item_id,kind,name,fingerprint,unsupported,last_test,last_seen_at,missing_since FROM stt_resolve_items " +
+      "WHERE project_id=$1 AND agent_id=$2 AND kind='render_preset' ORDER BY name,item_id",
+    [projectId, computer.agent_id],
+  )).rows : [];
+  const candidates = version && checkedAt ? items.map(item => ({
+    id: item.item_id, name: item.name, fingerprint: item.fingerprint,
+    reason: blocked(item, version) ?? (iso(item.last_seen_at) === iso(checkedAt) ? null : absentReason),
+  })) : [];
+  return { computerId: computer?.agent_id ?? null, candidates, absentReason };
 }
 
 export interface ResolveInventoryItem {

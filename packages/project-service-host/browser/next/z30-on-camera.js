@@ -1,4 +1,6 @@
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
+import { showPresenterOnCards } from "./presenter-image.js";
+import { condition, markUnavailable } from "./unavailable-control.js";
 import { markThumbnail } from "./view-thumbnails.js";
 import { insertCard } from "./z20-card-order.js";
 import * as wide from "./z30-oc-wide.generated.js";
@@ -53,7 +55,8 @@ export function renderCamera(document, viewport, card, viewer, rowId, rowName) {
   root.setAttribute("data-z30-end", String(card.endTokenIndexExclusive));
   root.children[1].children[0].style.backgroundImage = 'url("' + PRESENTER[tight ? "tight" : "wide"] + '")';
   markThumbnail(root, root.children[1], root.children[1].children[0], "design");
-  for (const control of root.querySelectorAll("button")) control.setAttribute("data-z30-unwired", "");
+  for (const control of root.querySelectorAll("button")) markUnavailable(control, "data-z30-unwired",
+    control.hasAttribute("data-vmore") ? condition("script.card.menu.not-editing") : condition("script.card.camera.not-editing"));
   return root;
 }
 
@@ -95,7 +98,7 @@ export function wireFraming({ element, edits, savedDocument, rowId, card, stoppe
   }
 }
 
-export function mountCamera(root, savedDocument, viewport, viewer, edits) {
+export function mountCamera(root, savedDocument, viewport, viewer, edits, presenter) {
   if (root.id !== "z20-script" || root.querySelector("[data-z30-card]")) throw Error("Invalid or populated Z30 root");
   const expected = new Map();
   for (const row of savedDocument.activeDraft.blocks) {
@@ -134,7 +137,13 @@ export function mountCamera(root, savedDocument, viewport, viewer, edits) {
     }
   }
   let disposed = false;
-  const dispose = () => { disposed = true; for (const { element } of mounts) element.remove(); };
+  const stopPictures = showPresenterOnCards(presenter, mounts.map(({ element, card }) =>
+    ({ frame: element.children[1].children[0], framing: card.framing })));
+  const dispose = () => {
+    disposed = true;
+    stopPictures();
+    for (const { element } of mounts) element.remove();
+  };
   if (!viewer && edits?.writable) for (const { element, card, rowId } of mounts) {
     if (!captureCameraFraming(savedDocument, rowId, card)) continue;
     wireFraming({ element, edits, savedDocument, rowId, card, stopped: () => disposed,

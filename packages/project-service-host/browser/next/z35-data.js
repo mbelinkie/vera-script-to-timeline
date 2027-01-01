@@ -116,7 +116,7 @@ export function projectReturnCards(row, blocks = [row]) {
     else while (end < coverage.length && coverage[end].id === slot.id) end++;
     const before = cards.at(-1);
     const compact = camera ? !!before && before.kind !== "on_camera" && before.endTokenIndexExclusive === start &&
-      cards.some(card => card.kind === "on_camera" && card.framing === framing) : seen.has(slot.id);
+      cards.findLast(card => card.kind === "on_camera")?.framing === framing : seen.has(slot.id);
     cards.push({
       slotId: slot.id, kind: camera ? "on_camera" : slot.payload.kind === "undefined" ? "undefined" : "visual",
       compact, framing, humanOrdinal: ordinals.get(slot.id) ?? null,

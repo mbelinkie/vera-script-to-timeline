@@ -40,6 +40,13 @@ test("On Camera and the other kinds keep r36's conditions for each action", () =
   // A plain save cannot change a pinned Research clip in place; deleting it is fine.
   assert.deepEqual(items(cardMenu({ kind: "clip", words: true, pinned: true })).filter(([, , action]) => action),
     [["Delete", null, "delete"]]);
+  // #2330: in the middle of a visual it can be deleted, which gives the words back to that visual.
+  const middle = { ...oc, cutaway: true, placement: "placed" };
+  assert.deepEqual(items(cardMenu({ ...middle, commentAnchor: { kind: "card" } })),
+    [["Change type…", null, "type"], ["Comment", null, "comment"], ["Delete", null, "delete"]]);
+  assert.deepEqual(menuAction("delete", { visual: middle }, () => "unused"),
+    { command: { kind: "delete_visual", blockId: "r", slotId: "oc" }, label: "Delete On Camera" });
+  assert.equal(menuAction("delete", { visual: oc }, () => "unused"), null);
   assert.equal(cardMenu({ kind: "oc", words: true, cutaway: false }).label, "On Camera actions");
   // A Still Image without words has nothing to reselect; it has no media to trim.
   assert.deepEqual(cardMenu({ kind: "still", words: false, cutaway: false }).items.map(item => item.label),
@@ -263,7 +270,8 @@ test("return and overlay IDs do not resolve; unsupported direct picks fail close
   assert.equal(visualOf(d, "r1", "ret"), null);
   assert.equal(visualOf(d, "r1", "overlay"), null);
   const oc = visualOf(d, "r1", "s2");
-  assert.equal(menuAction("delete", { visual: oc }, () => "unused"), null);
+  assert.equal(menuAction("delete", { visual: { ...oc, cutaway: false } }, () => "unused"), null);
+  assert.deepEqual(menuAction("delete", { visual: oc }, () => "unused").command, { kind: "delete_visual", blockId: "r1", slotId: "s2" });
   assert.equal(menuAction("change:still", { visual: oc }, () => "unused"), null);
   assert.equal(menuAction("delete", {}, () => "unused"), null);
   assert.equal(menuAction("change:still", {}, () => "unused"), null);
@@ -449,6 +457,43 @@ const typedCardDoc = card => withRow({ ...typeDoc.activeDraft.blocks[0], text: s
   version: 5, primaryVisualSequence: { ...typeDoc.activeDraft.blocks[0].primaryVisualSequence,
     version: 8, slots: [card, selectionRow.primaryVisualSequence.slots[1]] } }, typeDoc);
 const changeIntent = basis => ({ kind: "card_type_intent", basis, slotId: "s1", payloadId: "still-payload", to: { type: "need_to_find" } });
+
+test("#2296 a stale document PUT never installs the reviewed replacement or creates Undo", async () => {
+  const original = globalThis.structuredClone(typeDoc);
+  const old = original.activeDraft.blocks[0].primaryVisualSequence.slots[0];
+  old.payload = { kind: "visual", pictureKind: "clip", payloadId: "old-payload", researchClip: { clipId: "pin" } };
+  const document = globalThis.structuredClone(original);
+  document.activeDraft.blocks[0].primaryVisualSequence.slots[0] = {
+    ...old, id: "new-slot", payload: { kind: "undefined", payloadId: "new-payload" },
+  };
+  const calls = [];
+  const dropped = [{ what: "research_clip", message: "The link was dropped." }];
+  const writer = createScriptWriter({ projectId: original.projectId, head: {
+    document: original, revision: 4, digest: "sha256:" + "0".repeat(64),
+  }, headers: {}, newId: () => "mutation", request: async (path, init) => {
+    calls.push([path, JSON.parse(init.body)]);
+    return path === "/authoring/command"
+      ? { ok: true, status: 200, json: async () => ({ ok: true, document, evidence: { dropped } }) }
+      : { ok: false, status: 409 };
+  } });
+  const basis = writer.cardTypeBasis(original, captureMoveRow(original, "r1"), old.id, old.payload.payloadId);
+  assert.ok(basis);
+  const edit = { kind: "replace_research_clip", blockId: "r1", slotId: old.id, payloadId: old.payload.payloadId,
+    newSlotId: "new-slot", newPayloadId: "new-payload", visualType: "visual_undefined" };
+  assert.equal((await writer.visual("r1", edit)).ok, false);
+  assert.deepEqual(calls, []);
+  const reviewed = writer.visual("r1", { kind: "card_type_intent", basis, slotId: edit.slotId, payloadId: edit.payloadId,
+    replacement: edit, confirmReplacement: details => {
+      assert.deepEqual(details, dropped);
+      assert.equal(calls.length, 1);
+      assert.equal(writer.read().document, original);
+      return true;
+    } }, "Change type to Visual Undefined");
+  assert.equal((await reviewed).ok, false);
+  assert.equal(calls[1][1].expectedRevision, 4);
+  assert.equal(writer.read().document, original);
+  assert.deepEqual(writer.read().undo, []);
+});
 
 test("#2226 held card type uses only the acknowledged own typing transition and sends its exact sequence version", async () => {
   const typed = typedCardDoc({ ...typeCard, version: 2 });
@@ -691,13 +736,13 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
     get active() { return focusState.active; }, get holds() { return holds; }, holdEvents, Element };
 }
 
-test("a saved placed Graphic names its opened menu and an overlay keeps the design label", () => {
+test("a saved placed Graphic and exact overlay each name their applicable menu", () => {
   const payload = { kind: "visual", pictureKind: "graphic", payloadId: "placed-payload" };
   const saved = { activeDraft: { blocks: [{
     ...row, version: 1, primaryVisualSequence: { ...row.primaryVisualSequence, slots: [
       { id: "placed", version: 1, kind: "content", payload, boundaryBefore: { kind: "row_start" } },
     ] },
-    overlayEvents: [{ id: "overlay", payload: { ...payload, payloadId: "overlay-payload" } }],
+    overlayEvents: [{ id: "overlay", version: 1, payload: { ...payload, payloadId: "overlay-payload" } }],
   }] }, id: "doc", projectId: "project" };
   const f = mountMenuFixture(saved, savedGraphics(saved).map(graphic => ({ rowId: row.id, graphic })), { commentable: () => true });
   try {
@@ -705,14 +750,48 @@ test("a saved placed Graphic names its opened menu and an overlay keeps the desi
     const [placed, overlay] = f.buttons;
     const click = target => f.listeners.get("click")({ target, detail: 1 });
     click(overlay);
-    assert.equal(f.frame.children.length, 0);
-    assert.equal(overlay.getAttribute("aria-label"), "Visual actions: Trim, Change type, Stash, Comment, Delete");
+    const overlayMenu = f.frame.querySelector("[data-menu-pop]");
+    assert.ok(overlayMenu, "the exact saved overlay opens its own menu");
+    assert.deepEqual(overlayMenu.querySelectorAll("[role=menuitem]").map(item => item.textContent), ["Comment", "Delete"]);
+    assert.equal(overlay.getAttribute("aria-label"), "Visual actions: Comment, Delete");
+    assert.equal(overlay.hasAttribute("data-z33-unwired"), false);
+    assert.equal(overlay.closest("[data-z33-card]").getAttribute("data-z33-note"), "This graphic has no fields to edit.");
+    click(overlay);
     click(placed);
     const menu = f.frame.querySelector("[data-menu-pop]");
     assert.ok(menu, "the saved placed Graphic opens its menu");
     const labels = menu.querySelectorAll("[role=menuitem]").map(item => item.textContent.replace(/…$/u, ""));
     assert.deepEqual(labels, ["Change type", "Stash", "Comment", "Delete"]);
     assert.equal(placed.getAttribute("aria-label"), "Visual actions: " + labels.join(", "));
+  } finally { f.owner(); }
+});
+
+test("graphic overlay picks retain the event snapshot captured when opening the menu", async () => {
+  globalThis.CSS ??= { escape: String };
+  const payload = { kind: "visual", pictureKind: "graphic", payloadId: "overlay-payload" };
+  const saved = { id: "doc", projectId: "project", activeDraft: { blocks: [{ ...row,
+    version: 1, overlayEvents: [{ id: "overlay", version: 1, payload }],
+  }] } };
+  const f = mountMenuFixture(saved, savedGraphics(saved).map(graphic => ({ rowId: row.id, graphic })));
+  try {
+    const [button] = f.buttons;
+    const click = target => f.listeners.get("click")({ target, detail: 1 });
+    click(button);
+    const pick = () => f.frame.querySelector("[data-z51-action=delete]");
+    assert.ok(pick());
+    const changed = structuredClone(saved);
+    changed.activeDraft.blocks[0].overlayEvents[0].payload.displayName = "Collaborator changed the title";
+    f.edits.savedDocument = changed;
+    click(pick());
+    await Promise.resolve();
+    assert.deepEqual(f.calls, [], "a previously opened menu cannot edit a changed event");
+    assert.equal(f.frame.children.length, 0);
+    click(button);
+    click(pick());
+    await Promise.resolve();
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.calls[0][1].kind, "graphic_delete_intent");
+    assert.equal(JSON.parse(f.calls[0][1].basis.eventSnapshot).payload.displayName, "Collaborator changed the title");
   } finally { f.owner(); }
 });
 
@@ -783,7 +862,10 @@ test("standalone menus require an actual action; eligible Trim and narrated menu
         { payload: { ...clip, payloadId: "extra-clip" }, researchClip: pin }] },
     { id: "clip", type: "visual_only", state: "active", payload: clip, researchClip: pin },
     { id: "unbound", type: "visual_only", state: "active", payload: { ...clip, payloadId: "unbound-payload" } },
-    { ...row, unattachedVisuals: [{ slotId: "waiting", payload: { kind: "visual", pictureKind: "intentional_placeholder" } }] },
+    { ...row, unattachedVisuals: [{ slotId: "waiting", payload: { kind: "visual", pictureKind: "intentional_placeholder" } }],
+      // On Camera after the visual, not in the middle of it, has nothing to offer here.
+      primaryVisualSequence: { ...row.primaryVisualSequence, slots: row.primaryVisualSequence.slots.map(slot =>
+        slot.id === "s2" ? { ...slot, relation: { kind: "sequential" } } : slot) } },
   ] } };
   const footage = (rowId, id, payloadId) => ({ "data-z31-footage": "card", "data-z31-row": rowId,
     "data-z31-placement": id, "data-z31-payload": payloadId });

@@ -5,7 +5,10 @@ import { cardForUse, mediaFailed, mediaUnbuildable, messages, playedRange, playe
   savedRangeUse, shortfallText } from "./z36-range-model.js";
 
 const recheckMs = 5000;
+// A timed version whose footage is not ready is asked for again this much later; one that only had to wait, sooner.
+const timedRetryMs = 10 * 60_000, timedWaitMs = 15_000;
 const flagLabel = "Update available for this clip. Research has a changed range.";
+const confirmationText = "I confirm I am authorized to process this exact YouTube source for export.";
 const names = { saved: "Saved in this script", changed: "Changed in Research" };
 
 function element(document, tag, attributes = {}, ...children) {
@@ -28,6 +31,9 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   const notes = new Map(), media = new Map();
   // Uses an Undo moved off the version last prepared for them.
   const undone = new Set();
+  // Timed versions being taken up (#2465): when each may be tried next, or "review" once it needs a person.
+  const timed = new Map();
+  let takingUp = false, timedTimer = 0;
   let mounted = null, listed = null, reading = null, readAt = -Infinity, askedFor = "", dialog = null, opening = null, disposed = false;
 
   const path = suffix => "/authoring/projects/" + mounted.saved.project.projectId + "/research-choices" + suffix;
@@ -48,6 +54,46 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
   const signature = () => footageOccurrences(script()).filter(card => card.clipId)
     .map(card => card.payloadId + "@" + card.clipVersion).join();
 
+  const timedKey = item => item.occurrenceId + "@" + item.pinnedVersion + "@" + item.latestVersion;
+  const needsConfirmation = item => timed.get(timedKey(item)) === "confirmation";
+  const follows = item => !!item.timed && !needsConfirmation(item) && timed.get(timedKey(item)) !== "review";
+
+  /** Only the words were timed: prepare that version's footage, then move the use to it. Nobody is asked. */
+  async function takeUpTimed() {
+    if (takingUp || !mounted || !canEditAuthoring(scriptPageRole(mounted.saved)) || !listed?.some(follows)) return;
+    window.clearTimeout(timedTimer);
+    timedTimer = window.setTimeout(() => void takeUpTimed(), timedWaitMs);
+    if (!mounted.edits?.canTakeUpTimed() || !canChoose()) return;
+    takingUp = true;
+    const project = mounted.saved.project.projectId;
+    const here = () => !disposed && mounted?.saved.project.projectId === project;
+    try {
+      for (const item of [...listed ?? []]) {
+        if (!here()) return;
+        const key = timedKey(item);
+        if (!follows(item) || dialog || now() < (timed.get(key) ?? -Infinity)) continue;
+        timed.set(key, now() + timedRetryMs);
+        try {
+          // A clip placed without footage has none to replace; Prep Media fetches it for the version it is on.
+          const use = savedRangeUse(script(), item.occurrenceId);
+          if (!use || use.binding) {
+            const ready = await send("/" + item.occurrenceId + "/prepare", { body: { clipVersion: item.latestVersion }, timeout: 150_000 });
+            if (!here()) return;
+            if (!ready.ok) {
+              if (ready.status === 409 && (await ready.json())?.error === "fresh_confirmation_required") timed.set(key, "confirmation");
+              continue;
+            }
+          }
+          const result = await mounted.edits.takeUpTimed({ id: item.occurrenceId, savedVersion: item.pinnedVersion,
+            latestVersion: item.latestVersion });
+          if (result.ok) listed = listed?.map(other => other.occurrenceId === item.occurrenceId
+            ? { occurrenceId: other.occurrenceId, location: other.location, pinnedVersion: item.latestVersion, state: "current" } : other) ?? null;
+          else timed.set(key, result.failure === "review" ? "review" : now() + timedWaitMs);
+        } catch { /* tried again later; the saved footage still plays */ }
+      }
+    } finally { takingUp = false; paint(); }
+  }
+
   /** Every listed use that has a card, with the saved version it was listed for. */
   function uses() {
     if (!mounted || !listed) return [];
@@ -56,7 +102,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       const card = cardForUse(cards, occurrence, script());
       const use = card && savedRangeUse(script(), occurrence.occurrenceId);
       return use ? [{ id: occurrence.occurrenceId, card, use, current: use.pin.clipVersion === occurrence.pinnedVersion,
-        changed: occurrence.state === "update_available" }] : [];
+        changed: occurrence.state === "update_available" && !follows(occurrence) && (!needsConfirmation(occurrence) || canChoose()) }] : [];
     });
   }
   const nodeFor = card => [...mounted.root.querySelectorAll("[data-z31-footage]")]
@@ -133,6 +179,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       if (disposed || mounted?.saved.project.projectId !== project) return;
       listed = next;
       paint();
+      void takeUpTimed();
     })();
     return mine;
   }
@@ -141,14 +188,13 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         signature()) void read();
   };
 
-  function note(id, kind, text) {
-    const use = savedRangeUse(script(), id);
-    if (use) notes.set(id, { kind, text, version: use.pin.clipVersion });
+  function note(id, kind, text, version = savedRangeUse(script(), id)?.pin.clipVersion) {
+    if (version !== undefined) notes.set(id, { kind, text, version });
     announce(text);
   }
-  function finish(id, kind, text) {
+  function finish(id, kind, text, version) {
     close(false);
-    note(id, kind, text);
+    note(id, kind, text, version);
     paint();
     focusCard(id);
   }
@@ -184,8 +230,17 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       finish(id, "deny", view || failure === "stale" ? messages.stale : messages.unconfirmed);
       return;
     }
+    const item = listed?.find(item => item.occurrenceId === id);
+    const confirmation = item && needsConfirmation(item);
+    if (confirmation && (item.latestVersion !== view.changed.clipVersion ||
+        view.footageConfirmation?.code !== "fresh_confirmation_required")) {
+      timed.delete(timedKey(item));
+      await read();
+      focusCard(id);
+      return;
+    }
     paint();
-    dialog = createDialog(id, card, use, view);
+    dialog = createDialog(id, card, use, view, confirmation);
     dialog.show();
   }
   function close(restore = true) {
@@ -197,13 +252,16 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     if (restore) focusCard(old.id);
   }
 
-  async function choose(choice, id, card, view) {
+  async function choose(choice, id, card, view, confirmation) {
     const owner = dialog;
-    if (!owner || owner.busy) return;
+    if (!owner || owner.busy || !canChoose() || confirmation && !confirmation.checked) return;
     owner.setBusy(true);
-    const result = await mounted.edits.rangeChoice(choice, view, { selector: cardSelector(card) });
+    const result = confirmation
+      ? await mounted.edits.takeUpTimed({ id, savedVersion: view.saved.clipVersion, latestVersion: view.changed.clipVersion,
+        confirmation: { researchProjectId: view.researchProjectId, clipId: view.clipId } })
+      : await mounted.edits.rangeChoice(choice, view, { selector: cardSelector(card) });
     if (disposed || !mounted || dialog !== owner) {
-      if (mounted && result.ok && choice === "update") void prepare(id);
+      if (mounted && result.ok && choice === "update" && !confirmation) void prepare(id);
       return;
     }
     if (result.ok && choice === "keep") return finish(id, "ok", messages.kept);
@@ -211,8 +269,18 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       // This use now has the reviewed version; a fresh read confirms the rest.
       listed = listed?.map(item => item.occurrenceId === id
         ? { ...item, pinnedVersion: view.changed.clipVersion, state: "current" } : item) ?? null;
-      finish(id, "ok", messages.updated);
-      return prepare(id);
+      if (confirmation) {
+        for (const item of listed ?? []) {
+          if (!needsConfirmation(item) || item.latestVersion !== view.changed.clipVersion) continue;
+          const pin = savedRangeUse(script(), item.occurrenceId)?.pin;
+          if (pin?.clipId === view.clipId && pin.researchProjectId === view.researchProjectId) timed.delete(timedKey(item));
+        }
+      }
+      // In a shared script, the save may have arrived before the card redraws.
+      finish(id, "ok", messages.updated, confirmation ? view.changed.clipVersion : undefined);
+      if (confirmation) void takeUpTimed();
+      else return prepare(id);
+      return;
     }
     if (result.failure === "denied" && choice === "update") return lose(id, messages.denied);
     finish(id, "deny", result.message ?? messages[result.failure === "denied" ? "unconfirmed" : result.failure] ?? messages.unconfirmed);
@@ -248,7 +316,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     }
   }
 
-  function createDialog(id, card, use, view) {
+  function createDialog(id, card, use, view, needsConfirmation) {
     const played = playedRange(use), text = rangePair(played, view.changed);
     const ranges = { saved: played, changed: view.changed };
     const choices = canChoose();
@@ -264,17 +332,23 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         "aria-label": "Preview " + names[key].toLowerCase() + " range, " + text[key] }, ...face("▶", "Preview"));
       preview.addEventListener("click", () => void start(key));
       const row = el("div", {}, preview);
+      const confirmation = choices && key === "changed" && needsConfirmation ? el("input", { type: "checkbox" }) : null;
       if (choices) {
         const choice = key === "saved" ? "keep" : "update";
         const button = el("button", { type: "button", "data-z36-choice": choice }, key === "saved" ? "Keep this range" : "Use this range");
-        button.addEventListener("click", () => void choose(choice, id, card, view));
+        if (confirmation) {
+          button.disabled = true;
+          confirmation.addEventListener("change", () => { button.disabled = !confirmation.checked; });
+        }
+        button.addEventListener("click", () => void choose(choice, id, card, view, confirmation));
         row.append(button);
       }
       const short = key === "changed" ? shortfallText(card, view.changed) : "";
       buttons[key] = preview;
       panels[key] = el("div", { "data-z36-panel": key, role: "group", "aria-labelledby": heading },
         el("span", { id: heading }, names[key]), el("span", { "data-z36-range": "" }, text[key]),
-        ...(short ? [el("span", { "data-z36-short": "" }, short)] : []), row);
+        ...(short ? [el("span", { "data-z36-short": "" }, short)] : []),
+        ...(confirmation ? [el("label", { "data-z36-confirmation": "" }, confirmation, confirmationText)] : []), row);
       body.append(panels[key]);
     }
     const node = el("div", { "data-z36-overlay": "" },
@@ -384,7 +458,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       if (event.key === "Escape") { event.preventDefault(); event.stopImmediatePropagation(); close(); return; }
       if ((event.metaKey || event.ctrlKey) && /^[zy]$/iu.test(event.key)) { event.preventDefault(); event.stopPropagation(); return; }
       if (event.key !== "Tab") return;
-      const stops = [...node.querySelectorAll("button:not([disabled])")];
+      const stops = [...node.querySelectorAll("button:not([disabled]), input:not([disabled])")];
       const active = document.activeElement, edge = event.shiftKey ? stops[0] : stops.at(-1);
       if (active === edge || !stops.includes(active)) {
         event.preventDefault();
@@ -425,6 +499,8 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
       }
       paint();
       prepareRedone();
+      // The first read can finish before the script can be changed.
+      void takeUpTimed();
       // Ask again only when a Research clip was added, removed or moved to another version.
       const asked = signature();
       if (first ? asked : asked && asked !== askedFor) return reading ? reading.then(() => { if (mounted) return read(); }) : read();
@@ -432,6 +508,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     unmount(redrawing) {
       if (!mounted) return;
       if (!redrawing) {
+        window.clearTimeout(timedTimer);
         opening?.abort();
         opening = null;
         close(false);
@@ -441,6 +518,6 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
         live.remove();
       }
     },
-    dispose() { this.unmount(false); disposed = true; listed = null; notes.clear(); media.clear(); undone.clear(); },
+    dispose() { this.unmount(false); disposed = true; listed = null; notes.clear(); media.clear(); undone.clear(); timed.clear(); },
   };
 }

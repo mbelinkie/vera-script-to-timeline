@@ -188,6 +188,12 @@ test("Backspace straight after a Tab split puts the row back exactly (r36 decisi
   assert.deepEqual(fake.calls.at(-1).body.document, original);
 });
 
+test("#2503 an inline paste keeps a single requested separator at either end", () => {
+  assert.deepEqual(pasteBlocks(" The buoy rang."), [" The buoy rang."]);
+  assert.deepEqual(pasteBlocks("ring   again.  "), ["ring again. "]);
+  assert.deepEqual(pasteBlocks("  one  \n\n  two  "), ["one", "two"]);
+});
+
 test("paste splits text on blank lines; one line break stays a paragraph break", () => {
   assert.deepEqual(pasteBlocks("  One\r\ntwo  \n\n \n Three\n\n"), ["One\ntwo", "Three"]);
   assert.deepEqual(pasteBlocks("Just one"), ["Just one"]);

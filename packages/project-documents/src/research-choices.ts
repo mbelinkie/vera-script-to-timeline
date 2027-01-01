@@ -10,10 +10,12 @@ import {
   type ResearchRevisionAssessment,
   type ResearchRevisionChangedField,
 } from "@vera/contracts/research-revision-choice";
+import { takeUpTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { ProjectAuthError } from "@vera/project-authorization";
 
 import { fingerprint, ProjectDocumentError, ProjectDocumentInputError, requireRevision, requireUuid } from "./model.js";
 import type { DocumentView, ProjectDocumentService, ResearchChoiceInput } from "./service.js";
+import type { ResearchFollowUpQuoteResolver, ResolvedFollowUpQuote } from "./research-follow-up.js";
 
 /** Implementations MUST reauthorize this exact principal with Research for EVERY read.
  * A process-wide development bearer, cached grant, or Timeline membership is not proof.
@@ -54,6 +56,8 @@ export interface ResearchChoiceSummary {
   state: ResearchRevisionAssessment["kind"];
   latestVersion?: number;
   changedFields?: ResearchRevisionChangedField[];
+  /** Only its words were timed, and this use can follow without a choice (#2465). */
+  timed?: true;
   reason?: "identity" | "older_version" | "same_version_changed";
 }
 
@@ -71,6 +75,24 @@ export interface ResearchCompareView {
   occurrenceId: string;
   location: ResearchOccurrenceLocation;
   assessment: ResearchRevisionAssessment;
+  footageConfirmation?: ClipFootageConfirmation;
+}
+
+const footageConfirmationReasons = [
+  "confirmation_missing", "range_changed", "source_changed",
+  "rights_basis_changed", "confirmer_lost_access",
+] as const;
+
+type ClipFootageConfirmation = {
+  code: "fresh_confirmation_required";
+  reason: typeof footageConfirmationReasons[number];
+};
+
+function footageConfirmationFor(candidate: unknown): ClipFootageConfirmation | undefined {
+  const value = (candidate as { footageConfirmation?: Partial<ClipFootageConfirmation> } | null)?.footageConfirmation;
+  if (value?.code !== "fresh_confirmation_required") return undefined;
+  const reason = footageConfirmationReasons.find(reason => reason === value.reason);
+  if (reason) return { code: value.code, reason };
 }
 
 /** Bound entire scans and network requests; never return a truncated, misleading list. */
@@ -97,6 +119,8 @@ export function updateResearchOccurrence(
     delete clip.frameBinding;
     clip.payload.pictureKind = "unresolved_visual";
     clip.payload.source = structuredClone(unresolved);
+    // An unbound new version has no verified audio source either.
+    clip.payload.audioPolicy = "mute";
     delete clip.visualOnlyTiming.selectedSourceRange;
     changed++;
   };
@@ -122,6 +146,7 @@ export function updateResearchOccurrence(
         slot.payload.pictureKind = "unresolved_visual";
         slot.payload.source = structuredClone(unresolved);
         slot.payload.sourceUsage = null;
+        slot.payload.audioPolicy = "mute";
         slot.version++;
         row.primaryVisualSequence.version++;
       }
@@ -139,6 +164,7 @@ export function updateResearchOccurrence(
       slot.payload.pictureKind = "unresolved_visual";
       slot.payload.source = structuredClone(unresolved);
       slot.payload.sourceUsage = null;
+      slot.payload.audioPolicy = "mute";
       slot.version++;
       if (row.primaryVisualSequence) row.primaryVisualSequence.version++;
       row.version++;
@@ -154,6 +180,7 @@ export function updateResearchOccurrence(
       waiting.payload.pictureKind = "unresolved_visual";
       waiting.payload.source = structuredClone(unresolved);
       waiting.payload.sourceUsage = null;
+      waiting.payload.audioPolicy = "mute";
       waiting.version++;
       if (row.primaryVisualSequence) row.primaryVisualSequence.version++;
       row.version++;
@@ -169,6 +196,7 @@ export function updateResearchOccurrence(
       event.payload.pictureKind = "unresolved_visual";
       event.payload.source = structuredClone(unresolved);
       event.payload.sourceUsage = null;
+      event.payload.audioPolicy = "mute";
       event.version++;
       row.version++;
       changed++;
@@ -306,11 +334,13 @@ export function assertFrozenResearchPinsOnPut(previous: ScriptDocumentV2, next: 
 
 const unavailable = (): ProjectDocumentError => new ProjectDocumentError("service_unavailable", 503);
 
-function summary(occurrence: ResearchOccurrence, assessment: ResearchRevisionAssessment): ResearchChoiceSummary {
+function summary(document: ScriptDocumentV2, occurrence: ResearchOccurrence,
+  assessment: ResearchRevisionAssessment): ResearchChoiceSummary {
   const base = { occurrenceId: occurrence.occurrenceId, location: occurrence.location,
     pinnedVersion: occurrence.pinned.clipVersion, state: assessment.kind };
   if (assessment.kind === "update_available") {
-    return { ...base, latestVersion: assessment.latest.clipVersion, changedFields: assessment.changedFields };
+    return { ...base, latestVersion: assessment.latest.clipVersion, changedFields: assessment.changedFields,
+      ...(takeUpTimedVersionV2(document, occurrence.occurrenceId, assessment.latest) ? { timed: true as const } : {}) };
   }
   if (assessment.kind === "inconsistent") return { ...base, reason: assessment.reason };
   return base;
@@ -377,10 +407,17 @@ export class ResearchChoiceReadService {
         // Cached *candidate*, not an assessment against the first occurrence's pin.
         assessed.set(key, await this.readCandidate(principal, occurrence.pinned));
       }
-      result.push(summary(occurrence, this.assess(occurrence.pinned, assessed.get(key))));
+      result.push(summary(document.document, occurrence, this.assess(occurrence.pinned, assessed.get(key))));
     }
     await this.recheck(document, principal);
     return { projectId, revision: document.revision, digest: document.digest, occurrences: result };
+  }
+
+  /** Only current, independently authorized Research evidence can start a Stash trim. */
+  async verifyCurrentTrimPin(principal: PrincipalRef, pin: ResearchClipSnapshotV2): Promise<void> {
+    if (this.assess(pin, await this.readCandidate(principal, pin)).kind !== "current") {
+      throw new ProjectDocumentError("version_conflict", 409, { operationCode: "STASH_CLIP_VERSION_STALE" });
+    }
   }
 
   async compare(projectIdInput: string, principal: PrincipalRef, occurrenceIdInput: string): Promise<ResearchCompareView> {
@@ -389,13 +426,16 @@ export class ResearchChoiceReadService {
     const { document, occurrences } = await this.begin(projectId, principal);
     const occurrence = occurrences.find((item) => item.occurrenceId === occurrenceId);
     if (!occurrence) throw new ProjectDocumentError("not_found", 404);
-    const assessment = this.assess(occurrence.pinned, await this.readCandidate(principal, occurrence.pinned));
+    const candidate = await this.readCandidate(principal, occurrence.pinned);
+    const assessment = this.assess(occurrence.pinned, candidate);
+    const footageConfirmation = assessment.kind === "update_available" ? footageConfirmationFor(candidate) : undefined;
     await this.recheck(document, principal);
     return { projectId, revision: document.revision, digest: document.digest,
-      occurrenceId, location: occurrence.location, assessment };
+      occurrenceId, location: occurrence.location, assessment, ...(footageConfirmation && { footageConfirmation }) };
   }
 
-  async choose(projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput) {
+  async choose(projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput,
+    resolveQuote?: ResearchFollowUpQuoteResolver) {
     const projectId = requireUuid(projectIdInput);
     if (input.choice !== "keep" && input.choice !== "update") {
       throw new ProjectDocumentInputError("Unknown Research choice.");
@@ -431,7 +471,17 @@ export class ResearchChoiceReadService {
         item.pinned.researchProjectId.toLowerCase() === choice.researchProjectId && item.pinned.clipId.toLowerCase() === choice.clipId);
       followUpLatest.push(await this.reviewedLatest(principal, other, choice));
     }
-    return await this.documents.applyResearchChoice(projectId, principal, input, latest, followUpLatest);
+    const reviewedQuotes = new Map<string, ResolvedFollowUpQuote>();
+    // A successful duplicate delivery is still returned by the locked receipt
+    // lookup. A different head cannot initiate a new mutation on old evidence.
+    if (document.revision === input.expectedRevision) {
+      for (const operation of input.followUp?.operations ?? []) {
+        if (operation.kind !== "restore_quote") continue;
+        if (!resolveQuote) throw unavailable();
+        reviewedQuotes.set(operation.itemId, await resolveQuote(document.document, operation));
+      }
+    }
+    return await this.documents.applyResearchChoice(projectId, principal, input, latest, followUpLatest, reviewedQuotes);
   }
 
   private async reviewedLatest(principal: PrincipalRef, occurrence: ResearchOccurrence | undefined,

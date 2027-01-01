@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   hasPresenterChoicesV2, serializeAuthoringDocumentV2, validateScriptDocumentV2, withoutPresenterChoicesV2, type RowEditResultV2,
+  stashedResearchStillV2,
 } from "@vera/contracts/authoring-v2";
 import type { RowGapV2, ScriptDocumentV2, SupportingItemV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 
@@ -61,6 +62,8 @@ function inventory(rows: SavedRow[], items: SupportingItemV2[]): Ref[] {
     if (projected) return;
     obj.youtubePresentation?.frames.forEach(frame => own(frame));
     obj.youtubePresentation?.groups.forEach(group => { own(group); group.boxes.forEach(box => own(box)); });
+    obj.youtubePresentation?.narration?.frames.forEach(frame => own(frame));
+    obj.youtubePresentation?.narration?.groups.forEach(group => { own(group); group.boxes.forEach(box => own(box)); });
   };
   const visit = (row: SavedRow): void => {
     own(row);
@@ -155,8 +158,22 @@ function remapRefs(rows: SavedRow[], items: SupportingItemV2[], ids: Map<string,
     if (value.end) anchor(value.end);
     if (!value.start && !value.end) valid = false; // at least one proved owner anchor
   };
+  const presentation = (payload: { youtubePresentation?: YouTubePresentationV2 }) => {
+    const cues = payload.youtubePresentation?.narration;
+    if (!cues) return;
+    // Stale saved references remain reviewable rather than guessing a replacement.
+    // A present copied identity is rekeyed; an absent historical one stays absent.
+    const cue = (value: { blockId: string; tokenId: string }) => {
+      value.blockId = ids.get(value.blockId) ?? value.blockId;
+      value.tokenId = ids.get(value.tokenId) ?? value.tokenId;
+    };
+    cues.frames.forEach(frame => { cue(frame.first); cue(frame.last); });
+    cues.groups.forEach(group => { cue(group.on); if (group.off) cue(group.off); });
+  };
   const visit = (row: SavedRow): void => {
     if (row.type === "visual_only") {
+      presentation(row.payload);
+      row.additionalVisuals?.forEach(visual => presentation(visual.payload));
       row.clearedNarration?.slots.forEach((slot) => {
         slot.visualId = remap(slot.visualId);
       });
@@ -170,12 +187,14 @@ function remapRefs(rows: SavedRow[], items: SupportingItemV2[], ids: Map<string,
         slot.parentSlotId = remap(slot.parentSlotId);
         if (slot.inpoint) word(slot.inpoint);
       } else {
+        if (slot.payload.kind === "visual" && !row.attachedFootage) presentation(slot.payload);
         if (slot.relation.kind === "cutaway") slot.relation.parentSlotId = remap(slot.relation.parentSlotId);
         if (slot.boundaryBefore.kind === "previous_media_end") slot.boundaryBefore.controllingSlotId = remap(slot.boundaryBefore.controllingSlotId);
         if (slot.boundaryBefore.kind === "spoken_word" || slot.boundaryBefore.kind === "audible_word_end") word(slot.boundaryBefore.anchor);
       }
     });
-    row.overlayEvents.forEach((event) => timed(event.timing));
+    row.unattachedVisuals?.forEach(slot => { if (slot.payload.kind === "visual") presentation(slot.payload); });
+    row.overlayEvents.forEach((event) => { if (event.payload.kind === "visual") presentation(event.payload); timed(event.timing); });
     if (row.attachedFootage) visit(row.attachedFootage.clip);
   };
   rows.forEach(visit);
@@ -286,6 +305,9 @@ export function duplicateExtrasRows(
   if (originals.length !== selected.size || originals.some((row) => !row)) {
     return refusal(document, "ROW_SELECTION_INVALID", "The saved branch has missing rows.");
   }
+  if (originals.some((row) => stashedResearchStillV2(row))) {
+    return refusal(document, "STASH_STILL_NEEDS_WORDS", "Place this Research still in a row with spoken words instead of copying it.");
+  }
   if (originals.some((row) => !safeAttachedMirror(row!))) {
     return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "Attached footage must have one exact muted or quiet visual mirror before duplication.");
   }
@@ -379,6 +401,7 @@ export function duplicateExtrasRows(
         const copies = bundle.rows.filter(row => selected.has(row.id)).map(row => clonedRows.get(mapping.get(row.id)!)!);
         if (!copies.length) continue;
         const supportingItems = bundle.supportingItems.filter(item => mapping.has(item.id)).map(item => clonedItems.get(mapping.get(item.id)!)!);
+        // A new occurrence has no claim to the original visual's exact cue.
         (working.stash ??= []).push({ id: freshId(), rows: copies as [SavedRow, ...SavedRow[]], supportingItems,
           ...(bundle.originalGap ? { originalGap: structuredClone(bundle.originalGap) } : {}) });
       }

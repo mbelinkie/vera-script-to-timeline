@@ -760,7 +760,7 @@ export default {
     assert.equal(await stillTrigger.getAttribute("aria-expanded"), "false");
     assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
 
-    // A pinned Research clip cannot be changed in place by a plain save.
+    // A pinned Research cutaway offers source-free replacements on its words.
     const clip = row.primaryVisualSequence.slots.find(slot => slot.payload?.researchClip);
     const clipTrigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${clip.id}"]`);
     assert.equal(await clipTrigger.getAttribute("aria-expanded"), "false");
@@ -770,14 +770,14 @@ export default {
     const stashable = range && Number.isSafeInteger(range.startFrame) && range.startFrame >= 0 &&
       Number.isSafeInteger(range.durationFrames) && range.durationFrames > 0 &&
       clip.payload.sourceUsage?.sourceInFrame === range.startFrame;
-    assert.deepEqual((await shown(next)).items, [["Rename…", "rename"], ["Reselect range", "reselect"], ["Trim", "trim"],
+    assert.deepEqual((await shown(next)).items, [["Rename…", "rename"], ["Reselect range", "reselect"], ["Trim", "trim"], ["Change type…", "type"],
       ...(stashable ? [["Stash", "stash"]] : []), ["Delete", "delete"]]);
     await next.keyboard.press("Escape");
     assert.equal(await clipTrigger.getAttribute("aria-expanded"), "false");
     assert.equal(await clipTrigger.evaluate(button => document.activeElement === button), true);
 
-    // A Research-pinned Still Image must not offer in-place type replacement
-    // or a Stash representation that would drop its retained provenance.
+    // A Research-pinned Still Image must not offer in-place type replacement.
+    // Stash keeps that provenance (#2343), so it is offered.
     assert.ok(still.primaryVisualSequence.slots[0].payload.researchStill,
       "the original Harbor Lights Still Image is Research-pinned");
     await stillTrigger.click();
@@ -785,7 +785,7 @@ export default {
     assert.equal(stillMenu.label, "Still Image actions");
     assert.equal(await stillTrigger.getAttribute("aria-label"),
       "Visual actions: " + stillMenu.items.map(([label]) => label.replace("…", "")).join(", "));
-    assert.deepEqual(stillMenu.items, [["Rename…", "rename"], ["Reselect range", "reselect"], ["Delete", "delete"]]);
+    assert.deepEqual(stillMenu.items, [["Rename…", "rename"], ["Reselect range", "reselect"], ["Stash", "stash"], ["Delete", "delete"]]);
     await next.keyboard.press("Escape");
     assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
 

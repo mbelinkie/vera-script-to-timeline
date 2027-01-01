@@ -114,6 +114,14 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
   };
   const passwordFile = path("SHARED_PASSWORD_FILE"), secretFile = path("SHARED_FRONT_DOOR_SECRET_FILE");
   const countdownRoot = path("SHARED_COUNTDOWN_ROOT"), admissionRoot = path("SHARED_ADMISSION_ROOT");
+  // This optional storage setting is outside the strict host protocol so older
+  // Authoring releases can still start with a newer Research launcher.
+  const retainedPicturesRoot = env.VERA_SHARED_PICTURES_ROOT;
+  if (retainedPicturesRoot !== undefined) try {
+    if (!isAbsolute(retainedPicturesRoot)) throw new Error();
+    const info = lstatSync(retainedPicturesRoot);
+    if (!info.isDirectory() || (info.mode & 0o077) !== 0) throw new Error();
+  } catch { problems.push("the retained pictures folder must be an absolute, private directory"); }
   let research: ReturnType<typeof sharedResearchSettings> = {};
   try { research = sharedResearchSettings(env, root); }
   catch {
@@ -207,6 +215,9 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
   const pendingFile = env.VERA_STT_SHARED_PENDING_FILE;
   return { config, infrastructure: { ...(pageCapture && { pageCapture }), ...pageInfrastructure,
     countdownRoot, frontDoorSecretFile: secretFile, ...research,
+    ...(retainedPicturesRoot !== undefined && { retainedPicturesRoot }),
+    // #1186: Show contributions. Research's front door does not count these background looks as activity.
+    contributions: true,
     admission: { root: admissionRoot, identity }, ...(pendingFile !== undefined && { pendingFile }),
     ...(intakeToken && { problemReports: { token: intakeToken } }) } };
 }

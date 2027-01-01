@@ -15,6 +15,7 @@ import type {
 import type { OnCameraFramingV2 } from "./authoring-v2-coverage.js";
 
 export type { OnCameraFramingV2 } from "./authoring-v2-coverage.js";
+export { replayCoverCoverageV2 } from "./authoring-v2-coverage.js";
 
 export type WordBoundaryAnchorV2 = WordInpointAnchor | WordAudibleEndAnchor;
 export {
@@ -226,6 +227,8 @@ export type VisualDestinationV2 =
       returnSlotId?: string;
     };
 
+type SourceFreeVisualTypeV2 = "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture";
+
 export type VisualSequenceEditCommandV2 =
   | {
       kind: "insert_sequential";
@@ -336,8 +339,18 @@ export type VisualSequenceEditCommandV2 =
       payloadId: string;
       startTokenId: string;
       endTokenId: string;
-      visualType: "onscreen_placeholder" | "need_to_find" | "visual_undefined" | "web_capture" | "on_camera";
+      visualType: SourceFreeVisualTypeV2 | "on_camera";
     }
+  | ({
+      /** Remove a pinned clip occurrence and optionally put a new visual on its words. */
+      kind: "replace_research_clip";
+      blockId: string;
+      slotId: string;
+      payloadId: string;
+    } & (
+      | { visualType: SourceFreeVisualTypeV2; newSlotId: string; newPayloadId: string }
+      | { visualType: "on_camera" }
+    ))
   | {
       /** Add a source-free picture waiting for an explicit word range. */
       kind: "add_waiting_visual";
@@ -353,6 +366,8 @@ export type VisualSequenceEditCommandV2 =
       slotId: string;
       startTokenId: string;
       endTokenId: string;
+      /** Exact Stash Restore: retain interior pictures and recorded camera cutaways. */
+      restoreCutaways?: { startTokenId: string; endTokenId: string }[];
     }
   | {
       /**
@@ -511,7 +526,9 @@ export {
   commentStatePartsV2,
   compactCommentStateV2,
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
-  COMMENT_TYPES_V2, commentAnchorInDocumentV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  isStashReturnCurrentV1, removedRowProofV1,
+  COMMENT_TYPES_V2, commentAnchorInDocumentV2, commentCardOccurrenceV2, isCommentTypeV2, commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
+  MAX_COMMENT_TARGET_LABEL_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
   type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2, type CommentTypeV2,
   redactCommentOperationV2, isRedactedCommentOperationV2, type RedactedCommentOperationV2, type CommentRecordV2,
@@ -524,7 +541,7 @@ export {
   type NarrationTextIdentityV2,
   type NarrationTextSpliceResultV2,
 } from "./authoring-v2-narration-text.js";
-export { defaultWordlessHoldV2, LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
+export { defaultWordlessHoldV2, LEGACY_VISUAL_HOLD_MS, stashedResearchStillV2 } from "./authoring-v2-wordless.js";
 export { applyVisualSequenceEditV2 } from "./authoring-v2-edits.js";
 export {
   prepareResearchQuotePlacementV2,
@@ -587,6 +604,7 @@ export {
   type StashFootageCommandV2,
   type StashGroupCommandV2,
   type RowEditResultV2,
+  type StashWordPlacementV2,
   type RowGapV2,
 } from "./authoring-v2-rows.js";
 export type { JoinRowsCommandV2, RowWordSelectionV2, SplitRowCommandV2 } from "./authoring-v2-row-split-join.js";
@@ -602,7 +620,8 @@ export {
 } from "./authoring-v2-placement.js";
 
 export { projectVisualAudioMatchesV2 } from "./authoring-v2-music-cues.js";
-export { captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
+export { isQuoteBackground, quotePassageEvidence } from "./research-quote-spotlight.js";
+export { consumeRestoredResearchQuoteV2, resolveReviewedResearchQuoteV2, type ResearchQuoteReviewChoiceV2, type ResearchQuoteReviewSourceV2, captureResearchStashItemV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, captureResearchQuoteBoxV2, researchQuoteBoxForStashV2, type ResearchQuoteBoxCaptureV2, type ResearchStashDraftTargetV2, type ResearchStashCommandV2, type ResearchStashLocationV2, type StashResearchItemV2 } from "./research-stash-v2.js";
 
 export {
   editSpotlightCues,
@@ -620,11 +639,13 @@ export {
 } from "./authoring-v2-spotlight-cues.js";
 
 export {
-  adaptYouTubePresentationV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+  adaptYouTubePresentationV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+  youtubePresentationModeV2, youtubeNarrationCoverageV2, lookupYouTubeNarrationAnchorV2,
+  youtubeNarrationCueProblemsV2, validYouTubeNarrationCueEditV2,
 } from "./authoring-v2-youtube-presentation.js";
 export type {
   AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,
-  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2,
+  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2, YouTubeNarrationAnchorLookupV2,
 } from "./authoring-v2-youtube-presentation.js";
 
 export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT } from "./youtube-presentation-evaluator.js";

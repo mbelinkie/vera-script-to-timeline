@@ -1,6 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import { boundPrimaryFixture, researchId } from "../../contracts/test/issue-367-fixture.js";
+import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { narrationAuthored, narrationEditorProjection, withAuthoredPresentation } from "../browser/next/youtube-presentation-model.js";
 import { chromium, type Locator, type Page } from "playwright";
 import { expect, it } from "vitest";
 import type { mountYouTubePresentationEditor } from "../browser/next/youtube-presentation-editor.js";
@@ -25,7 +28,8 @@ declare global {
 async function mount(page: Page, size: "full" | "bounded" | "short" = "full", trim?: { start: number; end: number; extendFirst?: boolean },
   options: { cropWidth?: number; outputRaster?: { width: number; height: number }; captureWidth?: number; captureHeight?: number; throughEnd?: boolean;
     /** A blank presentation over twelve words, on a page measured with this player and comment. */
-    blank?: { playerHeight: number; comment?: { y: number; height: number; textRight?: number } } } = {}) {
+    blank?: { playerHeight: number; comment?: { y: number; height: number; textRight?: number } };
+    untimed?: boolean; narrated?: boolean } = {}) {
   const { head, row, card } = fixture();
   const raster = captureFixture(options.captureWidth, options.captureHeight);
   const initial = state();
@@ -46,19 +50,37 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
     row.visualOnlyTiming.selectedSourceRange = { startFrame: trim.start, durationFrames: trim.end - trim.start };
     if (trim.extendFirst) initial.frames[0]!.last = anchor(2);
   }
-  row.payload.youtubePresentation = { ...initial, capture: raster.pin };
-  const fullEvidence: PresentationEvidence = options.blank ? twelveWords : trim ? trimmedEvidence(trim.start, trim.end) : size === "short" ? evidence : { ...evidence, timing: {
+  let payload: Pick<typeof row.payload, "youtubePresentation"> = row.payload;
+  let advanceVersion = () => { row.version++; };
+  if (options.narrated) {
+    const primary = boundPrimaryFixture();
+    if (primary.slot.kind !== "content" || primary.slot.payload.kind !== "visual") throw new Error("Expected visual");
+    primary.row.text = "same same then end";
+    primary.row.tokens = ["same", "same", "then", "end"].map((value, i) => {
+      const startOffset = [0, 5, 10, 15][i]!;
+      return { id: researchId(879000 + i), value, startOffset, endOffset: startOffset + value.length, spoken: true };
+    });
+    head.document = primary.doc;
+    Object.assign(card, { kind: "primary", rowId: primary.row.id, placementId: primary.slot.id, payloadId: primary.slot.payload.payloadId });
+    payload = primary.slot.payload;
+    advanceVersion = () => { primary.row.version++; };
+  }
+  payload.youtubePresentation = { ...initial, capture: raster.pin };
+  const fullEvidence: PresentationEvidence = options.untimed ?
+    { timing: { status: "unavailable", reason: "missing_clock" }, footage: null, durationSeconds: 1.5 } : options.blank ? twelveWords : trim ? trimmedEvidence(trim.start, trim.end) : size === "short" ? evidence : { ...evidence, timing: {
     status: "word", sourceTrackRole: "english_only", sourceBasis: full,
   } };
   const project = () => {
-    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, fullEvidence, undefined, raster)!;
+    const preview = options.narrated ? buildPreviewPlanV2({ document: head.document, frameRate: { numerator: 24, denominator: 1 },
+      wordsPerMinute: 150, visualOnlyStillDurationMs: 3000 }) : undefined;
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, fullEvidence, undefined, raster, preview)!;
     return options.outputRaster ? { ...projection, outputRaster: options.outputRaster } : projection;
   };
   const calls: Parameters<Commit>[] = [];
   const assets = new Map<string, string>();
   const base = "/packages/project-service-host/browser/next/";
   for (const name of [
-    "youtube-presentation-editor.js", "youtube-presentation-editor.css", "youtube-presentation-model.js",
+    "youtube-presentation-editor.js", "youtube-presentation-editor.css", "youtube-presentation-model.js", "article-presentation-player.js",
     "youtube-highlight-editor-model.js", "youtube-highlight-box.js", "youtube-highlight-timing.js",
     "youtube-camera-editor-model.js", "youtube-camera-holds.js", "youtube-camera-crop.js",
     "youtube-timeline.js", "youtube-timeline-model.js", "youtube-timeline.css", "youtube-trim-projection.js", "youtube-trim-impact.js",
@@ -73,7 +95,9 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
       [...assets.keys()].filter(path => path.endsWith(".css")).map(path => '<link rel="stylesheet" href="' + path + '">').join("") +
       `<main id="next-page-scroller" style="position:fixed;${size === "full" ? "inset:0" : `top:120px;left:40px;width:620px;height:${size === "short" ? 360 : 510}px`}"></main><script type="module" src="/entry.js"></script>` });
     else if (path === "/entry.js") await route.fulfill({ contentType: "text/javascript", body:
-      'import { mountYouTubePresentationEditor } from "' + base + 'youtube-presentation-editor.js"; window.mountCameraEditor = mountYouTubePresentationEditor;' });
+      'import { mountYouTubePresentationEditor } from "' + base + 'youtube-presentation-editor.js";' +
+      'import { createArticlePreviewClock, paintArticleFrame } from "' + base + 'article-presentation-player.js";' +
+      'window.mountCameraEditor = args => mountYouTubePresentationEditor({...args, articlePreview: args.projection.narrationClock ? { createClock: createArticlePreviewClock, paint: paintArticleFrame } : undefined});' });
     else if (assets.has(path)) await route.fulfill({ contentType: path.endsWith(".css") ? "text/css" : "text/javascript", body: assets.get(path)! });
     else await route.abort();
   });
@@ -83,13 +107,25 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
   // Model the shared writer's acknowledged immutable history: one successful
   // commit is one entry; history steps re-project a fresh revision. This fixture
   // tests mounted integration, not the shared writer's own persistence.
-  const undo: Authored[] = [], redo: Authored[] = [];
-  const authored = (): Authored => structuredClone({ frames: row.payload.youtubePresentation!.frames,
-    groups: row.payload.youtubePresentation!.groups });
+  type Canonical = NonNullable<typeof payload.youtubePresentation>;
+  const canonical = (): Canonical => structuredClone(payload.youtubePresentation!);
+  const undo: Canonical[] = [], redo: Canonical[] = [];
+  const authored = (): Authored => {
+    const saved = narrationEditorProjection(project()).saved!;
+    return structuredClone({ frames: saved.frames, groups: saved.groups });
+  };
   const available = () => ({ undo: undo.length > 0, redo: redo.length > 0 });
-  const acknowledge = (next: Authored): Acknowledgement => {
-    row.payload.youtubePresentation = { ...row.payload.youtubePresentation!, ...structuredClone(next) };
-    row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
+  const commitAuthored = (next: Authored): Canonical => {
+    if (options.narrated) {
+      const edit = narrationAuthored(project(), next.frames, next.groups);
+      if (!edit) throw new Error("Expected canonical narration anchors");
+      return withAuthoredPresentation(payload.youtubePresentation!, edit);
+    }
+    return { ...payload.youtubePresentation!, ...structuredClone(next) };
+  };
+  const acknowledge = (next: Canonical): Acknowledgement => {
+    payload.youtubePresentation = structuredClone(next);
+    advanceVersion(); head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
     return { ok: true, projection: project(), available: available() };
   };
   await page.exposeFunction("saveCamera", (...args: Parameters<Commit>) => {
@@ -97,15 +133,16 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
     expect(basis.identity).toEqual(project().identity);
     expect({ frames, groups }).not.toEqual(authored());
     calls.push(args);
-    undo.push(authored()); redo.length = 0;
-    return acknowledge({ frames, groups });
+    const next = commitAuthored({ frames, groups });
+    undo.push(canonical()); redo.length = 0;
+    return acknowledge(next);
   });
   await page.exposeFunction("stepCameraHistory", (basis: Parameters<History>[0], direction: Parameters<History>[1]) => {
     expect(basis.identity).toEqual(project().identity);
     const [from, to] = direction === "undo" ? [undo, redo] : [redo, undo];
     const next = from.pop();
     if (!next) throw new Error("History unavailable");
-    to.push(authored());
+    to.push(canonical());
     return acknowledge(next);
   });
   await page.goto("https://camera-editor.test/");
@@ -126,7 +163,62 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
       historyAvailable: direction => available[direction],
     });
   }, project());
-  return { calls, row, authored, historyDepth: () => ({ undo: undo.length, redo: redo.length }) };
+  return { calls, row, authored, canonical, historyDepth: () => ({ undo: undo.length, redo: redo.length }) };
+}
+
+it("shows the default camera and says when timing will be ready for a clip whose words are not timed", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await mount(page, "full", undefined, { blank: { playerHeight: 720 }, untimed: true });
+    await page.getByAltText("Static audience camera view").waitFor();
+    expect(await page.getByLabel("Presentation inspector").innerText()).toContain("Timing will be ready in about a day.");
+    expect(await page.getByText("Timing will be ready in about a day", { exact: true }).isVisible()).toBe(true);
+    expect(await page.getByRole("button", { name: "Add camera frame" }).getAttribute("aria-disabled")).toBe("true");
+  } finally { await browser.close(); }
+}, 60_000);
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+  it(`edits exact narration-clock camera and highlight cues on untimed footage at ${viewport.width}×${viewport.height}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport });
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const { canonical, calls } = await mount(page, "full", undefined, { narrated: true, untimed: true, blank: { playerHeight: 720 } });
+      const words = page.getByLabel("Words", { exact: true });
+      const menu = page.getByRole("group", { name: "Word actions" });
+      const settled = () => page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+      await page.getByLabel("Narration camera and highlight preview").waitFor();
+      expect(await page.getByText("Estimated narration timing · silent page preview", { exact: true }).isVisible()).toBe(true);
+      await words.getByRole("button", { name: "same", exact: true }).nth(1).click();
+      await menu.getByRole("button", { name: "Whole player" }).click();
+      await settled();
+      expect(canonical().frames).toEqual([]);
+      expect(canonical().narration?.frames[0]?.first).toMatchObject({ tokenId: researchId(879001), quotedWord: "same" });
+      await words.getByRole("button", { name: "then", exact: true }).click();
+      await menu.getByRole("button", { name: "Add highlight" }).click();
+      const image = (await page.locator(".yt-viewport__image").boundingBox())!;
+      const canvas = (await page.getByLabel("YouTube source page").boundingBox())!;
+      const x = Math.max(image.x, canvas.x) + 12, y = Math.max(image.y, canvas.y) + 12;
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x + 40, y + 35, { steps: 4 }); await page.mouse.up();
+      await settled();
+      expect(calls).toHaveLength(2);
+      const saved = canonical();
+      expect(saved.groups).toEqual([]);
+      expect(saved.narration?.groups[0]?.on).toMatchObject({ tokenId: researchId(879002), quotedWord: "then" });
+      expect(await page.getByText(/about a day/u).count()).toBe(0);
+      const press = async (name: "Undo" | "Redo") => { await page.getByRole("button", { name, exact: true }).click(); await settled(); };
+      await press("Undo");
+      expect(canonical().narration).toEqual({ frames: saved.narration?.frames, groups: [] });
+      await press("Undo");
+      expect(canonical().narration).toBeUndefined();
+      await press("Redo"); await press("Redo");
+      expect(canonical()).toEqual(saved);
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  }, 60_000);
 }
 
 it("warns for the selected 160-unit crop and ignores source-canvas zoom and pan", async () => {

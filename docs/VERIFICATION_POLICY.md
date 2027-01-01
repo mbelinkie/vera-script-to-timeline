@@ -7,9 +7,9 @@ Working rules: [AGENTS.md](../AGENTS.md), [D-0018](../DECISIONS.md).
 - **CI:** every PR runs `Validate` in GitHub Actions. `main` runs it three-hourly
   if moved, sooner while red or overdue (`main-validate.yml`). The
   [timezone checkpoint](TIMEZONE_CHECKPOINT.md) is advisory. PRs with only
-  allowlisted Markdown take `Docs only`. PRs touching only listed tests,
-  backend modules and prose (`scripts/ci-areas.mjs`) skip design fidelity, not
-  design seed; `main`'s next run compares them. The required check is `TypeScript and Python`.
+  allowlisted Markdown take `Docs only`. PRs run design fidelity only
+  for designs, generated page files, its own tooling or config
+  (`scripts/ci-areas.mjs`); `main`'s next run compares the rest. The required check is `TypeScript and Python`.
 - **Review:** one `npm run review` for code over ~50 lines or touching risky
   areas; fix real findings; no review loops.
   CI carries a PASS when the PR's own change stays identical and every

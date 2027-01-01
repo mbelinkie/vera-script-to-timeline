@@ -18,3 +18,8 @@ test("row hover is owned by the row frame; standalone footage retains its focus 
   assert.doesNotMatch(footage, /\[data-rowband\]:hover:has/);
   assert.match(footage, /\[data-rowband\]:has\(> \[data-z20-mount="right"\] > \[data-z31-footage\]\[data-z31-kind="visual_only"\]:focus\)\s*\{\s*background-color: #fdfdfc;/);
 });
+
+test("a focused card of any type tints its whole row, as r36 focusCard does (#1529)", () => {
+  assert.match(css("z20-row-frame"),
+    /#z20-script \[data-rowband\]:has\(> \[data-z20-mount="right"\] > \[data-slot\]:focus\)\s*\{\s*background-color: #fdfdfc;\s*\}/);
+});

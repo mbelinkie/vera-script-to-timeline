@@ -179,11 +179,11 @@ test("whole lifted default graphic card mounts in matching right cell; resize an
   const menu = card.querySelector("[data-vmore]");
   assert.equal(menu.getAttribute("aria-label"), "Visual actions: Trim, Change type, Stash, Comment, Delete");
   assert.equal(menu.getAttribute("aria-haspopup"), "menu");
-  // Not wired yet: the card and its ⋯ keep r36's focus order and carry the unwired marker.
-  for (const control of [card, menu]) {
-    assert.ok(control.hasAttribute("data-z33-unwired"));
-    assert.equal(control.getAttribute("aria-disabled"), null);
-  }
+  // The ⋯ keeps r36's focus order and carries the unwired marker until a menu takes it over. The
+  // card opens nothing until its own fields do, and never says "Not available yet" (#2461).
+  assert.ok(menu.hasAttribute("data-z33-unwired"));
+  assert.equal(card.hasAttribute("data-z33-unwired"), false);
+  for (const control of [card, menu]) assert.equal(control.getAttribute("aria-disabled"), null);
   assert.equal(card.getAttribute("tabindex"), "0");
   assert.equal(base.getAttribute("data-z33-card"), "wordless");
   // A wordless row has no row prefix, and r36's visual-only note.
@@ -229,7 +229,8 @@ test("viewer variant omits menu and follows only the real role", () => {
       assert.equal(node.getAttribute("role"), "button");
       assert.equal(node.getAttribute("tabindex"), "0");
       assert.equal(node.getAttribute("aria-disabled"), null);
-      assert.ok(node.hasAttribute("data-z33-unwired"));
+      assert.equal(node.hasAttribute("data-z33-unwired"), false);
+      assert.equal(node.getAttribute("data-z33-note"), "You can view this graphic but not edit it.");
       assert.equal(node.querySelector("[data-vmore]"), null);
       for (const child of descendants(node)) {
         assert.ok(!["button", "input", "select", "textarea", "a", "area", "summary"].includes(child.tag));
@@ -258,7 +259,7 @@ test("viewer variant omits menu and follows only the real role", () => {
   assert.deepEqual(f.second.right.children, [f.second.strip, f.second.sibling]);
 });
 
-test("generic and Quote Box graphics keep their unavailable root in both role templates (#2247)", () => {
+test("a graphic without fields says so to an editor; a reader can only view either graphic (#2461)", () => {
   for (const role of ["editor", "viewer"]) {
     const f = fixture(), row = f.saved.activeDraft.blocks[0];
     const generic = event("generic", graphic("generic-payload"), anchor(row.id, "first"));
@@ -268,8 +269,12 @@ test("generic and Quote Box graphics keep their unavailable root in both role te
     const mounted = mount(f, graphicTemplate({ headerContext: { role } }));
     const cards = f.first.right.children.slice(2);
     assert.deepEqual(cards.map(card => card.getAttribute("data-z33-card")), ["generic", "quote"]);
+    // An editor's Quote Box keeps the reader's note only until its fields take the card over.
+    assert.deepEqual(cards.map(card => card.getAttribute("data-z33-note")), [role === "editor"
+      ? "This graphic has no fields to edit." : "You can view this graphic but not edit it.", "You can view this graphic but not edit it."]);
+    assert.deepEqual(cards.map(card => card.hasAttribute("data-z33-quote")), [false, true]);
     for (const card of cards) {
-      assert.ok(card.hasAttribute("data-z33-unwired"));
+      assert.equal(card.hasAttribute("data-z33-unwired"), false);
       assert.equal(card.hasAttribute("data-z33-template-revision"), false, "not a lower-third editor target");
       assert.equal(card.hasAttribute("data-z73-open"), false, "not a Table editor target");
     }

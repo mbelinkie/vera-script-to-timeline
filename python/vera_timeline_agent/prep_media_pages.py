@@ -59,7 +59,7 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
     """Active pinned or URL page captures with their compiler occurrence owner."""
 
     def visuals() -> Iterator[tuple[Json, Json]]:
-        for block in document["activeDraft"]["blocks"]:
+        for block in document.get("activeDraft", {}).get("blocks", []):
             if block.get("resolveCut"):
                 continue  # The compiler uses the accepted cut, not these visuals.
             if block["type"] == "visual_only":
@@ -106,6 +106,35 @@ def page_occurrences(document: Json) -> list[tuple[Json, Json]]:
             or (payload.get("source") or {}).get("kind") == "url"
         )
     ]
+
+
+def watch_page_placements(document: Json) -> dict[str, Json]:
+    """The active primary placements eligible for saved watch-page preparation."""
+    result: dict[str, dict[str, Any]] = {}
+    for block in document.get("activeDraft", {}).get("blocks", []):
+        if block.get("resolveCut"):
+            continue
+        if block["type"] == "visual_only":
+            placements = [block, *block.get("additionalVisuals", [])]
+        elif (
+            block["type"] == "narration"
+            and block["state"] == "active"
+            and not block.get("attachedFootage")
+        ):
+            placements = [
+                slot
+                for slot in (block.get("primaryVisualSequence") or {}).get("slots", [])
+                if slot["kind"] == "content"
+            ]
+        else:
+            continue
+        for placement in placements:
+            payload = placement["payload"]
+            if payload.get("pictureKind") == "clip" and payload.get(
+                "youtubePresentation", {}
+            ).get("enabled"):
+                result[payload["payloadId"]] = placement
+    return result
 
 
 def resolve_page_motion(
@@ -166,7 +195,7 @@ def resolve_page_motion(
     return "cover", dict(DEFAULT_IMAGE_MOTION)
 
 
-def _raster(entry: Json, project_root: Path) -> bytes:
+def read_frozen_page_raster(entry: Json, project_root: Path) -> bytes:
     path = Path(entry["rasterPath"])
     if (
         not path.is_absolute()
@@ -246,7 +275,7 @@ def _bind(
     tools: MediaTools,
     raster_root: Path,
 ) -> tuple[int, int]:
-    raw = _raster(entry, raster_root)
+    raw = read_frozen_page_raster(entry, raster_root)
     digest = entry["rasterDigest"]
     path = media_root / "Page Captures" / f"{digest.removeprefix('sha256:')}.png"
     if any(part.is_symlink() for part in (path, *path.parents)):
@@ -336,14 +365,20 @@ def prepare_page_captures(
     )
 
 
-def cued_page_occurrences(document: Json) -> list[tuple[Json, Json]]:
+def frozen_page_occurrences(document: Json) -> list[tuple[Json, Json]]:
     if not document.get("activeDraft", {}).get("blocks"):
         return []
     return [
         (payload, owner)
         for payload, owner in page_occurrences(document)
-        if payload["source"]["kind"] == "research_page_revision"
-        and payload.get("pageCues")
+        if (
+            payload["source"]["kind"] == "research_page_revision"
+            and payload.get("pageCues")
+        )
+        or (
+            payload.get("articlePresentation") is not None
+            and selected_page(payload) is not None
+        )
     ]
 
 
@@ -361,7 +396,7 @@ def bind_page_captures(
     occurrences = (
         [
             (payload, owner)
-            for payload, owner in cued_page_occurrences(document)
+            for payload, owner in frozen_page_occurrences(document)
             if payload["payloadId"] == spotlight_payload_id
         ]
         if spotlight_payload_id is not None
@@ -389,6 +424,8 @@ def bind_page_captures(
     for payload, owner in occurrences:
         payload_id, page = payload["payloadId"], selected_page(payload)
         if payload_id in delivered:
+            if payload.get("articlePresentation") is not None:
+                raise ValueError("Article capture cannot use ordinary PDF delivery")
             continue
         entry = entries.get(payload_id)
         if entry is None:
@@ -435,8 +472,18 @@ def bind_page_captures(
                     "revisionId": entry["revisionId"],
                 }
         _bind_spotlight(payload, (entry or {}).get("spotlight"), dependencies)
-        payload["framingPolicy"], payload["imageMotion"] = resolve_page_motion(
-            payload, size, (timeline["width"], timeline["height"]), default
-        )
+        if payload.get("articlePresentation") is not None:
+            # The exact article renderer owns camera motion. Preserve saved
+            # pageFraming/pageCues as history, but never apply legacy native zoom
+            # to the build-only base raster (including unmeasured legacy crops).
+            if page is None:
+                raise NeedsAction(
+                    f"Webpage visual {payload_id} needs its exact article capture"
+                )
+            payload["framingPolicy"], payload["imageMotion"] = "contain", dict(_NONE)
+        else:
+            payload["framingPolicy"], payload["imageMotion"] = resolve_page_motion(
+                payload, size, (timeline["width"], timeline["height"]), default
+            )
         report.append(row)
     return report

@@ -66,6 +66,22 @@ const BUILD_REQUESTS_SQL = readFileSync(
 export const BUILD_REQUESTS_MIGRATION_DIGEST =
   createHash("sha256").update(BUILD_REQUESTS_SQL).digest("hex");
 
+export const BUILD_REQUEST_EMAIL_MIGRATION = "stt_project_builds_011_build_request_email";
+const BUILD_REQUEST_EMAIL_SQL = readFileSync(new URL("../migrations/011_build_request_email.sql", import.meta.url), "utf8");
+export const BUILD_REQUEST_EMAIL_MIGRATION_DIGEST = createHash("sha256").update(BUILD_REQUEST_EMAIL_SQL).digest("hex");
+
+export const UPDATE_PLANS_MIGRATION = "stt_project_builds_012_update_plans";
+const UPDATE_PLANS_SQL = readFileSync(new URL("../migrations/012_update_plans.sql", import.meta.url), "utf8");
+export const UPDATE_PLANS_MIGRATION_DIGEST = createHash("sha256").update(UPDATE_PLANS_SQL).digest("hex");
+
+export const UPDATE_APPLY_MIGRATION = "stt_project_builds_013_update_apply";
+const UPDATE_APPLY_SQL = readFileSync(new URL("../migrations/013_update_apply.sql", import.meta.url), "utf8");
+export const UPDATE_APPLY_MIGRATION_DIGEST = createHash("sha256").update(UPDATE_APPLY_SQL).digest("hex");
+
+export const PARTIAL_PROJECT_NAME_MIGRATION = "stt_project_builds_014_partial_project_name";
+const PARTIAL_PROJECT_NAME_SQL = readFileSync(new URL("../migrations/014_partial_project_name.sql", import.meta.url), "utf8");
+export const PARTIAL_PROJECT_NAME_MIGRATION_DIGEST = createHash("sha256").update(PARTIAL_PROJECT_NAME_SQL).digest("hex");
+
 /** Apply *after* authorization, project-documents and project-history migrations on one DB. */
 export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
@@ -90,6 +106,12 @@ export async function applyProjectBuildsMigration(db: SqlClient): Promise<void> 
         digest: PRODUCTION_NOTES_MIGRATION_DIGEST },
       { name: BUILD_REQUESTS_MIGRATION, sql: BUILD_REQUESTS_SQL,
         digest: BUILD_REQUESTS_MIGRATION_DIGEST },
+      { name: BUILD_REQUEST_EMAIL_MIGRATION, sql: BUILD_REQUEST_EMAIL_SQL,
+        digest: BUILD_REQUEST_EMAIL_MIGRATION_DIGEST },
+      { name: UPDATE_PLANS_MIGRATION, sql: UPDATE_PLANS_SQL, digest: UPDATE_PLANS_MIGRATION_DIGEST },
+      { name: UPDATE_APPLY_MIGRATION, sql: UPDATE_APPLY_SQL, digest: UPDATE_APPLY_MIGRATION_DIGEST },
+      { name: PARTIAL_PROJECT_NAME_MIGRATION, sql: PARTIAL_PROJECT_NAME_SQL,
+        digest: PARTIAL_PROJECT_NAME_MIGRATION_DIGEST },
     ]) {
       const previous = await db.query<{ checksum: string; schema_version: number }>(
         "SELECT encode(checksum,'hex') AS checksum,schema_version " +

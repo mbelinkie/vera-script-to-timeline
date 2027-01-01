@@ -28,6 +28,11 @@ type FrameRangeV2 = compiler_dependencies_v2_schema.FrameRangeV2
 type RationalTime = compiler_dependencies_v2_schema.RationalTime
 
 
+class RowAudioLevelPointV2(TypedDict):
+    frameOffset: compiler_dependencies_v2_schema.NonNegativeSafeInteger
+    gainMilliDb: int
+
+
 class Page(TypedDict):
     capture: script_document_v2_schema.YouTubePresentationCapturePinV2
     raster: compiler_dependencies_v2_schema.PixelSizeV1
@@ -200,6 +205,7 @@ class MusicEventV2(TypedDict):
     endRowId: compiler_dependencies_v2_schema.EntityId
     audioHash: ContentHash
     gainDb: float
+    levelPoints: NotRequired[list[RowAudioLevelPointV2]]
     fadeInFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     fadeOutFrames: compiler_dependencies_v2_schema.NonNegativeSafeInteger
     requestedEndFrame: compiler_dependencies_v2_schema.PositiveSafeInteger
@@ -210,6 +216,11 @@ class WallOfTextCountdownPlacementV2(TypedDict):
     recordRange: FrameRangeV2
     sourceRange: FrameRangeV2
     trackIndex: int
+
+
+class ArticleFrameComposite(TypedDict):
+    inventoryHash: ContentHash
+    shot: compiler_dependencies_v2_schema.ArticleFrameShotV1
 
 
 class StillCredit(TypedDict):
@@ -333,6 +344,7 @@ class TimelineEventV2(TypedDict):
         "overlay_visual",
         "quote_box",
         "lower_third",
+        "table",
         "still_credit",
         "wall_of_text",
         "source_audio",
@@ -365,6 +377,7 @@ class TimelineEventV2(TypedDict):
     audio: SourceAudioEventV2 | None
     wallOfText: NotRequired[WallOfTextTitleV2]
     encodedBars: NotRequired[EncodedBarsIntentV1]
+    articleFrameComposite: NotRequired[ArticleFrameComposite]
     ordinaryPdfComposite: NotRequired[OrdinaryPdfCompositeV1]
     pageSpotlight: NotRequired[PageSpotlightV1]
     youtubePageComposite: NotRequired[YouTubePageCompositeV1]
@@ -372,7 +385,9 @@ class TimelineEventV2(TypedDict):
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]
     stillCredit: NotRequired[StillCredit]
     quoteBox: NotRequired[script_document_v2_schema.QuoteBoxV2]
+    backgroundEffect: NotRequired[script_document_v2_schema.GraphicBackgroundEffectV2]
     lowerThird: NotRequired[script_document_v2_schema.LowerThirdV2]
+    table: NotRequired[script_document_v2_schema.TableV2]
     quoteBackgroundParts: NotRequired[list[QuoteBackgroundPart]]
     marker: NotRequired[ScriptMarkerTreatmentV2]
 

@@ -1,6 +1,8 @@
-import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
+import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { Page } from "playwright";
 import { expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -58,11 +60,14 @@ const settled = async (page: Page, status = "ready") => {
   return await state(page);
 };
 const button = (page: Page) => page.locator("[data-cxbtn]");
-const label = (pending: number | null) => "Show contributions" + (pending === null ? ", count unavailable" :
-  pending ? `, ${pending} unreviewed changes by others` : "") + ". Shows the contributions bar.";
+const label = (pending: number | null, open: boolean) => "Show contributions" + (pending === null ? ", count unavailable" :
+  pending ? `, ${pending} unreviewed changes by others` : "") + (open ? ". Hides" : ". Shows") + " the contributions bar.";
 /** The count on the toolbar, in words and in the badge. */
 async function shown(page: Page, pending: number | null) {
-  await expect.poll(() => button(page).getAttribute("aria-label")).toBe(label(pending));
+  await expect.poll(async () => {
+    const open = await page.locator("#next-contributions [data-cxbar]").count() === 1;
+    return await button(page).getAttribute("aria-label") === label(pending, open) || await button(page).getAttribute("aria-label");
+  }).toBe(true);
   expect(await button(page).locator("[data-cxpend]").allInnerTexts()).toEqual(pending === 0 ? [] : [pending === null ? "—" : String(pending)]);
 }
 async function type(h: Fixture, page: Page, rowId: string, words: string) {
@@ -87,6 +92,31 @@ async function stash(page: Page, rowId: string) {
   await page.locator('[data-cmt-rm-item="stash"]').click();
   await prose(page, rowId).waitFor({ state: "detached" });
 }
+/** The timeline this saved script builds, with half a second of synthetic narration for each word. */
+function compiled(document: ScriptDocumentV2) {
+  const digest = (value: string) => "sha256:" + createHash("sha256").update(value).digest("hex");
+  const { dependencies } = JSON.parse(readFileSync(new URL(
+    "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { dependencies: CompilerDependenciesV2 };
+  const spoken = document.activeDraft.blocks.flatMap(row => row.type === "narration" ? [row] : []);
+  dependencies.document = { ...dependencies.document, documentId: document.id, projectId: document.projectId,
+    liveHeadSequence: document.liveHeadSequence, contentHash: document.liveContentHash, textHash: digest(spoken.map(row => row.text).join("\n")) };
+  dependencies.occurrenceResolutions = [];
+  dependencies.preparedMedia = [];
+  dependencies.narrationTimingMaps = spoken.map(row => {
+    const words = row.tokens.filter(token => token.spoken !== false), audioHash = digest("audio " + row.text), timingHash = digest("timing " + row.text);
+    const time = (quarters: number) => ({ numerator: quarters / (quarters % 2 ? 1 : quarters % 4 ? 2 : 4), denominator: quarters % 4 ? quarters % 2 ? 4 : 2 : 1 });
+    return { blockId: row.id, blockRevision: row.version, textHash: digest(row.text), tokenizationVersion: "script-document/v2-frozen-tokens",
+      narrationAssetId: row.id, audioHash, timingHash, alignmentVersion: "synthetic/v1", precision: "audible_word_marks",
+      audio: { narrationAssetId: row.id, audioHash, timingHash, cacheAssetId: "a".repeat(64), locator: `narration/${row.id}.wav`,
+        durationSamples: words.length * 24000, sampleRate: 48000, channels: 1 },
+      tokens: words.map((token, at) => ({ tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
+        startTime: time(at * 2), audibleEnd: time(at * 2 + 1), endBasis: "evidenced_audible_end" as const })) };
+  }) as unknown as CompilerDependenciesV2["narrationTimingMaps"];
+  const result = compileTimelineV2(document, dependencies);
+  // Two refusals would be equal too.
+  if (!result.ok) throw new Error("The saved script did not compile: " + JSON.stringify(result.diagnostics));
+  return result;
+}
 /** Everything the host stores, except each person's own reviewed and visited position. */
 async function everythingElse(h: Fixture) {
   const { rows } = await h.db.query<{ name: string }>(
@@ -98,7 +128,7 @@ async function everythingElse(h: Fixture) {
   }
   for (const name of ["stt_document_heads", "stt_document_revisions", "stt_live_updates", "stt_comment_heads"]) expect(stored[name], name).toBeTruthy();
   const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
-  return { stored, prompter: exportPrompter(document, { includeSectionNavigation: true, includeBeatNumbers: true }) };
+  return { stored, compiled: compiled(document), prompter: exportPrompter(document, { includeSectionNavigation: true, includeBeatNumbers: true }) };
 }
 const positions = async (h: Fixture) => (await h.db.query<{ actor_id: string; reviewed: string }>(
   "SELECT actor_id,concat_ws('/',coalesce(reviewed_live,-1),reviewed_document,coalesce(reviewed_comment,-1)) AS reviewed FROM stt_contribution_review")).rows
@@ -192,7 +222,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       expect(await acknowledge(a, captured.boundary!)).toBe("saved");
       expect(await state(a)).toMatchObject({ status: "ready", pendingCount: 1, kinds: ["comment"], actors: [other] });
       await shown(a, 1);
-      // Only A's own position moved. The script, its history, Stash, comments and export did not.
+      // Only A's own position moved. The script, its history, Stash, comments, compiled timeline and export did not.
       expect(await everythingElse(h)).toEqual(unchanged);
       const after = await positions(h);
       expect(after[self]).not.toBe(position[self]);
@@ -239,10 +269,33 @@ it("ends in the right state offline, in a second tab, for other people and for s
     await expect.poll(async () => (await state(a)).pendingCount, { timeout: 15_000 }).toBe(mine.pendingCount! + 1);
     expect((await state(a)).status).toBe("ready");
 
-    // The answer is lost after the save: the page can't claim it was saved, and trying again is harmless.
-    await a.route("**/contributions/review", async route => { await route.fetch(); await route.abort(); });
-    expect(await acknowledge(a, mine.boundary!)).toBe(0);
+    // Lose the reply after the server has saved the bar's frozen boundary.
+    const review = a.locator('#next-contributions [data-contribution-control="review"]');
+    const reviewMessage = a.locator("#next-contributions .contributions-panel > [role=status]").last();
+    const reads = (url: URL) => url.pathname.endsWith("/contributions");
+    await a.route(reads, route => route.abort());
+    let receivedStatus: number | undefined;
+    const editor = h.actors.editor!.principalId;
+    let cursorBeforeAbort: string | undefined;
+    await a.route("**/contributions/review", async route => {
+      const response = await route.fetch({
+        headers: { ...await route.request().allHeaders(), origin: h.origin, "sec-fetch-site": "same-origin" },
+      });
+      receivedStatus = response.status();
+      cursorBeforeAbort = (await positions(h))[editor];
+      await route.abort();
+    });
+    await review.click();
+    await expect.poll(() => reviewMessage.innerText()).toBe("Couldn’t confirm your review. You can try again.");
     await a.unroute("**/contributions/review");
+    expect(receivedStatus).toBe(200);
+    expect(cursorBeforeAbort).toBeDefined();
+    expect(cursorBeforeAbort).not.toBe(before[editor]);
+    expect(await state(a)).toMatchObject({ status: "offline", pendingCount: mine.pendingCount! + 1 });
+    await a.unroute(reads);
+    expect((await look(a)).pendingCount).toBe(1);
+    await expect.poll(() => reviewMessage.innerText()).toBe("");
+    // Retrying the confirmed cutoff cannot consume the later comment.
     expect(await acknowledge(a, mine.boundary!)).toBe("saved");
     await shown(a, 1);
 
@@ -285,38 +338,47 @@ it("ends in the right state offline, in a second tab, for other people and for s
   }, await fixture());
 });
 
-// #1186 decides how the bar looks. This is only that the finished #779 panel works on this page's
-// catch-up as it is, with its own buttons, while later changes arrive.
-it("gives the #779 panel what it asks for, and its Mark all reviewed button stops at what it showed", async () => {
-  await studio(["one two", "three four"], async ({ h, rows, open }) => {
-    const first = await open("editor");
-    await settled(first);
-    await first.close();
-    const b = await open("owner");
-    await type(h, b, rows[0]!, " seven");
-    const a = await open("editor", "", async page => {
-      const body = await readFile(new URL("../browser/contributions-panel.js", import.meta.url), "utf8");
-      await page.route("**/next/contributions-panel.js", route => route.fulfill({ contentType: "text/javascript", body }));
-    });
-    const { pendingCount } = await settled(a);
-    await a.evaluate(`Promise.all([import("/next/app.js"), import("/next/contributions-panel.js")]).then(([app, { mountContributionsPanel }]) => {
-      const catchUp = app.currentCatchUp(), root = document.createElement("div");
-      root.id = "test-panel";
-      root.style.cssText = "position:fixed;inset:auto 0 0 0;z-index:9999;background:#fff";
-      document.body.append(root);
-      const panel = mountContributionsPanel({ root, projection: catchUp.state.projection, role: "editor",
-        setFilter: filter => filter.boundaryToken ? catchUp.setFilter(filter) : undefined, acknowledge: catchUp.acknowledge, focusTarget() {} });
-      catchUp.subscribe(({ projection }) => { if (projection) panel.update({ projection }); });
-    })`);
-    const control = (name: string) => a.locator(`#test-panel [data-contribution-control="${name}"]`);
-    await control("actor:" + h.actors.owner!.principalId).click();
-    await expect.poll(() => a.locator("#test-panel [role=status]").first().innerText()).toMatch(/ · change 1 of \d+$/u);
-    await control("removed").click();
-    await comment(b, h, rows[1]!, "Arrived later");
-    expect((await look(a)).pendingCount).toBe(pendingCount! + 1);
-    await control("review").click();
-    await expect.poll(() => a.locator("#test-panel").innerText()).toContain("Marked reviewed. Anything later stays pending.");
-    expect(await state(a)).toMatchObject({ status: "ready", pendingCount: 1, kinds: ["comment"] });
-    await shown(a, 1);
-  }, await fixture());
-});
+// The production region, not an injected test panel, must use the signed-in page's
+// connection. A later arrival must not enlarge the displayed review boundary.
+it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+  "mounts option B and reviews only its displayed boundary at $width x $height", async viewport => {
+    await studio(["one two", "three four"], async ({ h, rows, open }) => {
+      const at = async (page: Page) => { await page.setViewportSize(viewport); };
+      const first = await open("editor", "", at);
+      await settled(first);
+      await first.close();
+      const b = await open("owner", "", at);
+      await type(h, b, rows[0]!, " seven");
+      const a = await open("editor", "", at);
+      const { pendingCount } = await settled(a);
+      const root = a.locator("#next-contributions");
+      const bar = root.locator('[data-cxbar="B"]');
+      const control = (name: string) => root.locator(`[data-contribution-control="${name}"]`);
+      await bar.waitFor();
+      expect(await button(a).getAttribute("aria-expanded")).toBe("true");
+      expect(await control("toggle").count()).toBe(0);
+      await control("actor:" + h.actors.owner!.principalId).click();
+      const navigation = bar.locator(".contributions-panel__navigation [role=status]");
+      await expect.poll(() => navigation.innerText()).toMatch(/ · change 1 of \d+$/u);
+      await expect.poll(() => a.evaluate(() => {
+        const css = CSS as unknown as { highlights: Map<string, Iterable<Range>> };
+        return [...(css.highlights.get("vera-contribution") ?? [])].map(range => range.toString());
+      })).toContain("seven");
+      await control("removed").click();
+      await comment(b, h, rows[1]!, "Arrived later");
+      expect((await look(a)).pendingCount).toBe(pendingCount! + 1);
+      await shown(a, pendingCount! + 1);
+      const before = await savedTexts(h);
+      await control("review").click();
+      await expect.poll(() => root.innerText()).toContain("Marked reviewed. Anything later stays pending.");
+      expect(await state(a)).toMatchObject({ status: "ready", pendingCount: 1, kinds: ["comment"] });
+      expect(await savedTexts(h)).toEqual(before);
+      await shown(a, 1);
+      await control("close").click();
+      expect(await bar.count()).toBe(0);
+      expect(await button(a).getAttribute("aria-expanded")).toBe("false");
+      await button(a).click();
+      await bar.waitFor();
+      expect(await button(a).getAttribute("aria-expanded")).toBe("true");
+    }, await fixture());
+  });

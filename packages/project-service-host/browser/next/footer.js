@@ -1,3 +1,4 @@
+import { markUnavailable, condition } from "./unavailable-control.js";
 import { instantiate } from "./dfz-footer.generated.js";
 
 import { localVideoId, localVideoSeconds, selectedRange, selectedSeconds } from "./z31-footage-model.js";
@@ -70,7 +71,7 @@ export async function readRuntimePace(get, projectId) {
   return null;
 }
 
-function visualSeconds(visual, localFiles) {
+export function visualSeconds(visual, localFiles) {
   const timing = visual.visualOnlyTiming;
   if (!timing || !visual.payload || timing.matchAudioDuration || visual.payload.pictureKind === "unresolved_visual") return null;
   if (timing.placementDuration) {
@@ -168,7 +169,9 @@ export function createFooter(document, viewport, savedProject, settings = () => 
   footer.id = "next-footer";
   const button = footer.querySelector("[data-r34rt]");
   // Read at the click: a failed page load clears the settings.
-  if (settings()) button.addEventListener("click", () => settings()?.show("script", "pace"));
-  else button.setAttribute("data-next-unwired", "");
+  const hasSettings = !!settings();
+  button.setAttribute("data-audit-controller", String(hasSettings));
+  if (hasSettings) button.addEventListener("click", () => settings()?.show("script", "pace"));
+  else markUnavailable(button, "data-next-unwired", condition("footer.pace.no-settings"));
   return footer;
 }

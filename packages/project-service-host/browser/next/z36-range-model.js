@@ -90,6 +90,7 @@ export const messages = {
   // r3 has no words for these three.
   stale: "The range or the script changed while you were comparing. Nothing was updated.",
   presentation: "This clip has a YouTube presentation made for its saved range. Nothing was updated.",
+  destination: "The pictures on these words have changed. Choose a destination in Sorting.",
   uncertain: "The range change could not be confirmed. Reload the saved script before editing again.",
 };
 export const mediaFailed = range => "Media for " + range + " couldn’t be prepared. The clip range is saved.";
@@ -100,6 +101,8 @@ export const mediaUnbuildable = range =>
 export function rangeFailure(status, body) {
   if (status === 403) return "denied";
   if (status === 409 && body?.operationCode === "YOUTUBE_PRESENTATION_REVIEW_REQUIRED") return "presentation";
+  if (status === 409 && body?.operationCode === "RESTORE_CUTAWAY_CHANGED") return "destination";
+  if (status === 422 && body?.error === "timed_version_needs_review") return "review";
   return status === 409 || status === 404 ? "stale" : "unconfirmed";
 }
 export const rangeRefusal = failure => messages[failure] ?? messages.unconfirmed;

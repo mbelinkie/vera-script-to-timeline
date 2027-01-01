@@ -1,4 +1,6 @@
 import { scriptPageRole } from "./authoring-role.js";
+import { showPresenterOnCards } from "./presenter-image.js";
+import { condition, markUnavailable } from "./unavailable-control.js";
 import { cardOwner, insertCard, insertRightChrome, z32Kind } from "./z20-card-order.js";
 import { PRESENTER, wireFraming } from "./z30-on-camera.js";
 import { cameraAppearances } from "./z30-on-camera-data.js";
@@ -41,7 +43,7 @@ function r36Kind(item) {
 
 // Not wired yet: the control keeps r36's semantics and look, and says
 // "Not available yet" only on hover or keyboard focus (z35-visual-chrome.css).
-const unwired = button => button.setAttribute("data-z35-unwired", "");
+
 
 export function createReturn(document, viewport, item, templates, rowName) {
   const kind = r36Kind(item);
@@ -90,7 +92,7 @@ export function createReturn(document, viewport, item, templates, rowName) {
       const on = button.getAttribute("data-frame") === frame(item.framing);
       button.setAttribute("aria-pressed", String(on));
       button.setAttribute("tabindex", on ? "0" : "-1");
-      unwired(button);
+      markUnavailable(button, "data-z35-unwired", condition("script.card.camera.not-editing"));
     }
   } else {
     // r36 draws a non-camera return in its parent's colours, with no framing
@@ -118,7 +120,7 @@ export function createAddzone(document, viewport, row, templates, rowName) {
     "0.0.0:text": "+ Visual",
   });
   root.setAttribute("data-z35-addzone", row.id);
-  for (const button of root.querySelectorAll("button")) unwired(button);
+  for (const button of root.querySelectorAll("button")) markUnavailable(button, "data-z35-unwired", condition("script.row.add-visual.not-editing"));
   return root;
 }
 
@@ -136,7 +138,7 @@ function cardGaps(right) {
 
 // Validate the whole row join before publishing any owned element. Other
 // regions own the row frame, strip, full cards and their insertion gaps.
-export function mountZ35(root, savedDocument, viewport, templates, edits) {
+export function mountZ35(root, savedDocument, viewport, templates, edits, presenter) {
   if (root.id !== "z20-script" || root.querySelector("[data-z35-return]") ||
       root.querySelector("[data-z35-addzone]") || root.querySelector("[data-z35-card-gap]")) throw Error("Invalid or already populated Z35 root");
   const blocks = savedDocument.activeDraft.blocks;
@@ -180,9 +182,13 @@ export function mountZ35(root, savedDocument, viewport, templates, edits) {
     if (card) wireFraming({ element, edits, savedDocument, rowId, card, stopped: () => disposed,
       within: '[data-z35-return=' + JSON.stringify(element.getAttribute("data-z35-return")) + ']' });
   }
+  const frames = mounts.flatMap(({ nodes }) => nodes.filter(node => node.hasAttribute("data-z35-framing"))
+    .map(node => ({ frame: node.children[1].children[1], framing: node.getAttribute("data-z35-framing") })));
+  const stopPictures = showPresenterOnCards(presenter, frames);
   const gaps = [];
   const dispose = () => {
     disposed = true;
+    stopPictures();
     for (const { nodes } of mounts) for (const node of nodes) node.remove();
     for (const { gap } of gaps.splice(0)) gap.remove();
   };

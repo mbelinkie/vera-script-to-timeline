@@ -43,6 +43,77 @@ function words(row: ReturnType<typeof fixture>["first"]): Extract<ResearchClipBr
 }
 
 describe("Research clip browser insertion: one atomic script edit", () => {
+
+  it("#2271 replaces only the exact standalone missing-source row, with new Research provenance and no old trim", () => {
+    const { doc, anchor, note, clip } = researchStashFixture();
+    delete note.attachedFootage;
+    delete clip.researchClip;
+    delete clip.frameBinding;
+    const original = structuredClone(clip);
+    const missingFileId = researchId(990010);
+    clip.payload.source = { kind: "media_reference", mediaReferenceId: missingFileId };
+    const bundleId = researchId(990011);
+    doc.stash!.push({ id: bundleId, rows: [clip], supportingItems: [] });
+    doc.stashOutline!.push({ rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null });
+    const before = structuredClone(doc);
+    const placement = { kind: "stash_replacement" as const, rowId: clip.id, expectedRowVersion: clip.version, missingFileId };
+    const candidate = researchCandidate();
+    const result = insertResearchClipBrowserV2(doc, candidate, request(placement), newIds(990100));
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const row = result.document.stash!.find(bundle => bundle.id === bundleId)!.rows[0];
+    expect(row).toMatchObject({ id: clip.id, version: clip.version + 1, orderKey: clip.orderKey,
+      researchClip: { clipId: candidate.id, clipVersion: candidate.version, loggedSelection: candidate.selection },
+      payload: { payloadId: researchId(990101), pictureKind: "unresolved_visual" }, visualOnlyTiming: { kind: "visual_only" } });
+    if (row.type !== "visual_only") throw Error("Expected clip");
+    expect(row.visualOnlyTiming.selectedSourceRange).toBeUndefined();
+    expect(row.frameBinding).toBeUndefined();
+    expect(row.payload.payloadId).not.toBe(original.payload.payloadId);
+    expect(result.document.stash!.slice(0, 2)).toEqual(before.stash!.slice(0, 2));
+    expect(result.document.stashOutline).toEqual(before.stashOutline);
+    expect(doc).toEqual(before);
+    for (const bad of [{ ...placement, rowId: anchor.id }, { ...placement, expectedRowVersion: clip.version + 1 },
+      { ...placement, missingFileId: researchId(990012) }]) {
+      const refused = insertResearchClipBrowserV2(doc, candidate, request(bad), newIds(990200));
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toEqual(before);
+    }
+  });
+
+  it("#2267 inserts new top notes and clips first, but appends in the named section", () => {
+    const { doc, anchor, note } = researchStashFixture(false);
+    const sectionId = researchId(910000);
+    doc.stashSections = [{ id: sectionId, title: "Later", rowIds: [] }];
+    doc.stashOutline![1]!.sectionId = sectionId;
+    const before = structuredClone(doc);
+    const top = researchNote(910100), later = researchNote(910200);
+    const create = (row: typeof top, section: string | null, atStart = false) => ({
+      kind: "create_stash_note" as const, row, bundleId: researchId(section === null ? 910300 : 910400),
+      sectionId: section, parentRowId: null, afterRowId: null, ...(atStart ? { atStart: true as const } : {}),
+    });
+    const a = applyRowEditV2(doc, 0, create(top, null, true));
+    expect(a.ok, JSON.stringify(a.diagnostics)).toBe(true);
+    expect(a.document.stashOutline!.map(e => e.rowId)).toEqual([top.id, anchor.id, note.id]);
+    const b = applyRowEditV2(a.document, 1, create(later, sectionId));
+    expect(b.ok, JSON.stringify(b.diagnostics)).toBe(true);
+    expect(b.document.stashOutline!.map(e => e.rowId)).toEqual([top.id, anchor.id, note.id, later.id]);
+    const candidate = researchCandidate();
+    const c = insertResearchClipBrowserV2(b.document, candidate,
+      request({ kind: "stash", sectionId, noteRowId: null, replace: false }, 2), newIds(910500));
+    expect(c.ok, JSON.stringify(c.diagnostics)).toBe(true);
+    expect(c.document.stashOutline!.map(e => [e.rowId, e.sectionId])).toEqual([
+      [top.id, null], [anchor.id, null], [note.id, sectionId], [later.id, sectionId], [researchId(910500), sectionId],
+    ]);
+    const d = insertResearchClipBrowserV2(c.document, candidate,
+      request({ kind: "stash", sectionId: null, noteRowId: null, replace: false }, 3), newIds(910600));
+    expect(d.ok, JSON.stringify(d.diagnostics)).toBe(true);
+    expect(d.document.stashOutline![0]).toMatchObject({ rowId: researchId(910600), sectionId: null, kind: "clip" });
+    expect(d.document.activeDraft).toEqual(before.activeDraft);
+    expect(doc).toEqual(before);
+    const invalid = applyRowEditV2(doc, 0, { ...create(top, null, true), afterRowId: anchor.id });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.document).toEqual(before);
+  });
+
   it("creates an independent source-unresolved footage row in an exact section gap", () => {
     const { doc, first, second } = fixture();
     const before = structuredClone(doc);

@@ -147,3 +147,6 @@
 }
 [data-z68-action-menu] > button:hover { background: #f1f2f4; }
 [data-z68-action-menu] > button:focus { outline: 2px solid #c49b50; outline-offset: -2px; }
+
+[data-z68-quote-detail] { font: 400 11px/1.4 var(--font-ui, sans-serif); color: #5b626b; overflow-wrap: anywhere; }
+[data-z68-quote-removed] { display: block; color: #805515; font: 600 11px/1.4 var(--font-ui, sans-serif); }

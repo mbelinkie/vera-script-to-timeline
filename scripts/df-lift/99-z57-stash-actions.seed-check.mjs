@@ -732,6 +732,60 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     assert.deepEqual(restored.document, original.document);
     return restored;
   };
+  // #2429: use the measured seed's actual nested note/clip branch; the
+  // disposable copy must be unchanged by mouse and native keyboard disclosure.
+  const stashRoot = next.locator("[data-cmt-stash]");
+  const foldNote = id => stashRoot.locator('button[data-z44-note-fold="' + id + '"]');
+  const noteItem = id => stashRoot.locator('[data-sitem="' + id + '"]');
+  const visibleIds = () => stashRoot.locator("[data-sitem]").evaluateAll(nodes =>
+    nodes.map(node => node.getAttribute("data-sitem")));
+  const expandedIds = await visibleIds();
+  const descendants = id => new Set(outline.filter(entry => {
+    for (let ancestor = entry.parentRowId; ancestor; ancestor = outline.find(item => item.rowId === ancestor)?.parentRowId)
+      if (ancestor === id) return true;
+    return false;
+  }).map(entry => entry.rowId));
+  const without = (ids, hidden) => ids.filter(id => !hidden.has(id));
+  const parentDescendants = descendants(parent.id), childDescendants = descendants(child.rowId);
+  assert.ok(parentDescendants.has(grandchild.rowId) && parentDescendants.has(clip.rowId));
+  const breakdown = await stashRoot.locator("[data-breakdown]").innerText();
+  const checkFold = async (id, expanded) => {
+    const button = foldNote(id);
+    assert.equal(await button.count(), 1);
+    assert.equal(await button.getAttribute("data-z44-unwired"), null);
+    assert.equal(await button.getAttribute("data-unavailable-control"), null);
+    assert.equal(await button.getAttribute("aria-expanded"), String(expanded));
+    assert.equal(await noteItem(id).getAttribute("aria-expanded"), String(expanded));
+    assert.equal(await button.innerText(), expanded ? "▾" : "▸");
+    assert.match(await button.getAttribute("aria-label"), expanded ? /^Collapse items under /u : /^Expand items under /u);
+    assert.notEqual(await button.evaluate(node => getComputedStyle(node, "::after").content), '"Not available yet"');
+  };
+  await checkFold(parent.id, true);
+  await checkFold(child.rowId, true);
+  await foldNote(child.rowId).click();
+  await checkFold(child.rowId, false);
+  assert.deepEqual(await visibleIds(), without(expandedIds, childDescendants));
+  await foldNote(parent.id).click();
+  await checkFold(parent.id, false);
+  assert.deepEqual(await visibleIds(), without(expandedIds, parentDescendants));
+  assert.equal(await noteItem(parent.id).locator("[data-foot]").count(), 1);
+  assert.equal(await stashRoot.locator("[data-breakdown]").innerText(), breakdown);
+  assert.ok(await foldNote(parent.id).evaluate(node => node === document.activeElement));
+  await next.keyboard.press("Enter");
+  await checkFold(parent.id, true);
+  await checkFold(child.rowId, false);
+  assert.deepEqual(await visibleIds(), without(expandedIds, childDescendants));
+  await next.keyboard.press("Space");
+  await checkFold(parent.id, false);
+  assert.deepEqual(await visibleIds(), without(expandedIds, parentDescendants));
+  await next.keyboard.press("Space");
+  await checkFold(parent.id, true);
+  await foldNote(child.rowId).focus();
+  await next.keyboard.press("Enter");
+  await checkFold(child.rowId, true);
+  assert.deepEqual(await visibleIds(), expandedIds);
+  assert.deepEqual(await fixture(page, path), original);
+  console.log("TL2429 note fold/unfold and saved receipt PASS " + size.width + "x" + size.height);
   // #2229: the other Stash menu actions operate on the same disposable saved
   // model, and cancellation and folding must not create a revision.
   const menuAction = async (id, action) => {
@@ -795,6 +849,9 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
         range.exportStartMs >= 0 && range.exportEndMs > range.exportStartMs && range.exportEndMs <= 86400000) {
       assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(),
         "Saved range: " + (played.startMs / 1000).toFixed(3) + "–" + (played.endMs / 1000).toFixed(3) + " s");
+      // Research media is configured for the original seed, so this saved
+      // copy can play its catalog range but cannot verify frames for a trim.
+      await auxiliary.getByText("Trim is unavailable without verified frames for this saved clip.", { exact: true }).waitFor();
     } else {
       assert.equal(await auxiliary.locator("[data-footage-preview-range]").innerText(), "No supported YouTube video and saved export range.");
       assert.equal(await auxiliary.locator("[data-footage-play]").isDisabled(), true);
@@ -804,7 +861,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
     assert.equal(await auxiliary.locator("[data-footage-play]").isVisible(), false);
   }
   assert.equal(await auxiliary.getByRole("button", { name: /close/i }).count(), 1);
-  assert.equal(await auxiliary.getByRole("button", { name: "Set in", exact: true }).isDisabled(), true);
+  assert.equal(await auxiliary.getByRole("button", { name: /^(Set in|Set out|Clear out|Save trim)$/u }).count(), 0);
   await auxiliary.getByRole("button", { name: "Close the clip player", exact: true }).click();
   assert.deepEqual(await fixture(page, path), commandHead);
   auxiliary = await menuAction(parent.id, "move");

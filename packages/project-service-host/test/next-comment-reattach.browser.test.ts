@@ -3,7 +3,7 @@ import { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 import { chromium, type Browser, type Page, type Locator } from "playwright";
 import { expect, it } from "vitest";
 import { commentDesignFixture, openThread, ready, SIZES, type Size } from "./comment-design.js";
-import { caret } from "./next-live-studio.js";
+import { caret, narration } from "./next-live-studio.js";
 
 // #2230: real account host and persisted orphaned attachments, not route mocks.
 async function inFixture(work: (f: Awaited<ReturnType<typeof commentDesignFixture>>, browser: Browser) => Promise<void>) {
@@ -15,6 +15,13 @@ async function inFixture(work: (f: Awaited<ReturnType<typeof commentDesignFixtur
 }
 const focused = (target: Locator) => expect.poll(() => target.evaluate(node => document.activeElement === node)).toBe(true);
 const marked = (page: Page) => page.locator("[data-comment-destination]");
+async function reattachmentLine(panel: Locator, body: string) {
+  const event = panel.locator('[data-df-lift="z58-message-system"]').filter({ hasText: "Reattached to " });
+  await expect.poll(() => event.count()).toBe(1);
+  expect(await event.locator("p").innerText()).toBe(body);
+  expect(await event.locator("p").evaluate(node => getComputedStyle(node).fontStyle)).toBe("italic");
+  expect(await event.locator('[data-df-node="0.0.1"]').innerText()).toBe("Just now");
+}
 const usefulView = (target: Locator, selector: string) => target.evaluate((node, selector) => {
   const root = node.closest(selector);
   if (!root) return false;
@@ -85,15 +92,19 @@ it.each(Object.keys(SIZES) as Size[])("Show in Stash reveals the exact parked it
   });
 }, 120_000);
 
-it("Show in Stash unfolds only the section that holds the parked item", async () => {
+it.each([false, true])("Show in Stash unfolds only the folds that hold the parked item (grouped: %s)", async grouped => {
   await inFixture(async (f, browser) => {
     const head = await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!);
-    const target = {sectionId: randomUUID(), rowId: f.rows.s04!.id}, other = {sectionId: randomUUID(), rowId: f.rows.s03!.id};
+    const target = {sectionId: randomUUID(), rowId: f.rows.s04!.id, firstId: f.rows.s03!.id, groupId: randomUUID()};
+    const other = {sectionId: randomUUID(), rowId: f.rows.s02!.id, firstId: f.rows.s01!.id, groupId: randomUUID()};
     let edited = head.document;
-    for (const [title, {sectionId, rowId}] of [["Parked rows", target], ["Other rows", other]] as const) {
+    for (const [title, {sectionId, rowId, firstId, groupId}] of [["Parked rows", target], ["Other rows", other]] as const) {
       const commands: Parameters<typeof applyRowEditV2>[2][] = [{kind: "create_stash_section", sectionId, title},
-        {kind: "stash_rows", rowIds: [rowId], bundleId: randomUUID(),
-          destination: {sectionId, parentRowId: null, afterRowId: null, beforeRowId: null}}];
+        grouped
+          ? {kind: "stash_group_rows", rowIds: [firstId, rowId], bundleId: randomUUID(), groupId,
+            sectionId, parentRowId: null, afterRowId: null}
+          : {kind: "stash_rows", rowIds: [rowId], bundleId: randomUUID(),
+            destination: {sectionId, parentRowId: null, afterRowId: null, beforeRowId: null}}];
       for (const command of commands) {
         const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
         expect(result.ok).toBe(true);
@@ -106,8 +117,15 @@ it("Show in Stash unfolds only the section that holds the parked item", async ()
     const page = await f.open(browser, "editor", "1280x800", "&panel=stash");
     try {
       const fold = (id: string) => page.locator(`#next-side-panel [data-z44-section-fold="${id}"]`);
+      const groupFold = (id: string) => page.locator(`#next-side-panel [data-z44-group-fold="${id}"]`);
       const item = (id: string) => page.locator(`#next-side-panel [data-sitem="${id}"]`);
-      for (const {sectionId, rowId} of [target, other]) {
+      for (const {sectionId, rowId, groupId} of [target, other]) {
+        if (grouped) {
+          await groupFold(groupId).click();
+          expect(await groupFold(groupId).getAttribute("aria-expanded")).toBe("false");
+          expect(await item(rowId).count()).toBe(0);
+          if (sectionId === other.sectionId) continue;
+        }
         await fold(sectionId).click();
         await expect.poll(() => fold(sectionId).getAttribute("aria-expanded")).toBe("false");
         expect(await item(rowId).count()).toBe(0);
@@ -120,9 +138,74 @@ it("Show in Stash unfolds only the section that holds the parked item", async ()
       expect(await marked(page).getAttribute("data-sitem")).toBe(target.rowId);
       expect(await usefulView(item(target.rowId), "#next-side-panel")).toBe(true);
       expect(await fold(target.sectionId).getAttribute("aria-expanded")).toBe("true");
-      expect(await fold(other.sectionId).getAttribute("aria-expanded")).toBe("false");
+      if (grouped) {
+        expect(await groupFold(target.groupId).getAttribute("aria-expanded")).toBe("true");
+        expect(await groupFold(other.groupId).getAttribute("aria-expanded")).toBe("false");
+      } else {
+        expect(await fold(other.sectionId).getAttribute("aria-expanded")).toBe("false");
+      }
       expect(await item(other.rowId).count()).toBe(0);
       expect(await page.getByText("The original location is no longer available.").count()).toBe(0);
+      expect(await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!)).toEqual(before);
+    } finally { await page.context().close(); }
+  });
+}, 120_000);
+
+it("#2429 Show in Stash opens every note ancestor, its group and section, but not other folds", async () => {
+  await inFixture(async (f, browser) => {
+    const head = await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!);
+    const sectionId = randomUUID(), groupId = randomUUID(), otherGroupId = randomUUID();
+    const outer = narration("Outer note"), inner = narration("Inner note");
+    const other = narration("Other note"), otherLeaf = narration("Other leaf");
+    const target = f.rows.s04!.id, first = f.rows.s03!.id;
+    let edited = head.document;
+    const apply = (command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(edited, edited.rowEditRevision ?? 0, command);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      edited = result.document;
+    };
+    apply({ kind: "create_stash_section", sectionId, title: "Parked rows" });
+    const note = (row: ReturnType<typeof narration>, parentRowId: string | null, afterRowId: string | null) =>
+      apply({ kind: "create_stash_note", row, bundleId: randomUUID(), sectionId, parentRowId, afterRowId });
+    note(outer, null, null);
+    note(inner, outer.id, null);
+    apply({ kind: "stash_group_rows", rowIds: [first, target], bundleId: randomUUID(),
+      groupId, sectionId, parentRowId: inner.id, afterRowId: null });
+    note(other, null, outer.id);
+    note(otherLeaf, other.id, null);
+    apply({ kind: "stash_group_rows", rowIds: [f.rows.s01!.id, f.rows.s02!.id], bundleId: randomUUID(),
+      groupId: otherGroupId, sectionId, parentRowId: null, afterRowId: other.id });
+    await f.h.documents.putDocument(f.h.projectId, f.h.actors.owner!, {
+      expectedRevision: head.revision, clientMutationId: randomUUID(), document: edited });
+    const before = await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!), comments = await f.read();
+    const page = await f.open(browser, "editor", "1280x800", "&panel=stash");
+    try {
+      const fold = (kind: "note" | "group" | "section", id: string) =>
+        page.locator(`#next-side-panel [data-z44-${kind}-fold="${id}"]`);
+      const item = (id: string) => page.locator(`#next-side-panel [data-sitem="${id}"]`);
+      for (const control of [fold("group", groupId), fold("note", inner.id), fold("note", outer.id),
+        fold("note", other.id), fold("group", otherGroupId), fold("section", sectionId)]) {
+        await control.click();
+        await expect.poll(() => control.getAttribute("aria-expanded")).toBe("false");
+      }
+      expect(await item(target).count()).toBe(0);
+      await page.getByRole("button", { name: /^Comments/u }).first().click();
+      await ready(page);
+      const panel = await openThread(page, f.threads.t12!);
+      await panel.getByRole("button", { name: "Show in Stash" }).click();
+      await focused(item(target));
+      expect(await marked(page).count()).toBe(1);
+      expect(await marked(page).getAttribute("data-sitem")).toBe(target);
+      expect(await usefulView(item(target), "#next-side-panel")).toBe(true);
+      for (const control of [fold("section", sectionId), fold("note", outer.id),
+        fold("note", inner.id), fold("group", groupId)])
+        expect(await control.getAttribute("aria-expanded")).toBe("true");
+      expect(await fold("note", other.id).getAttribute("aria-expanded")).toBe("false");
+      expect(await fold("group", otherGroupId).getAttribute("aria-expanded")).toBe("false");
+      expect(await item(otherLeaf.id).count()).toBe(0);
+      expect(await item(f.rows.s02!.id).count()).toBe(0);
+      expect(await page.getByText("The original location is no longer available.").count()).toBe(0);
+      expect(await f.read()).toEqual(comments);
       expect(await f.h.documents.getDocument(f.h.projectId, f.h.actors.owner!)).toEqual(before);
     } finally { await page.context().close(); }
   });
@@ -178,6 +261,7 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       await page.reload(); await ready(page);
       panel = await openThread(page,id);
       expect(await panel.locator("[data-cmt-loc]").count()).toBe(0);
+      await reattachmentLine(panel, "Reattached to “Footage”.");
       expect(await f.read()).toEqual(after);
       const wordsId = f.threads.t11!;
       await panel.locator("[data-cmt-close]").click();
@@ -206,6 +290,7 @@ it.each(Object.keys(SIZES) as Size[])("previews words and card, cancels without 
       await page.reload(); await ready(page);
       panel = await openThread(page,wordsId);
       expect(await panel.locator("[data-cmt-loc]").count()).toBe(0);
+      await reattachmentLine(panel, "Reattached to “" + word.value + "” in “When the harbor bell sounded…”.");
       expect(await f.read()).toEqual(wordsRedone);
     } finally { await page.context().close(); }
     const viewer = await f.open(browser,"viewer",size);

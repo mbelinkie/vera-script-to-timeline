@@ -1,3 +1,5 @@
+import { renderPendingStash, renderStashDrop, sortingStashWritable } from "./z56-pending-stash.js";
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { wireStashSize } from "./view-preferences.js";
 // DF-68 (#1171): the Extras view, Stash's "From the script" (TL1107 r4).
 // Lifted shapes from the locked design, bound only to the saved project.
@@ -160,6 +162,19 @@ function renderItem(document, viewport, item, parentWhere, writable, restore, me
     label.append(document.createTextNode("No thumbnail"));
   }
   box.append(open);
+  if (item.quoteCue) {
+    node.setAttribute("data-z68-quote", "");
+    const detail = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    detail.setAttribute("data-z68-quote-detail", "");
+    detail.append(document.createTextNode(item.detail));
+    box.append(detail);
+    if (item.sourceRemoved) {
+      const removed = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+      removed.setAttribute("data-z68-quote-removed", "");
+      removed.append(document.createTextNode("Removed from Research"));
+      box.append(removed);
+    }
+  }
   if (item.approximateTimes) box.append(approximateTimesMark(document));
   // Where it goes back (none when its section was deleted), then Restore and, when
   // Restore can only open Sorting, why.
@@ -190,11 +205,14 @@ function renderItem(document, viewport, item, parentWhere, writable, restore, me
 // Controls without a writable owner keep the inert design state.
 function inert(control) {
   control.removeAttribute("disabled");
-  control.setAttribute("data-z68-unwired", "");
+  markUnavailable(control, "data-z68-unwired", controlDescriptor(control, {
+    "data-xrestore": condition("extras.restore.not-editing"),
+    "data-more": condition("extras.menu.not-editing"),
+  }));
   control.addEventListener("click", event => event.preventDefault());
 }
 
-export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {}, writable, restore, menu, trial, preferences } = {}) {
+export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {}, writable, restore, menu, trial, preferences, putBack } = {}) {
   if (!["producer", "editor"].includes(savedProject.headerContext?.role)) writable = false;
   // One immutable display basis, not a full Draft/Stash snapshot for every row.
   // Capture the command from that basis, never from a later writer head.
@@ -228,11 +246,15 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
   } else {
     row.append(chrome(document, empty, viewport, "0.0.2.0", model, section), chrome(document, empty, viewport, "0.0.2.1", model, section));
     controls.append(row);
-    root.append(chrome(document, empty, viewport, "0.1", model, section));
+    if (!trial?.pendingOut?.length) root.append(chrome(document, empty, viewport, "0.1", model, section));
   }
   const tree = chrome(document, template, viewport, template === few ? "0.1" : "0.2", model, section, { shallow: true });
   tree.setAttribute("role", "tree");
+  const drop = renderStashDrop(document, savedProject, trial);
+  if (drop) root.append(drop);
   root.append(tree);
+  const pending = renderPendingStash(document, trial, sortingStashWritable(savedProject, trial), putBack);
+  if (pending) tree.append(pending);
   const blocks = model.blocks.filter(block => section === "all" || block.key === section);
   for (const [index, block] of blocks.entries()) {
     const path = index ? shapes.block : shapes.firstBlock;
@@ -241,8 +263,8 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     for (const original of block.items) {
       const held = trial?.held?.some(source => source.id === original.id);
       const placed = trial?.placed?.includes(original.id);
-      const item = trial ? { ...original, restore: placed ? "Cancel placement" : held ? "Choose a place…" : "Add to Sorting",
-        restoreAria: placed ? "Cancel placement" : held ? "Choose a place" : "Add to Sorting",
+      const item = trial ? { ...original, restore: placed ? "Cancel placement" : held ? (original.quoteCue ? "Attach to row…" : "Choose a place…") : "Add to Sorting",
+        restoreAria: placed ? "Cancel placement" : held ? (original.quoteCue ? "Attach to row" : "Choose a place") : "Add to Sorting",
         why: placed ? "Placement pending until you accept." : held ? "Waiting for a place. Choose a destination." : original.why } : original;
       group.append(renderItem(document, viewport, item, item.where.includes("Under note"), writable, dispatch, actions));
     }
@@ -276,6 +298,7 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     pick(views[(views.indexOf("script") + step) % 3]);
   });
   root.setAttribute("data-z68-extras", "");
+  root.setAttribute("data-audit-stash-writable", String(!!writable));
   wireStashSize(root, preferences);
   return root;
 }

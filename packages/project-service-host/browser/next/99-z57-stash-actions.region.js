@@ -12,8 +12,8 @@ export default {
     "z57-place-scrim.generated.css", "z57-place-dialog.generated.css", "z57-place-gap.generated.css",
     "z57-place-heading.generated.css", "z57-stash-actions.css", "row-audio-picker.css"],
   mount(ctx) {
-    if (!ctx.edits?.writable) return;
     mountAudioActions(ctx);
+    if (!ctx.edits?.writable) return;
     const root = ctx.requireSlot("z20Root");
     const scroller = () => ctx.document.getElementById("next-page-scroller");
     const abort = new AbortController();

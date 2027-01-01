@@ -245,6 +245,8 @@ export interface PresenterReadingPiece {
   readingId: string;
   from: number;
   to: number;
+  /** The current script ID at each position in this piece, including words typed back in place. */
+  wordIds: (string | null)[];
 }
 
 export type PresenterSentenceMatch =
@@ -441,7 +443,7 @@ function reidentifiedWords(before: PresenterScript, after: PresenterScript): Map
  */
 function lastHolders(
   script: PresenterScript, use: PresenterReadingUse, recorded: readonly Holder[], heard: Heard,
-): { homes: Holder[]; now: (PresenterSentence | "both" | undefined)[] } {
+) {
   const homes = [...recorded];
   let now: (PresenterSentence | "both" | undefined)[] = [];
   const used = use.words.slice(use.from, use.to + 1);
@@ -468,7 +470,7 @@ function lastHolders(
       ids[index] = typed.get(index)?.wordId ?? ids[index]!;
     });
   }
-  return { homes, now };
+  return { homes, now, ids };
 }
 
 function checkRange(use: PresenterReadingUse): void {
@@ -502,7 +504,7 @@ function wordsToSay(script: PresenterScript, sentence: PresenterSentence, use: P
   const heard = heardWords(use, parts, ends);
   const recorded = use.words.map((_word, index): Holder =>
     use.words.slice(ends.slice(0, index).lastIndexOf(true) + 1, ends.indexOf(true, index) + 1));
-  const { homes, now } = lastHolders(script, use, recorded, heard);
+  const { homes, now, ids } = lastHolders(script, use, recorded, heard);
   // One recorded word cannot be in two sentences.
   let clear = true;
   for (let index = from; index <= to; index += 1) clear &&= (now[index] ?? sentence) === sentence;
@@ -520,7 +522,8 @@ function wordsToSay(script: PresenterScript, sentence: PresenterSentence, use: P
     }
     return end;
   };
-  return { use, position, heard, from: reach(from, -1), to: reach(to, 1), clear };
+  const wordIds = ids.map((id, index) => now[index] === sentence && script.wordPlaces.get(id)?.sentence === sentence ? id : null);
+  return { use, position, heard, from: reach(from, -1), to: reach(to, 1), clear, wordIds };
 }
 
 /** A reading may be saved in adjacent ranges. Determine ownership for the
@@ -594,7 +597,7 @@ export function matchPresenterSentence(
 
   // How far into the sentence the pieces so far can reach, and how they got there.
   let reached: (Reached & { pieces: PresenterReadingPiece[] })[] = [{ position: 0, wordings: new Map(), pieces: [] }];
-  for (const { use, heard, from, to, ranges } of linked) {
+  for (const { use, heard, from, to, ranges, wordIds } of linked) {
     for (const range of ranges) {
       const first = Math.max(from, range.from);
       const last = Math.min(to, range.to);
@@ -603,7 +606,9 @@ export function matchPresenterSentence(
       for (const start of reached) {
         for (const place of heard(sentence.spoken, start, first, last)) {
           const key = reachedKey(place);
-          if (!next.has(key)) next.set(key, { ...place, pieces: [...start.pieces, { readingId: use.readingId, from: first, to: last }] });
+          if (!next.has(key)) next.set(key, { ...place, pieces: [...start.pieces, {
+            readingId: use.readingId, from: first, to: last, wordIds: wordIds.slice(first, last + 1),
+          }] });
         }
       }
       reached = [...next.values()];

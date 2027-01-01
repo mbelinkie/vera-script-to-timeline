@@ -36,6 +36,7 @@ import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { youtubePresentationStaticProblemsV2 } from "./authoring-v2-youtube-presentation.js";
 import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
 
+import { stashedResearchStillV2 } from "./authoring-v2-wordless.js";
 import { pagePlacementProblem } from "./authoring-v2-page.js";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -173,6 +174,8 @@ function validateDocumentV2(
     if (!researchClip || (payload.pictureKind !== "clip" && payload.pictureKind !== "unresolved_visual")) {
       report("", "YouTube presentation belongs to a Research footage placement.");
     }
+    // Narration anchor currency is reviewed at the exact occurrence, not here:
+    // a text/coverage edit or stash move must retain stale authored intent.
     for (const problem of youtubePresentationStaticProblemsV2(payload.youtubePresentation)) {
       report(problem.path, problem.message);
     }
@@ -410,6 +413,30 @@ function validateDocumentV2(
   for (const [bundleIndex, bundle] of (document.stash ?? []).entries()) {
     const path = `/stash/${bundleIndex}`;
     registerTree(bundle, path);
+    const cue = bundle.originalVisualCue;
+    if (cue) {
+      const row = bundle.rows[0];
+      let previousEnd = 0;
+      const invalidCutaway = (cue.cameraCutaways ?? []).some(range => {
+        const start = cue.tokenIds.indexOf(range.startTokenId);
+        const end = cue.tokenIds.indexOf(range.endTokenId);
+        const invalid = start <= previousEnd || end < start || end >= cue.tokenIds.length - 1;
+        previousEnd = end;
+        return invalid;
+      });
+      if (invalidCutaway || bundle.rows.length !== 1 ||
+          !(row?.type === "visual_only" && !row.additionalVisuals?.length && !row.clearedNarration || stashedResearchStillV2(row)) ||
+          bundle.supportingItems.length ||
+          bundle.originalGap || bundle.originalFollowingSection ||
+          cue.tokenIds[0] !== cue.startTokenId || cue.tokenIds.at(-1) !== cue.endTokenId ||
+          new Set(cue.tokenIds.map(id => id.toLowerCase())).size !== cue.tokenIds.length) {
+        diagnostics.push({
+          code: "STASH_VISUAL_CUE_INVALID",
+          message: "An original visual cue must name one saved visual and its ordered original words.",
+          jsonPath: `${path}/originalVisualCue`,
+        });
+      }
+    }
     bundle.rows.forEach((row) => allRows.add(row.id));
     surfaces.push(bundle.rows);
     // Empty ordinary narration is a Draft-only authoring state (#580).
@@ -680,6 +707,13 @@ function validateDocumentV2(
         pair.state === "active" && !possibleSurfaces.some((rows) => rowTransitionDividerV2(rows, pair.fromRowId, pair.toRowId))) {
       referenceProblem(pair.id, `/rowTransitions/${index}`);
     }
+  }
+  const introOutroKinds = new Set<string>();
+  for (const [index, item] of (document.introOutro ?? []).entries()) {
+    addId(item.id, `/introOutro/${index}/id`);
+    if (introOutroKinds.has(item.kind)) diagnostics.push({ code: "INTRO_OUTRO_DUPLICATE", message: "A script has one Intro and one Outro.",
+      jsonPath: `/introOutro/${index}`, entityId: item.id });
+    introOutroKinds.add(item.kind);
   }
   for (const [index, span] of (document.rowAudioSpans ?? []).entries()) {
     addId(span.id, `/rowAudioSpans/${index}/id`);

@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { createAuthoringHandler } from "../src/authoring.js";
-import { problemReportsFromEnvironment, type ProblemReportConfig } from "../src/problem-reports.js";
+import { createProblemReportsReadiness, problemReportsFromEnvironment, type ProblemReportConfig } from "../src/problem-reports.js";
 import { serveQaFromEnvironment } from "../src/serve.js";
 import { accountFixture } from "./account-fixture.js";
 
@@ -11,9 +12,12 @@ interface FiledIssue { title: string; body: string; labels: string[] }
 /** Stands in for GitHub's create-issue call; nothing leaves the machine. */
 function fakeGitHub() {
   const fake = {
-    status: 201 as number | "unreachable",
+    status: 201 as number | "unreachable" | "reply lost" | "reply lost before issue visible",
+    listingStatus: 200,
+    listings: [] as string[],
     clock: Date.parse("2026-12-09T12:00:00Z"),
     issues: [] as FiledIssue[],
+    delayed: [] as FiledIssue[],
     requests: [] as { url: string; authorization: string | null }[],
     config: {} as ProblemReportConfig,
   };
@@ -22,9 +26,19 @@ function fakeGitHub() {
     repository: "example/intake",
     now: () => fake.clock,
     fetch: (input, init) => {
+      if (init?.method === "GET") {
+        const page = Number(new URL(input as string).searchParams.get("page"));
+        fake.listings.push(input as string);
+        return Promise.resolve(Response.json(fake.issues.slice((page - 1) * 100, page * 100), { status: fake.listingStatus }));
+      }
       fake.requests.push({ url: input as string, authorization: new Headers(init?.headers).get("authorization") });
       if (fake.status === "unreachable") return Promise.reject(new Error("unreachable"));
-      if (fake.status === 201) fake.issues.push(JSON.parse(init?.body as string) as FiledIssue);
+      if (fake.status === "reply lost before issue visible") {
+        fake.delayed.push(JSON.parse(init?.body as string) as FiledIssue);
+        return Promise.reject(new Error("reply lost"));
+      }
+      if (fake.status === 201 || fake.status === "reply lost") fake.issues.push(JSON.parse(init?.body as string) as FiledIssue);
+      if (fake.status === "reply lost") return Promise.reject(new Error("reply lost"));
       return Promise.resolve(new Response("{}", { status: fake.status }));
     },
   };
@@ -47,6 +61,107 @@ async function reportFixture() {
     });
   return { h, github, send };
 }
+
+it("reports readiness from verified issue listing access without creating an issue", async () => {
+  const github = fakeGitHub();
+  expect(await createProblemReportsReadiness()()).toBe(false);
+  github.listingStatus = 403;
+  expect(await createProblemReportsReadiness(github.config)()).toBe(false);
+  github.listingStatus = 200;
+  expect(await createProblemReportsReadiness(github.config)()).toBe(true);
+  expect(github.listings).toHaveLength(2);
+  expect(github.requests).toEqual([]);
+});
+
+it("finds a report after GitHub loses the reply, and never reposts it when the lookup fails", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const fields = { submissionId: randomUUID() };
+    // Even a report behind a full page is found by its marker.
+    github.issues.push(...Array.from({ length: 100 }, () => ({ title: "Other report", body: "", labels: [] })));
+    github.status = "reply lost";
+    expect((await send("owner", fields)).status).toBe(502);
+    github.listingStatus = 503;
+    expect((await send("owner", fields)).status).toBe(502);
+    github.listingStatus = 200;
+    github.status = 201;
+    const sent = await send("owner", fields);
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toEqual({ status: "sent" });
+    expect((await send("owner", fields)).status).toBe(201);
+    expect(github.requests).toHaveLength(1);
+    expect(github.issues).toHaveLength(101);
+    expect(github.listings.at(-1)).toContain("page=2");
+
+    // Another member or a new submission of the same text can still file their own report.
+    expect((await send("editor", fields)).status).toBe(201);
+    expect((await send("owner", { submissionId: randomUUID() })).status).toBe(201);
+    expect(github.issues).toHaveLength(103);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("only looks up a disconnected create while GitHub can still file it", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const fields = { submissionId: randomUUID() };
+    github.status = "reply lost before issue visible";
+    expect((await send("owner", fields)).status).toBe(502);
+    expect(github.delayed).toHaveLength(1);
+    github.status = 201;
+    expect((await send("owner", fields)).status).toBe(502);
+    github.clock += 9_999;
+    expect((await send("owner", fields)).status).toBe(502);
+    expect(github.listings).toHaveLength(3);
+    expect(github.requests).toHaveLength(1);
+    expect(github.issues).toHaveLength(0);
+    github.issues.push(...github.delayed);
+    github.clock += 1;
+    expect((await send("owner", fields)).status).toBe(201);
+    expect(github.requests).toHaveLength(1);
+    expect(github.issues).toHaveLength(1);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it.each([500, 502, 503, "unreachable"] as const)(
+  "files once when an ambiguous create (%s) never filed an issue",
+  async (failure) => {
+    const { h, github, send } = await reportFixture();
+    try {
+      const fields = { submissionId: randomUUID() };
+      github.status = failure;
+      expect((await send("owner", fields)).status).toBe(502);
+      expect(github.issues).toHaveLength(0);
+
+      github.clock += 10_000;
+      github.status = 201;
+      github.listingStatus = 503;
+      expect((await send("owner", fields)).status).toBe(502);
+      expect(github.requests).toHaveLength(1);
+
+      github.listingStatus = 200;
+      const retries = await Promise.all([send("owner", fields), send("owner", fields)]);
+      expect(retries.map(response => response.status)).toEqual([201, 201]);
+      expect(github.requests).toHaveLength(2);
+      expect(github.issues).toHaveLength(1);
+    } finally { await h.stop(); }
+  },
+  90_000,
+);
+
+it("files once after GitHub refuses the first create and retries overlap", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const fields = { submissionId: randomUUID() };
+    github.status = 429;
+    expect((await send("owner", fields)).status).toBe(502);
+    expect(github.issues).toHaveLength(0);
+    github.status = 201;
+    const retries = await Promise.all([send("owner", fields), send("owner", fields)]);
+    expect(retries.map(response => response.status)).toEqual([201, 201]);
+    expect(github.requests).toHaveLength(2);
+    expect(github.issues).toHaveLength(1);
+  } finally { await h.stop(); }
+}, 90_000);
 
 it("files a member's report with server-owned context and refuses everyone else", async () => {
   const { h, github, send } = await reportFixture();
@@ -106,6 +221,42 @@ it("files a member's report with server-owned context and refuses everyone else"
       expect((await send("owner", invalid)).status).toBe(400);
     }
     expect(github.requests).toHaveLength(3);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("lets a current Researcher report from Research with server-owned context (#1411)", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const context = { mode: "research", page: "/library", appVersion: "1" };
+    expect((await send("researcher", { context })).status).toBe(403);
+    expect(github.requests).toHaveLength(0);
+
+    await h.addResearcher();
+    const sent = await send("researcher", { context });
+    expect(sent.status).toBe(201);
+    expect(await sent.json()).toEqual({ status: "sent" });
+    expect(github.issues).toEqual([{
+      title: "The timeline froze",
+      labels: ["source:in-app-report", "mode:research"],
+      body: [
+        "```text",
+        "The timeline froze",
+        "I had just added a row.",
+        "```",
+        "",
+        "---",
+        "```text",
+        "mode: research",
+        "page: /library",
+        "app version: 1",
+        "role: researcher",
+        `project ID: ${h.projectId}`,
+        `reporter account ID: ${h.actors.researcher!.principalId}`,
+        "```",
+      ].join("\n"),
+    }]);
+    expect((await send("outsider", { context })).status).toBe(403);
+    expect(github.requests).toHaveLength(1);
   } finally { await h.stop(); }
 }, 90_000);
 

@@ -4,16 +4,20 @@ import { captureSavedPlacement, originalDraftLocation, documentStashSnapshot } f
 import { rowGaps, rowLabel } from "../row-model.js";
 import { z20Blocks } from "./z20-model.js";
 import { captureMoveRow, resolveMoveRow } from "./z53-card-drag-model.js";
-import { projectZ44, stashName } from "./z44-stash-model.js";
+import { projectZ44, stashedStill, stashName } from "./z44-stash-model.js";
 
 const quote = text => "“" + text + "”";
 const entriesOf = projection => projection?.sections.flatMap(section => section.entries) ?? [];
 const undoFocus = Object.freeze({ selector: "#next-z11-row2 [data-undo]" });
 const completed = entry => ["narration", "visual_only"].includes(entry.row.type) &&
   entry.row.stashChecklist?.completed === true;
+// The pin names this occurrence. Copying the row would assign it a new payload ID.
+const stashedPinnedPage = row => row.type === "visual_only" && row.payload?.pictureKind === "capture" && Boolean(row.payload.pagePin);
 
 export function placementKind(entry, copy = false) {
   if (!entry || entry.groupId) return null;
+  // A stashed Research still only goes back onto a row with words, never in as a row of its own.
+  if (copy && (stashedStill(entry.row) || stashedPinnedPage(entry.row))) return null;
   if (copy) return entry.kind === "row" ? "duplicate_stash_rows" : null;
   if (entry.kind === "row" && entry.parentRowId === null && !entry.hasChildren) return "restore_stash_rows";
   return ["row", "note", "clip"].includes(entry.kind) ? "place_stash_rows" : null;
@@ -93,7 +97,9 @@ export function stashMenuItems(model, rowId, writable = true) {
   }
   if (entry.kind === "row") {
     items.push(action("edit", "Edit row", "edit"));
-    if (writable) items.push(action("copy", "Copy into script…", placementKind(entry, true), "Copying an individual group member would break the saved group."));
+    if (writable && !stashedPinnedPage(entry.row)) {
+      items.push(action("copy", "Copy into script…", placementKind(entry, true), "Copying an individual group member would break the saved group."));
+    }
   }
   if (model.stashSections?.length || entry.sectionId !== null) items.push(action("move", "Move to section…", "move"));
   return items;
@@ -117,7 +123,7 @@ export function createPlacementChooser(model, rowId, copy = false) {
   const withChildren = preview(entries, entry, kind, true), withoutChildren = preview(entries, entry, kind, false);
   if (!withChildren.allowed && !withoutChildren.allowed) return null;
   const name = id => names.get(id) ?? rowLabel(byId.get(id));
-  const choices = gaps.map(gap => {
+  const choices = (stashedStill(entry.row) ? [] : gaps).map(gap => {
     const section = gap.sectionId === null ? "Script" : byId.get(gap.sectionId)?.title || "Untitled section";
     const label = gap.afterRowId !== null ? "After " + quote(name(gap.afterRowId)) :
       gap.beforeRowId !== null ? "At the start, before " + quote(name(gap.beforeRowId)) : "Empty section";
@@ -177,8 +183,34 @@ export function placementFocus(chooser) {
 export function verifiedStashClip(row) {
   const pin = row?.researchClip;
   const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
-  return !!pin && uuid.test(pin.researchProjectId ?? "") && uuid.test(pin.clipId ?? "") &&
+  return !!pin && [pin.researchProjectId, pin.clipId].every(id => typeof id === "string" && id.length === 36 && uuid.test(id)) &&
     Number.isSafeInteger(pin.clipVersion) && pin.clipVersion >= 1;
+}
+// A preview is a saved occurrence, not a title or a provider's current clip.
+export function stashPreviewEntryRow(entry, kind) {
+  const row = kind === "clip" && entry?.kind === "clip" ? entry.row :
+    kind === "attachment" && entry?.kind === "note" ? entry.attachment?.row : null;
+  return verifiedStashClip(row) ? row : null;
+}
+
+// Include the saved pin and range in the rendered intent: even a same-ID
+// replacement or re-trim must not silently play a different saved occurrence.
+export function stashPreviewIdentity(row) {
+  if (!verifiedStashClip(row)) return null;
+  const pin = row.researchClip, logged = pin.loggedSelection;
+  const binding = row.frameBinding, selected = row.visualOnlyTiming?.selectedSourceRange;
+  return JSON.stringify([row.id, row.version, pin.researchProjectId, pin.clipId, pin.clipVersion,
+    logged?.exportStartMs, logged?.exportEndMs, binding?.clipId, binding?.clipVersion,
+    binding?.mediaReferenceId, binding?.loggedStartFrame, binding?.loggedEndFrame,
+    selected?.startFrame, selected?.durationFrames]);
+}
+
+export function stashPreviewRow(model, ownerId, kind, expectedClipRowId, expectedIdentity) {
+  const entry = entriesOf(projectZ44(model)).find(item => item.rowId === ownerId);
+  const row = stashPreviewEntryRow(entry, kind);
+  if (!row || (expectedClipRowId !== undefined && row.id !== expectedClipRowId) ||
+      (expectedIdentity !== undefined && stashPreviewIdentity(row) !== expectedIdentity)) return null;
+  return row;
 }
 export function stashActionBasis(model, rowId) {
   if (!model) return null;
@@ -214,22 +246,26 @@ export function captureStashInsert(model, rowId, destinationRowId) {
   const entry = entriesOf(projectZ44(model)).find(item => item.rowId === rowId);
   const bundle = model.stash?.find(item => item.rows.some(row => row.id === rowId));
   const row = entry?.row, timing = row?.visualOnlyTiming, payload = row?.payload;
-  if (!entry || entry.groupId || entry.hasChildren || completed(entry) || !bundle ||
-      bundle.supportingItems?.length || row?.type !== "visual_only" || row.clearedNarration ||
-      row.additionalVisuals?.length || !payload?.payloadId || !timing ||
-      payload.pictureKind === "wall_of_text" || payload.source?.kind === "wall_of_text" ||
-      payload.audioPolicy === "full" || timing.matchAudioDuration || timing.placementDuration ||
-      (timing.durationOverrideMs !== undefined && timing.durationOverrideMs !== 4000 &&
-        timing.systemPreservedDefaultHold !== true)) return null;
-  const range = timing.selectedSourceRange;
-  if (payload.pictureKind === "clip" ? (!range || !Number.isSafeInteger(range.startFrame) || range.startFrame < 0 ||
-      !Number.isSafeInteger(range.durationFrames) || range.durationFrames <= 0 || timing.durationOverrideMs !== undefined)
-    : !!range) return null;
+  if (!entry || entry.groupId || entry.hasChildren || completed(entry) || !bundle || bundle.supportingItems?.length) return null;
+  if (!stashedStill(row) && !movableVisual(row, payload, timing)) return null;
   const destination = captureMoveRow(model, destinationRowId);
   const receiving = destination && resolveMoveRow(model, destination);
   if (receiving?.type !== "narration" || !receiving.tokens.some(token => token.spoken !== false)) return null;
   return Object.freeze({ kind: "stash_insert_intent", rowId, destination, destinationSnapshot: JSON.stringify(receiving), draftId: model.activeDraft.id ?? null,
     stashSnapshot: JSON.stringify([model.stash, model.stashOutline, model.stashGroups, model.stashSections, model.stashResearchItems]) });
+}
+
+function movableVisual(row, payload, timing) {
+  if (row?.type !== "visual_only" || row.clearedNarration ||
+      row.additionalVisuals?.length || !payload?.payloadId || !timing ||
+      payload.pictureKind === "wall_of_text" || payload.source?.kind === "wall_of_text" ||
+      payload.audioPolicy === "full" || timing.matchAudioDuration || timing.placementDuration ||
+      (timing.durationOverrideMs !== undefined && timing.durationOverrideMs !== 4000 &&
+        timing.systemPreservedDefaultHold !== true)) return false;
+  const range = timing.selectedSourceRange;
+  return payload.pictureKind === "clip" ? !!range && Number.isSafeInteger(range.startFrame) && range.startFrame >= 0 &&
+      Number.isSafeInteger(range.durationFrames) && range.durationFrames > 0 && timing.durationOverrideMs === undefined
+    : !range;
 }
 
 export function stashInsertFor(model, intent, newId) {

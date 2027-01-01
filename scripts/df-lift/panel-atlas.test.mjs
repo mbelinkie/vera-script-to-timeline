@@ -51,8 +51,11 @@ test("private stress fixture has independent saved counts, valid token offsets a
 });
 test("panel atlas is an independent seed supplement, not an unowned region", async () => {
   const seed = "99-panel-atlas.seed-check.mjs", owner = "98-z44-stash.seed-check.mjs", region = "98-z44-stash.region.js";
-  assertSeedOwners([seed, owner], [region]);
-  assert.throws(() => assertSeedOwners([owner], [region]), /Supplemental/u);
+  const unavailable = "99-unavailable-controls.seed-check.mjs";
+  assertSeedOwners([seed, unavailable, owner], [region]);
+  assert.throws(() => assertSeedOwners([unavailable, owner], [region]), /Supplemental seed check and primary owner must coexist: 99-panel-atlas/u);
+  assert.throws(() => assertSeedOwners([seed, owner], [region]), /Supplemental seed check and primary owner must coexist: 99-unavailable-controls/u);
+  assert.throws(() => assertSeedOwners([seed, unavailable, "10-first.seed-check.mjs"], ["10-first.region.js"]), /Supplemental seed check and primary owner must coexist: 99-panel-atlas/u);
   const selected = await loadSeedChecks(new URL(".", import.meta.url),
     new URL("../../packages/project-service-host/browser/next/", import.meta.url), { only: ["panel-atlas"] });
   assert.deepEqual(selected.map(check => check.id), ["panel-atlas"]);

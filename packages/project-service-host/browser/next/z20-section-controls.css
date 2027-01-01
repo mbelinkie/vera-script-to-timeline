@@ -63,8 +63,9 @@
 }
 #z20-script [data-df-variant="1024x768"] > [data-secedit] { left: 12px; top: 8px; }
 
-/* The ▾ is the right-hand end of Add row, as r36 joins them. */
-#z20-script .z20-gap:has(> [data-z20-gap-more]) > [data-z20-gap-action="add-row"] {
+/* The ▾ immediately follows Add row. Match its siblings directly so edits
+   elsewhere don't invalidate every button via .z20-gap:has(...) (#2494). */
+#z20-script .z20-gap > [data-z20-gap-action="add-row"]:has(+ [data-z20-gap-more]) {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -75,4 +76,6 @@
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
 }
-#z20-script .z20-gap:has(> [aria-expanded="true"]) > button { opacity: 1; }
+#z20-script .z20-gap > button:has(+ [data-z20-gap-more][aria-expanded="true"]),
+#z20-script .z20-gap > [data-z20-gap-more][aria-expanded="true"],
+#z20-script .z20-gap > [data-z20-gap-more][aria-expanded="true"] ~ button { opacity: 1; }

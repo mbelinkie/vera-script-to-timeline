@@ -43,10 +43,13 @@ BUILTIN_TRANSITIONS: tuple[tuple[str, str], ...] = (
     ("resolve/native/simple/13", "Edge Wipe"),
     ("resolve/native/simple/push", "Push"),
 )
-# A preset for one of these can send its render to an online account.
+# A preset for one of these can send its render to an online account. The last
+# two are ordinary words, so they count only the way Resolve's own presets use
+# them: as the whole name, or before " - " ("Presentations", "Replay - 1080p").
 _SHARING = re.compile(
-    r"(?<![a-z])(?:youtube|vimeo|tiktok|twitter|facebook|dropbox|frame\.?io"
-    r"|presentations?)(?![a-z])",
+    r"(?:(?<![a-z])(?:youtube|vimeo|tiktok|twitter|facebook|dropbox|frame\.?io)"
+    r"(?![a-z])"
+    r"|^\s*(?:presentations?|replay)\s*(?:$|\s-\s))",
     re.IGNORECASE,
 )
 _MAX_SETTING_BYTES = 32 * 1024 * 1024
@@ -393,6 +396,34 @@ def _resolve_version(answer: object) -> str:
     return ".".join(str(value) for value in answer[:4])
 
 
+def check_reachability(port: ResolvePort) -> Inventory:
+    """Only native identity, under the same exclusive owner as inventory/Build.
+
+    No preset exports, project access or template scans. This is not a list report.
+    """
+    try:
+        if not port.installed():
+            return Inventory("not_found")
+        if not port.running():
+            return Inventory("not_running")
+        with port.session() as session:
+            version = _resolve_version(session.version())
+            product = session.product_name()
+            if not isinstance(product, str) or "resolve" not in product.casefold():
+                raise ResolveUnavailable("no_connection")
+            if _resolve_version(session.version()) != version:
+                raise ResolveUnavailable("no_connection")
+            return Inventory(
+                "checked",
+                "studio" if "studio" in product.casefold() else "free",
+                version,
+            )
+    except ResolveUnavailable as error:
+        return Inventory(error.outcome)
+    except Exception:
+        return Inventory("no_connection")
+
+
 def _read_presets(session: ResolveSession) -> tuple[list[Item], ListState]:
     try:
         names = session.render_preset_names()
@@ -436,12 +467,12 @@ def _read_presets(session: ResolveSession) -> tuple[list[Item], ListState]:
 
 def check(port: ResolvePort, profiles: Mapping[str, Mapping[str, Any]]) -> Inventory:
     """Read what Resolve offers. This never changes a project."""
-    if not port.installed():
-        return Inventory("not_found")
-    # Look before connecting: a closed Resolve must never be started by a check.
-    if not port.running():
-        return Inventory("not_running")
     try:
+        if not port.installed():
+            return Inventory("not_found")
+        # Look before connecting: a closed Resolve must never be started by a check.
+        if not port.running():
+            return Inventory("not_running")
         with port.session() as session:
             try:
                 version = _resolve_version(session.version())

@@ -119,7 +119,7 @@ def _media(digest: str) -> SimpleNamespace:
         content_hash="sha256:" + digest,
         probe_hash="sha256:" + "b" * 64,
         video_frames=[None] * 8,
-        video={},
+        video={"width": 640, "height": 480},
         audio={"index": 1, "sample_rate": 48000},
         audio_origin=Fraction(0),
         audio_hash="sha256:" + "c" * 64,
@@ -153,6 +153,41 @@ def _run(
     finally:
         signal.signal(signal.SIGTERM, previous)
     return code, capsys.readouterr().out
+
+
+def test_timed_cut_does_not_reuse_an_older_or_unversioned_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    media, exports = tmp_path / "media", tmp_path / "exports"
+    old = exports / CLIP_ID
+    digest = _cut(old, clock=False)
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    pin = {**SNAPSHOT, "clipVersion": 4}
+    request = {
+        "pin": pin,
+        "rowId": CLIP_ID,
+        "payloadId": CLIP_ID,
+        "action": "resolve",
+        "materialize": True,
+        "requireRevision": True,
+    }
+    manifest = old / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    assert _run(monkeypatch, capsys, media, exports, request=request) == (3, "")
+    record.pop("clipVersion")
+    manifest.write_text(json.dumps(record))
+    assert _run(monkeypatch, capsys, media, exports, request=request) == (3, "")
+    assert not media.exists()
+    before = _tree(old)
+
+    exact = exports / f"{CLIP_ID}-v4"
+    shutil.copytree(old, exact)
+    (exact / manifest.name).write_text(json.dumps({**record, "clipVersion": 4}))
+    code, output = _run(monkeypatch, capsys, media, exports, request=request)
+    assert code == 0
+    assert json.loads(output)["binding"]["clipVersion"] == 4
+    assert (media / "Research Clips" / CLIP_ID / "4" / digest / manifest.name).is_file()
+    assert _tree(old) == before
 
 
 def test_reads_only_the_exact_version_copy_and_returns_binding_with_verified_clock(
@@ -225,6 +260,11 @@ def test_describe_returns_only_committed_offset_without_changing_plain_resolve(
         offset if case in {"positive", "negative"} else None
     )
     assert result == plain
+    code, out = _run(
+        monkeypatch, capsys, root, request={**request, "includeDisplaySize": True}
+    )
+    assert code == 0
+    assert json.loads(out) == {**plain, "displaySize": {"width": 640, "height": 480}}
     assert _tree(root) == before
 
 

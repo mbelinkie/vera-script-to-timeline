@@ -11,7 +11,19 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
 
   it("lists the catalog's members by name and role to its owner and administrators only", async () => {
     for (const who of ["owner", "administrator"] as const) {
-      const page = await h.open(who);
+      // The shared Authoring host deliberately has no Research writer. Supply
+      // its same-origin read contract from the disposable catalog only.
+      const page = await h.open(who, "", h.projectId, async page => {
+        await page.route("**/api/session", route => route.fulfill({ json: { authenticated: true, user: { id: h.ids[who] }, csrfToken: "research" } }));
+        await page.route("**/api/projects", route => route.fulfill({ json: [{ id: h.projectId, name: "Synthetic", version: 1, currentUserRole: who }] }));
+        await page.route("**/api/projects/" + h.projectId + "/members", async route => {
+          const rows = await h.admin.query<{ userId: string; role: string; version: number }>(
+            'SELECT user_id AS "userId", role, version FROM public.project_members WHERE project_id=$1', [h.projectId]);
+          await route.fulfill({ json: rows.rows.map(row => ({ ...row, version: Number(row.version), projectId: h.projectId,
+            displayName: "Synthetic " + Object.keys(h.ids).find(key => h.ids[key as keyof typeof h.ids] === row.userId) })) });
+        });
+        await page.route("**/api/projects/" + h.projectId + "/invitations?*", route => route.fulfill({ json: [] }));
+      });
       await page.locator("[data-gear]").click();
       await page.locator('[data-set-nav="members"]').click();
       const you = (person: string) => "Synthetic " + person + (person === who ? " (you)" : "");
@@ -22,6 +34,10 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
       expect(await names("Viewers")).toEqual([you("viewer")]);
       expect(await page.locator("[data-set-body] .ps-about").first().innerText()).toBe("5 members · 3 can write the script");
       expect(await page.getByLabel("Email address to invite").count()).toBe(1);
+      expect(await page.getByLabel("Email address to invite").isEnabled()).toBe(true);
+      expect(await page.getByLabel("Role for Synthetic owner").isDisabled()).toBe(true);
+      expect(await page.getByLabel("Role for Synthetic editor").getAttribute("data-ps-na")).toBeNull();
+      expect(await page.getByLabel("Role for Synthetic editor").isEnabled()).toBe(true);
       expect(await page.getByLabel("Member code", { exact: true }).count()).toBe(0);
       expect(await page.getByRole("button", { name: /^(Add member|Change role|Remove)$/u }).count()).toBe(0);
       await page.context().close();
@@ -38,6 +54,21 @@ describe.skipIf(!hasPostgres)("Project settings for people from the VERA catalog
     }
     expect(h.errors).toEqual([]);
   }, 90_000);
+
+  it("uses the catalog member name for an Authoring setting conflict", async () => {
+    const path = `/projects/${h.projectId}/settings`;
+    const { settingsRevision } = await (await h.call("owner", path)).json() as { settingsRevision: number };
+    const patch = (who: "owner" | "administrator" | "editor", value: boolean) => h.call(who, path, "PATCH", {
+      baseSettingsRevision: settingsRevision, setting: "hideEncodedBars", value, clientMutationId: randomUUID(),
+    });
+    expect((await patch("administrator", true)).status).toBe(200);
+    const denied = await patch("editor", false);
+    expect([denied.status, await denied.json()]).toEqual([403, { error: "action_not_allowed" }]);
+    const refused = await patch("owner", false);
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ currentValue: true, currentChangedBy: "Synthetic administrator",
+      currentChangedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T.*Z$/u) as unknown });
+  }, 30_000);
 
   // One name (Research #286): the field saves in the catalog, and Authoring's own address still refuses.
   it("renames through the catalog for Producers only, and keeps no name of its own", async () => {

@@ -1,3 +1,4 @@
+import { commentCardOwner } from "../comment-model.js";
 import { matchingCommentView, readCommentReply, textAttachmentRange } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
 import { projectZ44 } from "./z44-stash-model.js";
@@ -20,15 +21,8 @@ export function firstLast(text) {
 
 // r36's cmVis: a card is one of the row's own saved visuals.
 export function savedCard(row, cardId) {
-  if (!row || !nonempty(cardId)) return undefined;
-  let matches = [];
-  if (row.type === "narration") {
-    matches = [...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.id === cardId),
-      ...(row.unattachedVisuals ?? []).filter(visual => visual.slotId === cardId)];
-  } else if (row.type === "visual_only") {
-    matches = [row, ...(row.additionalVisuals ?? [])].filter(item => item.payload?.payloadId === cardId);
-  }
-  return matches.length === 1 && matches[0].kind !== "return" && cardPayloadIdentity(matches[0].payload) ? matches[0].payload : undefined;
+  const payload = commentCardOwner(row, cardId)?.payload;
+  return cardPayloadIdentity(payload) ? payload : undefined;
 }
 
 // Camera slots have no payload ID in the contract; their own slot is their identity.
@@ -133,7 +127,7 @@ export function commentTargets(view, head) {
     }
     const key = thread.resolved ? "res" : attached ? "active" : "orph";
     const why = attached ? "" : rowState === "stash" ? "Row in Stash" : rowState === "deleted" ? "Row deleted" :
-      {text: "Words edited", card: card ? "Visual no longer attached" : "Visual removed",
+      {text: "Words edited", card: attachment.replacedShotPayloadId ? "Shot replaced" : card ? "Visual no longer attached" : "Visual removed",
         between_blocks: next?.index === position.index + 1 ? "Gap no longer attached" : "Rows moved apart",
         block: "Row no longer attached"}[anchor.kind];
     const target = anchor.kind === "text" ? "Words in " + quote(rowLabel(rowId)) :

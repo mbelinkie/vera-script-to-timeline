@@ -255,6 +255,29 @@ class ImageMotionV14(TypedDict):
 type ImageMotionV1 = ImageMotionV13 | ImageMotionV14
 
 
+class ArticlePresentationCropV2(TypedDict):
+    x: float
+    y: float
+    width: float
+
+
+class ArticlePresentationBoxV2(TypedDict):
+    id: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class ArticlePresentationHighlightV2(TypedDict):
+    id: EntityId
+    on: WordInpointAnchor
+    off: NotRequired[WordInpointAnchor]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[ArticlePresentationBoxV2]
+
+
 class YouTubePresentationPlayerRectV2(TypedDict):
     revisionId: EntityId
     x: float
@@ -455,21 +478,10 @@ class ItalicSpan(TypedDict):
     end: NonNegativeSafeInteger
 
 
-class QuoteBoxV2(TypedDict):
-    researchQuoteId: EntityId
-    researchProjectId: NotRequired[EntityId]
-    researchSourceId: NotRequired[EntityId]
-    researchQuoteUseId: NotRequired[EntityId]
-    researchQuoteVersion: NotRequired[PositiveSafeInteger]
-    displayText: str
-    speakerName: str
-    speakerTitle: str
-    citationText: str
-    citationOverridden: NotRequired[Literal[True]]
-    italicSpan: ItalicSpan | None
-    templateProjectRevisionId: NotRequired[str]
-    templateRevision: str
-    backgroundPayloadId: EntityId
+class GraphicBackgroundEffectV2(TypedDict):
+    enabled: bool
+    blur: float
+    darken: float
 
 
 class ResolveClipV2(TypedDict):
@@ -602,6 +614,20 @@ class RowGapV2(TypedDict):
     beforeRowId: EntityId | None
 
 
+class CameraCutaway(TypedDict):
+    startTokenId: EntityId
+    endTokenId: EntityId
+
+
+class OriginalVisualCueV2(TypedDict):
+    rowId: EntityId
+    sectionId: EntityId | None
+    startTokenId: EntityId
+    endTokenId: EntityId
+    tokenIds: list[EntityId]
+    cameraCutaways: NotRequired[list[CameraCutaway]]
+
+
 class OriginalFollowingSection(TypedDict):
     rowId: EntityId
     sectionId: EntityId
@@ -638,6 +664,28 @@ class StashParentOriginContextV2(TypedDict):
     sectionId: EntityId | None
     precedingSiblingRowIds: list[EntityId]
     followingSiblingRowIds: list[EntityId]
+
+
+class IntroPicturePlacementV2(TypedDict):
+    size: int
+    x: float
+    y: float
+    rotation: int
+    photoBoost: int
+
+
+class OutroMusicStartV2(TypedDict):
+    blockId: EntityId
+    tokenId: EntityId
+    quotedWord: str
+    wordsBefore: NonNegativeSafeInteger
+    followingTokenIds: list[EntityId]
+    nextBlockId: EntityId | None
+
+
+class IntroOutroVersionPinV2(TypedDict):
+    id: str
+    name: str
 
 
 class RowTransitionIntentV2(TypedDict):
@@ -705,6 +753,13 @@ class OpaqueRowReferenceV2(TypedDict):
     rowId: EntityId
     kind: Literal["comment", "reference"]
     anchor: dict[str, Any]
+
+
+class Rectangle(TypedDict):
+    x: NonNegativeSafeInteger
+    y: NonNegativeSafeInteger
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
 
 
 class ResearchStillAssetV2(TypedDict):
@@ -807,22 +862,6 @@ class ResearchFrameBindingV2(TypedDict):
     loggedEndFrame: PositiveSafeInteger
 
 
-class StashResearchQuoteSnapshotV2(TypedDict):
-    researchQuoteId: EntityId
-    researchProjectId: EntityId
-    researchSourceId: EntityId
-    researchQuoteVersion: PositiveSafeInteger
-    displayText: str
-    speakerName: str
-    speakerTitle: str
-    citationText: str
-    citationOverridden: NotRequired[Literal[True]]
-    italicSpan: ItalicSpan | None
-    templateProjectRevisionId: NotRequired[str]
-    templateRevision: str
-    spokenText: str
-
-
 class PresenterStillReference(TypedDict):
     mediaReferenceId: EntityId
     artifactId: EntityId
@@ -891,6 +930,35 @@ class CaptureRevisionSource(TypedDict):
     captureId: EntityId
     revisionId: EntityId
     identity: NotRequired[LocalPageCaptureIdentityV2]
+
+
+class ArticlePresentationFrameV2(TypedDict):
+    id: EntityId
+    first: WordInpointAnchor
+    last: WordInpointAnchor
+    crop: ArticlePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["wide", "top_center"]]
+    automatic: NotRequired[bool]
+    matchedGroupIds: NotRequired[list[EntityId]]
+
+
+class YouTubeNarrationFrameV2(TypedDict):
+    id: EntityId
+    first: WordInpointAnchor
+    last: WordInpointAnchor
+    crop: YouTubePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+    preset: NotRequired[Literal["whole_player", "video", "details", "top_comment"]]
+
+
+class YouTubeNarrationHighlightV2(TypedDict):
+    id: EntityId
+    on: WordInpointAnchor
+    off: NotRequired[WordInpointAnchor]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[YouTubePresentationBoxV2]
 
 
 class YouTubePresentationPlayerV2(TypedDict):
@@ -1007,6 +1075,23 @@ class StashOriginV2(TypedDict):
     originalAttachedNoteBeforeSiblingRowId: NotRequired[EntityId | None]
 
 
+class IntroV2(TypedDict):
+    id: EntityId
+    kind: Literal["intro"]
+    rowId: EntityId
+    version: IntroOutroVersionPinV2
+    picture: NotRequired[PresenterStillReference]
+    placement: IntroPicturePlacementV2
+
+
+class OutroV2(TypedDict):
+    id: EntityId
+    kind: Literal["outro"]
+    rowId: EntityId
+    version: IntroOutroVersionPinV2
+    musicStart: OutroMusicStartV2
+
+
 class ResearchClipAudioV2(TypedDict):
     snapshot: ResearchClipSnapshotV2
     cutHash: ContentHash
@@ -1063,15 +1148,6 @@ class StashResearchQuoteBackgroundV21(TypedDict):
 type StashResearchQuoteBackgroundV2 = StashResearchQuoteBackgroundV21 | None
 
 
-class StashResearchQuoteV2(TypedDict):
-    id: EntityId
-    sectionId: EntityId | None
-    noteRowId: EntityId | None
-    kind: Literal["quote"]
-    quote: StashResearchQuoteSnapshotV2
-    background: StashResearchQuoteBackgroundV2
-
-
 class StashResearchStillV2(TypedDict):
     id: EntityId
     sectionId: EntityId | None
@@ -1087,11 +1163,6 @@ class StashResearchAudioV2(TypedDict):
     kind: Literal["audio"]
     role: Literal["music", "ambience", "effects", "dialogue"]
     source: RowAudioSourceV2
-
-
-type StashResearchItemV2 = (
-    StashResearchQuoteV2 | StashResearchStillV2 | StashResearchAudioV2
-)
 
 
 class ScriptSettings(TypedDict):
@@ -1111,6 +1182,115 @@ type SourceReference = (
 )
 
 
+class ArticlePresentationV2(TypedDict):
+    captureId: EntityId
+    captureVersion: str
+    rasterDigest: ContentHash
+    frames: list[ArticlePresentationFrameV2]
+    groups: list[ArticlePresentationHighlightV2]
+
+
+class YouTubeNarrationCuesV2(TypedDict):
+    frames: list[YouTubeNarrationFrameV2]
+    groups: list[YouTubeNarrationHighlightV2]
+
+
+class SupportingItemV2(TypedDict):
+    id: EntityId
+    version: EntityVersion
+    orderKey: str
+    role: Literal[
+        "picture", "audio_cue", "citation", "editor_note", "draft_note", "reference"
+    ]
+    content: str
+    pictureKind: NotRequired[
+        Literal[
+            "unresolved_visual",
+            "clip",
+            "image",
+            "capture",
+            "graphic",
+            "intentional_placeholder",
+        ]
+    ]
+    source: NotRequired[SourceReference]
+    placement: SupportingItemPlacement
+    displayAttachment: NotRequired[DisplayAttachment]
+
+
+class DirectionBlock(TypedDict):
+    type: Literal["direction"]
+    id: EntityId
+    orderKey: str
+    text: str
+    buildBehavior: Literal["none", "timeline_marker"]
+    stashOrigin: NotRequired[StashOriginV2]
+    version: EntityVersion
+
+
+class NoteDraftBlock(TypedDict):
+    type: Literal["note_draft"]
+    id: EntityId
+    orderKey: str
+    text: str
+    state: Literal["excluded"]
+    stashOrigin: NotRequired[StashOriginV2]
+    version: EntityVersion
+
+
+type IntroOutroV2 = IntroV2 | OutroV2
+
+
+class RowAudioSpanIntentV2(TypedDict):
+    id: EntityId
+    startRowId: EntityId
+    endRowId: EntityId
+    source: RowAudioSourceV2
+    role: NotRequired[RowAudioRoleV2]
+    settings: Settings
+    timing: NotRequired[MusicCueTimingV2]
+    review: NotRequired[RowAudioReviewV2]
+
+
+class ResearchQuotePassageV2(TypedDict):
+    picture: ResearchQuotePictureV2
+    rectangles: list[Rectangle]
+
+
+class StashResearchQuoteSnapshotV2(TypedDict):
+    passage: NotRequired[ResearchQuotePassageV2]
+    researchQuoteId: EntityId
+    researchProjectId: EntityId
+    researchSourceId: EntityId
+    researchQuoteVersion: PositiveSafeInteger
+    sourceRemoved: NotRequired[Literal[True]]
+    displayText: str
+    speakerName: str
+    speakerTitle: str
+    citationText: str
+    citationOverridden: NotRequired[Literal[True]]
+    italicSpan: ItalicSpan | None
+    templateProjectRevisionId: NotRequired[str]
+    templateRevision: str
+    spokenText: str
+
+
+class StashResearchQuoteV2(TypedDict):
+    id: EntityId
+    sectionId: EntityId | None
+    noteRowId: EntityId | None
+    kind: Literal["quote"]
+    quote: StashResearchQuoteSnapshotV2
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
+    originalQuoteCue: NotRequired[OriginalVisualCueV2]
+    background: StashResearchQuoteBackgroundV2
+
+
+type StashResearchItemV2 = (
+    StashResearchQuoteV2 | StashResearchStillV2 | StashResearchAudioV2
+)
+
+
 class YouTubePresentationV2(TypedDict):
     enabled: bool
     capture: YouTubePresentationCapturePinV2
@@ -1118,6 +1298,7 @@ class YouTubePresentationV2(TypedDict):
     player: NotRequired[YouTubePresentationPlayerV2]
     topComment: NotRequired[YouTubePresentationCommentRectV2]
     frames: list[YouTubePresentationFrameV2]
+    narration: NotRequired[YouTubeNarrationCuesV2]
     groups: list[YouTubePresentationHighlightV2]
 
 
@@ -1140,6 +1321,7 @@ class NarratedVisualPayloadV2(TypedDict):
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]
     pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
     researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
@@ -1177,27 +1359,24 @@ class PrimaryVisualSequence(TypedDict):
     version: EntityVersion
 
 
-class SupportingItemV2(TypedDict):
-    id: EntityId
-    version: EntityVersion
-    orderKey: str
-    role: Literal[
-        "picture", "audio_cue", "citation", "editor_note", "draft_note", "reference"
-    ]
-    content: str
-    pictureKind: NotRequired[
-        Literal[
-            "unresolved_visual",
-            "clip",
-            "image",
-            "capture",
-            "graphic",
-            "intentional_placeholder",
-        ]
-    ]
-    source: NotRequired[SourceReference]
-    placement: SupportingItemPlacement
-    displayAttachment: NotRequired[DisplayAttachment]
+class QuoteBoxV2(TypedDict):
+    passage: NotRequired[ResearchQuotePassageV2]
+    highlightPassage: NotRequired[Literal[True]]
+    researchQuoteId: EntityId
+    researchProjectId: NotRequired[EntityId]
+    researchSourceId: NotRequired[EntityId]
+    researchQuoteUseId: NotRequired[EntityId]
+    researchQuoteVersion: NotRequired[PositiveSafeInteger]
+    sourceRemoved: NotRequired[Literal[True]]
+    displayText: str
+    speakerName: str
+    speakerTitle: str
+    citationText: str
+    citationOverridden: NotRequired[Literal[True]]
+    italicSpan: ItalicSpan | None
+    templateProjectRevisionId: NotRequired[str]
+    templateRevision: str
+    backgroundPayloadId: EntityId
 
 
 class OverlayEventV2(TypedDict):
@@ -1207,16 +1386,7 @@ class OverlayEventV2(TypedDict):
     quoteBox: NotRequired[QuoteBoxV2]
     lowerThird: NotRequired[LowerThirdV2]
     table: NotRequired[TableV2]
-    version: EntityVersion
-
-
-class DirectionBlock(TypedDict):
-    type: Literal["direction"]
-    id: EntityId
-    orderKey: str
-    text: str
-    buildBehavior: Literal["none", "timeline_marker"]
-    stashOrigin: NotRequired[StashOriginV2]
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
     version: EntityVersion
 
 
@@ -1235,10 +1405,12 @@ class StandaloneVisualPayloadV2(TypedDict):
         "wall_of_text",
     ]
     source: SourceReference | WallOfTextSource
+    researchStill: NotRequired[ResearchStillSnapshotV2]
     audioPolicy: Literal["mute", "quiet", "full"]
     pagePin: NotRequired[PagePlacementPinV2]
     pageCues: NotRequired[list[PageSpotlightCueV2]]
     pageFraming: NotRequired[PageFramingV2]
+    articlePresentation: NotRequired[ArticlePresentationV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
 
@@ -1248,27 +1420,6 @@ class VisualOnlyAdditionalV2(TypedDict):
     visualOnlyTiming: VisualOnlyTimingV2
     researchClip: NotRequired[ResearchClipSnapshotV2 | ResearchPlainClipSnapshotV2]
     frameBinding: NotRequired[ResearchFrameBindingV2]
-
-
-class NoteDraftBlock(TypedDict):
-    type: Literal["note_draft"]
-    id: EntityId
-    orderKey: str
-    text: str
-    state: Literal["excluded"]
-    stashOrigin: NotRequired[StashOriginV2]
-    version: EntityVersion
-
-
-class RowAudioSpanIntentV2(TypedDict):
-    id: EntityId
-    startRowId: EntityId
-    endRowId: EntityId
-    source: RowAudioSourceV2
-    role: NotRequired[RowAudioRoleV2]
-    settings: Settings
-    timing: NotRequired[MusicCueTimingV2]
-    review: NotRequired[RowAudioReviewV2]
 
 
 class VisualOnlyBlockV2(TypedDict):
@@ -1328,6 +1479,7 @@ class RowStashBundleV2(TypedDict):
     rows: list[StashedRowV2]
     supportingItems: list[SupportingItemV2]
     originalGap: NotRequired[RowGapV2]
+    originalVisualCue: NotRequired[OriginalVisualCueV2]
     originalFollowingSection: NotRequired[OriginalFollowingSection]
 
 
@@ -1364,5 +1516,6 @@ class ScriptDocumentV2(TypedDict):
     stashGroups: NotRequired[list[StashRowGroupV2]]
     stashResearchItems: NotRequired[list[StashResearchItemV2]]
     rowTransitions: NotRequired[list[RowTransitionIntentV2]]
+    introOutro: NotRequired[list[IntroOutroV2]]
     rowAudioSpans: NotRequired[list[RowAudioSpanIntentV2]]
     rowReferences: NotRequired[list[OpaqueRowReferenceV2]]

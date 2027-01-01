@@ -12,7 +12,7 @@ import { loadFidelityInputs, stageDesign,
 import { LAUNCH_ARGS,
   startStaticServer, STAGING_ROOT } from "../visual-fidelity-capture.mjs";
 
-import { enrolledContext, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
+import { enrolledContext, holdCommentRefresh, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
 import { parseShard } from "./shard.mjs";
 import { captureComposition, loadCompositionCoverage, proveCompositionNegativeControl } from "./composition-coverage.mjs";
@@ -109,7 +109,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
   const loadedChecks = await loadSeedChecks(new URL(".", import.meta.url),
     new URL("../../packages/project-service-host/browser/next/", import.meta.url),
     { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY), shard: parseShard(process.env.DF_NEXT_SEED_SHARD) });
-  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved, account, viewer, people }) => {
+  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved, account, viewer, editor, people }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     assertCutaway(saved, report);
     assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
@@ -164,6 +164,9 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           assert.equal(await entry.locator("#home-view, #script-rows").count(), 0, "the old editor is not at /");
         } finally { await entry.close(); }
         const next = await context.newPage();
+        // Use the existing hidden-page fixture to pause background reads, including
+        // Clip Breaker polling. The recorder still counts every interaction request.
+        await holdCommentRefresh(next);
         const { requests, frames, settled } = recordNextRequests(next, origin);
         const responses = [];
         next.on("response", (res) => responses.push({ url: res.url(), status: res.status(), response: res }));
@@ -199,7 +202,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         const url = origin + "/next/?project=" + projectId;
 
         const ctx = { next, page, origin, url, projectId, saved, report, inputs,
-          browser, server, staged, evidence, requests, frames, responses, frame, account, viewer, people, readSaved };
+          browser, server, staged, evidence, requests, frames, responses, frame, account, viewer, editor, people, readSaved };
         for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
           const size = { width, height };
           await next.setViewportSize({ width, height });
@@ -370,6 +373,6 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         console.log("Seed check seconds:", JSON.stringify(checks.seconds()));
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }
-  }, { viewer: loadedChecks.some(check => ["z35-viewer", "z30-on-camera", "z21-narration", "z32-cards", "z33-graphics", "z56-sorting", "z11-row2", "z57-stash-actions"].includes(check.id)) });
+  }, { editor: loadedChecks.some(check => check.id === "unavailable-controls"), viewer: loadedChecks.some(check => ["unavailable-controls", "z35-viewer", "z30-on-camera", "z21-narration", "z32-cards", "z33-graphics", "z56-sorting", "z11-row2", "z57-stash-actions"].includes(check.id)) });
   console.log("Seeded next inventory:", JSON.stringify(report.inventory));
 });

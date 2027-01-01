@@ -1,3 +1,5 @@
+import { commentCardOwner } from "./comment-model.js";
+
 const recentEditMs = 5000;
 
 /** One browser collaboration client for one project and account access epoch. */
@@ -245,7 +247,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     extrasUndo.push({ label, order: ++actionOrder, extras });
     notify();
   }
-  function replayLive(direction) {
+  function replayLive(direction, joined) {
     if (!canChange()) return false;
     const action = history(direction).at(-1);
     if (!action || action.extras) return false;
@@ -260,7 +262,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     replaying = true;
     try {
       manager.stopCapturing();
-      if (!manager[direction]()) return false;
+      if (!(joined ? client.undoJoin(joined.id) : manager[direction]())) return false;
       opposite.at(-1).meta.set(actionKey, action);
       return true;
     } finally {
@@ -304,7 +306,8 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
     editRow: module.applyRowEditV2,
     sameSpoken: module.sameNarrationSpokenWordsV2,
     sameCommentRow: module.sameJson,
-    watchRowText: (rowId, text) => module.watchDraftRowText(client, rowId, text),
+    watchRowText: (rowId, text, field) => module.watchDraftRowText(client, rowId, text, field),
+    watchStoredChange: () => client.watchStoredChange(),
     async captureCommentAnchor(basis, anchor) {
       const status = client.status;
       const synchronized = () => !socketSignal.aborted && !held && client.hasAcknowledgedDocument &&
@@ -373,7 +376,7 @@ export async function openLiveAuthoring(access, generation, { signal, onAccessEn
       client.retry();
       reconnectNow();
     },
-    undo() { return replayLive("undo"); },
+    undo(joined) { return replayLive("undo", joined); },
     redo() { return replayLive("redo"); },
     /** Close the connection but keep the client; `resume` opens it again with a new ticket. */
     pause() {
@@ -421,13 +424,8 @@ export async function captureSavedCommentAnchor(access, head, anchor, signal) {
     const liveRow = client.read().document?.activeDraft.blocks.find(block => block.id === anchor.blockId);
     if (!row || !liveRow || !module.sameJson(row, liveRow)) return null;
     if (anchor.kind === "card") {
-      const ids = row.type === "narration" ? [
-        ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => slot.id),
-        ...(row.unattachedVisuals ?? []).map(item => item.slotId),
-      ] : row.type === "visual_only" ? [row.payload.payloadId,
-        ...(row.additionalVisuals ?? []).map(item => item.payload.payloadId)] : [];
       if (head.document.activeDraft.blocks.filter(block => block.id === row.id).length !== 1 ||
-          ids.filter(id => id === anchor.cardId).length !== 1) return null;
+          !commentCardOwner(row, anchor.cardId)) return null;
     }
     const result = await module.captureLiveCommentAnchor(client.doc, status, anchor);
     return exact() ? result : null;

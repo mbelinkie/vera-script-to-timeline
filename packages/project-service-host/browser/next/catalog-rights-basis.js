@@ -1,3 +1,4 @@
+import { condition } from "./unavailable-control.js";
 import { rightsBasisLabels } from "./catalog-settings-client.js";
 import { savedTime } from "./setting-controller.js";
 import { button, card, cardHead, note, show, unwired } from "./settings-dom.js";
@@ -23,7 +24,7 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly, drafts }) 
   const question = h("span", "ps-rights-question");
   const confirm = button(h, "Confirm for this project", " ps-btn-gold");
   const cancel = button(h, "Cancel");
-  const actions = h("div", "ps-actions", null, client ? confirm : unwired(confirm));
+  const actions = h("div", "ps-actions", null, client ? confirm : unwired(confirm, false, condition("settings.catalog.rights-basis.no-client")));
   const editor = h("div", "ps-stack", null, group, actions);
   const change = button(h, "Change basis…", " ps-start");
   const status = h("span", "ps-note", { role: "status" });
@@ -32,10 +33,12 @@ export function mountCatalogRightsBasis({ h, add, settings, readOnly, drafts }) 
   const body = h("div", "ps-stack");
   const row = add(card(h, "rights", cardHead(h, "Rights basis", client && chip),
     note(h, "The project’s one confirmation of the basis for using its footage. A Producer confirms it once, for the whole project.")));
+  row.setAttribute("data-audit-catalog-client", String(!!client));
+  confirm.setAttribute("data-catalog-control", "rights-basis");
   const fields = Object.entries(rightsBasisLabels).map(([basis, label]) => {
-    const input = h("input", "", { type: "radio", name: "ps-rights", value: basis });
+    const input = h("input", "", { type: "radio", name: "ps-rights", value: basis, "data-catalog-control": "rights-basis" });
     const title = h("span", "ps-option-name", null, label);
-    group.append(h("label", "ps-option", null, client ? input : unwired(input),
+    group.append(h("label", "ps-option", null, client ? input : unwired(input, false, condition("settings.catalog.rights-basis.no-client")),
       h("span", "ps-option-text", null, title, note(h, descriptions[basis]))));
     return { input, title, basis, label };
   });

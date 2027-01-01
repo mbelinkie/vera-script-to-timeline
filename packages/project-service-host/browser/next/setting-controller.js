@@ -6,6 +6,29 @@ const digest = value => typeof value === "string" && value.length === 71 && /^sh
 export const uuid = value => typeof value === "string" && value.length === 36 && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 export const savedTime = date => new Intl.DateTimeFormat("en-GB", { hour: "numeric", minute: "2-digit", hourCycle: "h12" }).format(date);
 
+/** Use attribution only when it belongs to the value and revision the browser read back. */
+export async function readConflictAttribution(response, current, setting, same) {
+  const refusal = await response.json().catch(() => null);
+  return conflictAttribution(refusal, current, setting, same);
+}
+
+export function conflictAttribution(change, current, setting, same) {
+  if (!record(change)) return null;
+  const version = setting === undefined ? change.currentProjectVersion : change.currentSettingsRevision;
+  if (version !== current.revision || change.setting !== setting ||
+      !Object.hasOwn(change, "currentValue") || !same(change.currentValue, current.stored)) return null;
+  const changedAt = typeof change.currentChangedAt === "string" ? Date.parse(change.currentChangedAt) : NaN;
+  if (!Number.isFinite(changedAt)) return null;
+  const name = typeof change.currentChangedBy === "string" ? change.currentChangedBy.trim() : "";
+  const time = savedTime(new Date(changedAt));
+  return { name, saved: `saved${name ? " by " + name : ""} at ${time}` };
+}
+
+export function settingsReadbackPath(path, patch) {
+  if (patch?.setting === undefined) return path;
+  return path + "?" + new URLSearchParams({ setting: patch.setting, baseSettingsRevision: String(patch.baseSettingsRevision) });
+}
+
 /** Someone who can no longer save sees what is in effect. Their unsaved change waits in case they can again. */
 export const readerView = data => data.current && ["ready", "failed", "conflict"].includes(data.phase)
   ? { ...data, phase: "ready", draft: data.current.value, message: "", ...("intended" in data ? { intended: null } : {}) } : data;
@@ -21,10 +44,10 @@ export function sameJson(a, b) {
  * A key of the project settings document.
  * effective: the server also returns this key with its default filled in, and must agree with ours.
  */
-export function settingKind({ key, defaultValue, valid, label, same = sameJson, effective = false, note = "" }) {
+export function settingKind({ key, defaultValue, valid, label, same = sameJson, effective = false, note = "", readFailure }) {
   const nullable = (a, b) => a === null || b === null ? a === b : same(a, b);
   return {
-    defaultValue, valid, label, note, same: nullable,
+    defaultValue, valid, label, note, readFailure, same: nullable,
     path: projectId => "/authoring/projects/" + projectId + "/settings",
     read(view, projectId) {
       if (!uuid(projectId) || !record(view) || view.projectId !== projectId || !revision(view.settingsRevision) ||
@@ -74,22 +97,24 @@ export function createSettingController(kind, access, { request = access.request
     data = { ...data, ...patch };
     for (const listener of listeners) listener(state());
   };
-  const send = (method, body) => request(path, {
+  const send = (method, body, target = path) => request(target, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(12_000)]),
     headers: { ...access.headers, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  async function read() {
-    const response = await send("GET");
+  async function read(patch) {
+    const response = await send("GET", undefined, settingsReadbackPath(path, patch));
     if (!response.ok) throw new Error("Settings unavailable");
-    const current = kind.read(await response.json(), projectId);
+    const view = await response.json();
+    const current = kind.read(view, projectId);
     // A previously verified head must never move backwards or change digest in place.
     if (data.current && (current.revision < data.current.revision ||
         (current.revision === data.current.revision && current.digest !== data.current.digest))) {
       throw new Error("Stale settings receipt");
     }
-    return current;
+    const attribution = patch?.setting === undefined ? null : conflictAttribution(view.settingChange, current, patch.setting, kind.same);
+    return attribution ? { ...current, attribution } : current;
   }
   const editable = () => ["ready", "failed", "conflict"].includes(data.phase);
   const confirm = current => emit({ phase: "ready", current, intended: null, draft: structuredClone(current.value),
@@ -98,11 +123,12 @@ export function createSettingController(kind, access, { request = access.request
   async function settle(patch) {
     const before = data.current;
     let current;
-    try { current = await read(); } catch { return false; }
+    try { current = await read(patch); } catch { return false; }
     if (disposed()) return true;
     if (current.revision > before.revision && kind.same(current.stored, kind.valueOf(patch))) confirm(current);
     else if (!kind.same(current.stored, before.stored)) {
-      emit({ phase: "conflict", current, message: conflictMessage(kind, current.value, kind.valueOf(patch)) });
+      emit({ phase: "conflict", current, conflictName: current.attribution?.name,
+        message: conflictMessage(kind, current.value, kind.valueOf(patch), current.attribution) });
     } else {
       pendingPatch = patch; // The same envelope is safe to resend even if the first one lands late.
       emit({ phase: "failed", current,
@@ -120,13 +146,14 @@ export function createSettingController(kind, access, { request = access.request
       const current = await read();
       emit({ phase: "ready", current, draft: structuredClone(current.value), message: "" });
     } catch {
-      emit({ phase: "unavailable", message: "Could not read project settings. Retry before saving." });
+      emit({ phase: "unavailable", message: kind.readFailure ?? "Could not read project settings. Retry before saving." });
     }
   }
   async function deliver(patch) {
     if (disposed() || !canWrite() || busy()) return;
     const value = kind.valueOf(patch);
-    emit({ phase: "saving", intended: value, draft: structuredClone(value ?? kind.defaultValue), message: "Saving…" });
+    emit({ phase: "saving", intended: value, draft: structuredClone(value ?? kind.defaultValue),
+      conflictName: undefined, message: "Saving…" });
     if (disposed()) return;
     let response;
     try {
@@ -143,8 +170,17 @@ export function createSettingController(kind, access, { request = access.request
     pendingPatch = null;
     try {
       if (response.status === 409) {
-        const current = await read();
-        emit({ phase: "conflict", current, message: conflictMessage(kind, current.value, value) });
+        const refusal = kind.conflictRefusal?.(await response.clone().json().catch(() => null));
+        const current = await read(patch);
+        if (refusal) {
+          // A semantic refusal is not an optimistic revision conflict. Never
+          // offer to replay the same impossible settings transaction.
+          emit({ phase: "unavailable", current, intended: null, draft: structuredClone(current.value), message: refusal });
+          return;
+        }
+        const attribution = current.attribution ?? await readConflictAttribution(response, current, patch.setting, kind.same);
+        emit({ phase: "conflict", current, conflictName: attribution?.name,
+          message: conflictMessage(kind, current.value, value, attribution) });
         return;
       }
       if (response.status >= 500 && await settle(patch)) return;
@@ -216,8 +252,8 @@ export function createSettingController(kind, access, { request = access.request
   };
 }
 
-// The server does not say who saved the newer value or when, so neither does this.
-const conflictMessage = (kind, current, mine) => "Now in effect: " + kind.label(current) + ". Your change, " +
+const conflictMessage = (kind, current, mine, attribution) => "Now in effect: " + kind.label(current) +
+  (attribution ? ", " + attribution.saved : "") + ". Your change, " +
   kind.label(mine) + ", wasn’t saved. It’s kept here so you can apply it again.";
 
 /** A failed save keeps the attempted value on show; an unknown read is never presented as the default. */

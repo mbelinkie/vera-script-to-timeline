@@ -65,10 +65,9 @@ function messageFacts(message, index, type, actorId) {
   }))};
 }
 
-// r36 adds a system line when a thread is resolved or reopened (cmResolve). The
+// r36 adds a system line for resolution changes and explicit reattachments. The
 // saved history gives that order; if it does not account for every message, the
-// messages are shown alone. Reattachment lines need the target's name, which
-// the history does not keep, so they are left out.
+// messages are shown alone.
 function entries(thread, history, actorId) {
   const messages = thread.messages.map((message, index) => ({...personEntry(message),
     ...(actorId !== undefined && {message: {...messageFacts(message, index, typeOf(thread), actorId),
@@ -83,6 +82,12 @@ function entries(thread, history, actorId) {
       const timeLabel = commentTime(step.actedAt);
       result.push({system: true, body: step.kind === "resolve" ? "Resolved." : "Reopened.",
         authorLabel: discussionAuthor(step.authorLabel, step.actorId), ...(timeLabel === undefined ? {} : {timeLabel})});
+    } else if (step?.kind === "reattach") {
+      const label = displayLabel(step.targetLabel);
+      const authorLabel = discussionAuthor(step.authorLabel, step.actorId);
+      const timeLabel = commentTime(step.actedAt);
+      result.push({system: true, body: label ? "Reattached to " + label + "." : "Reattached.",
+        ...(authorLabel !== "Unknown author" && {authorLabel}), ...(timeLabel !== undefined && {timeLabel})});
     }
   }
   return next === messages.length ? result : messages;
@@ -93,6 +98,7 @@ function entries(thread, history, actorId) {
 const explanations = {
   "Words edited": "The selected words were edited, so the discussion isn’t attached to anything.",
   "Visual removed": "The visual is no longer in its row.",
+  "Shot replaced": "The shot this discussion was attached to was replaced.",
   "Visual no longer attached": "The discussion is no longer attached to this visual.",
   "Rows moved apart": "These rows are no longer next to each other.",
   "Gap no longer attached": "The discussion is no longer attached to this gap.",
@@ -100,7 +106,7 @@ const explanations = {
   "Row in Stash": "Its row was stashed.",
   "Row deleted": "Its row was deleted.",
 };
-const locationKeys = {"Words edited": "edited", "Visual removed": "removed", "Rows moved apart": "moved",
+const locationKeys = {"Words edited": "edited", "Visual removed": "removed", "Shot replaced": "replaced", "Rows moved apart": "moved",
   "Row in Stash": "stash", "Row deleted": "deleted"};
 
 const activeText = ({thread, attached}) => attached && !thread.resolved && thread.attachment.anchor.kind === "text";
@@ -284,10 +290,12 @@ export function reattachCards(head) {
     const cards = row.type === "narration" ? [
       ...(row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content").map(slot => [slot.id, slot.payload]),
       ...(row.unattachedVisuals ?? []).map(item => [item.slotId, item.payload]),
+      ...(row.overlayEvents ?? []).map(event => [event.id, event.payload]),
     ] : row.type === "visual_only" ? [[row.payload.payloadId, row.payload],
       ...(row.additionalVisuals ?? []).map(item => [item.payload.payloadId, item.payload])] : [];
     return cards.filter(([id]) => id && cards.filter(([other]) => other === id).length === 1)
       .map(([cardId]) => ({kind: "card", blockId: row.id, cardId}))
+      .filter(anchor => cardAnchorPayload(head.document, anchor))
       .map(anchor => ({anchor, label: (cardDiscussionTitle(head.document, anchor) ?? "Visual") +
         " · in " + quote(firstLast(row.text) || "visual row")}));
   });

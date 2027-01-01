@@ -15,15 +15,16 @@ import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from 
 import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.json" with { type: "json" };
 import { singleTable, tableDocument, tableIds, tableRows, tokenId, wordAnchor } from "../../contracts/test/table-fixtures.js";
 import { checkTable } from "../browser/table-paste.js";
+import { matchesExtraCueRestore } from "../browser/next/z68-extras-model.js";
 import type { TableLimits } from "../browser/table-paste.js";
 import { applyRowEditV2, createResearchClipOccurrenceV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, snapshotResearchCandidateV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
-import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
-import { checkedDocument, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
+import type { NarrationBlockV2, ResearchQuotePassageV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { checkedDocument, createProjectApiHandler, PROJECT_SETTINGS_DEFAULTS, type DocumentView } from "@vera/project-documents";
 import { harness } from "../../project-documents/test/helpers.js";
-import { boundPrimaryFixture, noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
+import { boundPrimaryFixture, libraryResearchCandidate, noSpeechResearchCandidate, plainLibraryClip, playerResearchCandidate, researchCandidate, researchId, researchNote, researchStashFixture, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
@@ -36,7 +37,9 @@ import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "..
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { presenterRecordingStatusV2 } from "@vera/contracts/presenter-recording-status";
 import { withClashingPassage } from "./prompter-collision-fixture.js";
+import { frozenWatchPagePreparer } from "../src/youtube-page-build.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
+import { captureFixture as pageFixture } from "./youtube-presentation-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 
@@ -246,6 +249,25 @@ it("#2226 placement rename checks edit authorization before preparing the comman
   const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
   expect((await post("command", { document, command, expectedRowEditRevision: document.rowEditRevision ?? 0 },
     { "X-VERA-Session": sessionProof })).status).toBe(403);
+  expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
+});
+
+it("#2252 local authoring checks edit authorization before preparing a selected-words Stash", async () => {
+  const { document, source } = pictureMoveFixture();
+  const token = source.tokens[0]!.id;
+  const command = { kind: "stash_selected_words", rowId: source.id,
+    words: { startTokenId: token, endTokenId: token }, bundleId: randomUUID(), stashRowId: randomUUID() };
+  const authorize = vi.fn(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  const origin = "http://127.0.0.1:38429";
+  const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, vi.fn(), undefined, false, authorize);
+  const post = async (path: string, value: unknown, headers: Record<string, string>) => await host.handle(new Request(`${origin}/authoring/${path}`, {
+    method: "POST", body: JSON.stringify(value),
+    headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin, ...headers },
+  })) as Response;
+  const { sessionProof } = await (await post("session", {}, { "X-VERA-Launch": host.launchCode })).json() as { sessionProof: string };
+  const denied = await post("command", { document, command }, { "X-VERA-Session": sessionProof });
+  expect(denied.status, "local selected-word Stash edit authorization").toBe(403);
+  expect(await denied.json()).toEqual({ error: "action_not_allowed" });
   expect(authorize).toHaveBeenCalledExactlyOnceWith(document.projectId, "edit_document");
 });
 
@@ -662,6 +684,80 @@ describe("browser Sorting trial HTTP boundary", () => {
     expect(sorting.ok, JSON.stringify(sorting.diagnostics)).toBe(true);
     expect(sorting.document.stash?.flatMap((bundle) => bundle.rows).some((row) => row.id === transfer.stashRowId) ?? false).toBe(true);
     expect(narration(sorting.document).text).toBe(source.text);
+  });
+
+  it("#2239 restores the original cue in an authorized atomic batch; stale or denied replay writes nothing", async () => {
+    const f = fixture();
+    const row = f.head.document.activeDraft.blocks.find(block => block.id === f.source.id);
+    if (row?.type !== "narration" || !row.primaryVisualSequence) throw new Error("fixture narration missing");
+    const slot = row.primaryVisualSequence.slots.find(item => item.kind === "content" && item.payload.kind === "visual");
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture visual missing");
+    slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
+    slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+    const stashRowId = randomUUID(), bundleId = randomUUID(), destinationSlotId = randomUUID();
+    const stashed = applyRowEditV2(f.head.document, f.head.document.rowEditRevision ?? 0, {
+      kind: "stash_visual", rowId: row.id, slotId: slot.id, bundleId, stashRowId,
+      sectionId: null, parentRowId: null, afterRowId: null,
+    });
+    expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+    const saved = checkedDocument(stashed.document, f.head.projectId);
+    f.head.document = saved.document;
+    f.head.digest = saved.digest;
+    const before = structuredClone(saved.document);
+    const originCue = before.stash?.find(bundle => bundle.id === bundleId)?.originalVisualCue;
+    if (!originCue) throw new Error("original cue missing");
+    expect(originCue.rowId).toBe(row.id);
+    const receiving = before.activeDraft.blocks.find(block => block.id === row.id);
+    if (receiving?.type !== "narration" || !receiving.primaryVisualSequence) throw new Error("receiver missing");
+    const insert = { kind: "command", command: { kind: "insert_stash_visual", stashRowId,
+      destinationRowId: row.id, destinationSlotId } };
+    const attach = { kind: "visual", expectedSequenceVersion: receiving.primaryVisualSequence.version + 1,
+      command: { kind: "attach_visual_to_words", blockId: row.id, slotId: destinationSlotId,
+        startTokenId: originCue.startTokenId, endTokenId: originCue.endTokenId, restoreCutaways: originCue.cameraCutaways ?? [] } };
+    const batch = { kind: "batch", operations: [insert, attach] };
+    const body = { expectedRevision: f.head.revision, expectedDigest: f.head.digest, operations: [batch],
+      action: "accept", outcome: "all" };
+    const origin = "http://127.0.0.1:38429";
+    let role = "viewer";
+    const projects = vi.fn((request: Request) => {
+      expect(request.method).toBe("GET");
+      if (new URL(request.url).pathname.endsWith("/access")) return Promise.resolve(Response.json({ role }));
+      expect(new URL(request.url).pathname).toBe(`/v1/projects/${f.head.projectId}/document`);
+      return Promise.resolve(Response.json(f.head));
+    });
+    const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, undefined, true);
+    const post = async (payload: unknown) => {
+      const response = await host.handle(new Request(`${origin}/authoring/${f.path}`, {
+        method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+          "Sec-Fetch-Site": "same-origin", Origin: origin }, body: JSON.stringify(payload),
+      }));
+      if (!response) throw new Error("Missing account response");
+      return response;
+    };
+    expect((await post(body)).status).toBe(403);
+    expect(projects).toHaveBeenCalledTimes(1);
+    role = "editor";
+    expect((await post({ ...body, expectedRevision: f.head.revision - 1 })).status).toBe(409);
+    const bad = await post({ ...body, operations: [{ ...batch, operations: [insert,
+      { ...attach, expectedSequenceVersion: attach.expectedSequenceVersion + 1 }] }] });
+    expect(await bad.json()).toMatchObject({ ok: false, diagnostics: [{ code: "SEQUENCE_VERSION_STALE" }] });
+    expect(f.head.document).toEqual(before);
+    const accepted = await (await post(body)).json() as CommandResult & { changed: boolean };
+    expect(accepted.ok, JSON.stringify(accepted.diagnostics)).toBe(true);
+    expect(matchesExtraCueRestore(before, batch, accepted)).toBe(true);
+    expect(accepted.changed).toBe(true);
+    expect(accepted.document.rowEditRevision).toBe((before.rowEditRevision ?? 0) + 1);
+    expect(accepted.document.stash?.some(bundle => bundle.id === bundleId)).not.toBe(true);
+    const cards = projectPrimarySequenceV2(accepted.document).rows.find(item => item.blockId === row.id)?.cards;
+    const first = receiving.tokens.filter(token => token.spoken !== false).findIndex(token => token.id === originCue.startTokenId);
+    const last = receiving.tokens.filter(token => token.spoken !== false).findIndex(token => token.id === originCue.endTokenId);
+    expect(cards?.find(card => card.slotId === destinationSlotId)).toMatchObject({
+      startTokenIndex: first, endTokenIndexExclusive: last + 1,
+    });
+    // No PUT was made by the replay and even the refused second operation left the source intact.
+    expect(f.head.document).toEqual(before);
+    role = "viewer";
+    expect((await post(body)).status).toBe(403);
   });
 
   it("keeps an independently inserted Stash visual with sorting-only and restores it with edits-only", async () => {
@@ -1268,6 +1364,15 @@ describe("browser transition menu commands (#1033)", () => {
     } };
     expect([...transitionMenu.inMenu, ...transitionMenu.outsideMenu].find(entry => entry.id === cross)?.recoveries,
       "retained edit recoveries").toContainEqual(settings);
+    // #1178: the author hears why saved values stopped fitting, and nothing while they still fit.
+    const fit = async (next: ScriptDocumentV2) => await (await authorized("projection", { document: next, includeTransitionMenu: true,
+      transitionDivider: { transitionId: pair.transitionId, fromRowId: source.id, toRowId: narrated.id } })).json() as Record<string, unknown>;
+    expect(await fit(curated.document)).not.toHaveProperty("transitionEditProblem");
+    const tooLong = structuredClone(curated.document);
+    tooLong.rowTransitions![0]!.settings = { durationFrames: 200, alignment: "center" };
+    saved.set(++revision, tooLong);
+    expect(await fit(tooLong)).toMatchObject({ transitionEditSettings: { durationFrames: 200, alignment: "center" },
+      transitionEditProblem: expect.stringMatching(/^Insufficient source handles/u) as unknown });
   });
 
   it("refuses a geometry-legal edit that the current Build target cannot deliver", async () => {
@@ -1562,14 +1667,17 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     extraVisibleProjects: [] as Array<{ id: string; name: string }>,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
+    quoteImportProvenance: undefined as unknown, stillImportProvenance: undefined as unknown, audioImportProvenance: undefined as unknown,
     quoteLogger: undefined as string | undefined, quoteSourceSubtype: undefined as string | undefined,
-    quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT,
+    quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT, missingQuote: false, missingQuoteSource: false,
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
-    clipStatus: 0, labelStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1 };
+    clipStatus: 0, labelStatus: 0, lateClipStatus: 0, olderResearch: false, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, extraClipsFirst: false, playerDetail: undefined as ReturnType<typeof playerResearchCandidate> | undefined, quoteTotal: 1,
+    preLibraryCatalog: false, libraryClip: undefined as ReturnType<typeof libraryResearchCandidate> | undefined,
+    missingClipPreview: false };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1595,12 +1703,13 @@ function fakeResearchCatalog() {
       return Promise.resolve(new Response(null, { status: state.clipStatus }));
     }
     const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: state.quoteProject,
-      sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, createdBy: state.quoteLogger, content: {
+      sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, createdBy: state.quoteLogger,
+      importProvenance: state.quoteImportProvenance, content: {
         text: "This is the longer original quotation.", latestDisplayText: state.quoteDisplayText,
         speaker: "Sam Producer", hidden: RESEARCH_SECRET,
       } };
     const audio = { kind: "audio", id: RESEARCH_AUDIO, projectId: RESEARCH_PROJECT,
-      sourceId: RESEARCH_AUDIO_SOURCE, version: state.audioVersion, content: {
+      sourceId: RESEARCH_AUDIO_SOURCE, version: state.audioVersion, importProvenance: state.audioImportProvenance, content: {
         title: "Named interview", startMs: 100, endMs: 400, role: "speech", text: "A saved speech excerpt",
       } };
     if (pathname === `${project}/items` && searchParams.get("kind") === "audio") {
@@ -1627,6 +1736,7 @@ function fakeResearchCatalog() {
       return Promise.resolve(Response.json(all.slice(offset, offset + limit)));
     }
     if (pathname === `${project}/items/${RESEARCH_QUOTE}`) {
+      if (state.missingQuote) return Promise.resolve(new Response(null, { status: 404 }));
       if (init?.method === "PATCH") {
         const { latestDisplayText, expectedVersion } = JSON.parse(typeof init.body === "string" ? init.body : "") as {
           latestDisplayText: string; expectedVersion: number;
@@ -1639,6 +1749,7 @@ function fakeResearchCatalog() {
       }
       return Promise.resolve(Response.json(quote));
     }
+    if (pathname === `${project}/sources/${RESEARCH_QUOTE_SOURCE}` && state.missingQuoteSource) return Promise.resolve(new Response(null, { status: 404 }));
     if (pathname === `${project}/sources/${RESEARCH_QUOTE_SOURCE}`) return Promise.resolve(Response.json({
       id: RESEARCH_QUOTE_SOURCE, projectId: RESEARCH_PROJECT, kind: "offline", details: { subtype: state.quoteSourceSubtype },
       bibliography: { title: { value: "A synthetic source" } }, hidden: RESEARCH_SECRET,
@@ -1667,12 +1778,13 @@ function fakeResearchCatalog() {
       bibliography: { title: { value: "Synthetic photo source" } },
     }));
     const still = { kind: "still", id: RESEARCH_STILL, projectId: state.stillProject,
-      sourceId: RESEARCH_STILL_SOURCE, version: state.stillVersion, content: { title: "Saved photo",
+      sourceId: RESEARCH_STILL_SOURCE, version: state.stillVersion, importProvenance: state.stillImportProvenance, content: { title: "Saved photo",
         credit: "Test photographer", licence: "Test permission", hiddenBearer: RESEARCH_SECRET } };
     if (pathname === `${project}/items`) return Promise.resolve(Response.json([
       still, { ...still, id: LEGACY_STILL },
     ]));
     if (pathname === `${project}/items/${RESEARCH_STILL}`) return Promise.resolve(Response.json(still));
+    if (pathname.startsWith(`${project}/items/`)) return Promise.resolve(new Response(null, { status: 404 }));
     if (pathname === `${project}/stills/${LEGACY_STILL}/assets` ||
         (state.missingStill && pathname === `${project}/stills/${RESEARCH_STILL}/assets`)) {
       return Promise.resolve(new Response(null, { status: 404 }));
@@ -1716,10 +1828,13 @@ function fakeResearchCatalog() {
       return Promise.resolve(Response.json([clip, ...state.extraClips].slice(0, 500)));
     }
     if (pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/clip-catalog`) {
+      const includeLibrary = searchParams.get("includeLibraryClips") === "true";
+      if (includeLibrary && state.preLibraryCatalog) return Promise.resolve(new Response(null, { status: 400 }));
       const rows = [
         ...(state.extraClipsFirst ? state.extraClips : []),
         ...(state.clipIncluded ? [clip] : []),
         ...(!state.extraClipsFirst ? state.extraClips : []),
+        ...(includeLibrary && state.libraryClip ? [state.libraryClip] : []),
       ];
       const cursor = searchParams.get("cursor");
       const offset = cursor ? Number(cursor.slice("pageoffset".length)) : 0;
@@ -1727,6 +1842,14 @@ function fakeResearchCatalog() {
       if (searchParams.get("limit") !== "50") return Promise.resolve(new Response(null, { status: 400 }));
       return Promise.resolve(Response.json({ projectId: RESEARCH_PROJECT, clips: rows.slice(offset, offset + 50),
         nextCursor: offset + 50 < rows.length ? "pageoffset" + (offset + 50) : null, syncCursor: "123" }));
+    }
+    if (state.libraryClip && pathname === `/api/authoring/projects/${RESEARCH_PROJECT}/library-clips/${state.libraryClip.id}`) {
+      return Promise.resolve(searchParams.get("version") === String(state.libraryClip.version)
+        ? Response.json(state.libraryClip) : new Response(null, { status: 409 }));
+    }
+    if (state.libraryClip && pathname === `${project}/local-files/${state.libraryClip.source.id}/preview`) {
+      return Promise.resolve(state.missingClipPreview ? new Response(null, { status: 404 }) :
+        new Response("synthetic preview bytes", { headers: { "Content-Type": "video/mp4" } }));
     }
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) {
       if (init?.method === "PATCH") {
@@ -1752,6 +1875,7 @@ function fakeResearchCatalog() {
       (await client.readQuotePicture(projectId, quote))?.picture ?? null,
     quoteThumbnail: (projectId: string, quote: Awaited<ReturnType<typeof client.quote>>, signal?: AbortSignal) =>
       client.readQuotePicture(projectId, quote, true, signal),
+    quotePassage: vi.fn<NonNullable<AuthoringResearchCatalog["quotePassage"]>>(() => Promise.resolve(null)),
     retainedQuotePicture: vi.fn(() => Promise.resolve(thumbnailBytes)),
   }, state, calls };
 }
@@ -1766,7 +1890,9 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   const projects = vi.fn<(request: Request) => Promise<Response>>((request) =>
     Promise.resolve(new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/quote-template-options`
       ? Response.json({ projectId: TIMELINE_PROJECT, settings: null, choices: [] })
-      : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+      : new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/settings`
+        ? Response.json({ settings: null })
+        : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
   const readSavedHead = vi.fn<(request: Request) => Promise<Response>>(() =>
     Promise.resolve(Response.json({ error: "unexpected_saved_head" }, { status: 500 })));
   // Keep the shared fake for tests that replace methods during a request.
@@ -1785,7 +1911,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
     headers: {
       "X-VERA-Authoring": opts.marker ?? "1", "Sec-Fetch-Site": opts.site ?? "same-origin",
       Origin: opts.origin ?? origin,
-      ...(path === "research-clip-label" ? { "Content-Type": "application/json" } : {}),
+      ...(opts.body !== undefined ? { "Content-Type": "application/json" } : {}),
       ...(opts.session ? { "X-VERA-Session": opts.session } : {}),
       ...(opts.launch ? { "X-VERA-Launch": opts.launch } : {}),
     },
@@ -1844,17 +1970,22 @@ describe("Library badge counts", () => {
 
   it("keeps the supported Footage catalog and badge available beside a player-marked row", async () => {
     const { h, head } = await setupCounts();
-    h.fake.state.extraClips = [playerResearchCandidate()];
+    const player = playerResearchCandidate();
+    h.fake.state.extraClips = [player];
     const before = structuredClone(head);
     for (const [include, playerFirst] of [[true, false], [true, true], [false, true]] as const) {
       h.fake.state.clipIncluded = include;
       h.fake.state.extraClipsFirst = playerFirst;
       const list = await h.read(`${catalog}/clips`);
       expect(list.status).toBe(200);
-      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [], labelWrites: true });
+      expect(await list.json()).toEqual({ clips: include ? [researchCandidate()] : [], labelWrites: true,
+        plainClips: [{ form: "player_range", transcriptEvidence: "none", researchProjectId: player.projectId,
+          clipId: player.id, clipVersion: player.version, sourceId: player.catalogVideoId,
+          source: { title: player.video.title, url: player.video.canonicalUrl, youtubeVideoId: player.video.youtubeVideoId },
+          startMs: player.selection.sourceStartMs, endMs: player.selection.sourceEndMs }] });
       const badge = await h.read(path);
       expect(badge.status).toBe(200);
-      expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 1 : 0 });
+      expect(await badge.json()).toEqual({ quotes: 1, clips: include ? 2 : 1 });
     }
     expect(head).toEqual(before);
     expect(h.projects).not.toHaveBeenCalled();
@@ -1870,10 +2001,11 @@ describe("Library badge counts", () => {
     ];
     const list = await h.read(`${catalog}/clips`);
     expect(list.status).toBe(200);
-    const { clips } = await list.json() as { clips: unknown[] };
+    const { clips, plainClips } = await list.json() as { clips: unknown[]; plainClips: unknown[] };
     expect(clips).toHaveLength(502);
+    expect(plainClips).toMatchObject([{ form: "player_range", clipId: playerResearchCandidate().id }]);
     expect(clips.at(-1)).toEqual(oldest);
-    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 502 });
+    expect(await (await h.read(path)).json()).toEqual({ quotes: 1, clips: 503 });
     expect(h.fake.calls.filter(call => call.pathname.endsWith("/clip-catalog"))).toHaveLength(22);
     h.fake.state.lateClipStatus = 403;
     expect((await h.read(`${catalog}/clips`)).status).toBe(503);
@@ -1900,15 +2032,15 @@ describe("Library badge counts", () => {
 
   it("rechecks Research and Timeline access after complete catalog pagination", async () => {
     const { h } = await setupCounts();
-    const read = h.fake.catalog.clips.bind(h.fake.catalog);
-    h.fake.catalog.clips = async (...args) => {
+    const read = h.fake.catalog.placementCatalog.bind(h.fake.catalog);
+    h.fake.catalog.placementCatalog = async (...args) => {
       const clips = await read(...args);
       h.fake.state.visible = false;
       return clips;
     };
     expect((await h.read(`${catalog}/clips`)).status).toBe(403);
     h.fake.state.visible = true;
-    h.fake.catalog.clips = async (...args) => {
+    h.fake.catalog.placementCatalog = async (...args) => {
       const clips = await read(...args);
       h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
       return clips;
@@ -2125,7 +2257,7 @@ describe("same-origin, independently authorized Research catalog", () => {
     const origin = "http://127.0.0.1:38429";
     const host = createAuthoringHandler(origin, `Bearer ${privateToken}`,
       vi.fn(() => Promise.resolve(Response.json({ error: "unexpected" }, { status: 500 }))));
-    for (const path of ["/", "/research-panel.js", "/footage-player.js", "/contracts/browser/authoring-v2-json.js"]) {
+    for (const path of ["/", "/research-panel.js", "/plain-research-card.js", "/footage-player.js", "/contracts/browser/authoring-v2-json.js"]) {
       const response = await host.handle(new Request(`${origin}${path}`));
       expect(response?.status).toBe(200);
       const csp = response?.headers.get("Content-Security-Policy");
@@ -2204,6 +2336,57 @@ describe("same-origin, independently authorized Research catalog", () => {
     const denied = await h.read(path);
     expect(denied.status).toBe(403);
     expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(2);
+  });
+
+  it("publishes target import marks using only the target roster and never queries the origin", async () => {
+    const h = await researchBrowserRequests();
+    const importer = researchId(719090);
+    const provenance = { originProjectId: OTHER_RESEARCH_PROJECT, originProjectName: "Stored origin name",
+      originItemId: researchId(719091), originVersion: 7, importedBy: importer,
+      importedAt: "2026-08-09T23:30:00Z", operationId: researchId(719092) };
+    const raw = { ...provenance, privateField: RESEARCH_SECRET };
+    h.fake.state.clipExtras = { importProvenance: raw, importedByName: RESEARCH_SECRET };
+    h.fake.state.quoteImportProvenance = raw;
+    h.fake.state.stillImportProvenance = raw;
+    h.fake.state.audioImportProvenance = raw;
+    h.fake.state.members = [member(importer, " Dana Pell ")];
+    const target = `${base}/${RESEARCH_PROJECT}`;
+    const marks = { importProvenance: provenance, importedByName: "Dana Pell" };
+    const quotePath = `${target}/quotes?offset=0`;
+    const stillPath = `${target}/stills?offset=0`;
+    const audioPath = `${target}/audio?offset=12`;
+    const audioDetail = `${target}/audio/${RESEARCH_AUDIO}?version=3`;
+    for (const [path, expected] of [
+      [clipList, { clips: [{ ...marks, id: RESEARCH_CLIP, projectId: RESEARCH_PROJECT, version: researchCandidate().version }] }],
+      [detail, { clip: { ...marks, id: RESEARCH_CLIP, projectId: RESEARCH_PROJECT } }],
+      [quotePath, { quotes: [{ ...marks, itemId: RESEARCH_QUOTE, researchProjectId: RESEARCH_PROJECT }] }],
+      [stillPath, { stills: [{ ...marks, itemId: RESEARCH_STILL, researchProjectId: RESEARCH_PROJECT }] }],
+      [audioPath, { audio: [{ ...marks, selection: { itemId: RESEARCH_AUDIO, researchProjectId: RESEARCH_PROJECT } }] }],
+      [audioDetail, { ...marks, selection: { itemId: RESEARCH_AUDIO, researchProjectId: RESEARCH_PROJECT } }],
+    ] as const) {
+      const response = await h.read(path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const body: unknown = await response.json();
+      expect(body).toMatchObject(expected);
+      expect(JSON.stringify(body)).not.toContain(RESEARCH_SECRET);
+    }
+    expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(6);
+    expect(h.fake.calls.every(call => !call.pathname.includes(OTHER_RESEARCH_PROJECT))).toBe(true);
+    h.fake.state.members = [];
+    const former = await (await h.read(quotePath)).json() as { quotes: unknown[] };
+    expect(former.quotes[0]).toMatchObject({ importProvenance: provenance });
+    expect(former.quotes[0]).not.toHaveProperty("importedByName");
+    h.fake.state.quoteImportProvenance = { ...raw, originProjectId: RESEARCH_PROJECT };
+    const invalid = await (await h.read(quotePath)).json() as { quotes: unknown[] };
+    expect(invalid.quotes[0]).not.toHaveProperty("importProvenance");
+    h.fake.state.visible = false;
+    const before = h.fake.calls.length;
+    expect((await h.read(quotePath)).status).toBe(403);
+    expect(h.fake.calls.slice(before).map(call => call.pathname)).toEqual(["/api/projects"]);
+    const beforeDenied = h.fake.calls.length;
+    expect((await h.read(`research/${OTHER_RESEARCH_PROJECT}/projects/${RESEARCH_PROJECT}/quotes?offset=0`)).status).toBe(403);
+    expect(h.fake.calls).toHaveLength(beforeDenied);
   });
 
   it("keeps every authorized clip unchanged when optional roster reads fail or are malformed", async () => {
@@ -2798,6 +2981,40 @@ describe("protected kept Research stills", () => {
       bearer === `Bearer ${RESEARCH_SECRET}` && redirect === "manual")).toBe(true);
   });
 
+  it("places an exact kept still in a gap and rejects stale, forged or forbidden placements", async () => {
+    const h = await researchBrowserRequests();
+    const request = requestFixture();
+    const before = request.document.activeDraft.blocks[0]!;
+    const after = researchNote(880200);
+    request.document.activeDraft.blocks.push(after);
+    const destination = { sectionId: null, afterRowId: before.id, beforeRowId: after.id };
+    const body = { ...request, placement: { kind: "gap", destination } };
+    const send = (value: unknown = body) => h.read("research-still-insert", { method: "POST", body: value });
+
+    for (const code of ["action_not_allowed", "script_locked"] as const) {
+      h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError(code, 403));
+      expect((await send()).status).toBe(403);
+    }
+    expect(h.fake.calls).toHaveLength(0);
+    expect((await send({ ...body, itemId: researchId(880300) })).status).toBe(404);
+    for (const invalid of [
+      { ...body, expectedDocumentRevision: body.expectedDocumentRevision + 1 },
+      { ...body, placement: { kind: "gap", destination: { ...destination, beforeRowId: researchId(880301) } } },
+    ]) {
+      expect(await (await send(invalid)).json()).toMatchObject({ ok: false, document: body.document });
+    }
+    const result = await (await send()).json() as CommandResult;
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect(result.document.rowEditRevision).toBe(body.expectedDocumentRevision + 1);
+    const [first, placed, last] = result.document.activeDraft.blocks;
+    expect([first?.id, last?.id]).toEqual([before.id, after.id]);
+    expect(placed).toMatchObject({
+      type: "visual_only", visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 },
+      payload: { pictureKind: "image", source: { kind: "media_reference" }, audioPolicy: "mute",
+        researchStill: { itemId: RESEARCH_STILL, itemVersion: 3, sourceId: RESEARCH_STILL_SOURCE, original: keptStillAsset } },
+    });
+  });
+
   it("rechecks both memberships and the exact item, and refuses unavailable or corrupt kept data", async () => {
     const h = await researchBrowserRequests();
     const body = requestFixture();
@@ -2872,6 +3089,7 @@ describe("protected Research quote placement", () => {
     const item = saved.document.stashResearchItems![0]!;
     expect(item).toMatchObject({ kind: "quote", noteRowId: note.rowId, background: null,
       quote: { displayText: "This is the spoken quotation.", researchQuoteVersion: 7 } });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json({ projectId: TIMELINE_PROJECT, document: saved.document })));
     const place = { action: "place", timelineProjectId: TIMELINE_PROJECT, document: saved.document,
       expectedDocumentRevision: saved.document.rowEditRevision, itemId: item.id, placement: base.placement };
     h.fake.state.visible = false;
@@ -2890,6 +3108,16 @@ describe("protected Research quote placement", () => {
     expect(placed.document.rowEditRevision).toBe(saved.document.rowEditRevision! + 1);
     const row = placed.document.activeDraft.blocks[0] as NarrationBlockV2;
     expect(row.overlayEvents[0]!.quoteBox).toMatchObject({ displayText: "This is the spoken quotation.", researchQuoteVersion: 7 });
+    // The saved head carries collaboration stamps, and perhaps newer words, that the page's own copy does not.
+    const ahead = structuredClone(saved.document);
+    Object.assign(ahead, { liveHeadSequence: 9, liveStateVector: "AQID", liveContentHash: "sha256:" + "9".repeat(64) });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json({ projectId: TIMELINE_PROJECT, document: ahead })));
+    expect((await (await send(place)).json() as CommandResult).ok).toBe(true);
+    const other = structuredClone(ahead), otherItem = other.stashResearchItems![0]!;
+    if (otherItem.kind !== "quote") throw new Error("Expected quote");
+    otherItem.quote.displayText = "Another saved wording";
+    h.projects.mockImplementation(() => Promise.resolve(Response.json({ projectId: TIMELINE_PROJECT, document: other })));
+    expect((await send(place)).status).toBe(409);
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
   });
 
@@ -2924,18 +3152,93 @@ describe("protected Research quote placement", () => {
     expect(item).toMatchObject({ kind: "quote", quote: { spokenText: "This is the spoken quotation.", researchQuoteVersion: 7, displayText: "Edited display", speakerName: "Edited speaker",
       speakerTitle: "Edited title", citationText: "Edited citation", italicSpan: null, citationOverridden: true },
       background: { picture: { revisionId: RESEARCH_QUOTE_PICTURE } } });
-    const place = { action: "place", timelineProjectId: TIMELINE_PROJECT, document: captured.document,
-      expectedDocumentRevision: captured.document.rowEditRevision, itemId: item.id,
-      placement: { kind: "gap", destination: { sectionId: null, afterRowId: row.id, beforeRowId: null } } };
+    if (item.kind !== "quote" || !item.originalQuoteCue) throw new Error("Historical quote expected");
+    const cue = item.originalQuoteCue;
+    const head = { projectId: TIMELINE_PROJECT, document: captured.document, revision: 17,
+      digest: "sha256:" + "a".repeat(64) };
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(head)));
+    const common = { timelineProjectId: TIMELINE_PROJECT, document: captured.document,
+      expectedDocumentRevision: captured.document.rowEditRevision, itemId: item.id };
+    const reviewRequest = { ...common, action: "review_quote" };
+    const placement = { kind: "selected_words", rowId: after.id, expectedRowVersion: after.version,
+      expectedSequenceVersion: after.primaryVisualSequence!.version, startTokenId: cue.startTokenId, endTokenId: cue.endTokenId };
+    const seed = researchId(991201);
+    const place = { ...common, action: "place", placement, seed };
+    expect((await send(place)).status).toBe(400);
+    const forged = structuredClone(captured.document);
+    const forgedItem = forged.stashResearchItems![0]!;
+    if (forgedItem.kind !== "quote") throw new Error("Expected quote");
+    delete forgedItem.originalQuoteCue;
+    delete forgedItem.backgroundEffect;
+    expect((await send({ ...common, document: forged, action: "place", placement })).status).toBe(409);
+    const response = await send(reviewRequest);
+    expect(response.status).toBe(200);
+    const comparison = await response.json() as { kind: string; version: number; proof: string };
+    expect(comparison).toMatchObject({ kind: "changed", version: 8,
+      saved: { displayText: "Edited display" }, current: { displayText: "New Library wording" } });
+    const keep = { kind: "changed", version: 8, choice: "keep_saved", proof: comparison.proof };
+    const use = { ...keep, choice: "use_current" };
+    expect((await send({ ...place, review: { ...keep, choice: "forged" } })).status).toBe(400);
+    expect((await send({ ...place, review: { ...keep, version: 9 } })).status).toBe(409);
+    const wrongProof = (keep.proof[0] === "0" ? "1" : "0") + keep.proof.slice(1);
+    expect((await send({ ...place, review: { ...keep, proof: wrongProof } })).status).toBe(409);
+    h.fake.state.quoteDisplayText = "Changed without a version bump";
+    expect((await send({ ...place, review: keep })).status).toBe(409);
+    h.fake.state.quoteDisplayText = "New Library wording";
+    expect(cue.tokenIds.length).toBeGreaterThan(1);
+    expect((await send({ ...place, placement: { ...placement, endTokenId: cue.startTokenId }, review: keep })).status).toBe(409);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await send({ ...place, review: keep })).status).toBe(403);
+    expect(h.authorizeTimelineProject).toHaveBeenLastCalledWith(TIMELINE_PROJECT, "edit_document");
     h.fake.catalog.retainedQuotePicture.mockResolvedValueOnce(null as never);
-    expect((await send(place)).status).toBe(404);
-    const replaced = await (await send(place)).json() as CommandResult;
+    expect((await send({ ...place, review: keep })).status).toBe(404);
+    const replaced = await (await send({ ...place, review: keep })).json() as CommandResult;
     expect(replaced.ok, JSON.stringify(replaced.diagnostics)).toBe(true);
-    const newRow = replaced.document.activeDraft.blocks.find(({ id }) => id !== row.id) as NarrationBlockV2;
-    expect(newRow.text).toBe(before.text);
+    const newRow = replaced.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(newRow.tokens).toEqual(before.tokens);
+    expect(replaced.document.activeDraft.blocks).toHaveLength(1);
     expect(newRow.overlayEvents[0]!.quoteBox).toMatchObject({ displayText: "Edited display",
       speakerName: "Edited speaker", speakerTitle: "Edited title", citationText: "Edited citation" });
     expect(replaced.document.stashResearchItems).toBeUndefined();
+    const changed = await (await send({ ...place, review: use })).json() as CommandResult;
+    expect(changed.ok, JSON.stringify(changed.diagnostics)).toBe(true);
+    expect((changed.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox)
+      .toMatchObject({ displayText: "New Library wording", researchQuoteVersion: 8 });
+    const sorting = (action: string, operations: unknown[]) => h.read(`projects/${TIMELINE_PROJECT}/sorting-trial`, {
+      method: "POST", body: { expectedRevision: head.revision, expectedDigest: head.digest, action, operations },
+    });
+    const operation = { kind: "restore_quote", itemId: item.id, placement, review: use, seed };
+    const preview = await (await sorting("preview", [operation])).json() as CommandResult;
+    expect(preview.ok, JSON.stringify(preview)).toBe(true);
+    expect(preview.document).toEqual(changed.document);
+    const accepted = await (await sorting("accept", [operation])).json() as CommandResult;
+    expect(accepted.document).toEqual(preview.document);
+    const undone = await (await sorting("preview", [operation, { kind: "undo" }])).json() as CommandResult;
+    expect(undone.ok).toBe(true);
+    expect(undone.document.stashResearchItems).toEqual(captured.document.stashResearchItems);
+    expect((undone.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents).toEqual([]);
+    h.fake.state.quoteVersion++;
+    expect((await sorting("accept", [operation])).status).toBe(409);
+    const discarded = await (await sorting("discard", [operation])).json() as CommandResult;
+    expect(discarded.document).toEqual(captured.document);
+    h.fake.state.missingQuoteSource = true;
+    expect((await send(reviewRequest)).status).toBe(404);
+    h.fake.state.missingQuoteSource = false;
+    h.fake.state.missingQuote = true;
+    const removed = await (await send(reviewRequest)).json() as { kind: string; proof: string };
+    expect(removed.kind).toBe("removed");
+    const restoredRemoved = await (await send({ ...place, review: { kind: "removed", proof: removed.proof } })).json() as CommandResult;
+    expect(restoredRemoved.ok, JSON.stringify(restoredRemoved)).toBe(true);
+    expect((restoredRemoved.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox)
+      .toMatchObject({ sourceRemoved: true, displayText: "Edited display" });
+    h.fake.state.missingQuote = false;
+    h.fake.state.quoteVersion = 7;
+    const current = await (await send(reviewRequest)).json() as { kind: string; version: number; proof: string };
+    expect(current.kind).toBe("current");
+    const unchanged = await (await send({ ...place, review: { kind: "current", version: current.version, proof: current.proof } })).json() as CommandResult;
+    expect(unchanged.ok).toBe(true);
+    expect((unchanged.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox)
+      .toMatchObject({ displayText: "Edited display", researchQuoteVersion: 7 });
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
   });
 
@@ -2959,6 +3262,7 @@ describe("protected Research quote placement", () => {
     h.projects.mockResolvedValueOnce(Response.json({ revision: 2 }));
     expect((await h.read(settingsRoute, { method: "PUT", body: { settings } })).status).toBe(200);
     h.projects.mockResolvedValueOnce(Response.json(options));
+    h.projects.mockResolvedValueOnce(Response.json({ settings: { schemaVersion: "authoring-project-settings/v2", graphicBackgroundAppearance: { blur: .025, darken: .6 } } }));
     const response = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
     expect(response.status).toBe(200);
     const result = await response.json() as CommandResult;
@@ -2967,6 +3271,7 @@ describe("protected Research quote placement", () => {
     expect(row.overlayEvents[0]!.quoteBox).toMatchObject({
       templateRevision: choice.settingSha256, templateProjectRevisionId: choice.projectRevisionId,
     });
+    expect(row.overlayEvents[0]!.backgroundEffect).toEqual({ enabled: true, blur: .025, darken: .6 });
     h.projects.mockResolvedValueOnce(Response.json({ ...options, choices: [] }));
     const refused = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
     expect(refused.status).toBe(409);
@@ -3022,6 +3327,16 @@ describe("protected Research quote placement", () => {
         edit,
       } });
     };
+    // #2461: the speaker belongs to this use too, and either line can be empty. One field at a time.
+    const named = await (await editOverlay(editResult, { speakerName: "S. Producer" })).json() as CommandResult;
+    const untitled = await (await editOverlay(named, { speakerTitle: "" })).json() as CommandResult;
+    expect(untitled.ok, JSON.stringify(untitled.diagnostics)).toBe(true);
+    const speaker = (untitled.document.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
+    expect(speaker).toEqual({ ...editedRow.overlayEvents[0]!, version: editedRow.overlayEvents[0]!.version + 2,
+      quoteBox: { ...editedRow.overlayEvents[0]!.quoteBox, speakerName: "S. Producer", speakerTitle: "" } });
+    for (const edit of [{ speakerName: 7 }, { speakerTitle: "\u0000" }, { speakerName: "A", speakerTitle: "B" }]) {
+      expect((await editOverlay(editResult, edit)).status).toBe(400);
+    }
     const first = row.tokens[0]!.id;
     const last = row.tokens.at(-1)!.id;
     expect((await editOverlay(editResult, { range: { startTokenId: last, endTokenId: first } })).status).toBe(409);
@@ -3036,7 +3351,17 @@ describe("protected Research quote placement", () => {
     expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
     const afterDelete = removed.document.activeDraft.blocks[0] as NarrationBlockV2;
     expect(afterDelete.tokens).toEqual(row.tokens);
-    expect(afterDelete.primaryVisualSequence).toEqual(row.primaryVisualSequence);
+    // The quote-only generated placeholder no longer has its build-slate exception.
+    expect(row.primaryVisualSequence?.slots).toMatchObject([{
+      kind: "content", payload: { kind: "visual", payloadId: event.quoteBox!.backgroundPayloadId,
+        pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description: "Find a picture for this Research quote." } },
+    }]);
+    expect(afterDelete.primaryVisualSequence).toMatchObject({
+      id: row.primaryVisualSequence!.id, version: rangedRow.primaryVisualSequence!.version + 1,
+      slots: [{ kind: "content", boundaryBefore: { kind: "row_start" }, relation: { kind: "base" },
+        payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval" }],
+    });
+    expect(afterDelete.text).toBe(row.text);
     expect(afterDelete.overlayEvents).toEqual([]);
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
   });
@@ -3180,6 +3505,54 @@ describe("protected Research quote placement", () => {
     h.projects.mockResolvedValueOnce(Response.json(head));
     expect((await h.read(route)).status).toBe(403);
     expect(h.fake.catalog.retainedQuotePicture).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["pinned at placement", "looked up on request"])("switches a quote picture to its passage (%s) and back", async evidence => {
+    const h = await researchBrowserRequests();
+    h.fake.state.quoteImage = "valid";
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aQQsAAAAASUVORK5CYII=", "base64");
+    h.fake.catalog.retainedQuotePicture.mockResolvedValueOnce(png);
+    const passage = { picture: { researchProjectId: RESEARCH_PROJECT, ownerKind: "quote" as const,
+      ownerId: RESEARCH_QUOTE, revisionId: researchId(739001), original: { ...keptStillAsset, mimeType: "image/png" as const, byteCount: png.length,
+        sha256: createHash("sha256").update(png).digest("hex") } },
+      rectangles: [{ x: 0, y: 0, width: 1, height: 1 }] } satisfies ResearchQuotePassageV2;
+    if (evidence === "pinned at placement") h.fake.catalog.quotePassage.mockResolvedValueOnce(passage);
+    const placed = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
+    const { document } = await placed.json() as CommandResult;
+    const row = document.activeDraft.blocks[0] as NarrationBlockV2;
+    const overlay = row.overlayEvents[0]!;
+    const payloadId = overlay.quoteBox!.backgroundPayloadId;
+    expect(overlay.quoteBox?.passage).toEqual(evidence === "pinned at placement" ? passage : undefined);
+    expect(overlay.quoteBox?.highlightPassage).toBeUndefined();
+    const route = `research/${TIMELINE_PROJECT}/quote-pictures/${payloadId}`;
+    const toggle = async (current: ScriptDocumentV2, enabled: boolean) => {
+      const response = await h.read("command", { method: "POST", body: {
+        document: current, expectedRowEditRevision: current.rowEditRevision ?? 0,
+        command: { kind: "set_quote_passage_highlight", rowId: row.id, overlayId: overlay.id, payloadId, enabled },
+      } });
+      return await response.json() as CommandResult;
+    };
+    if (evidence === "looked up on request") {
+      const refused = await toggle(document, true);
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toEqual(document);
+      expect(refused.diagnostics[0]?.message).toContain("saved passage picture and highlight rectangles");
+      h.fake.catalog.quotePassage.mockResolvedValueOnce(passage);
+    }
+    const enabled = await toggle(document, true);
+    expect(enabled.ok, JSON.stringify(enabled.diagnostics)).toBe(true);
+    const on = enabled.document;
+    h.projects.mockResolvedValueOnce(Response.json({ document: on }));
+    expect((await h.read(route + "?revision=" + passage.picture.revisionId)).status).toBe(200);
+    expect(h.fake.catalog.retainedQuotePicture).toHaveBeenLastCalledWith(passage.picture);
+    const disabled = await toggle(on, false);
+    expect(disabled.ok, JSON.stringify(disabled.diagnostics)).toBe(true);
+    const off = disabled.document;
+    h.projects.mockResolvedValueOnce(Response.json({ document: off }));
+    expect((await h.read(route + "?revision=" + passage.picture.revisionId)).status).toBe(404);
+    h.projects.mockResolvedValueOnce(Response.json({ document: off }));
+    expect((await h.read(route + "?revision=" + RESEARCH_QUOTE_PICTURE)).status).toBe(200);
+    expect(h.fake.catalog.retainedQuotePicture).toHaveBeenLastCalledWith(expect.objectContaining({ revisionId: RESEARCH_QUOTE_PICTURE }));
   });
 
   it("updates the Library default from the exact saved box and uses the fresh Research version", async () => {
@@ -3381,6 +3754,113 @@ process.stdin.on("end", () => {
       startTokenId: first.tokens[0]!.id, endTokenId: first.tokens[0]!.id };
     return { document, common, gap, selected, first, second };
   }
+
+  it("lists both plain clip forms, leaves out a hidden item, and reads a catalog that predates opt-in", async () => {
+    const h = await researchBrowserRequests();
+    const player = playerResearchCandidate();
+    h.fake.state.extraClips = [player];
+    h.fake.state.libraryClip = libraryResearchCandidate();
+    const path = `research/${TIMELINE_PROJECT}/projects/${RESEARCH_PROJECT}/clips`;
+    const list = async (): Promise<unknown> => {
+      const result = await h.read(path);
+      expect(result.status).toBe(200);
+      return result.json();
+    };
+    expect(await list()).toMatchObject({ clips: [researchCandidate()], plainClips: [
+      { form: "player_range", clipId: player.id, startMs: 1200, endMs: 1800 },
+      plainLibraryClip(),
+    ] });
+    h.fake.state.libraryClip.hidden = true;
+    expect(await list()).toMatchObject({ plainClips: [{ form: "player_range", clipId: player.id }] });
+    h.fake.state.preLibraryCatalog = true;
+    expect(await list()).toMatchObject({ clips: [researchCandidate()], plainClips: [{ clipId: player.id }] });
+  });
+
+  it.each(["library_item", "player_range"] as const)("places and reloads a %s clip, keeping its pin if Research changes", async (form) => {
+    const player = playerResearchCandidate();
+    const library = libraryResearchCandidate();
+    const clip = form === "library_item" ? library : player;
+    const h = await researchBrowserRequests();
+    const f = insertionFixture();
+    h.fake.state.libraryClip = library;
+    const attached = { ...player, englishText: "Attached transcript text",
+      selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...researchCandidate().selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+          exportStartMs: 1000, exportEndMs: 2000 } } };
+    h.fake.state.playerDetail = attached;
+    const storage = await harness();
+    try {
+      await storage.service.createProject(storage.owner, { projectId: TIMELINE_PROJECT, document: f.document,
+        title: "Synthetic plain clips", clientRequestId: randomUUID() });
+      await storage.auth.changeMembership(TIMELINE_PROJECT, storage.owner, storage.viewer.principalId, "viewer");
+      let actor = storage.viewer;
+      h.projects.mockImplementation(createProjectApiHandler({ authorization: storage.auth, documents: storage.service,
+        identity: { authenticate: () => Promise.resolve(actor === storage.viewer
+          ? { issuer: "https://trusted.suite.test", subject: "viewer" }
+          : { issuer: "https://trusted.suite.test", subject: "owner" }) } }));
+      h.authorizeTimelineProject.mockImplementation(async (project, action = "view_document") => {
+        await storage.auth.authorizeRequest(project, actor, action);
+      });
+      const path = `projects/${TIMELINE_PROJECT}/document`;
+      const loaded = await h.read(path);
+      expect(loaded.status).toBe(200);
+      const head = await loaded.json() as DocumentView;
+      const insert = { ...f.common, document: head.document, clipId: clip.id, clipVersion: clip.version, form, placement: f.gap };
+      const request = () => h.read("research-insert", { method: "POST", body: insert });
+      const refused = await request();
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toEqual({ error: "action_not_allowed" });
+      expect(h.fake.calls).toHaveLength(0);
+      actor = storage.owner;
+      const placed = await commandResult(await request());
+      expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+      expect(placed.document.rowEditRevision).toBe(1);
+      const row = placed.document.activeDraft.blocks[1]!;
+      expect(row).toMatchObject({ type: "visual_only",
+        payload: { pictureKind: "unresolved_visual", source: { kind: "unresolved_visual" } },
+        visualOnlyTiming: { kind: "visual_only" },
+        researchClip: { form, transcriptEvidence: "none", clipId: clip.id, clipVersion: clip.version } });
+      expect(row).not.toHaveProperty("frameBinding");
+      expect(JSON.stringify(row)).not.toContain("Attached transcript text");
+      const saved = await h.read(path, { method: "PUT", body: {
+        document: placed.document, expectedRevision: head.revision, clientMutationId: randomUUID(),
+      } });
+      expect(saved.status, await saved.clone().text()).toBe(200);
+      const reload = await (await h.read(path)).json() as DocumentView;
+      expect(reload.document.activeDraft.blocks[1]).toEqual(row);
+      const preview = () => h.read("research-media", { method: "POST", body: {
+        timelineProjectId: TIMELINE_PROJECT, clipRowId: row.id, expectedRevision: reload.revision,
+        expectedDigest: reload.digest, expectedRowEditRevision: 1, action: "saved",
+      } });
+      if (form === "library_item") {
+        library.source.title = "Source renamed without changing the clip";
+        const ready = await preview();
+        expect(ready.status).toBe(200);
+        expect(await ready.text()).toBe("synthetic preview bytes");
+        library.hidden = true;
+        expect((await request()).status).toBe(404);
+        const hidden = await preview();
+        expect(hidden.status).toBe(200);
+        expect(await hidden.text()).toBe("synthetic preview bytes");
+        h.fake.state.missingClipPreview = true;
+        const missing = await preview();
+        expect(missing.status).toBe(404);
+        expect(await missing.json()).toEqual({ error: "relink_required" });
+        library.endMs++;
+        expect((await preview()).status).toBe(409);
+        library.endMs--;
+        library.version++;
+      } else {
+        h.fake.state.playerDetail.version++;
+      }
+      const changed = await preview();
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toEqual({ error: "research_pin_changed" });
+      expect(await (await h.read(path)).json()).toEqual(reload);
+    } finally {
+      await storage.db.close();
+    }
+  });
 
   it("refetches exact clip and independently authorizes both projects for gap and selected words", async () => {
     const h = await researchBrowserRequests();
@@ -4468,12 +4948,12 @@ describe("range-aware Library footage counts (#919, #997)", () => {
   };
   const offset = { numerator: -1, denominator: 2 };
 
-  async function pinnedCut(legacy = false) {
+  async function pinnedCut(legacy = false, timed = true) {
     const root = await realpath(await mkdtemp(join(tmpdir(), "vera-overlap-proof-")));
     dirs.push(root);
     const row = fixture({ trims: 1 }).trimmed[0]!;
     const proof = await makeResearchBindingProofMedia(root, row.researchClip!, row.id,
-      row.payload.payloadId, clock, legacy ? undefined : offset);
+      row.payload.payloadId, timed ? clock : undefined, legacy || !timed ? undefined : offset);
     const mediaRoot = join(root, "project");
     const version = join(mediaRoot, "Research Clips", RESEARCH_CLIP, String(OLD_VERSION));
     await mkdir(version, { recursive: true });
@@ -4552,6 +5032,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       settings_id: settingsId, settings_revision: "1", settings_json: settingsJson,
       content_digest: "sha256:" + createHash("sha256").update(settingsJson).digest("hex"),
     }] as never[]
+    }) : sql.includes("FROM stt_project_build_agents a LEFT JOIN stt_resolve_computers") ? Promise.resolve({ rows: []
     }) : sql.includes("FROM stt_document_heads") ? Promise.resolve({ rows: [{
       document_id: f.head.document.id, revision: String(f.head.revision),
       document_json: JSON.stringify(f.head.document), content_digest: f.head.digest,
@@ -4635,8 +5116,10 @@ describe("range-aware Library footage counts (#919, #997)", () => {
       f.head.revision++;
       return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
     };
+    const readMeasurements = vi.fn<NonNullable<YouTubePresentationHostPort["readMeasurements"]>>()
+      .mockResolvedValue({ measuredPlayer: measured, measuredComment });
     const h = await researchBrowserRequests(cut.config, undefined, false, false,
-      { save, selectedPins: () => Promise.resolve({ ...pins, measuredPlayer: measured, measuredComment }) });
+      { save, selectedPins: () => Promise.resolve(pins), readMeasurements });
     h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
     h.fake.state.clipExtras = { version: OLD_VERSION };
     confirmTranscript(h);
@@ -4673,13 +5156,30 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "work_beside_script");
     expect(h.authorizeTimelineProject).not.toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    expect(readMeasurements).toHaveBeenCalledExactlyOnceWith(initial.document, row.payload.payloadId, pins.capture);
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT, "edit_document");
     const enabled = await readPresentation();
     expect(enabled.status).toBe(200);
-    expect(await enabled.json()).toMatchObject({
+    const projection = await enabled.json() as import("../src/youtube-presentation-projection.js").YouTubePresentationProjection;
+    expect(projection).toMatchObject({
       saved: { enabled: true, ...pins, player: { measured }, topComment: measuredComment, frames: [], groups: [] }, canDisable: true, canEnable: false,
       captureStatus: "unavailable", resolution: { status: "ready" },
+      framings: [
+        { key: "whole_player" },
+        { key: "video" },
+        { key: "details", crop: { x: 0, y: 890, width: 1280 } },
+        { key: "top_comment" },
+      ],
+      videoCenterY: 592,
     });
+    const video = projection.framings[1]?.crop;
+    expect(video?.x).toBeCloseTo(-213.333);
+    expect(video?.y).toBeCloseTo(112);
+    expect(video?.width).toBeCloseTo(1706.667);
+    const comment = projection.framings[3]?.crop;
+    expect(comment?.x).toBeCloseTo(-102.857);
+    expect(comment?.y).toBeCloseTo(1654.857);
+    expect(comment?.width).toBeCloseTo(1118.857);
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
       trackVersion: clock.trackVersion, tokenId }, text: "Again", ordinal: 0 };
     const frame = { id: researchId(990003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" };
@@ -4687,11 +5187,17 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
       payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
     });
-    // A page saved before its comment was measured gets it by being turned off and on, and loses nothing else.
+    // An older save without measurements keeps the default until the exact capture supplies them.
     const older = (f.head.document.activeDraft.blocks[0] as typeof row).payload.youtubePresentation!;
+    delete older.player;
     delete older.topComment;
     f.head.digest = checkedDocument(f.head.document, TIMELINE_PROJECT).digest;
+    expect(await (await readPresentation()).json()).toMatchObject({ framings: [
+      { key: "whole_player" }, { key: "video", crop: { x: 0, y: 112, width: 1280 } },
+      { key: "details", crop: { x: 0, y: 650, width: 1280 } }, { key: "top_comment", crop: null },
+    ] });
     expect((await post({ kind: "set_enabled", enabled: false })).status).toBe(200);
+    expect(readMeasurements).toHaveBeenCalledTimes(1);
     expect(f.head.document.activeDraft.blocks[0]).not.toHaveProperty("payload.youtubePresentation.topComment");
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
     expect(f.head.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
@@ -4704,6 +5210,58 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(await cut.snapshot()).toEqual(bytes);
     expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
   }, 120_000); // Real pinned-cut generation and repeated media verification, as in the adjacent tests.
+
+  it("turns on the default YouTube page for a real cut whose words are not timed", async () => {
+    const cut = await pinnedCut(false, false);
+    const f = fixture({ trims: 1 }, cut.proof.binding);
+    const row = f.trimmed[0]!;
+    row.payload.audioPolicy = "full";
+    const adopt = (document: typeof f.doc) => {
+      const checked = checkedDocument(document, TIMELINE_PROJECT);
+      f.head.document = checked.document;
+      f.head.digest = checked.digest;
+    };
+    adopt(f.doc);
+    const hash = "sha256:" + "a".repeat(64);
+    const raster = pageFixture(64, 144);
+    const pins = { capture: raster.pin,
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    const save: YouTubePresentationHostPort["save"] = (_projectId, input) => {
+      const result = applyRowEditV2(f.head.document, input.expectedRowEditRevision, input.command,
+        undefined, undefined, [], undefined, undefined, undefined, input.evidence);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      adopt(result.document);
+      f.head.revision++;
+      return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
+    };
+    const h = await researchBrowserRequests(cut.config, undefined, false, false, { save, selectedPins: () => Promise.resolve(pins) });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    h.fake.state.clipExtras = { version: OLD_VERSION };
+    const basis = () => ({ timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
+      expectedDigest: f.head.digest, expectedRowEditRevision: f.head.document.rowEditRevision ?? 0 });
+    const read = async (): Promise<unknown> => (await h.read("research-media", { method: "POST", body: {
+      ...basis(), rowId: row.id, payloadId: row.payload.payloadId, action: "presentation" } })).json();
+    const untimed = { timing: { status: "unavailable", reason: "missing_clock" }, timeline: null };
+    expect(await read()).toMatchObject({ ...untimed, saved: null, canEnable: true });
+    expect((await h.read("youtube-presentation", { method: "POST", body: { ...basis(), clientMutationId: randomUUID(),
+      command: { kind: "edit_youtube_presentation", rowId: row.id, payloadId: row.payload.payloadId,
+        expectedRowVersion: f.head.document.activeDraft.blocks[0]!.version, expectedSequenceVersion: null,
+        expectedSlotVersion: null, edit: { kind: "set_enabled", enabled: true } } } })).status).toBe(200);
+    expect(await read()).toMatchObject({ ...untimed, canDisable: true,
+      saved: { enabled: true, ...pins, frames: [], groups: [] }, staticPreview: { crop: { x: 0, y: 0, width: 1280 } } });
+
+    // Build reads that same saved script and cut, and gets the page to package, never a placeholder.
+    const prepare = frozenWatchPagePreparer({ mediaFor: () => cut.config, readCapture: () => Promise.resolve(raster),
+      researchFor: () => Promise.resolve({ catalog: h.fake.catalog, authorizeTimelineProject: () => Promise.resolve() }) });
+    const built = await prepare({ ...f.head, projectId: TIMELINE_PROJECT, payloadId: row.payload.payloadId,
+      principal: { principalKind: "user", principalId: researchId(990003) }, signal: new AbortController().signal,
+      settings: { schemaVersion: "authoring-project-settings/v2", id: researchId(990004), projectId: TIMELINE_PROJECT, version: 1,
+        settingsHash: hash, videoFormat: PROJECT_SETTINGS_DEFAULTS.videoFormat } }, () => Promise.resolve(cut.root));
+    expect(built?.handoff).toMatchObject({ youtubePage: { payloadId: row.payload.payloadId, capture: raster.pin,
+      framing: { x: 0, y: 0, width: 1280 } } });
+    expect(built?.handoff).not.toHaveProperty("youtubeSlate");
+    expect(await readFile((built!.handoff as { rasterPath: string }).rasterPath)).toEqual(raster.png);
+  }, 120_000);
 
   it.each([false, true])("describes exact saved presentation timing with legacy offset=%s", async legacy => {
     const cut = await pinnedCut(legacy);

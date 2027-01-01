@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { Page } from "playwright";
+import type { Page, Request } from "playwright";
 import { expect, it } from "vitest";
-import { caret, place, prose, savedTexts, shows, status, studio, texts } from "./next-live-studio.js";
+import { caret, place, prose, savedTexts, shows, status, shareStudio, studio, texts } from "./next-live-studio.js";
+
+const sharedStudio = shareStudio();
 
 // #1982: Library, Stash, Comments, History and Sort rows open in place, by mouse and keyboard,
 // for two signed-in people with the same script open.
@@ -61,7 +63,7 @@ it.each([undefined, "Enter", "Space"] as const)("switches panels, Sorting and ba
 }, 90_000);
 
 it("keeps the place in the script, and scrolling and typing, while a panel opened for the first time still reads", async () => {
-  await studio(many, async ({ rows, open }) => {
+  await sharedStudio(many, async ({ rows, open }) => {
     const page = await open("owner", "&panel=stash"), seen = navigations(page);
     await scrollTo(page, 1500);
     const at = await top(page);
@@ -87,6 +89,53 @@ it("keeps the place in the script, and scrolling and typing, while a panel opene
     expect([await top(page), (await texts(page))[0], seen]).toEqual([700, "row 0! with a few words in it", []]);
   });
 }, 60_000);
+
+it("opens and saves the script while Research startup requests never answer", async () => {
+  await sharedStudio(["Opening words"], async ({ h, rows, open }) => {
+    let sawResearch!: (page: Page) => void;
+    const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
+    const opening = open("owner", "", async page => {
+      page.setDefaultTimeout(60_000);
+      await page.route("**/authoring/research/**", () => { sawResearch(page); });
+    });
+    const page = await Promise.race([requested, opening.then(() => { throw Error("No Research request was held"); })]);
+    const row = prose(page, rows[0]!);
+    await row.waitFor({ timeout: 5_000 });
+    expect(await row.innerText()).toBe("Opening words");
+    expect(await status(page)).toBe("");
+    await caret(page, rows[0]!, 13);
+    await page.keyboard.type(" here");
+    await expect.poll(() => savedTexts(h), { timeout: 5_000 }).toEqual(["Opening words here"]);
+    await page.locator(row2 + "[data-r32hist-btn]").click({ timeout: 5_000 });
+    await page.locator("[data-z62-history]").waitFor({ timeout: 5_000 });
+    await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor({ timeout: 50_000 });
+    await opening;
+    expect(await row.innerText()).toBe("Opening words here");
+  });
+}, 90_000);
+
+it("keeps the writer’s selection when the held Library reads finish", async () => {
+  await studio(["Opening words"], async ({ rows, open }) => {
+    let release!: () => void, sawResearch!: (page: Page) => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const requested = new Promise<Page>(resolve => { sawResearch = resolve; });
+    const opening = open("owner", "", async page => {
+      await page.route("**/authoring/research/**", async route => {
+        sawResearch(page);
+        await held;
+        await route.fulfill({ status: 403 });
+      });
+    });
+    const page = await Promise.race([requested, opening.then(() => { throw Error("No Research request was held"); })]);
+    const row = rows[0]!;
+    await caret(page, row, 0, 7);
+    expect(await place(page)).toEqual([row, 0, 7]);
+    release();
+    await page.locator("[data-fp-count]").filter({ hasText: /^Library count unavailable$/u }).waitFor();
+    await opening;
+    await expect.poll(() => place(page)).toEqual([row, 0, 7]);
+  });
+}, 30_000);
 
 it("closes the side panel and opens it again in place, giving the script its room (#2061)", async () => {
   await studio(many, async ({ open }) => {
@@ -204,7 +253,7 @@ it("opens History in place, and Back, Forward and reload show the view the addre
 }, 120_000);
 
 it("keeps an open History comparison while the panel beside it changes", async () => {
-  await studio(["alpha one", "beta two"], async ({ h, rows, open }) => {
+  await sharedStudio(["alpha one", "beta two"], async ({ h, rows, open }) => {
     const { revision } = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const checkpointId = randomUUID();
     await h.documents.createCheckpoint(h.projectId, h.actors.owner!, { checkpointId, clientMutationId: randomUUID(), name: "First cut", sourceRevision: revision });
@@ -285,7 +334,7 @@ it("keeps words that are not saved yet through a switch, and saves them when the
 }, 60_000);
 
 it("draws Sorting's rows only when the fonts that fit them have arrived, whatever the computer has installed", async () => {
-  await studio(["alpha one", "beta two"], async ({ open }) => {
+  await sharedStudio(["alpha one", "beta two"], async ({ open }) => {
     let release = () => {};
     const held = new Promise<void>(resolve => { release = resolve; });
     const page = await open("owner", "", async page => {
@@ -385,9 +434,28 @@ it("asks about pending Sorting before Back, a tab or the browser's Back leaves i
 }, 90_000);
 
 it("adds no listeners or requests however often views are opened and closed", async () => {
-  await studio(["alpha one", "beta two"], async ({ open }) => {
+  await sharedStudio(["alpha one", "beta two"], async ({ h, open }) => {
     const page = await open("owner");
     await page.addInitScript(() => {
+      // Identify requests made by an interval tick without hiding reads made by view mounts.
+      const browserWindow: Window = window;
+      const schedule = browserWindow.setInterval.bind(browserWindow), send = window.fetch.bind(window);
+      let intervalTick: string | undefined;
+      browserWindow.setInterval = (handler: TimerHandler, delay?: number, ...args: unknown[]) => {
+        if (typeof handler !== "function" || delay !== 5_000) return schedule(handler, delay, ...args);
+        let tick = 0;
+        const timer = schedule(() => {
+          intervalTick = timer + ":" + ++tick;
+          try { Reflect.apply(handler, browserWindow, args); } finally { intervalTick = undefined; }
+        }, delay);
+        return timer;
+      };
+      window.fetch = (input, init) => {
+        if (!intervalTick || typeof input !== "string" || !input.endsWith("/settings")) return send(input, init);
+        const headers = new Headers(init?.headers);
+        headers.set("X-Test-Interval-Tick", intervalTick);
+        return send(input, { ...init, headers });
+      };
       const live = new Map<string, number>();
       (window as unknown as { live: Map<string, number> }).live = live;
       const nameOf = (target: EventTarget) => target === window ? "window" : target === document ? "document" :
@@ -420,11 +488,24 @@ it("adds no listeners or requests however often views are opened and closed", as
     });
     await page.reload();
     await ready(page);
+    // These reads are page-owned and can run at any point in a view switch.
+    const buildDisplayRead = (request: Request) =>
+      request.method() === "GET" && new URL(request.url()).pathname.endsWith("/builds/latest-display");
+    const settingsUrl = h.origin + "/authoring/projects/" + h.projectId + "/settings";
+    const presenterTick = (request: Request) => request.method() === "GET" && request.url() === settingsUrl
+      ? request.headers()["x-test-interval-tick"] : undefined;
+    const presenterReads: string[] = [];
     const requests: string[] = [];
     page.on("request", request => {
+      const tick = presenterTick(request);
+      if (tick) {
+        presenterReads.push(tick);
+        return;
+      }
       const { pathname } = new URL(request.url());
-      // On a timer: the comments of an open page, and the quote catalog this fixture does not have.
-      if (!/\/comments$|\/account$|\/research\/[^/]+\/projects$/u.test(pathname)) requests.push(request.method() + " " + pathname);
+      if (!/\/comments$|\/account$|\/research\/[^/]+\/projects$/u.test(pathname) && !buildDisplayRead(request)) {
+        requests.push(request.method() + " " + pathname);
+      }
     });
     const round = async () => {
       requests.length = 0;
@@ -439,17 +520,25 @@ it("adds no listeners or requests however often views are opened and closed", as
     expect(await round()).toEqual(second);
     expect(Object.keys(second.listeners).length).toBeGreaterThan(5);
     expect(second.requests.some(request => request.includes("library-counts"))).toBe(true);
-    // Nor does a closed Library go on reading its catalog.
+    // Watch two of the page's scheduled notice reads. The closed Library stays quiet throughout.
     await go(page, "stash");
     const late: string[] = [];
-    page.on("request", request => { if (!request.url().endsWith("/comments")) late.push(request.url()); });
-    await page.waitForTimeout(3_000);
-    expect(late).toEqual([]);
+    const notice = `GET ${h.origin}/authoring/account?build-requests=unread`;
+    page.on("request", request => {
+      if (!request.url().endsWith("/comments") && !buildDisplayRead(request) && !presenterTick(request)) {
+        late.push(request.method() + " " + request.url());
+      }
+    });
+    await expect.poll(() => late.filter(request => request === notice).length).toBe(2);
+    expect(late).toEqual([notice, notice]);
+    expect(presenterReads.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(presenterReads).size).toBe(presenterReads.length);
+    expect(new Set(presenterReads.map(tick => tick.split(":")[0])).size).toBe(1);
   });
 }, 90_000);
 
 it("keeps an unsent comment, a reply and an open edit while another panel is showing", async () => {
-  await studio(["hello wide world", "second row"], async ({ rows, open }) => {
+  await sharedStudio(["hello wide world", "second row"], async ({ rows, open }) => {
     const page = await open("owner"), seen = navigations(page);
     const start = async (from: number, to: number) => {
       await caret(page, rows[0]!, from, to);
@@ -503,7 +592,7 @@ it("still opens panels in place, and Sorting by loading it, for an Editor whose 
 }, 60_000);
 
 it.each(["viewer", "researcher"])("shows a %s the same as today, in place", async who => {
-  await studio(many, async ({ h, open }) => {
+  await sharedStudio(many, async ({ h, open }) => {
     if (who === "researcher") await h.addResearcher();
     const page = await open(who), seen = navigations(page);
     await scrollTo(page, 1200);
@@ -523,7 +612,7 @@ it.each(["viewer", "researcher"])("shows a %s the same as today, in place", asyn
 }, 60_000);
 
 it("switches in place at VERA's own address, which names the project in its path", async () => {
-  await studio(many, async ({ h, open }) => {
+  await sharedStudio(many, async ({ h, open }) => {
     const page = await open("owner"), own = `${h.origin}/p/${h.projectId}/authoring`;
     // Research serves this same page there.
     await page.route(url => url.pathname === `/p/${h.projectId}/authoring`, async route =>
@@ -550,7 +639,7 @@ it("switches in place at VERA's own address, which names the project in its path
 }, 90_000);
 
 it.each(["post", "deletion"])("finishes a comment's %s that starts while the next panel is being read, and only then opens it", async what => {
-  await studio(["hello wide world", "second row"], async ({ rows, open }) => {
+  await sharedStudio(["hello wide world", "second row"], async ({ rows, open }) => {
     const page = await open("owner"), seen = navigations(page);
     await caret(page, rows[0]!, 6, 10);
     await prose(page, rows[0]!).dispatchEvent("mouseup");

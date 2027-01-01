@@ -42,6 +42,8 @@ from vera_timeline_agent.presenter_readings import find_readings
 from vera_timeline_agent.presenter_takes import TakesError, run_tool
 from vera_timeline_agent.review_ingest import REVIEW_STAGES
 from vera_timeline_agent.review_proxy import (
+    ReviewProfile,
+    _artifact_record,
     _read_audio_peaks,
     inspect_review_source,
     run_review_stage,
@@ -148,13 +150,15 @@ def check(request: Json, reply: Reply) -> Json:
     }
 
 
-def _sound_preview(source: Path, sha256: str, cache: Path) -> Json:
+def _sound_preview(source: Path, sha256: str, cache: Path, pending_prefix: str) -> Json:
     """A small listening version. Plain samples would be the original again."""
-    folder = cache / "sound" / sha256.removeprefix("sha256:")
+    # The earlier cache did not record the hashes of its derivatives. Make a
+    # new verified bundle from the source instead of trusting those bytes.
+    folder = cache / "sound" / (sha256.removeprefix("sha256:") + "-v2")
     if not folder.is_dir():
         folder.parent.mkdir(parents=True, exist_ok=True)
         # Built aside and moved into place, so a folder here is always whole.
-        pending = Path(tempfile.mkdtemp(prefix=".pending-", dir=folder.parent))
+        pending = Path(tempfile.mkdtemp(prefix=pending_prefix, dir=folder.parent))
         try:
             wav = pending / "samples.wav"
             run_tool(
@@ -165,7 +169,8 @@ def _sound_preview(source: Path, sha256: str, cache: Path) -> Json:
                     *("-map_metadata", "-1", "-f", "wav", str(wav)),
                 ]
             )
-            (pending / "waveform.json").write_text(json.dumps(_read_audio_peaks(wav)))
+            waveform = _read_audio_peaks(wav)
+            (pending / "waveform.json").write_text(json.dumps(waveform))
             run_tool(
                 [
                     *("ffmpeg", "-v", "error", "-nostdin", "-i", str(wav)),
@@ -173,6 +178,21 @@ def _sound_preview(source: Path, sha256: str, cache: Path) -> Json:
                 ]
             )
             wav.unlink()
+            (pending / "receipt.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "sourceHash": sha256,
+                        "sampleRate": waveform["sampleRate"],
+                        "sampleCount": waveform["frameCount"],
+                        "artifacts": {
+                            name: _artifact_record(pending / name)
+                            for name in ("audio.m4a", "waveform.json")
+                        },
+                    }
+                )
+            )
+            _unchanged(source, sha256)
             os.rename(pending, folder)
         finally:
             shutil.rmtree(pending, ignore_errors=True)
@@ -211,15 +231,17 @@ def prepare(request: Json, reply: Reply) -> Json:
     """
     path, cache = _present(Path(request["path"])), Path(request["cache"])
     sha256 = request["sha256"]
+    owner = request.get("pendingPrefix")
+    pending_prefix = f"{owner}{os.getpid()}-" if owner else ".pending-"
     if request["kind"] == "sound":
         _unchanged(path, sha256)
-        previews = _sound_preview(path, sha256, cache)
+        previews = _sound_preview(path, sha256, cache, pending_prefix)
         _unchanged(path, sha256)
         return {"previews": previews, "previewProblem": None}
     if not _evenly_timed(path, request["videoStream"]):
         raise Refused("uneven_frame_rate")
     try:
-        previews = _clip_previews(path, request, cache, reply)
+        previews = _clip_previews(path, request, cache, reply, pending_prefix)
     except MediaPreparationError as error:
         if error.code in _PREVIEW_CODES:
             raise
@@ -228,12 +250,15 @@ def prepare(request: Json, reply: Reply) -> Json:
     return {"previews": previews, "previewProblem": None}
 
 
-def _clip_previews(path: Path, request: Json, cache: Path, reply: Reply) -> Json:
+def _clip_previews(
+    path: Path, request: Json, cache: Path, reply: Reply, pending_prefix: str
+) -> Json:
     steps = len(REVIEW_STAGES) + 1
     progress = {"event": "progress", "stage": "preparing", "steps": steps}
     reply({**progress, "step": 1})
     source = inspect_review_source(
         path,
+        profile=ReviewProfile(mode="always"),
         video_stream_index=request["videoStream"],
         audio_stream_index=request["audioStream"],
         tools=_LongTools(),
@@ -247,9 +272,10 @@ def _clip_previews(path: Path, request: Json, cache: Path, reply: Reply) -> Json
             source,
             stage,
             cache_root=cache,
+            pending_prefix=pending_prefix,
             # Named by content: the maker refuses to replace another file's record.
             output_path=Path(request["folder"])
-            / f"preview-{request['sha256'][7:23]}-{stage}.json",
+            / f"private-preview-{request['sha256'][7:23]}-{stage}.json",
         )
         artifact = done.artifact_path
         previews[stage] = artifact and str(artifact.relative_to(cache.resolve()))

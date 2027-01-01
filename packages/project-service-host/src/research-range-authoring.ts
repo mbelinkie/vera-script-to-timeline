@@ -2,6 +2,8 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
+import { isTimedVersionV2, takeUpTimedVersionV2, type TimedCutV2 } from "@vera/contracts/research-timed-version";
+import { ResearchReadError } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type FootageReplacementSave, type ProjectDocumentService,
   type ResearchChoicesView, type ResearchCompareView } from "@vera/project-documents";
@@ -12,7 +14,7 @@ import { resolveResearchMedia, runResearchMediaWorker, type ResearchMediaConfig 
 
 const ID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
 // The occurrence is in the path, so the account gateway's no-query rule still holds.
-const ROUTE = new RegExp(`^/projects/(${ID})/research-choices(?:/(undo|${ID})(?:/(preview|prepare))?)?$`, "u");
+const ROUTE = new RegExp(`^/projects/(${ID})/research-choices(?:/(undo|${ID})(?:/(preview|prepare|timed))?)?$`, "u");
 const UUID = new RegExp(`^${ID}$`, "u");
 const DIGEST = /^sha256:[0-9a-f]{64}$/u;
 
@@ -22,6 +24,7 @@ export interface ResearchRangePorts {
   projects: (request: Request) => Promise<Response>;
   media: ResearchMediaConfig | undefined;
   authorizeEdit: ((projectId: string) => Promise<void>) | undefined;
+  acquireTimedCut?: (pin: ResearchClipSnapshotV2, signal: AbortSignal) => Promise<void>;
   /** Present only for the enrolled local writer; without it these routes are read-only. */
   saveUndo: ((projectId: string, input: FootageReplacementSave) =>
     ReturnType<ProjectDocumentService["saveFootageReplacement"]>) | undefined;
@@ -120,7 +123,8 @@ export async function handleResearchRange(request: Request, path: string, ports:
     if (!response.ok) return response;
     const view = await response.json() as ResearchChoicesView;
     return reply(200, { available: true, revision: view.revision, occurrences: view.occurrences
-      .map(({ occurrenceId, location, pinnedVersion, state }) => ({ occurrenceId, location, pinnedVersion, state })) });
+      .map(({ occurrenceId, location, pinnedVersion, state, latestVersion, timed }) => ({ occurrenceId, location, pinnedVersion, state,
+        ...(timed ? { timed, latestVersion } : {}) })) });
   }
   if (request.method === "GET") {
     const view = await compare();
@@ -130,6 +134,8 @@ export async function handleResearchRange(request: Request, path: string, ports:
     return reply(200, { occurrenceId: view.occurrenceId, revision: view.revision, digest: view.digest,
       kind: assessment.kind, researchProjectId: assessment.pinned.researchProjectId, clipId: assessment.pinned.clipId,
       saved: rangeView(assessment.pinned),
+      ...(ports.acquireTimedCut && view.footageConfirmation && assessment.kind === "update_available" &&
+        isTimedVersionV2(assessment.pinned, assessment.latest) && { footageConfirmation: view.footageConfirmation }),
       ...(assessment.kind === "update_available" ? { changed: rangeView(assessment.latest) } : {}) });
   }
 
@@ -152,6 +158,20 @@ export async function handleResearchRange(request: Request, path: string, ports:
   }
 
   if (!ports.saveUndo) return reply(404, { error: "not_found" });
+  const { saveUndo } = ports;
+  if (action === "timed") {
+    const { savedVersion, latestVersion, expectedRevision, expectedDigest, clientMutationId, authorizationConfirmed,
+      researchProjectId, clipId } = body;
+    const confirmation = authorizationConfirmed === true && typeof researchProjectId === "string" && UUID.test(researchProjectId) &&
+      typeof clipId === "string" && UUID.test(clipId) ? { researchProjectId, clipId } : undefined;
+    if (!exact(body, ["savedVersion", "latestVersion", "expectedRevision", "expectedDigest", "clientMutationId",
+      ...(confirmation ? ["authorizationConfirmed", "researchProjectId", "clipId"] : [])]) ||
+        !whole(savedVersion, 1) || !whole(latestVersion, 1) || !whole(expectedRevision) ||
+        typeof expectedDigest !== "string" || !DIGEST.test(expectedDigest) ||
+        typeof clientMutationId !== "string" || !UUID.test(clientMutationId)) return reply(400, { error: "invalid_request" });
+    return await takeUpTimed({ savedVersion, latestVersion, expectedRevision, expectedDigest, clientMutationId,
+      ...(confirmation && { confirmation }) });
+  }
   if (target === "undo") {
     const { expectedRevision, originalRevision, expectedDigest, clientMutationId, undoProof, savedDigest } = body;
     const followUp = savedDigest !== undefined;
@@ -169,16 +189,10 @@ export async function handleResearchRange(request: Request, path: string, ports:
     try {
       // The exact revision before the choice, only while the head is exactly the choice. One saved
       // with a follow-up may have other people's saves after it: only its own change is reversed.
-      const saved = await ports.saveUndo(projectId, { clientMutationId, expectedRevision, expectedDigest,
+      const saved = await saveUndo(projectId, { clientMutationId, expectedRevision, expectedDigest,
         edit: { kind: "undo", originalRevision, ...(savedDigest === undefined ? {} : { savedDigest }) } });
       return reply(200, { projectId, revision: saved.revision, digest: saved.digest });
-    } catch (error) {
-      if (error instanceof ProjectAuthError || error instanceof ProjectDocumentError) {
-        const operationCode = error instanceof ProjectDocumentError ? error.metadata?.operationCode : undefined;
-        return reply(error.status, { error: error.code, ...(operationCode === undefined ? {} : { operationCode }) });
-      }
-      return reply(503, { error: "service_unavailable" });
-    }
+    } catch (error) { return saveRefusal(error); }
   }
 
   // The occurrence is the path's; the API validates every other field.
@@ -190,10 +204,27 @@ export async function handleResearchRange(request: Request, path: string, ports:
   return reply(200, { ...receipt, undoProof: ports.signUndo(projectId, Number(body.expectedRevision), receipt.digest,
     Object.hasOwn(body, "followUp")) });
 
+  function saveRefusal(error: unknown): Response {
+    if (error instanceof ProjectAuthError || error instanceof ProjectDocumentError) {
+      const operationCode = error instanceof ProjectDocumentError ? error.metadata?.operationCode : undefined;
+      return reply(error.status, { error: error.code, ...(operationCode === undefined ? {} : { operationCode }) });
+    }
+    return reply(503, { error: "service_unavailable" });
+  }
+
+  function mediaCode(error: unknown) {
+    // Worker exit codes: 3 is a missing cut, 5 a refused one.
+    return record(error) ? error.code : undefined;
+  }
+
   function mediaRefusal(error: unknown): Response {
     request.signal.throwIfAborted();
-    // Worker exit codes: 3 is a missing cut, 5 a refused one.
-    const code = record(error) || error instanceof Error ? (error as { code?: unknown }).code : undefined;
+    const code = mediaCode(error);
+    if (error instanceof ResearchReadError) {
+      if (error.status === 401 || error.status === 403) return reply(403, { error: "action_not_allowed" });
+      if (error.status === 409) return reply(409, { error: "version_conflict" });
+      if (error.status === 503) return reply(503, { error: "research_media_unavailable" });
+    }
     return code === 5 ? reply(403, { error: "action_not_allowed" })
       : reply(code === 3 ? 404 : 422, { error: "research_media_unavailable" });
   }
@@ -241,26 +272,109 @@ export async function handleResearchRange(request: Request, path: string, ports:
 
   /** Fetch and verify the chosen range's cut. The script never changes here. */
   async function prepare(clipVersion: number): Promise<Response> {
+    const refused = await editRefusal();
+    if (refused) return refused;
+    const view = await compare();
+    if (view instanceof Response) return view;
+    const { assessment } = view;
+    // A timed version's cut is fetched before the script moves to it, so its footage never goes missing.
+    const pin = assessment.kind === "current" ? assessment.pinned
+      : assessment.kind === "update_available" && isTimedVersionV2(assessment.pinned, assessment.latest) ? assessment.latest : null;
+    if (pin?.clipVersion !== clipVersion) return reply(409, { error: "version_conflict" });
+    if (media?.projectId !== projectId) return reply(404, { error: "research_media_unavailable" });
+    try {
+      const cut = await (ports.resolveMedia ?? resolveResearchMedia)(media, pin, randomUUID(), randomUUID(),
+        true, false, request.signal, ports.acquireTimedCut && view.footageConfirmation ? { requireRevision: true } : undefined);
+      return reply(200, { clipVersion, buildable: !soundStartsTooEarlyForBuild(cut.descriptor) });
+    } catch (error) {
+      request.signal.throwIfAborted();
+      if (mediaCode(error) === 3 && ports.acquireTimedCut && view.footageConfirmation && assessment.kind === "update_available") {
+        return reply(409, { error: view.footageConfirmation.code, reason: view.footageConfirmation.reason });
+      }
+      return mediaRefusal(error);
+    }
+  }
+
+  async function editRefusal(): Promise<Response | undefined> {
     if (!ports.authorizeEdit) return reply(404, { error: "not_found" });
     try { await ports.authorizeEdit(projectId); } catch (error) {
       return error instanceof ProjectAuthError ? reply(error.status, { error: error.code })
         : reply(503, { error: "service_unavailable" });
     }
+  }
+
+  /**
+   * Move one use to its timed version and that version's prepared cut, in one save (#2465). A use placed without
+   * footage has no cut to protect: it moves alone, so Prep Media can fetch the version Research has now.
+   */
+  async function takeUpTimed(input: TimedRequest): Promise<Response> {
     const view = await compare();
     if (view instanceof Response) return view;
     const { assessment } = view;
-    if (assessment.kind !== "current" || assessment.pinned.clipVersion !== clipVersion) {
+    const { confirmation } = input;
+    if (assessment.kind === "inconsistent" || confirmation && (confirmation.researchProjectId !== assessment.pinned.researchProjectId ||
+        confirmation.clipId !== assessment.pinned.clipId)) return reply(409, { error: "version_conflict" });
+    // The answer to this very save was lost: the next revision already has it.
+    if (assessment.kind === "current" && assessment.pinned.clipVersion === input.latestVersion &&
+        view.revision === input.expectedRevision + 1) return reply(200, { projectId, revision: view.revision, digest: view.digest });
+    if (assessment.kind !== "update_available" || !isTimedVersionV2(assessment.pinned, assessment.latest) ||
+        assessment.pinned.clipVersion !== input.savedVersion || assessment.latest.clipVersion !== input.latestVersion ||
+        view.revision !== input.expectedRevision || view.digest !== input.expectedDigest) {
       return reply(409, { error: "version_conflict" });
     }
-    if (media?.projectId !== projectId) return reply(404, { error: "research_media_unavailable" });
-    try {
-      const cut = await (ports.resolveMedia ?? resolveResearchMedia)(media, assessment.pinned, randomUUID(), randomUUID(),
-        true, false, request.signal);
-      return reply(200, { clipVersion, buildable: !soundStartsTooEarlyForBuild(cut.descriptor) });
+    const response = await call("/document");
+    if (!response.ok) return response;
+    const head = await response.json() as { document: ScriptDocumentV2; revision: number; digest: string };
+    if (head.revision !== view.revision || head.digest !== view.digest) return reply(409, { error: "version_conflict" });
+    const occurrenceId = view.occurrenceId.toLowerCase(), use = savedResearchUse(head.document, occurrenceId);
+    const { pinned, latest } = assessment;
+    let cut: TimedCutV2 | undefined;
+    if (confirmation) {
+      const refused = await editRefusal();
+      if (refused) return refused;
+      if (!use?.binding || !ports.acquireTimedCut) return reply(409, { error: "version_conflict" });
+    }
+    if (use?.binding) try {
+      if (media?.projectId !== projectId) return reply(404, { error: "research_media_unavailable" });
+      const resolve = (pin: ResearchClipSnapshotV2, options?: { materialize: boolean; requireRevision: boolean }) =>
+        (ports.resolveMedia ?? resolveResearchMedia)(media, pin, randomUUID(), randomUUID(), options?.materialize ?? false,
+          false, request.signal, options?.requireRevision ? { requireRevision: true } : undefined);
+      const replacement = { materialize: !!confirmation, requireRevision: !!(confirmation || ports.acquireTimedCut && view.footageConfirmation) };
+      // The old cut proves what the saved frames mean.
+      const [resolvedNext, old] = await Promise.all([resolve(latest, replacement).catch(error => {
+        if (confirmation && view.footageConfirmation && mediaCode(error) === 3) return undefined;
+        throw error;
+      }), resolve(pinned)]);
+      if (!isDeepStrictEqual(old.binding, use.binding)) return reply(409, { error: "version_conflict" });
+      let next = resolvedNext;
+      if (!next) {
+        await ports.acquireTimedCut!(latest, request.signal);
+        next = await resolve(latest, { materialize: true, requireRevision: true });
+      }
+      const rate = (resolved: typeof next) => resolved.descriptor.sourceFrameMap.decodedPackageFrameRate;
+      // A build would refuse the new cut's sound, so the footage that works stays until a person decides.
+      if (soundStartsTooEarlyForBuild(next.descriptor)) return reply(422, { error: "timed_version_needs_review" });
+      cut = { binding: next.binding, sameFrameRate: isDeepStrictEqual(rate(old), rate(next)) };
     } catch (error) { return mediaRefusal(error); }
+    if (!takeUpTimedVersionV2(head.document, occurrenceId, latest, cut)) return reply(422, { error: "timed_version_needs_review" });
+    const after = await compare();
+    if (after instanceof Response) return after;
+    // Acquiring the cut records fresh confirmation in Research. Recheck the
+    // reviewed clip and saved script independently of that expected receipt change.
+    if (after.revision !== view.revision || after.digest !== view.digest || after.occurrenceId !== view.occurrenceId ||
+        !isDeepStrictEqual(after.assessment, assessment)) return reply(409, { error: "version_conflict" });
+    try {
+      const saved = await ports.saveUndo!(projectId, { clientMutationId: input.clientMutationId, expectedRevision: input.expectedRevision,
+        expectedDigest: input.expectedDigest, edit: { kind: "timed", occurrenceId, latest, ...(cut && { cut }) } });
+      return reply(200, { projectId, revision: saved.revision, digest: saved.digest });
+    } catch (error) { return saveRefusal(error); }
   }
 }
 
+interface TimedRequest {
+  savedVersion: number; latestVersion: number; expectedRevision: number; expectedDigest: string; clientMutationId: string;
+  confirmation?: { researchProjectId: string; clipId: string };
+}
 interface PreviewRequest {
   side: "saved" | "changed"; revision: number; digest: string; savedVersion: number; changedVersion: number;
 }

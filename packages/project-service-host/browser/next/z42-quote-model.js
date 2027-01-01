@@ -1,10 +1,11 @@
 import { libraryLogger, libraryLabels } from "./z41-library-data.js";
 // Project and quote identity, never source identity, determine a saved use.
+import { importMark } from "./library-import-provenance.js";
 import { activeResearchProjects, quoteReferences, validId } from "./saved-research-uses.js";
 export { activeResearchProjects, validId } from "./saved-research-uses.js";
 const norm = value => typeof value === "string" ? value.toLowerCase() : "";
 const text = value => typeof value === "string" ? value : "";
-export function selectQuoteProject(projects, document) {
+export function selectQuoteProject(projects, document, ownId = null) {
   if (!Array.isArray(projects) || !projects.every(p => validId(p?.id))) return null;
   const authorized = new Set(projects.map(p => norm(p.id)));
   if (authorized.size !== projects.length) return null;
@@ -12,6 +13,7 @@ export function selectQuoteProject(projects, document) {
   if (!active.every(validId)) return null;
   const selected = new Set(active.map(norm));
   if (selected.size === 1 && authorized.has([...selected][0])) return [...selected][0];
+  if (!selected.size && validId(ownId) && authorized.has(norm(ownId))) return norm(ownId);
   if (!selected.size && authorized.size === 1) return [...authorized][0];
   return null;
 }
@@ -89,7 +91,9 @@ export function projectQuoteCards(quotes, document, projectId, allowLegacy = fal
   const cards = [];
   for (const quote of quotes) {
     const uses = quoteUses(document, projectId, quote.itemId, allowLegacy);
+    const provenance = importMark(quote.importProvenance, quote.importedByName, projectId, quote.itemId);
     cards.push({
+      ...(provenance ? { importMark: provenance } : {}),
       projectId: norm(projectId), itemId: norm(quote.itemId), sourceId: norm(quote.sourceId),
       itemVersion: quote.itemVersion, title: text(quote.sourceTitle) || text(quote.speakerName) || "Research quote",
       text: text(quote.displayText) || quote.text,

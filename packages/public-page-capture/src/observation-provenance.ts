@@ -1,6 +1,7 @@
 import type { PublicPageCaptureProvenanceV1 } from "@vera/contracts";
+import type { YouTubeWatchMeasurements } from "./youtube-watch.js";
 
-/** Internal superset type; version-specific schemas remain the runtime authority. */
+/** Internal superset for article V1 and live or legacy synthetic watch V2; the schemas and validation boundary enforce the evidence class. */
 type V1 = PublicPageCaptureProvenanceV1;
 type Known<T> = { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] };
 export type CaptureObservationProvenance = Pick<V1, "recordType" | "identity" | "authorization" | "network" | "change" | "honesty" | "terminal"> & {
@@ -11,7 +12,10 @@ export type CaptureObservationProvenance = Pick<V1, "recordType" | "identity" | 
     viewport: { width: number; height: number }; deviceScaleFactor: number;
   };
   timing: Omit<Known<V1["timing"]>, "retryBudget"> & { retryBudget: number };
-  output: (Omit<Known<NonNullable<V1["output"]>>, "width" | "height"> & { width: number; height: number }) | null;
+  output: (Omit<Known<NonNullable<V1["output"]>>, "width" | "height"> & {
+    width: number; height: number;
+    watchMeasurements?: YouTubeWatchMeasurements;
+  }) | null;
 };
 export function observationSchemaVersion(profileVersion: number): CaptureObservationProvenance["schemaVersion"] {
   return profileVersion === 4 ? "public-page-capture-provenance/v2" : "public-page-capture-provenance/v1";

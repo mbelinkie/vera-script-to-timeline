@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { request as nodeRequest } from "node:http";
+import { request as nodeRequest, Server } from "node:http";
+import { createConnection } from "node:net";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +30,7 @@ async function listener(handler: (request: Request) => Promise<Response>,
   const port = await unusedLoopbackPort();
   const server = await listenQaHttp("127.0.0.1", port, handler, undefined, canReadLargeBody);
   closers.push(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
-  return { port, base: `http://127.0.0.1:${port}` };
+  return { port, server, base: `http://127.0.0.1:${port}` };
 }
 
 async function rawRequest(port: number, path: string, chunks: readonly Buffer[] = [],
@@ -51,6 +53,52 @@ async function rawRequest(port: number, path: string, chunks: readonly Buffer[] 
   );
 }
 afterEach(async () => { for (const close of closers.splice(0)) await close(); });
+
+it("reports a request timeout when a valid request arrives on an expired idle connection", async () => {
+  const handler = vi.fn(() => Promise.resolve(new Response("ok")));
+  const listen = Reflect.get(Server.prototype, "listen") as Server["listen"];
+  // Node schedules its timeout scan when the server starts listening.
+  const configure = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
+    Object.assign(this, { connectionsCheckingInterval: 20 });
+    return Reflect.apply(listen, this, args) as Server;
+  });
+  const { port, server, base } = await listener(handler).finally(() => configure.mockRestore());
+  const headersTimeout = server.headersTimeout;
+  server.headersTimeout = 50;
+  const socket = createConnection({ host: "127.0.0.1", port, allowHalfOpen: true });
+  const signal = AbortSignal.timeout(3_000);
+  signal.addEventListener("abort", () => socket.destroy(), { once: true });
+  try {
+    await once(socket, "connect", { signal });
+    const errors: unknown[] = await once(server, "clientError", { signal });
+    expect(errors[0]).toHaveProperty("code", "ERR_HTTP_REQUEST_TIMEOUT");
+    socket.end(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`);
+    let response = "";
+    for await (const chunk of socket.setEncoding("ascii")) response += chunk;
+    expect(response).toMatch(/^HTTP\/1\.1 408 Request Timeout\r\n/u);
+    expect(handler).not.toHaveBeenCalled();
+    server.headersTimeout = headersTimeout;
+    expect(await (await fetch(base)).text()).toBe("ok");
+  } finally {
+    socket.destroy();
+  }
+});
+
+it("still refuses malformed HTTP with a 400", async () => {
+  const handler = vi.fn(() => Promise.resolve(new Response("ok")));
+  const { port } = await listener(handler);
+  const socket = createConnection({ host: "127.0.0.1", port });
+  try {
+    await once(socket, "connect");
+    socket.write("INVALID / HTTP/1.1\r\n\r\n");
+    let response = "";
+    for await (const chunk of socket.setEncoding("ascii")) response += chunk;
+    expect(response).toMatch(/^HTTP\/1\.1 400 Bad Request\r\n/u);
+    expect(handler).not.toHaveBeenCalled();
+  } finally {
+    socket.destroy();
+  }
+});
 
 describe("restricted Node HTTP to Web Request bridge: saved transitions", () => {
   let h: Awaited<ReturnType<typeof harness>>;

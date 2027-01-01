@@ -41,7 +41,7 @@ export function row2Selected(role, requested) {
 // Row 2's controls, by the marker each keeps when a redraw replaces the row.
 export const row2TabMarkers = Object.freeze({ library: "data-foot-btn", stash: "data-stash-btn", comments: "data-cmt-view-btn", recording: "data-rec-btn" });
 export const row2Markers = Object.freeze(["data-otosort", "data-oback", "data-undo", "data-undomenu", "data-r32hist-btn",
-  "data-cxbtn", ...Object.values(row2TabMarkers), "data-prompter-btn", "data-r32build-btn"]);
+  "data-cxbtn", "data-takesbtn", ...Object.values(row2TabMarkers), "data-prompter-btn", "data-r32build-btn"]);
 
 /** The Prompter page of the same project (#2010). The panel stays in the address, for the way back. */
 export const showsPrompter = params => params?.get("float") === "prompter";
@@ -49,6 +49,13 @@ export function prompterAddress(href) {
   const url = new URL(href);
   url.searchParams.set("float", "prompter");
   return url.href;
+}
+
+// Keep each shortcut with its own tab history entry, including through reload.
+export function openRecordingPrompter(saved, view, selection) {
+  const { filters } = selection;
+  view.history.replaceState({ ...view.history.state, recordingFilters: filters }, "");
+  openAddress(saved, view, prompterAddress(view.location.href), { recordingPrompter: selection });
 }
 
 // Which sidebar tab each state has open. Viewer chrome defaults to the Library.
@@ -117,10 +124,27 @@ export function shouldMountLibrary(ctx) {
 }
 
 /** Show another view of this project: in place (#1982) when the page can, else by loading it. */
-export function openAddress(saved, view, destination) {
-  if (saved?.openView) return saved.openView(destination);
+export function openAddress(saved, view, destination, state) {
+  if (saved?.openView) return saved.openView(destination, { state });
+  rememberViewState(view, destination, state);
   view.location.assign(destination);
   return undefined;
+}
+
+// The full-navigation fallback transfers state once to the exact arriving view.
+const viewStateKey = "vera.next.view-state";
+export function rememberViewState(view, destination, state) {
+  if (!state) return;
+  try { view.sessionStorage.setItem(viewStateKey, JSON.stringify({ destination, state })); } catch { /* Navigation still works. */ }
+}
+export function takeViewState(view) {
+  try {
+    const raw = view.sessionStorage.getItem(viewStateKey);
+    if (!raw) return;
+    view.sessionStorage.removeItem(viewStateKey);
+    const { destination, state } = JSON.parse(raw);
+    if (destination === view.location.href) return state;
+  } catch { /* Missing or inaccessible tab state. */ }
 }
 
 // Opening a tab or History from the keyboard changes the address. The arriving

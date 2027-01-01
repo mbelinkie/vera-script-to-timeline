@@ -578,7 +578,12 @@ describe("#577 regressions kept from the r29 review", () => {
     expect(cards(afterSplit)).toEqual(["OC wide 0-15", "S1 15-21"]);
     const edited = edit(afterSplit, setRange("S1", afterSplit, 16, 20));
     expect(cards(edited)).toEqual(["OC wide 0-16", "S1 16-21"]);
-    expect(storedSlots(edited).map((slot) => nameOf(slot.id))).toEqual(["OC1", "S1"]);
+    // The one visible card keeps the default words distinct from the hand-framed words.
+    expect(storedSlots(edited).map((slot) => nameOf(slot.id))).toEqual(["OC2", "OC1", "S1"]);
+    expect(stored(edited, "OC2")).toMatchObject({ payload: { kind: "on_camera", presenterChoiceId: null } });
+    expect(stored(edited, "OC2")).not.toHaveProperty("payload.framing");
+    expect(stored(edited, "OC1")).toMatchObject({ payload: { kind: "on_camera", framing: "wide" } });
+    expect(stored(edited, "OC1")).not.toHaveProperty("payload.framingBy");
   });
 });
 

@@ -20,18 +20,25 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
+from .presenter_setup import Composition, Framings, SetupError
 from .presenter_source import (
     Names,
     Piece,
     Recording,
     SourceError,
+    _media_id,
     _must,
+    _require_edit_context,
     _save_reopen,
     _timelines,
+    _uid,
     check_source,
+    matches_piece,
     place_piece,
     probe,
+    recording_setup,
     tight_zoom,
+    validate_profile,
 )
 from .recorded_conform import BLOCKED, SCHEMA, ConformRefused
 from .recorded_timing_adapter import (
@@ -229,8 +236,8 @@ def prepare_inputs(
     if Fraction(rate["numerator"], rate["denominator"]) != recording.rate:
         raise ConformError(
             f"The script's timeline is {rate['numerator']}/{rate['denominator']} fps "
-            f"and the recording is {recording.rate} fps. They must match; nothing "
-            "is retimed."
+            f'and the recording "{recording.video.name}" is {recording.rate} fps. '
+            "The timeline and recording rates must match."
         )
     impact_path = snapshot_folder / "impact.json"
     impact = _read(impact_path, "the timing preview") if impact_path.is_file() else {}
@@ -313,22 +320,59 @@ def plan_takes(snapshot: Json, manifest: Json) -> Plan:
                 ),
             )
         )
-        replaced.append(event["eventId"])
-        replaced.extend(
-            other["eventId"]
+        stand_ins = [
+            other
             for other in manifest["events"]
             if other["kind"] == "placeholder"
             and other["provenance"]["blockId"] == row["blockId"]
             and (other.get("pictureTreatment") or {}).get("kind") == "still"
+        ]
+        # The take goes under the pictures, so taking this stand-in away would
+        # show the picture it sits on instead of the presenter (#2330).
+        if any(other.get("trackRole") == "child" for other in stand_ins):
+            raise ConformError(
+                f"{row['rowId']}: On Camera is in the middle of a picture, which "
+                "would cover the take there. End that picture where On Camera "
+                "starts, add it again after, then freeze the takes again."
+            )
+        replaced.append(event["eventId"])
+        replaced.extend(other["eventId"] for other in stand_ins)
+    # A take goes on its own track, and a transition can't join two tracks.
+    if any(
+        plan["disposition"] == "apply"
+        and {plan.get("outgoingEventId"), plan["incomingEventId"]} & set(replaced)
+        for plan in manifest.get("transitions", [])
+    ):
+        raise ConformError(
+            "A Swish into or out of On Camera can't join a recorded take yet. "
+            "Change that Swish to Cut, then freeze the takes again."
         )
     if not takes:
         raise ConformError("No row has an approved take, so there is nothing to cut.")
     return Plan(tuple(takes), tuple(replaced))
 
 
+def _presenter_transform(item: Any) -> Composition | None:
+    clip = item.GetMediaPoolItem()
+    if (
+        clip is not None
+        and clip.GetName().endswith(" SOURCE")
+        and clip.GetClipProperty("Type") == "Compound"
+    ):
+        return Composition.read(item)
+    return None
+
+
 def _signature(timeline: Any) -> list[tuple[Any, ...]]:
     return [
-        (kind, index, item.GetStart(False), item.GetDuration(False), item.GetName())
+        (
+            kind,
+            index,
+            item.GetStart(False),
+            item.GetDuration(False),
+            item.GetName(),
+            _presenter_transform(item) if kind == "video" else None,
+        )
         for kind in ("video", "audio")
         for index in range(1, timeline.GetTrackCount(kind) + 1)
         for item in timeline.GetItemListInTrack(kind, index) or []
@@ -343,24 +387,30 @@ def other_timelines(project: Any, name: str | None = None) -> dict[str, Any]:
     }
 
 
-def _current(resolve: Any, name: str) -> Any:
+def _current(resolve: Any, name: str, project_id: str | None = None) -> Any:
     project = resolve.GetProjectManager().GetCurrentProject()
     if project is None or project.GetName() != name:
         raise ConformError(f'Open the project "{name}" in Resolve first.')
+    if project_id is not None and _uid(project, "project") != project_id:
+        raise ConformError(
+            "The current Resolve project differs from the pinned project."
+        )
     return project
 
 
-def check_project(resolve: Any, name: str, recording: Recording) -> dict[str, Any]:
+def check_project(
+    resolve: Any, name: str, recording: Recording
+) -> tuple[str, dict[str, Any]]:
     """Before anything is built: the graded source must be in the open project."""
     project = _current(resolve, name)
     try:
         check_source(project, recording, Names.of(recording.stem))
-    except SourceError as error:
+    except (SourceError, SetupError) as error:
         raise ConformError(
             f'The project "{name}" has no source for "{recording.video.name}" '
             f"({error}) Build it with presenter_source first."
         ) from error
-    return other_timelines(project)
+    return _uid(project, "project"), other_timelines(project)
 
 
 def _expected(
@@ -377,11 +427,12 @@ def _expected(
 
 
 def check_conformed(
-    timeline: Any, names: Names, plan: Plan, zoom: float, row_map: Json
+    timeline: Any, compound: Any, plan: Plan, framings: Framings, row_map: Json
 ) -> None:
     """Read the finished timeline back against the takes and the normal build."""
     start = timeline.GetStartFrame()
     kept = _expected(row_map, plan)
+    source_id = _media_id(compound)
     for kind in ("video", "audio"):
         count = timeline.GetTrackCount(kind)
         if any(slot[0] == kind and slot[1] > count for slot in kept):
@@ -401,23 +452,12 @@ def check_conformed(
             if len(items) != len(plan.takes):
                 raise ConformError(f"The presenter {kind} track has the wrong clips.")
             for item, take in zip(items, plan.takes, strict=True):
-                piece, clip = take.piece, item.GetMediaPoolItem()
-                ok = (
-                    clip is not None
-                    and clip.GetName() == names.source
-                    and item.GetStart(False) - start == piece.offset
-                    and item.GetDuration(False) == piece.end - piece.start
-                    and item.GetLeftOffset(False) == piece.start
-                )
+                piece = take.piece
+                ok = matches_piece(item, source_id, start, piece)
                 if ok and kind == "video":
-                    want = zoom if piece.framing == "tight" else 1.0
-                    ok = item.GetClipColor() == COLORS[piece.framing] and all(
-                        isinstance(got, (int, float)) and abs(got - want) <= 1e-6
-                        for got in (
-                            item.GetProperty("ZoomX"),
-                            item.GetProperty("ZoomY"),
-                        )
-                    )
+                    ok = item.GetClipColor() == COLORS[
+                        piece.framing
+                    ] and framings.for_piece(piece.framing).matches(item)
                 if not ok:
                     raise ConformError(
                         f"{take.row_id}: the take did not read back as placed."
@@ -432,9 +472,12 @@ def conform_timeline(
     plan: Plan,
     row_map: Json,
     before: Mapping[str, Any],
+    *,
+    profile: Json | None = None,
+    project_id: str | None = None,
 ) -> None:
     """Swap the takes into the timeline the normal build just made and check it."""
-    project = _current(resolve, project_name)
+    project = _current(resolve, project_name, project_id)
     names = Names.of(recording.stem)
     timeline = _timelines(project).get(timeline_name)
     if timeline is None:
@@ -445,7 +488,13 @@ def conform_timeline(
             int(timeline.GetSetting("timelineResolutionWidth")),
             int(timeline.GetSetting("timelineResolutionHeight")),
         )
-        zoom = tight_zoom((recording.width, recording.height), size)
+        framings = Framings.neutral(
+            tight_zoom((recording.width, recording.height), size)
+        )
+        if profile is not None:
+            framings = validate_profile(project, recording, compound, profile)
+            _require_edit_context(timeline, profile["context"])
+        _current(resolve, project_name, project_id)
         _must(project.SetCurrentTimeline(timeline), "selecting the new timeline")
         found = {
             item.GetUniqueId(): item
@@ -463,21 +512,20 @@ def conform_timeline(
             raise ConformError("The new timeline is not as the normal build left it.")
         _must(timeline.DeleteClips(gone, False), "removing the temporary clips")
         for take in plan.takes:
-            placed = place_piece(project, timeline, compound, take.piece, zoom)
-            picture = [
-                item for item in placed if item.GetProperty("ZoomX") is not False
-            ]
-            for item in picture or list(placed[:1]):
-                item.SetName(take.label)
-                _must(
-                    item.SetClipColor(COLORS[take.piece.framing]),
-                    "the framing colour",
-                )
-        project = _save_reopen(resolve, project_name)
+            picture = place_piece(project, timeline, compound, take.piece, framings)
+            picture.SetName(take.label)
+            _must(
+                picture.SetClipColor(COLORS[take.piece.framing]), "the framing colour"
+            )
+        project = _save_reopen(resolve, project_name, project)
         reopened = _timelines(project).get(timeline_name)
         if reopened is None:
             raise ConformError(f'Timeline "{timeline_name}" is missing after reopen.')
-        check_conformed(reopened, names, plan, zoom, row_map)
+        compound = check_source(project, recording, names)
+        if profile is not None:
+            validate_profile(project, recording, compound, profile)
+            _require_edit_context(reopened, profile["context"])
+        check_conformed(reopened, compound, plan, framings, row_map)
         if other_timelines(project, timeline_name) != dict(before):
             raise ConformError("An earlier timeline in the project changed.")
         project.SetCurrentTimeline(reopened)
@@ -492,7 +540,7 @@ def conform_timeline(
 def report(done: Conformed) -> str:
     lines = [
         f'Built timeline "{done.timeline}" in project "{done.project}".',
-        "Checked after save, close and reopen: every take is cut from the graded "
+        "Checked after save, close and reopen: every take is cut from the recording's "
         "source, picture on V1 and sound on A1, and earlier timelines are unchanged.",
     ]
     for take in done.takes:
@@ -521,6 +569,8 @@ def build(
     project_name: str,
     *,
     resolve_app: Path | None = None,
+    setup_file: Path | None = None,
+    allow_unverified_2997: bool = False,
     emit: Callable[[str], None] = print,
 ) -> Conformed:
     # Imported here so the offline checks and tests need no Resolve installation.
@@ -546,10 +596,21 @@ def build(
         output / "inputs",
     )
     try:
+        profile = None
         with exclusive_resolve_build():
-            before = check_project(
-                _external_resolve(resolve_app), project_name, inputs.recording
-            )
+            resolve = _external_resolve(resolve_app)
+            project_id, before = check_project(resolve, project_name, inputs.recording)
+            if setup_file is not None:
+                project = _current(resolve, project_name, project_id)
+                compound = check_source(
+                    project, inputs.recording, Names.of(inputs.recording.stem)
+                )
+                profile = recording_setup(
+                    project, inputs.recording, setup_file, compound
+                )
+                (output / "presenter-recording-setup.json").write_bytes(
+                    canonical_json(profile)
+                )
         timings = StageTimings(emit=emit)
         try:
             compiled = compile_prepared(
@@ -579,6 +640,8 @@ def build(
         existing_project=project_name,
         package_cache=default_cache_root(),
         resolve_app=resolve_app,
+        expected_project_id=project_id,
+        allow_unverified_2997=allow_unverified_2997,
     )
     row_map = _read(output / "build" / "row-timeline-map.json", "the row map")
     with exclusive_resolve_build():
@@ -590,6 +653,8 @@ def build(
             plan,
             row_map,
             before,
+            profile=profile,
+            project_id=project_id,
         )
     return Conformed(
         project_name,
@@ -618,9 +683,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         required=True,
         help="the project holding the recording's source, open in Resolve",
     )
+    parser.add_argument(
+        "--allow-unverified-2997",
+        action="store_true",
+        help="allow a native 29.97 fps check in the named existing 29.97 project",
+    )
     parser.add_argument("--output", type=Path, required=True, help="a new folder")
     parser.add_argument(
         "--resolve-app", type=Path, metavar="BUNDLE.app", help="Resolve Studio bundle"
+    )
+    parser.add_argument(
+        "--setup", type=Path, help="project's local recording setup file"
     )
     args = parser.parse_args(argv)
     from .build_jobs import BuildJobError, NeedsAction, UncertainResult
@@ -634,10 +707,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.output,
             args.existing_project,
             resolve_app=args.resolve_app,
+            setup_file=args.setup,
+            allow_unverified_2997=args.allow_unverified_2997,
         )
     except (
         ConformError,
         SourceError,
+        SetupError,
         BuildJobError,
         NeedsAction,
         UncertainResult,

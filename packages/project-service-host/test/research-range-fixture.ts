@@ -1,5 +1,7 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,6 +28,12 @@ const range = (version: number, startMs: number, endMs: number): ResearchLoggedC
 /** The F19 r3 design's own ranges: logged 00:24–00:32, then 02:14–02:22, which do not overlap. */
 export const loggedRange = range(3, 24_000, 32_000);
 export const changedRange = range(4, 134_000, 142_000);
+/** The same words, now timed: a newer transcript, and edges that stay or move as given. */
+export const timedRange = (startMs = 24_000, endMs = 32_000): ResearchLoggedCandidateInputV2 => {
+  const { selection } = range(4, startMs, endMs);
+  return { ...loggedRange, version: 4, updatedAt: "2026-12-30T09:00:00.000Z", selection: { ...selection, trackId: researchId(710205),
+    transcriptVersion: selection.transcriptVersion + 1, firstTokenId: researchId(710206), lastTokenId: researchId(710207), timingPrecision: "word" } };
+};
 const mediaId = (version: number) => researchId(710100 + version);
 const binding = (version: number) => ({ clipId: old.id, clipVersion: version, mediaReferenceId: mediaId(version),
   loggedStartFrame: 0, loggedEndFrame: frames });
@@ -59,12 +67,18 @@ function narration(id: number, text: string): NarrationBlockV2 {
       playoutPolicy: "match_structural_interval" }] },
     overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 };
 }
-const trimmed = (id: number) => createResearchClipOccurrenceV2({ rowId: researchId(id), payloadId: researchId(id + 1),
-  orderKey: "clip-" + id, candidate: loggedRange, frameBinding: binding(3), selectedRange: { startFrame: 48, endFrame: 144 } });
+const trimmed = (id: number, candidate = loggedRange) => createResearchClipOccurrenceV2({ rowId: researchId(id), payloadId: researchId(id + 1),
+  orderKey: "clip-" + id, candidate, frameBinding: binding(3), selectedRange: { startFrame: 48, endFrame: 144 } });
 
 /** A real host with a trimmed narrated use; behavior tests also have a second separate use. */
-export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean; singleUse?: boolean } = {}) {
-  let current = loggedRange;
+export async function researchRangeFixture(options: { rows?: string[]; signedIn?: boolean; singleUse?: boolean; playableStash?: boolean; noFootage?: boolean; confirmFootage?: boolean } = {}) {
+  const logged = options.playableStash
+    ? { ...loggedRange, video: { ...loggedRange.video, youtubeVideoId: "synthetic01", canonicalUrl: "https://youtu.be/synthetic01" } }
+    : loggedRange;
+  type ConfirmationReason = "rights_basis_changed" | "confirmation_missing";
+  let current: ResearchLoggedCandidateInputV2 & {
+    footageConfirmation?: { code: "fresh_confirmation_required"; reason: ConfirmationReason }
+  } = logged;
   let allowed = true, reads = 0;
   const read = () => {
     reads++;
@@ -88,7 +102,30 @@ export async function researchRangeFixture(options: { rows?: string[]; signedIn?
       `testsrc2=size=320x180:rate=12:duration=${seconds}`, "-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8",
       "-movflags", "+faststart", join(mediaRoot, `v${version}.mp4`)])),
   ]);
-  const media = (projectId: string) => ({ projectId, mediaRoot, python, cwd: root });
+  const cutRequests: { path: string | undefined; authorization: string | undefined; body: unknown }[] = [];
+  let cutStatus = 200;
+  const cutServer = options.confirmFootage ? createServer((request, response) => {
+    void (async () => {
+      const body: Buffer[] = [];
+      for await (const chunk of request) body.push(chunk as Buffer);
+      cutRequests.push({ path: request.url, authorization: request.headers.authorization,
+        body: JSON.parse(Buffer.concat(body).toString()) as unknown });
+      if (cutStatus === 200) {
+        await writeFile(join(mediaRoot, "mode"), "ok");
+        delete current.footageConfirmation;
+      }
+      response.writeHead(cutStatus, { "content-type": "application/json" }).end("{}");
+    })().catch(() => response.writeHead(500).end());
+  }) : null;
+  if (cutServer) {
+    cutServer.listen(0, "127.0.0.1");
+    await once(cutServer, "listening");
+    const address = cutServer.address();
+    if (!address || typeof address === "string") throw new Error("Expected a disposable loopback cut address");
+    catalog.clipAudioCredentials = { origin: `http://127.0.0.1:${address.port}`, currentBearer: () => Promise.resolve("test-editor") };
+  }
+  const media = (projectId: string) => ({ projectId, mediaRoot, python, cwd: root,
+    ...(cutServer && { exportRoot: mediaRoot }) });
   // #1979: signed-in people each read Research as themselves; the local writer uses the host's one enrolled browser.
   const seed = async () => {
     const { document } = JSON.parse(await readFile(new URL(
@@ -106,10 +143,12 @@ export async function researchRangeFixture(options: { rows?: string[]; signedIn?
     "By six it is back at the same gap, leading the first freighter in."];
   const rows = words.map((text, index) => narration(860000 + index * 1000, text));
   const row = rows.at(-1)!, slot = row.primaryVisualSequence!.slots[0]!;
-  const placed = toNarratedPlacementV2(wordlessPlacementsV2(trimmed(870000))[0]!);
+  const placed = toNarratedPlacementV2(wordlessPlacementsV2(trimmed(870000, logged))[0]!);
   if (!("value" in placed) || slot.kind !== "content") throw new Error("Expected a narrated clip");
   slot.payload = placed.value;
-  const other = trimmed(880000);
+  // As the Library adds a clip: nothing fetched, so no cut and no trim.
+  const other = options.noFootage ? createResearchClipOccurrenceV2({ rowId: researchId(880000), payloadId: researchId(880001),
+    orderKey: "clip-880000", candidate: logged }) : trimmed(880000, logged);
   document.activeDraft.blocks = [...rows, ...(options.singleUse ? [] : [other])];
   const valid = validateScriptDocumentV2(document);
   if (!valid.valid) throw new Error(JSON.stringify(valid));
@@ -121,7 +160,11 @@ export async function researchRangeFixture(options: { rows?: string[]; signedIn?
     host, rowId: row.id, otherId: other.id, occurrenceId, mediaRoot,
     path: `/authoring/projects/${host.projectId}/research-choices`,
     get reads() { return reads; },
-    change(next: ResearchLoggedCandidateInputV2 = changedRange) { current = next; },
+    change(next: ResearchLoggedCandidateInputV2 = changedRange, reason?: ConfirmationReason) {
+      current = { ...next, ...(reason && { footageConfirmation: { code: "fresh_confirmation_required", reason } }) };
+    },
+    cutRequests,
+    replyToCut(status: number) { cutStatus = status; },
     allow(value: boolean) { allowed = value; },
     media: (mode: "ok" | "missing" | "sound-first" | "sound-too-early") => writeFile(join(mediaRoot, "mode"), mode),
     /** Changes the enrolled browser's own saved role, so every check sees the real membership. */
@@ -144,6 +187,15 @@ export async function researchRangeFixture(options: { rows?: string[]; signedIn?
       await page.goto(`${host.origin}/next/?project=${host.projectId}`);
       await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
     },
-    async stop() { try { await host.stop(); } finally { await rm(root, { recursive: true, force: true }); } },
+    async stop() {
+      try { await host.stop(); }
+      finally {
+        if (cutServer) {
+          cutServer.close();
+          await once(cutServer, "close");
+        }
+        await rm(root, { recursive: true, force: true });
+      }
+    },
   };
 }
