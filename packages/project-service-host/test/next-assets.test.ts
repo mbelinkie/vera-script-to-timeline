@@ -49,7 +49,8 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   expect(html).toContain('id="next-frame"');
   expect(html).toContain('href="/next/foundation-frame.generated.css"');
   expect(html).toContain('href="/next/frame.css"');
-  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"],
+  expect(html).toContain('href="/next/script-preview-font.css"');
+  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"], ["script-preview-font.css", "text/css"],
     ["foundation-frame.generated.css", "text/css"], ["frame.css", "text/css"]]) {
     const response = await get("/next/" + path);
     expect(response?.status).toBe(200);
@@ -78,6 +79,10 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   const font = await get("/next/fonts/Inter-Regular.ttf");
   expect(font?.status).toBe(200);
   expect(font?.headers.get("content-type")).toBe("font/ttf");
+  const quoteFont = await get("/next/saira-extra-condensed-semibold.ttf");
+  expect(quoteFont?.status).toBe(200);
+  expect(quoteFont?.headers.get("content-type")).toBe("font/ttf");
+  expect(await get("/next/saira-extra-condensed.LICENSE.txt")).toMatchObject({ status: 404 });
   expect(upstream).not.toHaveBeenCalled();
 });
 
@@ -213,10 +218,14 @@ it("permits future safe basenames but refuses symlinked files and directories", 
     const root = pathToFileURL(temp + "/");
     await writeFile(join(temp, "frame.generated.js"), "export const frame = 1;");
     await symlink(join(temp, "frame.generated.js"), join(temp, "link.js"));
+    await writeFile(join(temp, "private.ttf"), "not a public font");
+    await symlink(join(temp, "private.ttf"), join(temp, "saira-extra-condensed-semibold.ttf"));
     await symlink(temp, join(temp, "linked"));
     const request = (name: string) => new Request(origin + "/next/" + name);
     expect(await (await serveNextAsset(request("frame.generated.js"), root))?.text()).toBe("export const frame = 1;");
     expect((await serveNextAsset(request("link.js"), root))?.status).toBe(404);
+    expect((await serveNextAsset(request("private.ttf"), root))?.status).toBe(404);
+    expect((await serveNextAsset(request("saira-extra-condensed-semibold.ttf"), root))?.status).toBe(404);
     expect((await serveNextAsset(request("frame.generated.js"), new URL("linked/", root)))?.status).toBe(404);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });

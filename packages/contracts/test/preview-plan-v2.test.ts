@@ -427,6 +427,10 @@ describe("preview plan for an unfinished script", () => {
     const last = plan.rows.at(-1)!;
     expect(plan.graphics.find((item) => item.kind === "quote_box")).toMatchObject({ quote: "It rang twice.", speaker: "Ada", speakerTitle: "Keeper", citation: "Log, p. 4", startFrame: last.startFrame });
     expect(plan.graphics.find((item) => item.kind === "quote_box")?.backgroundEffect).toEqual(quote.backgroundEffect);
+    expect(plan.graphics.find((item) => item.kind === "quote_box")).not.toHaveProperty("templateProjectRevisionId");
+    const templateProjectRevisionId = id();
+    Object.assign(quote.quoteBox, { templateProjectRevisionId });
+    expect(buildPreviewPlanV2(input).graphics.find((item) => item.kind === "quote_box")).toMatchObject({ templateProjectRevisionId });
     expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, backgroundEffect: table.backgroundEffect, highlightFrame: last.words[3]!.startFrame });
     // The credit leaves when another picture covers the photo.
     expect(plan.graphics.filter((item) => item.kind === "photo_credit")).toEqual([expect.objectContaining({ text: "Photo: A. Keeper", startFrame: last.startFrame, endFrame: last.words[1]!.startFrame })]);
