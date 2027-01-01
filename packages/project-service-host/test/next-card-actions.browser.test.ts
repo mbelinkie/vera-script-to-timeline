@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Page } from "playwright";
+import { chromium, type Locator, type Page } from "playwright";
 import { PNG } from "pngjs";
 import { placeResearchQuoteV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { createPage } from "@vera/contracts/page-revision";
@@ -39,6 +39,10 @@ const clip = (h: Fixture, rowId: string) => async () => {
   if (row?.type !== "narration") throw new Error("Missing clip narration");
   return row.primaryVisualSequence!.slots.find(slot => slot.kind === "content" && slot.payload.kind === "visual");
 };
+const creditLabel = (card: Locator) =>
+  card.locator("xpath=following-sibling::*[1][self::label and @class='z32-still-credit']");
+const creditCheckbox = (card: Locator) =>
+  creditLabel(card).getByRole("checkbox", { name: "Show credit on screen", exact: true });
 const footage = (page: Page, rowId: string) => page.locator(`[data-z31-footage][data-z31-row="${rowId}"]`);
 const action = async (page: Page, rowId: string, name: string) => {
   const card = footage(page, rowId);
@@ -470,7 +474,7 @@ it("#2519 the first credit label click after typing saves the same still and Und
     });
     const page = await openCard(open, "editor");
     const card = page.locator(`[data-z32-row="${rowId}"][data-z32-occurrence="${slot.id}"]`);
-    const label = card.locator(".z32-still-credit");
+    const label = creditLabel(card);
     const checkbox = label.getByRole("checkbox");
     await label.waitFor();
     expect(await checkbox.isChecked()).toBe(false);
@@ -486,6 +490,8 @@ it("#2519 the first credit label click after typing saves the same still and Und
     expect(await page.locator(`[data-prose="${rowId}"]`).evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
     // A real label click, with time for blur reconciliation between down and up.
     // Do not retry the gesture or click a replacement checkbox.
+    await card.hover();
+    await expect.poll(() => label.evaluate(element => getComputedStyle(element).opacity)).toBe("1");
     await label.click({ delay: 150 });
     await expect.poll(async () => (await currentRow()).primaryVisualSequence?.slots[0], poll)
       .toMatchObject({ id: slot.id, payload: { ...slot.payload, showResearchStillCredit: true } });
@@ -529,26 +535,28 @@ it("#2519 a Research still credit saves, reloads, turns off and undoes once", as
     const page = await openCard(open, "editor");
     const card = page.locator(`[data-z32-row="${rowId}"][data-z32-occurrence="${slot.id}"][data-z32-kind="still"]`);
     await card.waitFor();
-    const checkbox = card.getByRole("checkbox", { name: "Show credit on screen", exact: true });
+    const checkbox = creditCheckbox(card);
     await expect.poll(() => checkbox.count()).toBe(1);
     expect(await checkbox.isEnabled()).toBe(true);
     expect(await checkbox.isChecked()).toBe(false);
-    const waitingCheckbox = page.locator(`[data-z32-occurrence="${waiting.slotId}"]`)
-      .getByRole("checkbox", { name: "Show credit on screen", exact: true });
-    const blank = page.locator(`[data-z32-occurrence="${blankSlot.id}"]`)
-      .getByRole("checkbox", { name: "Show credit on screen", exact: true });
+    const waitingCard = page.locator(`[data-z32-occurrence="${waiting.slotId}"]`);
+    const waitingCheckbox = creditCheckbox(waitingCard);
+    const blank = creditCheckbox(page.locator(`[data-z32-occurrence="${blankSlot.id}"]`));
     await blank.waitFor();
     expect(await blank.isDisabled()).toBe(true);
     expect(await blank.isChecked()).toBe(false);
     const ordinary = page.locator(`[data-z32-occurrence="${plainSlot.id}"]`);
     await ordinary.waitFor();
-    expect(await ordinary.getByRole("checkbox", { name: "Show credit on screen" }).count()).toBe(0);
+    expect(await creditCheckbox(ordinary).count()).toBe(0);
     expect(await waitingCheckbox.isChecked()).toBe(false);
+    await checkbox.focus();
+    await expect.poll(() => creditLabel(card).evaluate(element => getComputedStyle(element).opacity)).toBe("1");
     await checkbox.press("Space");
     await expect.poll(current, poll).toMatchObject({ payload: { ...payload, showResearchStillCredit: true } });
     await expect.poll(async () => (await saved(h)).revision, poll).toBe(seeded.revision + 1);
     await reload(page);
     expect(await checkbox.isChecked()).toBe(true);
+    await card.hover();
     await checkbox.uncheck();
     await expect.poll(current, poll).toMatchObject({ payload: { ...payload, showResearchStillCredit: false } });
     await expect.poll(async () => (await saved(h)).revision, poll).toBe(seeded.revision + 2);
@@ -561,6 +569,7 @@ it("#2519 a Research still credit saves, reloads, turns off and undoes once", as
     if (finalRow?.type !== "narration") throw new Error("Missing saved row");
     expect(finalRow).toMatchObject({ text: row.text, tokens: row.tokens, unattachedVisuals: [waiting] });
     expect(await waitingCheckbox.isChecked()).toBe(false);
+    await waitingCard.hover();
     await waitingCheckbox.check();
     const expectedWaiting = { ...waiting, version: waiting.version + 1,
       payload: { ...waiting.payload, showResearchStillCredit: true } };
@@ -584,7 +593,7 @@ it("#2519 a Research still credit saves, reloads, turns off and undoes once", as
     const viewer = await openCard(open, "viewer");
     const viewerCard = viewer.locator(`[data-z32-occurrence="${waiting.slotId}"]`);
     await viewerCard.waitFor();
-    expect(await viewerCard.getByRole("checkbox", { name: "Show credit on screen", exact: true }).count()).toBe(0);
+    expect(await creditCheckbox(viewerCard).count()).toBe(0);
     const denied = await post("viewer", finalRow.primaryVisualSequence!.version + 1);
     expect(denied.status).toBe(403);
     expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
