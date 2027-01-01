@@ -1869,6 +1869,42 @@ it.each(["same row", "different row", "group", "stale before typing"] as const)(
       expect(await status(b)).not.toContain("HARBOUR");
       await signIn("editor");
       await expect.poll(() => status(b)).toBe(offered + pending);
+
+      // Scope the actual persisted refusal to the original script, not just
+      // its project. Like #2503, seed a foreign script's copy-only record in
+      // the same account/project namespace; it must never join these words.
+      const actorId = h.actors.editor!.principalId, documentId = winner.document.id;
+      const records = await b.evaluate(({ projectId, actorId, documentId }) => new Promise<unknown[]>((resolve, reject) => {
+        const request = indexedDB.open("vera-authoring-waiting-edits");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result, tx = db.transaction("edits", "readwrite"), store = tx.objectStore("edits");
+          const read = store.getAll(IDBKeyRange.bound([projectId, actorId], [projectId, actorId, []]));
+          read.onsuccess = () => store.put({ projectId, actorId, documentId: crypto.randomUUID(), id: crypto.randomUUID(),
+            stamp: crypto.randomUUID(), refused: true, copyOnly: true, counted: true, items: [{ text: "OTHER-SCRIPT-2581" }] });
+          tx.oncomplete = () => { db.close(); resolve(read.result.filter(record => record.documentId === documentId)); };
+          tx.onabort = () => { db.close(); reject(tx.error); };
+        };
+      }), { projectId: h.projectId, actorId, documentId });
+      expect(records).toEqual([expect.objectContaining({ projectId: h.projectId, actorId, documentId,
+        refused: true, copyOnly: true, items: [{ text: pending }] })]);
+      await reload();
+      await expect.poll(() => status(b)).toBe(offered + pending);
+
+      // Navigate the same signed-in browser (and the same storage) to a
+      // different real project, then return to the originating script.
+      const otherProject = randomUUID(), originalUrl = b.url();
+      const otherDocument = { ...h.document, id: randomUUID(), projectId: otherProject, title: "Other script 2581" };
+      await h.documents.createProject(h.actors.owner!, { projectId: otherProject, title: otherDocument.title,
+        clientRequestId: randomUUID(), document: otherDocument });
+      await h.auth.changeMembership(otherProject, h.actors.owner!, actorId, "editor");
+      await b.goto(`${h.origin}/next/?project=${otherProject}&panel=stash`);
+      await b.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(await status(b)).not.toContain("HARBOUR");
+      expect(await status(b)).not.toContain("OTHER-SCRIPT-2581");
+      await b.goto(originalUrl);
+      await b.locator('#next-frame[data-state="ready"]').waitFor();
+      await expect.poll(() => status(b)).toBe(offered + pending);
     }
     await b.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: h.origin });
     const copySuffix = async (words: string) => {
