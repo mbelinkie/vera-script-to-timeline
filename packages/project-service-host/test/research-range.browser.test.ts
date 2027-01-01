@@ -146,7 +146,6 @@ it("takes up a version that only timed the words without asking, and still asks 
 });
 
 async function confirmTimedFootage(page: Page, f: Fixture) {
-  await compare(page, f);
   expect(await pinned(f)).toEqual([3, 96]);
   expect(f.cutRequests).toEqual([]);
   const update = page.getByRole("button", { name: "Use this range" });
@@ -161,9 +160,15 @@ async function confirmTimedFootage(page: Page, f: Fixture) {
   expect(f.cutRequests).toHaveLength(1);
 }
 
-it("uses the existing Compare action to confirm missing timed footage after a rights-basis change", async () => {
+it("confirms missing timed footage after a rights-basis change with the Footage panel open", async () => {
   await opened(sizes[0]!, async (page, f) => {
     const before = await f.head();
+    await card(page, f).locator(flag).waitFor();
+    await card(page, f).click();
+    const panel = page.locator("[data-next-occurrence-footage]");
+    await panel.waitFor();
+    await compare(page, f);
+    expect(await panel.count()).toBe(1);
     await confirmTimedFootage(page, f);
     expect((await f.head()).revision).toBe(before.revision + 1);
   }, async f => {
@@ -183,6 +188,7 @@ it("a signed-in editor can confirm pre-record footage once for both uses of the 
     });
     const other = page.locator(`[data-z31-row="${f.otherId}"] ${flag}`);
     await other.waitFor();
+    await compare(page, f);
     await confirmTimedFootage(page, f);
     await expect.poll(async () => (await f.head()).document.activeDraft.blocks.at(-1), { timeout: 15_000 }).toMatchObject({
       id: f.otherId, researchClip: { clipVersion: 4 }, frameBinding: { clipVersion: 4 },

@@ -63,7 +63,7 @@ export function createRangeUpdate({ document, frame, request = (...args) => fetc
     if (takingUp || !mounted || !canEditAuthoring(scriptPageRole(mounted.saved)) || !listed?.some(follows)) return;
     window.clearTimeout(timedTimer);
     timedTimer = window.setTimeout(() => void takeUpTimed(), timedWaitMs);
-    if (!mounted.edits?.canTakeUpTimed || !canChoose()) return;
+    if (!mounted.edits?.canTakeUpTimed() || !canChoose()) return;
     takingUp = true;
     const project = mounted.saved.project.projectId;
     const here = () => !disposed && mounted?.saved.project.projectId === project;
