@@ -11,6 +11,7 @@ import { ProjectDocumentService, type DocumentView } from "@vera/project-documen
 import { createResearchClipOccurrenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { PREVIEW_ROUTE } from "../src/script-preview-http.js";
 import { FRONT_DOOR_HEADER, signHandover } from "../src/front-door.js";
 import { createSharedCatalogPgPool } from "../src/pg-pool.js";
@@ -139,6 +140,49 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     expect(await run.exited, run.output()).toBe(0);
     expect(await readdir(join(root, "gate", "leases"))).toEqual([]);
     expect(run.output()).not.toContain(password);
+  });
+
+  it("serves the saved preview plan through the shipped shared start without granting project access", async () => {
+    const personId = await seedPerson(admin, "preview-plan-member");
+    const project = randomUUID(), outsider = randomUUID();
+    for (const id of [project, outsider]) {
+      await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Synthetic Preview')", [id]);
+    }
+    await admin.query("INSERT INTO public.project_members VALUES($1,$2,'viewer',1)", [project, personId]);
+    const run = start();
+    await vi.waitFor(() => { expect(run.output()).toContain("listening"); }, 30_000);
+    const origin = `http://127.0.0.1:${port}`;
+    const session = { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") };
+    const call = (path: string, method = "GET", csrf = session.csrfToken) => fetch(origin + path, {
+      method, headers: { origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": csrf,
+        "content-type": "application/json",
+        [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method, path, issuedAt: Date.now(),
+          expiresAt: Date.now() + 60_000, personId, ...session }) },
+      ...(method === "POST" && { body: "{}" }),
+    });
+    const base = `/authoring/projects/${project}`;
+    expect((await call(base + "/open", "POST")).status).toBe(201);
+    const saved = await (await call(base + "/document")).json() as DocumentView;
+    const check = async (suffix: string) => {
+      const response = await call(base + suffix);
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toMatchObject({ revision: saved.revision, digest: saved.digest,
+        plan: { schemaVersion: "preview-plan/v2", documentId: saved.document.id } });
+    };
+    await check("/preview-plan");
+    await check("/preview-plan/cached");
+    const soundPath = "/preview-narration/computer/" + "a".repeat(64);
+    expect((await call(base + soundPath)).status).toBe(404);
+    expect((await call(base + "/preview-plan", "GET", "wrong")).status).toBe(403);
+    for (const suffix of ["/preview-plan", "/preview-plan/cached", soundPath]) {
+      expect([403, 404]).toContain((await call(`/authoring/projects/${outsider}` + suffix)).status);
+    }
+    expect(await (await call(base + "/document")).json()).toEqual(saved);
+    await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [project, personId]);
+    expect([403, 404]).toContain((await call(base + "/preview-plan")).status);
+    run.child.kill("SIGTERM");
+    expect(await run.exited, run.output()).toBe(0);
   });
 
   it("uses private Research and project-specific media only when the signed-in shared host enables it", async () => {
@@ -281,6 +325,11 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
         document.activeDraft.blocks.push(row);
         await documents.putDocument(project, principal, { document, expectedRevision: revision, clientMutationId: randomUUID() });
         const saved = await documents.getDocument(project, principal);
+        const planned = await call(`/authoring/projects/${project}/preview-plan/from/${row.id}`);
+        expect(planned.status, await planned.clone().text()).toBe(200);
+        const answerPlan = await planned.json() as { revision: number; digest: string; plan: PreviewPlanV2 };
+        expect(answerPlan).toMatchObject({ revision: saved.revision, digest: saved.digest,
+          plan: { documentId: saved.document.id, rows: expect.arrayContaining([expect.objectContaining({ rowId: row.id })]) } });
         const basis = { action: "prepare", timelineProjectId: project, expectedRevision: saved.revision, expectedDigest: saved.digest,
           expectedRowEditRevision: saved.document.rowEditRevision ?? 0, payloadId: row.payload.payloadId, distanceFrames: 0 };
         const deny = await call(PREVIEW_ROUTE, "POST", { ...basis, timelineProjectId: outsider }, undefined, { cookie });

@@ -298,6 +298,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let imports: PresenterImport | undefined;
   let buildRequests: ProjectBuildRequestService | undefined;
   let previewNarration: PreviewNarration | undefined;
+  let sharedPreviewVoiceRoot: string | undefined;
   let pageCapture: PageCaptureHost | undefined;
   let historyWatch: ReturnType<typeof createHistorySizeWatch> | undefined;
   let idleFailed = false;
@@ -354,6 +355,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         }
       } finally {
         await previewNarration?.close();
+        if (sharedPreviewVoiceRoot) await rm(sharedPreviewVoiceRoot, { recursive: true, force: true });
         await historyWatch?.settled();
         await pool?.close();
         const root = await pageBuildRoot?.catch(() => undefined);
@@ -406,14 +408,27 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret, privateResearch.picturesRoot);
     const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode, accountResearch?.readRoleChangedBy);
     const { researchMedia } = infrastructure;
-    // Beside the private identity too, and away from every folder a build uses. A shared host has no
-    // private identity file and is not the writer's own computer, so it never speaks.
+    // Local narration may read the enrolled project's prepared inputs. Shared
+    // narration uses a fresh host-private cache, never the enrolled build's paths.
+    // Both modes use the authenticated saved document and settings for their plan.
     if (config.deploymentMode === "development-qa") previewNarration = new PreviewNarration({
       voiceRoot: resolve(dirname(realpathSync(config.identityFile)), "preview-voice-" + config.databaseName),
       voice: infrastructure.previewVoice ?? null,
       ...(researchMedia?.preparedInputs ? { prepared: { projectId: researchMedia.projectId, directory: researchMedia.preparedInputs } } : {}),
       buildRoots: [...checkoutRoots, ...researchMedia ? [researchMedia.mediaRoot, ...researchMedia.exportRoot ? [researchMedia.exportRoot] : []] : []],
     });
+    if (shared) {
+      // A fresh 0700 directory also prevents audio from another database or a
+      // previous restored catalog being served under a reused project ID.
+      sharedPreviewVoiceRoot = await mkdtemp(resolve(await realpath(tmpdir()), "vera-shared-preview-voice-"));
+      previewNarration = new PreviewNarration({
+        voiceRoot: sharedPreviewVoiceRoot,
+        voice: infrastructure.previewVoice === undefined ? systemPreviewVoice() : infrastructure.previewVoice,
+        buildRoots: [...checkoutRoots, ...(infrastructure.accountScriptPreview ?
+          [infrastructure.accountScriptPreview.mediaRoot, ...infrastructure.accountScriptPreview.exportRoot ?
+            [infrastructure.accountScriptPreview.exportRoot] : []] : [])],
+      });
+    }
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
