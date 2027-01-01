@@ -229,10 +229,10 @@ export function mountBuildHandoff(frame, { projectId, role, headers, shownHead, 
 
   function headingText(text) { heading.textContent = text; }
   function describe(text) { body.append(node("p", text)); }
-  /** Said before the press, because the build report is not shown here. #2550 and #2553 deliver the effect and remove this. */
+  /** Said before the press, because the build report is not shown here. #2553 delivers the effect for Tables. */
   function describeBackgrounds() {
     const count = (scriptDocument()?.activeDraft.blocks ?? []).flatMap(block => block.type === "narration" && block.state === "active" ? block.overlayEvents ?? [] : [])
-      .filter(event => event.backgroundEffect?.enabled).length;
+      .filter(event => event.table && event.backgroundEffect?.enabled).length;
     if (count) describe("The blurred and darkened background behind " + (count === 1 ? "1 graphic" : count + " graphics") +
       " isn’t available in Resolve yet. The build leaves the background as it is.");
   }

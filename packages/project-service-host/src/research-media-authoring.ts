@@ -25,6 +25,7 @@ import type { PreviewNarration } from "./preview-narration.js";
 import type { AuthoringResearchAccess } from "./authoring.js";
 import { presentationOwner, projectYouTubePresentation,
   type PresentationEvidence, type PresentationReadPort } from "./youtube-presentation-projection.js";
+import { sharedResearchOrigin } from "./shared-research.js";
 
 export interface ResearchMediaConfig {
   projectId: string;
@@ -134,14 +135,32 @@ export async function resolveResearchClipAudioSource(
   return prepared;
 }
 
+/** Called only after an editor confirms this exact version in the range dialog. */
+export async function acquireConfirmedTimedFootage(
+  credentials: NonNullable<AuthoringResearchAccess["catalog"]["clipAudioCredentials"]>,
+  pin: ResearchClipSnapshotV2,
+  signal: AbortSignal,
+): Promise<void> {
+  const origin = sharedResearchOrigin(credentials.origin);
+  const project = encodeURIComponent(pin.researchProjectId);
+  const reply = await fetch(`${origin}/api/projects/${project}/clips/cut`, {
+    method: "POST", redirect: "error", signal,
+    headers: { authorization: `Bearer ${await credentials.currentBearer()}`, "content-type": "application/json" },
+    body: JSON.stringify({ clipIds: [pin.clipId], expectedClipVersion: pin.clipVersion, authorizationConfirmed: true }),
+  });
+  await reply.body?.cancel().catch(() => undefined);
+  if (!reply.ok) throw new ResearchReadError(reply.status, "Research could not prepare the confirmed cut.");
+}
+
 export async function resolveResearchMedia(
   config: ResearchMediaConfig, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
-  materialize: boolean, includeTranscriptClock = false, signal?: AbortSignal, reuse?: { receipt?: unknown },
+  materialize: boolean, includeTranscriptClock = false, signal?: AbortSignal, reuse?: { receipt?: unknown; requireRevision?: boolean },
   includeDisplaySize = false,
 ) {
   return JSON.parse((await runResearchMediaWorker(config, {
     action: "resolve", pin, rowId, payloadId, materialize, includeTranscriptClock,
     ...(reuse ? { includeReceipt: true, ...(reuse.receipt ? { receipt: reuse.receipt } : {}) } : {}),
+    ...(reuse?.requireRevision && { requireRevision: true }),
     ...(includeDisplaySize && { includeDisplaySize: true }),
   }, undefined, signal)).toString()) as {
     binding: ResearchFrameBindingV2;
