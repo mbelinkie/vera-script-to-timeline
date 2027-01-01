@@ -1,3 +1,10 @@
+/* Keep the Wide placeholder's SVG on the row's own paint surface so layout
+   changes in preceding rows do not change its rasterization. */
+#z20-script [data-rowband]:has(> [data-z20-mount="right"] >
+  [data-z30-framing="wide"][data-df-variant="1280x800"] [data-view-thumbnail="design"]:empty) {
+  transform: translateZ(0);
+}
+
 /* r36's hover and focus rules for the On Camera card (S03 Integrated Authoring r36.dc.html).
    The card's ⋯ rests at opacity 0 and shows while the card or its row is hovered, while the
    card has focus (focusCard sets hoverSlot and hoverRow) or while the ⋯ itself has focus. */
