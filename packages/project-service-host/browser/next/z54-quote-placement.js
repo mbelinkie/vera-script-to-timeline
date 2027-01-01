@@ -1,5 +1,6 @@
 // DF-54: native target capture and one mount-owned placement gesture. The
 // writer, not this controller, resolves canonical quote data and saves it.
+import { libraryWords, libraryWordsStale, trackLibraryWords, refreshLibraryButtons, warnLibraryPlacement, clearLibraryPlacementWarning } from "./z41-library-selection.js";
 import { readSelection } from "./z51-selection-toolbar.js";
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity } from "./z54-quote-placement-model.js";
 import { rowGaps } from "../row-model.js";
@@ -218,7 +219,10 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
   }
   async function commit(info, snapshot) {
     if (active !== info || info.submitted) return;
-    if (info.picker && quotePick() !== info.picker || !live() || !info.current() || !resolveQuoteTarget(model(), snapshot)) { close(true); return; }
+    if (info.picker && quotePick() !== info.picker || !live() || !info.current() || !resolveQuoteTarget(model(), snapshot)) {
+      if (snapshot.kind === "selected_words") warnLibraryPlacement(info.button, "The quote or selected words changed. Select them again.", "⚠ Words changed");
+      close(true); return;
+    }
     info.submitted = true;
     if (info.go) info.go.disabled = true;
     if (info.cancel) info.cancel.disabled = true;
@@ -227,6 +231,10 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
       const result = await edits.placeQuote(info.card, snapshot, { undoFocus,
         current: () => active === info && live() && info.cardRoot.isConnected && info.current() && (!info.picker || quotePick() === info.picker) });
       if (result?.ok || result?.committed) letGo(info);
+      else if (snapshot.kind === "selected_words" && active === info) {
+        warnLibraryPlacement(info.button, result?.message || "Quote could not be attached. Select the words again.",
+          resolveQuoteTarget(model(), snapshot) ? "⚠ Add · try again" : "⚠ Words changed");
+      }
     } finally {
       if (active === info) close(true);
     }
@@ -234,6 +242,17 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
   async function open(info) {
     if (active || drag || !start(info)) return;
     const picker = info.picker = quotePick();
+    clearLibraryPlacementWarning(info.button);
+    if (!picker) {
+      const retained = libraryWords(document, model());
+      if (libraryWordsStale(document, model())) { warnLibraryPlacement(info.button, "The selected words changed. Select them again.", "⚠ Words changed"); close(true); return; }
+      if (retained) {
+        const snapshot = captureQuoteTarget(model(), retained.target.range);
+        if (snapshot?.kind !== "selected_words") { warnLibraryPlacement(info.button, "The selected words changed. Select them again.", "⚠ Words changed"); close(true); return; }
+        await commit(info, snapshot);
+        return;
+      }
+    }
     const hit = picker ? {
       prose: [...root.querySelectorAll("[data-prose]")].find(node => node.getAttribute("data-prose") === picker.target.rowId),
     } : remembered;
@@ -423,6 +442,8 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
     if (root.contains(document.activeElement)) {
       const selected = native();
       remembered = selected ? capture(selected) : undefined;
+      trackLibraryWords(document, root, model());
+      refreshLibraryButtons(document, model());
     }
   }
   const down = event => {
@@ -431,7 +452,11 @@ export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers 
     if (active?.dialog?.contains(event.target) && event.button === 0 && event.isPrimary !== false) event.preventDefault();
     if (active && !active.submitted && !active.dialog?.contains(event.target) && !active.cardRoot.contains(event.target)) close(false);
     if (!active && !drag && !event.target.closest?.("[data-z42-card]")) release();
-    if (root.contains(event.target) && !event.target.closest?.("[data-prose]")) remembered = undefined;
+    if (root.contains(event.target) && !event.target.closest?.("[data-cmt-selbar]")) {
+      trackLibraryWords(document, root, model(), { clear: true });
+      refreshLibraryButtons(document, model());
+      if (!event.target.closest?.("[data-prose]")) remembered = undefined;
+    }
   };
   const focusout = event => {
     if (root.contains(event.target) && event.target.closest?.("[data-prose]")) {

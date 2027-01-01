@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription, validRange } from "../../packages/project-service-host/browser/next/z55-library-trim-model.js";
+import { commitVerifiedTrim, createSelectedPointModel, createTrimModel, trimKey, verifiedDescription, validRange } from "../../packages/project-service-host/browser/next/z55-library-trim-model.js";
 import { createLibraryMediaRead } from "../../packages/project-service-host/browser/next/z55-library-media.js";
 import { mountLibraryPlayback, nextLibrarySegment } from "../../packages/project-service-host/browser/next/z55-library-playback.js";
 import { previewTarget, previewOpener } from "../../packages/project-service-host/browser/next/z55-library-player.js";
@@ -384,4 +384,22 @@ test("a browser without MediaSource plays one whole verified range", async () =>
   assert.equal(f.requests.length, 1);
   assert.equal(f.sources.length, 0);
   assert.equal(f.failures(), 0);
+});
+
+test("selected point switches atomically, cancels, and leaves the personal trim unchanged", async () => {
+  const storage = store(), ordinary = createTrimModel(description, key, storage);
+  ordinary.begin(); ordinary.update("start", 2); ordinary.update("end", 7); ordinary.commit();
+  const model = createSelectedPointModel(description, { edge: "start", frame: 2 });
+  model.begin(); model.update("end", 6);
+  assert.deepEqual(model.point(), { edge: "end", frame: 6 });
+  assert.deepEqual(model.range(), { start: 0, end: 6 });
+  assert.deepEqual(model.committedPoint(), { edge: "start", frame: 2 });
+  assert.equal(await commitVerifiedTrim({ read: async () => dto, card, description, model, signal: new AbortController().signal, isCurrent: () => true }), true);
+  assert.deepEqual(model.committedPoint(), { edge: "end", frame: 6 });
+  model.begin(); model.update("start", 7); model.cancel();
+  assert.deepEqual(model.point(), { edge: "end", frame: 6 });
+  model.begin(); model.update("start", 4); model.commit();
+  assert.deepEqual(model.committedPoint(), { edge: "start", frame: 4 });
+  assert.deepEqual(ordinary.committed(), { start: 2, end: 7 });
+  assert.equal(storage.writes(), 1);
 });

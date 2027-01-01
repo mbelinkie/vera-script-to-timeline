@@ -1,3 +1,4 @@
+import { libraryTrimForIntent, warnLibraryPlacement } from "./z41-library-selection.js";
 import { textRanges } from "../spellcheck-controller.js";
 // DF-50 (#1157): typing and Undo on the rebuilt script, as S03 r29 (carried in r36) does it.
 // The browser edits the focused narration natively; each input becomes one
@@ -1147,7 +1148,10 @@ export function createEdits({ document, status, remount }) {
     async placeFootage(intent, { current = () => true, undoFocus = null, after = null } = {}) {
       if (!edits.writable) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
+      const choice = await libraryTrimForIntent(document, owner.read().document, intent);
+      if (!choice.ok) return { ok: false, trimRefused: true, message: "The Library trim could not be saved. Reopen the clip and set its point again." };
+      if (writer !== owner || !current()) return { ok: false, message: "The card or selected words changed. Select them again." };
+      const result = await owner.drag(choice.trim ? { ...intent, trim: choice.trim } : intent, undoFocus, { current: () => writer === owner && current() });
       if (writer !== owner) return result;
       if (result.ok || result.committed) await redraw(after);
       followGapBinding(owner, result);
@@ -1160,7 +1164,21 @@ export function createEdits({ document, status, remount }) {
       if (!writer) return { ok: false };
       const owner = writer, picker = intent?.kind === "library-picker";
       const sequence = picker ? ++receiptSequence : null;
-      const result = await owner.drag(intent, undoFocus, { current: () => writer === owner && current() });
+      const choice = await libraryTrimForIntent(document, owner.read().document, intent);
+      if (!choice.ok) {
+        const source = intent?.source;
+        if (writer === owner && source) {
+          for (const card of document.querySelectorAll("[data-z41-card]")) {
+            if (card.getAttribute("data-z41-project") === source.projectId && card.getAttribute("data-z41-card") === source.clipId &&
+                card.getAttribute("data-z41-version") === String(source.clipVersion)) {
+              warnLibraryPlacement(card.querySelector("[data-fplace]"), "The Library trim could not be saved. Reopen the clip and set its point again.", "⚠ Trim not saved");
+            }
+          }
+        }
+        return { ok: false, trimRefused: true, message: "The Library trim could not be saved. Reopen the clip and set its point again." };
+      }
+      if (writer !== owner || !current()) return { ok: false };
+      const result = await owner.drag(choice.trim ? { ...intent, trim: choice.trim } : intent, undoFocus, { current: () => writer === owner && current() });
       if (owner !== writer) return result;
       await redraw(result.ok || result.committed ? after : null);
       followGapBinding(owner, result);

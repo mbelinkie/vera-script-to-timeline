@@ -910,16 +910,27 @@
       ]
     },
     "SourceUsage": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "sourceInFrame"
-      ],
-      "properties": {
-        "sourceInFrame": {
-          "$ref": "#/$defs/NonNegativeSafeInteger"
+      "description": "Exactly one authored source point. The other point is derived from the structural interval.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sourceInFrame"],
+          "properties": {
+            "sourceInFrame": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+            "sourceOutFrame": false
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sourceOutFrame"],
+          "properties": {
+            "sourceInFrame": false,
+            "sourceOutFrame": { "$ref": "#/$defs/PositiveSafeInteger" }
+          }
         }
-      }
+      ]
     },
     "SourceReference": {
       "oneOf": [

@@ -3883,7 +3883,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // A picked clip is a Library placement like any other: same checks, same prepared use.
       const pickedClip = picker?.media === "clip" &&
         { selected: "library-selected", unattached: "library-unattached", gap: "library-gap" }[picker.destination?.mode];
-      if (pickedClip) intent = { kind: pickedClip, source: picker.source, target: picker.destination.target };
+      if (pickedClip) intent = { kind: pickedClip, source: picker.source, target: picker.destination.target, ...(picker.trim ? { trim: picker.trim } : {}) };
       return run(async () => {
         group = null;
         refusal = "";
@@ -3943,7 +3943,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             if (!identity || !placement) return refuse("The footage or drop target changed. Choose it again.");
             next = await applyDocument("/authoring/research-insert", {
               timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
-              ...identity, placement,
+              ...identity, placement, ...(intent.trim ? { trim: intent.trim } : {}),
             });
             if (!read().writable || !current() || picker && blocked() || (!sharedLibraryGap && document !== before) ||
                 !resolveLibraryCard(before, libraryCatalog(), intent.source)) {

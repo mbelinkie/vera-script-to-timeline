@@ -10518,7 +10518,7 @@ describe("browser authoring over the local project service", () => {
       } else {
         const startFrame = index * 25;
         slot.payload.selectedSourceRange = { startFrame, durationFrames: 25 };
-        slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: startFrame };
+        slot.payload.sourceUsage = { sourceInFrame: startFrame };
       }
     });
     await saveDocumentFixture(page, projectId, seeded.document);

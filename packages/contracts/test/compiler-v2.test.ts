@@ -3902,6 +3902,46 @@ describe("pure v2 compiler", () => {
     }
   });
 
+  it.each(["in", "out"] as const)("#2476 derives the opposite point from the exact narration duration with %s pinned", (edge) => {
+    const doc = document(), deps = dependencies();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected footage");
+    const candidate = researchCandidate(), descriptor = deps.occurrenceResolutions[0]!;
+    const snapshot = snapshotResearchCandidateV2(candidate);
+    slot.payload.researchClip = snapshot;
+    slot.payload.frameBinding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: descriptor.mediaReferenceId, loggedStartFrame: 0, loggedEndFrame: 240 };
+    const sourceIn = edge === "in" ? 60 : 0, sourceEnd = 180;
+    const pinned = edge === "in" ? { sourceInFrame: sourceIn } : { sourceOutFrame: sourceEnd };
+    slot.payload.sourceUsage = pinned;
+    slot.payload.selectedSourceRange = { startFrame: sourceIn, durationFrames: sourceEnd - sourceIn };
+    descriptor.sourceSnapshot.system = "research";
+    descriptor.sourceSnapshot.snapshotId = candidate.id;
+    descriptor.sourceSnapshot.version = candidate.version;
+    descriptor.sourceSnapshot.packageId = descriptor.mediaReferenceId;
+    descriptor.occurrenceSourceInFrame = sourceIn;
+    descriptor.selectedSourceRange = { startFrame: sourceIn, endFrame: sourceEnd };
+    const needs = () => resolveMediaRequirementsV2(doc, { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
+      sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
+    const first = needs();
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    if (!first.ok) return;
+    expect(first.requirements[0]?.requiredSourceRange).toEqual({ startFrame: 60, endFrame: 180 });
+    deps.narrationTimingMaps[0]!.audio!.durationSamples = 144_000;
+    const shorter = needs();
+    expect(shorter.ok, JSON.stringify(shorter)).toBe(true);
+    if (!shorter.ok) return;
+    expect(shorter.requirements[0]?.requiredSourceRange).toEqual(
+      edge === "in" ? { startFrame: 60, endFrame: 150 } : { startFrame: 90, endFrame: 180 });
+    expect(shorter.requirements[0]?.requestedRange.sourceInFrame).toBe(edge === "in" ? 60 : 90);
+    deps.narrationTimingMaps[0]!.audio!.durationSamples = 336_000;
+    const insufficient = needs();
+    expect(insufficient.ok).toBe(false);
+    if (!insufficient.ok) expect(insufficient.diagnostics.map(item => item.code)).toContain("SOURCE_INSUFFICIENT");
+    expect(slot.payload.sourceUsage).toEqual(pinned);
+  });
+
   it("keys two trims of the same media reference to their own prepared source identity", () => {
     const doc = document();
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;

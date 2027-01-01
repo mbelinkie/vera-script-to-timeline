@@ -477,13 +477,62 @@ async function ariaSnapshot(page, selector) {
   return locator.ariaSnapshot();
 }
 
+// Chromium can rasterize identical rounded controls differently depending on
+// their enclosing compositor phase. Give both locked Z41 footers the same
+// paint surface for the base raster only; never change their layout or the
+// DOM measured by the structural and interaction checks.
+async function settleZ41Footer(page, region, selector, viewport, options) {
+  if (region.status !== "locked" ||
+      !["s03.dfz-z41-footer-used-single.default", "s03.dfz-z41-footer-used-multiple.default"].includes(region.id) ||
+      !["1280x800", "1024x768"].includes(viewport)) return settle(page, selector, options);
+  const restore = await regionLocator(page, selector).evaluateHandle(footer => {
+    const style = footer.style;
+    const hadStyle = footer.hasAttribute("style");
+    const original = style.getPropertyValue("will-change");
+    const priority = style.getPropertyPriority("will-change");
+    const box = element => {
+      if (!element) return null;
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return [x, y, width, height];
+    };
+    const geometry = () => JSON.stringify([box(footer), box(footer.querySelector("[data-fplace]"))]);
+    const reset = () => {
+      if (original) style.setProperty("will-change", original, priority);
+      else style.removeProperty("will-change");
+      if (!hadStyle && style.length === 0) {
+        // Flush Chromium’s pending CSSOM attribute serialization before removal.
+        footer.getAttribute("style");
+        footer.removeAttribute("style");
+      }
+    };
+    const before = geometry();
+    try {
+      style.setProperty("will-change", "transform", "important");
+      if (geometry() !== before) throw new Error("Z41 footer compositing changed geometry");
+    } catch (error) {
+      reset();
+      throw error;
+    }
+    return () => {
+      const during = geometry();
+      reset();
+      if (geometry() !== during) throw new Error("Z41 footer compositing changed geometry on restoration");
+    };
+  });
+  try {
+    return await settle(page, selector, options);
+  } finally {
+    await restore.evaluate(reset => reset()).finally(() => restore.dispose());
+  }
+}
+
 /** One side (design or app) in the requested state: base capture, then each interaction route. */
 export async function captureSide(page, region, side, viewport, advance) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
   const viewportOnly = side === "app" && isClipBreakerState(region.app.state) && region.app.state !== "clip-breaker-offer";
   const options = { alignPageY: region.alignPageY === true, viewportOnly, ...(advance ? { advance } : {}) };
-  const settled = await settle(page, selector, options);
+  const settled = await settleZ41Footer(page, region, selector, viewport, options);
   const base = {
     stable: settled.stable,
     bytes: settled.bytes,

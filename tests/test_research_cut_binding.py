@@ -803,6 +803,25 @@ def test_narrated_occurrence_uses_actual_slot_and_independent_ranges(
             MediaTools(),
         )
 
+    pinned = dict(
+        payloads[0],
+        selectedSourceRange={"startFrame": 0, "durationFrames": 48},
+        sourceUsage={"sourceOutFrame": 48},
+    )
+    resolved = bind_narrated_research_cut(
+        pinned, results[0]["owner"], tmp_path, MediaTools()
+    )[2]
+    assert resolved["occurrenceSourceInFrame"] == 0
+    assert resolved["selectedSourceRange"] == {"startFrame": 0, "endFrame": 48}
+    for bad in (
+        dict(pinned, sourceUsage={"sourceOutFrame": 47}),
+        dict(pinned, sourceUsage={"sourceInFrame": 0, "sourceOutFrame": 48}),
+        dict(pinned, selectedSourceRange={"startFrame": 1, "durationFrames": 47}),
+        dict(pinned, source={"kind": "media_reference", "mediaReferenceId": "wrong"}),
+    ):
+        with pytest.raises(ValueError, match="differs from its saved range or binding"):
+            bind_narrated_research_cut(bad, results[0]["owner"], tmp_path, MediaTools())
+
 
 def _narrated(payload: Json, **row: object) -> Json:
     slot = {"id": "slot", "kind": "content", "payload": payload}

@@ -37,6 +37,15 @@ export async function openTarget(page, row, quoteId, kind, wholeSentence = false
   const start = kind === "attach" ? spoken(row)[0].startOffset : kind === "invalid" ? spoken(row).find(t => t.value.length > 2).startOffset + 1 : boundary(row).startOffset;
   const end = kind === "attach" ? (wholeSentence ? spoken(row)[spoken(row).indexOf(boundary(row)) - 1] : spoken(row)[2]).endOffset : start;
   await selectText(page, page.locator(prose(row.id)), start, end);
+  if (kind === "attach") {
+    // #2476 makes ordinary selected-word placement a write, not a dialog.
+    // The explicit EV24 Quote Box picker still opens the confirmation. Reach
+    // that real UI before clicking Place so capture/cancel cannot write the seed.
+    await page.locator('[data-cmt-selbtn="visual"]').click();
+    await page.locator('[data-z51-selection-menu] [data-z51-action="select:graphic"]').click();
+    await page.getByRole("menuitem", { name: /EV24 Quote Box/ }).click();
+    await page.locator("[data-z51-quote-picker]").waitFor();
+  }
   if (activation === "keyboard") {
     // Keep the actual native selection; move focus to the real card control,
     // then let the browser deliver Enter (not a synthetic click or state setter).

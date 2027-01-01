@@ -748,7 +748,15 @@ function mountedCatalog(statuses) {
     libraryFootage: { status: "available", cards: [
       { clipId: "actual", title: "Harbor", transcript: "", loggedAt: null, scriptCount: 1 },
     ] }, libraryStatus: "empty" };
-  const ctx = { document: { ...document, defaultView: {
+  const ctx = { document: { ...document,
+    querySelectorAll(selector) {
+      assert.equal(selector, '#next-side-panel [data-fplace], #next-side-panel [data-q30place]:not([aria-disabled="true"])');
+      return [...panel.querySelectorAll("[data-fplace]"), ...panel.querySelectorAll("[data-q30place]")
+        .filter(button => button.getAttribute("aria-disabled") !== "true")];
+    },
+    dispatchEvent(event) { assert.equal(event.type, "vera:library-words"); return true; },
+    defaultView: {
+    CustomEvent: class { constructor(type) { this.type = type; } },
     MutationObserver: class {
       constructor(callback) { apply = callback; }
       observe() {}

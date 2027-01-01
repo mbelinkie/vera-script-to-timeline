@@ -20,7 +20,7 @@ import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, snapshotResearchCandidateV2, validateScriptDocumentV2, verifiedResearchGapAudioPolicyV2,
   replayCoverCoverageV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand, validStandaloneClipSoundCommandV2, standaloneClipSoundOwnerV2, type TrustedStandaloneClipSoundV2 } from "@vera/contracts/authoring-v2-rows";
@@ -55,7 +55,7 @@ import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { readAuthorizedAudioSelection, resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { acquireConfirmedTimedFootage, verifyStandaloneClipSound, handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { acquireConfirmedTimedFootage, verifyStandaloneClipSound, handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, resolveResearchMedia, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
@@ -389,7 +389,7 @@ function savedPrompterReply({ output, createdAt, lastPrompter }: PrompterExportR
 function researchInsertRequest(value: unknown): (ResearchClipBrowserInsertV2 & { timelineProjectId: string;
   document: ScriptDocumentV2 }) | null {
   if (!record(value) || !exact(value, ["timelineProjectId", "document", "researchProjectId", "clipId",
-    "clipVersion", "expectedDocumentRevision", "placement", ...(Object.hasOwn(value, "form") ? ["form"] : [])]) ||
+    "clipVersion", "expectedDocumentRevision", "placement", ...(Object.hasOwn(value, "form") ? ["form"] : []), ...(Object.hasOwn(value, "trim") ? ["trim"] : [])]) ||
     (Object.hasOwn(value, "form") && value.form !== "library_item" && value.form !== "player_range") ||
     !uuid(value.timelineProjectId) || !uuid(value.researchProjectId) || !uuid(value.clipId) ||
     !Number.isSafeInteger(value.clipVersion) || (value.clipVersion as number) < 1 ||
@@ -397,6 +397,14 @@ function researchInsertRequest(value: unknown): (ResearchClipBrowserInsertV2 & {
     !validateScriptDocumentV2(value.document).valid ||
     (value.document as ScriptDocumentV2).projectId?.toLowerCase() !== value.timelineProjectId.toLowerCase() ||
     !record(value.placement)) return null;
+  if (Object.hasOwn(value, "trim")) {
+    const trim = value.trim;
+    if (value.placement.kind === "stash_replacement" || !record(trim) ||
+        !exact(trim, ["mediaReferenceId", "startFrame", "endFrame", ...(Object.hasOwn(trim, "anchor") ? ["anchor"] : [])]) ||
+        !uuid(trim.mediaReferenceId) || !Number.isSafeInteger(trim.startFrame) || !Number.isSafeInteger(trim.endFrame) ||
+        Number(trim.startFrame) < 0 || Number(trim.endFrame) <= Number(trim.startFrame) ||
+        (Object.hasOwn(trim, "anchor") && (trim.anchor !== "out" || value.placement.kind !== "selected_words"))) return null;
+  }
   const placement = value.placement;
   if (placement.kind === "gap") {
     const destination = placement.destination;
@@ -2962,7 +2970,57 @@ export function createAuthoringHandler(
           return researchResponse(503, { error: "timeline_authorization_unavailable" });
         }
       }
-      const result = insertResearchClipBrowserV2(body.document, candidate, body);
+      let binding: Awaited<ReturnType<typeof resolveResearchMedia>>["binding"] | undefined;
+      let gapAudio: "full" | "mute" | undefined;
+      let makeId: (() => string) | undefined;
+      if (body.trim) {
+        if ("transcriptEvidence" in candidate) {
+          return researchResponse(422, { error: "Verified Library trim is unavailable for this clip." });
+        }
+        if (!researchMedia || researchMedia.projectId !== body.timelineProjectId) {
+          return researchResponse(404, { error: "Verified Library media is unavailable for this script." });
+        }
+        try {
+          const pin = snapshotResearchCandidateV2(candidate);
+          if (pin.clipId !== body.clipId || pin.clipVersion !== body.clipVersion || pin.researchProjectId !== body.researchProjectId) {
+            return researchResponse(409, { error: "The logged clip changed." });
+          }
+          const rowId = randomUUID(), payloadId = randomUUID();
+          const cut = await resolveResearchMedia(researchMedia, pin, rowId, payloadId, false, false, request.signal);
+          binding = cut.binding;
+          if (binding.mediaReferenceId !== body.trim.mediaReferenceId || binding.loggedStartFrame !== 0 ||
+              cut.sourceFrameMap?.decodedPackageFrameCount !== binding.loggedEndFrame || body.trim.endFrame > binding.loggedEndFrame) {
+            return researchResponse(409, { error: "The verified Library trim changed." });
+          }
+          if (body.placement.kind === "gap") {
+            const { descriptor, sourceFrameMap } = cut;
+            if (!descriptor || descriptor.owner?.kind !== "visual_only_block" || descriptor.owner.blockId !== rowId ||
+                descriptor.payloadId !== payloadId || descriptor.mediaReferenceId !== binding.mediaReferenceId ||
+                descriptor.sourceSnapshot?.system !== "research" || descriptor.sourceSnapshot.snapshotId !== pin.clipId ||
+                descriptor.sourceSnapshot.version !== pin.clipVersion || descriptor.sourceSnapshot.probeHash !== sourceFrameMap?.probeHash ||
+                binding.clipId !== pin.clipId || binding.clipVersion !== pin.clipVersion ||
+                !isDeepStrictEqual(descriptor.sourceFrameMap, sourceFrameMap)) {
+              return researchResponse(422, { error: "Verified Library audio is unavailable." });
+            }
+            gapAudio = verifiedResearchGapAudioPolicyV2(sourceFrameMap);
+            if (gapAudio === undefined) return researchResponse(422, { error: "Verified Library audio is unavailable." });
+            // The verified descriptor is scoped to the same fresh occurrence
+            // the pure insertion will create, never to browser-supplied IDs.
+            const ids = [rowId, payloadId];
+            makeId = () => ids.shift() ?? randomUUID();
+          }
+          await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
+          const fresh = await authorizedResearchClip(research, body.researchProjectId, body.clipId);
+          if (!fresh || !isDeepStrictEqual(snapshotResearchCandidateV2(fresh), pin)) {
+            return researchResponse(409, { error: "The logged clip changed." });
+          }
+          request.signal.throwIfAborted();
+        } catch (error) {
+          if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+          return researchResponse(422, { error: "Verified Library trim is unavailable." });
+        }
+      }
+      const result = insertResearchClipBrowserV2(body.document, candidate, body, makeId, binding, gapAudio);
       if (result.ok) lastSplit = null;
       return researchResponse(200, result);
     }

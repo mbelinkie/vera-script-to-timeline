@@ -4,7 +4,7 @@ import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, quoteTargetFromS
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const row = { id: id(3), type: "narration", state: "active", text: "First line. Next line!",
-  version: 3, primaryVisualSequence: { id: id(4), version: 5 },
+  version: 3, primaryVisualSequence: { id: id(4), version: 5, slots: [] },
   tokens: [[0,5],[6,11],[12,16],[17,22]].map(([startOffset,endOffset], i) =>
     ({ id: id(10+i), value: "First line. Next line!".slice(startOffset,endOffset), startOffset, endOffset })) };
 const model = { projectId: id(1), id: id(2), activeDraft: { blocks: [row], supportingItems: [] } };
@@ -148,6 +148,10 @@ function domFixture() {
     addEventListener(k, fn) { listeners.set(k, fn); },
     removeEventListener(k, fn) { if (listeners.get(k) === fn) listeners.delete(k); },
     dispatchEvent() {}, querySelector: () => ({ getBoundingClientRect: () => rect }),
+    querySelectorAll(selector) {
+      assert.equal(selector, '#next-side-panel [data-fplace], #next-side-panel [data-q30place]:not([aria-disabled="true"])');
+      return doc.body.querySelectorAll("[data-q30place]").filter(node => node.getAttribute("aria-disabled") !== "true");
+    },
     defaultView: {
       location: { href: "http://localhost/next/" }, CustomEvent: class {},
       addEventListener(k, fn) { viewListeners.set(k, fn); },
@@ -171,7 +175,7 @@ function domFixture() {
   };
   const fragment = text => ({ textContent: text, querySelectorAll: () => [] });
   class Node {
-    constructor(tag) { this.tag = tag; this.nodeType = 1; this.attrs = {}; this.style = {}; this.children = []; this.listeners = new Map(); this.ownerDocument = doc; }
+    constructor(tag) { this.tag = tag; this.nodeType = 1; this.attrs = {}; this.dataset = {}; this.style = {}; this.children = []; this.listeners = new Map(); this.ownerDocument = doc; }
     get isConnected() { return this === doc.body || !!this.parentElement?.isConnected; }
     get offsetHeight() { return 100; }
     get offsetWidth() { return 220; }
@@ -245,6 +249,7 @@ function domFixture() {
     get pendingFrames(){return frames.size;},
     get holds(){return holds;}, get closed(){return closed;}, stale(){current=false;}, readOnly(){writable=false;},
     change(){currentModel=globalThis.structuredClone(model);currentModel.activeDraft.blocks[0].version++;},
+    replaceWords(){currentModel=globalThis.structuredClone(model);currentModel.activeDraft.blocks[0].tokens[0].id=id(99);},
     get listeners(){return listeners.size+viewListeners.size;} };
 }
 
@@ -277,7 +282,6 @@ test("a queued side-panel scroll closes the dialog only if its card moved", asyn
 test("dialog uses the design heading and destination IDREFs in every target state", async () => {
   for (const [selection, action, destination, description] of [
     [[12], "Insert quote", "Insert quote", /Adds the quote before/u],
-    [[1, 10], "Attach quote", "Attach quote · narration unchanged", /Adds a Need to Find background and a quote box on/u],
     [[2], null, "No place chosen in the script", /caret is inside a sentence/u],
     [null, null, "No place chosen in the script", /Click a sentence boundary/u],
   ]) {
@@ -327,19 +331,37 @@ test("native caret confirms once, holds blur, then releases the overlay and focu
   f.controller.dispose(); assert.equal(f.listeners,0);
 });
 
-test("native range confirmation writes the original card once and restores focus", async () => {
-  const f = domFixture(); f.choose(1, 10); await f.click(f.button);
-  const go = f.doc.body.querySelector("[data-q30go]");
-  assert.equal(go.textContent, "Attach quote");
-  f.fire(go, "click"); f.fire(go, "click"); await f.tick();
+test("#2476 native range adds the original quote directly once and restores focus", async () => {
+  const f = domFixture(); f.choose(1, 10);
+  assert.equal(f.button.textContent, "Add to selected words");
+  f.fire(f.button, "click"); f.fire(f.button, "click"); await f.tick();
   assert.equal(f.writes.length, 1);
   assert.equal(f.writes[0].card, f.card);
   assert.equal(f.writes[0].snapshot.kind, "selected_words");
+  assert.equal(f.writes[0].snapshot.startTokenId, id(10));
+  assert.equal(f.writes[0].snapshot.endTokenId, id(11));
   assert.equal(f.writes[0].current, true);
   assert.equal(f.doc.activeElement, f.button);
   assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
   assert.equal(f.holds, 0);
   f.controller.dispose();
+});
+
+test("#2476 direct quote selection rebases unchanged words but refuses a replaced token", async () => {
+  const unchanged = domFixture(); unchanged.choose(1, 10); unchanged.change();
+  await unchanged.click(unchanged.button);
+  assert.equal(unchanged.writes.length, 1);
+  assert.equal(unchanged.writes[0].snapshot.rowVersion, row.version + 1);
+  assert.equal(unchanged.writes[0].snapshot.startTokenId, id(10));
+  unchanged.controller.dispose();
+
+  const changed = domFixture(); changed.choose(1, 10); changed.replaceWords();
+  await changed.click(changed.button);
+  assert.equal(changed.writes.length, 0);
+  assert.equal(changed.doc.body.querySelector("[data-q30dlg]"), undefined);
+  assert.equal(changed.button.textContent, "⚠ Words changed");
+  assert.match(changed.button.getAttribute("aria-label"), /selected words changed/iu);
+  changed.controller.dispose();
 });
 
 test("primary pointer press inside dialog retains focus and native action clicks", async () => {
@@ -384,16 +406,17 @@ test("outside focus and outside pointer press still cancel without writes", asyn
   }
 });
 
-test("native range attachment, cancel and latest invalid caret never reuse old valid target", async () => {
-  const f=domFixture(); f.choose(1,10); await f.click(f.button);
-  assert.equal(f.doc.body.querySelector("[data-q30go]").textContent,"Attach quote");
-  assert.equal(f.doc.body.querySelector("[data-z54-range]").style.width, "116px");
-  assert.match(f.doc.body.querySelector("[data-z54-destination]").children[1].textContent, /on “First line.” \(2 words\)/u);
-  await f.click(f.doc.body.querySelector("[data-q30cancel]"));
-  assert.equal(f.writes.length,0); assert.equal(f.holds,0);
-  f.choose(2); await f.click(f.button);
+test("#2476 clicking elsewhere in the script clears selected words; an invalid caret cannot reuse them", async () => {
+  const f=domFixture(); f.choose(1,10);
+  assert.equal(f.button.textContent, "Add to selected words");
+  assert.equal(f.button.dataset.librarySelected, "true", "a retained target is marked");
+  f.fire(f.doc,"pointerdown",{target:f.prose}); f.choose(2);
+  assert.equal(f.button.textContent, "Place in script…");
+  assert.equal(f.button.dataset.librarySelected, undefined, "clearing the selection clears the target marker");
+  await f.click(f.button);
   assert.equal(f.doc.body.querySelector("[data-q30go]"),undefined);
   assert.equal(f.doc.body.querySelector("[data-q30cancel]").textContent,"Close");
+  assert.equal(f.writes.length,0);
   f.fire(f.doc,"keydown",{key:"Escape"}); assert.equal(f.holds,0);
   f.controller.dispose();
 });

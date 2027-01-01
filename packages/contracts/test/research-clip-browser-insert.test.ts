@@ -44,6 +44,88 @@ function words(row: ReturnType<typeof fixture>["first"]): Extract<ResearchClipBr
 
 describe("Research clip browser insertion: one atomic script edit", () => {
 
+  it("#2476 pins a verified in point to the selected narration, refusing changed media or out-of-range frames", () => {
+    const { doc, first } = fixture();
+    const candidate = researchCandidate();
+    const binding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: researchId(999888), loggedStartFrame: 0, loggedEndFrame: 96 };
+    const req = { ...request(words(first)), trim: { mediaReferenceId: binding.mediaReferenceId, startFrame: 12, endFrame: 96 } };
+    const result = insertResearchClipBrowserV2(doc, candidate, req, newIds(999000), binding);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const row = result.document.activeDraft.blocks.find(item => item.id === first.id);
+    const slot = row?.type === "narration" && row.primaryVisualSequence?.slots.find(item =>
+      item.kind === "content" && item.payload.kind === "visual" && item.payload.researchClip?.clipId === candidate.id);
+    expect(slot && slot.kind === "content" && slot.payload).toMatchObject({
+      sourceUsage: { sourceInFrame: 12 }, selectedSourceRange: { startFrame: 12, durationFrames: 84 }, frameBinding: binding,
+    });
+    for (const [trim, proof] of [
+      [req.trim, undefined],
+      [req.trim, { ...binding, mediaReferenceId: researchId(999889) }],
+      [{ ...req.trim, startFrame: 96 }, binding],
+      [{ ...req.trim, endFrame: 97 }, binding],
+    ] as const) {
+      const refused = insertResearchClipBrowserV2(doc, candidate, { ...req, trim }, newIds(999100), proof);
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toBe(doc);
+    }
+  });
+
+
+  it("#2476 saves exactly the verified exclusive out pin and rejects alternate bindings", () => {
+    const { doc, first } = fixture();
+    const candidate = researchCandidate();
+    const binding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: researchId(999888), loggedStartFrame: 0, loggedEndFrame: 96 };
+    const req = { ...request(words(first)), trim: { mediaReferenceId: binding.mediaReferenceId, startFrame: 0, endFrame: 72, anchor: "out" as const } };
+    const before = structuredClone(doc);
+    const result = insertResearchClipBrowserV2(doc, candidate, req, newIds(999000), binding);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const saved = JSON.parse(JSON.stringify(result.document)) as typeof doc;
+    expect(validateScriptDocumentV2(saved).valid).toBe(true);
+    const row = saved.activeDraft.blocks.find(item => item.id === first.id);
+    const slot = row?.type === "narration" && row.primaryVisualSequence?.slots.find(item =>
+      item.kind === "content" && item.payload.kind === "visual" && item.payload.researchClip?.clipId === candidate.id);
+    if (!slot || slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected inserted clip");
+    expect(slot.payload.sourceUsage).toEqual({ sourceOutFrame: 72 });
+    expect(slot.payload.selectedSourceRange).toEqual({ startFrame: 0, durationFrames: 72 });
+    Object.assign(slot.payload, { sourceUsage: { sourceInFrame: 0, sourceOutFrame: 72 } });
+    expect(validateScriptDocumentV2(saved).valid).toBe(false);
+    for (const [trim, proof] of [
+      [req.trim, undefined],
+      [req.trim, { ...binding, mediaReferenceId: researchId(999889) }],
+      [req.trim, { ...binding, clipVersion: binding.clipVersion + 1 }],
+      [{ ...req.trim, startFrame: 1 }, binding],
+      [{ ...req.trim, endFrame: 97 }, binding],
+    ] as const) {
+      const refused = insertResearchClipBrowserV2(doc, candidate, { ...req, trim }, newIds(999100), proof);
+      expect(refused.ok).toBe(false);
+      expect(refused.diagnostics[0]?.code).toBe("RESEARCH_TRIM_STALE");
+      expect(refused.document).toBe(doc);
+    }
+    expect(doc).toEqual(before);
+  });
+
+  it("#2476/#2569 keeps verified gap audio while using an existing Library trim", () => {
+    const { doc, first, second } = fixture();
+    const candidate = researchCandidate();
+    const binding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: researchId(999888), loggedStartFrame: 0, loggedEndFrame: 96 };
+    const req = { ...request({ kind: "gap", destination: { sectionId: null, afterRowId: first.id, beforeRowId: second.id } }),
+      trim: { mediaReferenceId: binding.mediaReferenceId, startFrame: 12, endFrame: 72 } };
+    for (const policy of ["full", "mute"] as const) {
+      const result = insertResearchClipBrowserV2(doc, candidate, req, newIds(999000), binding, policy);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      const row = result.document.activeDraft.blocks[1];
+      expect(row).toMatchObject({ type: "visual_only", frameBinding: binding,
+        payload: { audioPolicy: policy }, visualOnlyTiming: { selectedSourceRange: { startFrame: 12, durationFrames: 60 } } });
+      expect(row).not.toHaveProperty("researchGapAudioDefaultPending");
+      expect(validateScriptDocumentV2(result.document).valid).toBe(true);
+    }
+    const refused = insertResearchClipBrowserV2(doc, candidate, req, newIds(999000), binding);
+    expect(refused.ok).toBe(false);
+    expect(refused.document).toBe(doc);
+  });
+
   it("#2271 replaces only the exact standalone missing-source row, with new Research provenance and no old trim", () => {
     const { doc, anchor, note, clip } = researchStashFixture();
     delete note.attachedFootage;
@@ -77,6 +159,14 @@ describe("Research clip browser insertion: one atomic script edit", () => {
       expect(refused.ok).toBe(false);
       expect(refused.document).toEqual(before);
     }
+    const binding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: researchId(990013), loggedStartFrame: 0, loggedEndFrame: 96 };
+    const refused = insertResearchClipBrowserV2(doc, candidate, { ...request(placement),
+      trim: { mediaReferenceId: binding.mediaReferenceId, startFrame: 12, endFrame: 48 },
+    }, newIds(990300), binding);
+    expect(refused.ok).toBe(false);
+    expect(refused.diagnostics[0]?.code).toBe("RESEARCH_TRIM_STALE");
+    expect(refused.document).toBe(doc);
   });
 
   it("#2267 inserts new top notes and clips first, but appends in the named section", () => {

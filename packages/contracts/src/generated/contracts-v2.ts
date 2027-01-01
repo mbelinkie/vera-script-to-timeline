@@ -98,7 +98,18 @@ export type NarratedVisualPayloadV2 = {
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
     | UrlSource;
-  sourceUsage: SourceUsage | null;
+  sourceUsage:
+    | (
+        | {
+            sourceInFrame: number;
+            sourceOutFrame?: never;
+          }
+        | {
+            sourceInFrame?: never;
+            sourceOutFrame: number;
+          }
+      )
+    | null;
   audioPolicy: "mute" | "quiet";
   pagePin?: PagePlacementPinV2;
   pageCues?: PageSpotlightCueV2[];
@@ -1407,9 +1418,6 @@ export interface IntentionalPlaceholderSource {
 export interface UrlSource {
   kind: "url";
   url: string;
-}
-export interface SourceUsage {
-  sourceInFrame: number;
 }
 export interface PagePlacementPinV2 {
   schema: "vera.page-placement-pin.v1";

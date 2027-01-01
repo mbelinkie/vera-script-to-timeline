@@ -16,7 +16,7 @@ export type VerifiedPreviewSource = Readonly<{
   // Server-owned source proof, opaque to the scheduler and never sent to clients.
   proof: unknown;
   mime?: string;
-  clock?: { frameCount: number; rateNumerator: number; rateDenominator: number; sourceInFrame: number };
+  clock?: { frameCount: number; rateNumerator: number; rateDenominator: number; sourceInFrame?: number };
 }>;
 export type CachedPreview = Readonly<{
   key: string;
