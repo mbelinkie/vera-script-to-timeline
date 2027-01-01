@@ -573,9 +573,14 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
         stashSnapshot: session.stashSnapshot,
         expectedRowIds,
       });
-      if (session) {
-        if (result === false) {
-          status.textContent = "The saved rows were not changed. Review the save status and try again.";
+      if (session === saving) {
+        if (result === false || result?.ok === false) {
+          if (result?.committed === false) {
+            retainRefusedMembers(baselineMembers, members, saving.refusedVersions, onRefusedText, saving.refusedInputs);
+          }
+          status.textContent = result === false || result?.committed === false
+            ? "The saved rows were not changed. Review the save status and try again."
+            : "The saved rows could not be confirmed. Check the saved script.";
           return false;
         }
         status.textContent = "Saved rows updated.";

@@ -277,10 +277,33 @@ test("a Stash command refuses a changed saved branch or lost edit access during 
         else shared = { ...shared, stash: [{ ...shared.stash[0], rows: [row("saved", "peer edit")] }] };
         return Response.json({ ok: true, document: { ...document, stash: [] } });
       } });
-    assert.equal((await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original)).ok, false);
+    const refusal = await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original);
+    assert.equal(refusal.ok, false);
+    assert.equal(refusal.committed, false, `${change}: the refused save is known to be uncommitted`);
     assert.equal(prepared, 1);
     assert.equal(commitAttempts, 0, `${change}: stale or unauthorized preparation must not attempt a commit`);
     assert.equal(shared.stash.length, 1);
+  }
+});
+
+test("#2581 a committed Stash edit with an unconfirmed acknowledgement is not a proven refusal", async () => {
+  for (const throws of [false, true]) {
+    const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "before")], supportingItems: [] }] };
+    let shared = original, commits = 0;
+    const live = { document: () => shared, state: () => ({ writable: true, revision: 1, digest: "d", save: "saved", message: "" }),
+      labels: () => [], acknowledged: async () => { if (throws) throw Error("Uncertain acknowledgement"); return false; },
+      commit(basis, next) { assert.equal(basis, shared); shared = next; commits++; return true; } };
+    const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+      request: async () => Response.json({ ok: true, document: { ...shared, stash: [] } }) });
+    const refused = await writer.stashCommand(() => { throw Error("Captured Stash changed"); }, "Delete", null, original);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.committed, false);
+    assert.equal(commits, 0);
+    const result = await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original);
+    assert.equal(result.ok, false);
+    assert.equal(result.committed, throws ? undefined : true);
+    assert.equal(commits, 1);
+    assert.deepEqual(shared.stash, []);
   }
 });
 

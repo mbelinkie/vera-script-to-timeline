@@ -16,9 +16,11 @@ export interface StashRowEditorOpenOptions {
   groupId?: string | null;
   expectedRevision?: number;
   expectedRowIds?: string[];
-  onSave?: (members: StashRowEditorMember[], metadata: StashRowEditorSaveMetadata) => boolean | Promise<boolean>;
+  onSave?: (members: StashRowEditorMember[], metadata: StashRowEditorSaveMetadata) => StashRowEditorSaveResult | Promise<StashRowEditorSaveResult>;
   onStatus?: (message: string) => void;
 }
+
+export type StashRowEditorSaveResult = boolean | { ok: boolean; committed?: boolean };
 
 export interface StashRowEditorApplyResult {
   ok: boolean;
@@ -34,7 +36,7 @@ export interface StashRowEditorOptions {
   fetchProjection?: (document: ScriptDocumentV2) => Promise<PrimarySequenceProjectionV2>;
   getProjectVisualHoldMs?: () => number | undefined;
   onRefusedText?: (text: string) => boolean | void;
-  onSave?: (members: StashRowEditorMember[], metadata: StashRowEditorSaveMetadata) => boolean | Promise<boolean>;
+  onSave?: (members: StashRowEditorMember[], metadata: StashRowEditorSaveMetadata) => StashRowEditorSaveResult | Promise<StashRowEditorSaveResult>;
 }
 
 export interface StashRowEditor {

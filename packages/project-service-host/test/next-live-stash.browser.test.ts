@@ -1757,7 +1757,7 @@ it("#2269 standalone logged clip completion preserves the clip identity and sour
 }, 90_000);
 
 // #2581: preserve only the refusing writer's changed members, without replay.
-it.each(["same row", "different row", "group", "stale before typing"] as const)("#2581 recovers refused Stash words after reload (%s)", async scenario => {
+it.each(["same row", "different row", "group", "stale before typing", "late refusal"] as const)("#2581 recovers refused Stash words after reload (%s)", async scenario => {
   await studio(["Owner row", "Editor row", "Second member", "Unchanged member", "Script stays"], async ({ h, rows, open }) => {
     const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
     const start = await saved();
@@ -1785,6 +1785,7 @@ it.each(["same row", "different row", "group", "stale before typing"] as const)(
     let peerRevision = -1;
     const a = await open("owner", "&panel=stash");
     const b = await open("editor", "&panel=stash", async page => {
+      await interceptable(page);
       page.on("websocket", socket => {
         if (new URL(socket.url()).pathname !== `/authoring/projects/${h.projectId}/collaboration`) return;
         socket.on("framereceived", ({ payload }) => {
@@ -1815,6 +1816,11 @@ it.each(["same row", "different row", "group", "stale before typing"] as const)(
     const stageLate = scenario === "stale before typing";
     if (!stageLate) await type(b, 0, " HARBOUR");
     if (group) await type(b, 1, " SECOND-HARBOUR");
+    const late = scenario === "late refusal";
+    // Hold the detached transform, not the writer's actual commit. The other
+    // writer wins after B passed its local Save guard.
+    const held = late ? await actAndHold(b, "command", "the saved-row transform", () =>
+      editor(b).locator(".stash-row-editor__save").click()) : null;
     await editor(a).locator(".stash-row-editor__save").click();
     await editor(a).waitFor({ state: "detached" });
     const savedRow = (doc: ScriptDocumentV2, id: string) => doc.stash?.flatMap(bundle => bundle.rows).find(row => row.id === id);
@@ -1833,11 +1839,17 @@ it.each(["same row", "different row", "group", "stale before typing"] as const)(
     const pending = (same ? "Owner row" : "Editor row") + " HARBOUR" + (group ? "\nSecond member SECOND-HARBOUR" : "");
     expect(await editor(b).locator("[data-narration-editor]").first().textContent()).toContain("HARBOUR");
     const refuse = async () => {
+      // Require a new guard execution, not the status from the first click.
+      await editor(b).locator(".stash-row-editor__status").evaluate(el => { el.textContent = ""; });
       await editor(b).locator(".stash-row-editor__save").click();
       await expect.poll(() => editor(b).locator(".stash-row-editor__status").textContent())
         .toBe("The saved rows changed while you were editing. Reopen them before saving.");
     };
-    await refuse();
+    if (held) {
+      await held.continue();
+      await expect.poll(() => editor(b).locator(".stash-row-editor__status").textContent())
+        .toBe("The saved rows were not changed. Review the save status and try again.");
+    } else await refuse();
     if (group) await refuse(); // same open session must not duplicate a version
     const reload = async () => {
       await b.reload({ waitUntil: "commit" });
@@ -1845,6 +1857,21 @@ it.each(["same row", "different row", "group", "stale before typing"] as const)(
     };
     const status = (page: Page) => page.locator("#next-status").textContent();
     const offered = "Input not applied; copy your pending text here: ";
+    // A positive, same-scope marker proves asynchronous recovery loading
+    // completed before testing that no other scope/draft words were shown.
+    const seedScope = async (projectId: string, actorId: string, documentId: string, text: string) => {
+      await b.evaluate(scope => new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open("vera-authoring-waiting-edits");
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result, tx = db.transaction("edits", "readwrite");
+          tx.objectStore("edits").put({ projectId: scope.projectId, actorId: scope.actorId, documentId: scope.documentId,
+            id: crypto.randomUUID(), stamp: crypto.randomUUID(), refused: true, copyOnly: true, counted: true, items: [{ text: scope.text }] });
+          tx.oncomplete = () => { db.close(); resolve(); };
+          tx.onabort = () => { db.close(); reject(tx.error); };
+        };
+      }), { projectId, actorId, documentId, text });
+    };
     // No wait for IDB or for the status strip before the first reload.
     await reload();
     for (let visit = 0; visit < 2; visit++) {
@@ -1865,8 +1892,10 @@ it.each(["same row", "different row", "group", "stale before typing"] as const)(
           url: h.origin, httpOnly: true, sameSite: "Strict" }]);
         await reload();
       };
+      const ownerMarker = "OWNER-SCOPE-2581";
+      await seedScope(h.projectId, h.actors.owner!.principalId, winner.document.id, ownerMarker);
       await signIn("owner");
-      expect(await status(b)).not.toContain("HARBOUR");
+      await expect.poll(() => status(b)).toBe(offered + ownerMarker);
       await signIn("editor");
       await expect.poll(() => status(b)).toBe(offered + pending);
 
@@ -1898,10 +1927,11 @@ it.each(["same row", "different row", "group", "stale before typing"] as const)(
       await h.documents.createProject(h.actors.owner!, { projectId: otherProject, title: otherDocument.title,
         clientRequestId: randomUUID(), document: otherDocument });
       await h.auth.changeMembership(otherProject, h.actors.owner!, actorId, "editor");
+      const projectMarker = "OTHER-PROJECT-2581";
+      await seedScope(otherProject, actorId, otherDocument.id, projectMarker);
       await b.goto(`${h.origin}/next/?project=${otherProject}&panel=stash`);
       await b.locator('#next-frame[data-state="ready"]').waitFor();
-      expect(await status(b)).not.toContain("HARBOUR");
-      expect(await status(b)).not.toContain("OTHER-SCRIPT-2581");
+      await expect.poll(() => status(b)).toBe(offered + projectMarker);
       await b.goto(originalUrl);
       await b.locator('#next-frame[data-state="ready"]').waitFor();
       await expect.poll(() => status(b)).toBe(offered + pending);
@@ -1919,15 +1949,28 @@ it.each(["same row", "different row", "group", "stale before typing"] as const)(
     expect(await status(b)).toBe(offered + pending);
     await copySuffix(pending);
     await expect.poll(() => status(b)).not.toContain("HARBOUR");
+    const clearedMarker = "CLEARED-SCOPE-2581";
+    await seedScope(h.projectId, h.actors.editor!.principalId, winner.document.id, clearedMarker);
     await reload();
-    expect(await status(b)).not.toContain("HARBOUR");
-    // Explicit Cancel before Save must not create a refused record.
+    await expect.poll(() => status(b)).toBe(offered + clearedMarker);
+    await copySuffix(clearedMarker);
+    await expect.poll(() => status(b)).not.toContain(clearedMarker);
+    // Explicit Cancel after stale input but before Save creates no refused record.
     await openRow(b, secondId);
-    await type(b, 0, " CANCELLED-2581");
+    await openRow(a, firstId);
+    await type(a, 0, " SECOND-WINNER");
+    await editor(a).locator(".stash-row-editor__save").click();
+    await editor(a).waitFor({ state: "detached" });
+    await expect.poll(async () => savedRow((await saved()).document, firstId)).toMatchObject({ id: firstId, text: "Owner row LANTERN SECOND-WINNER" });
+    const afterCancelPeer = await saved();
+    await expect.poll(() => peerRevision, { timeout: 10_000 }).toBeGreaterThanOrEqual(afterCancelPeer.revision);
+    await type(b, 0, " CANCELLED-2581", false);
     await editor(b).getByRole("button", { name: "Cancel", exact: true }).click();
     await editor(b).waitFor({ state: "detached" });
+    const cancelMarker = "CANCEL-SCOPE-2581";
+    await seedScope(h.projectId, h.actors.editor!.principalId, winner.document.id, cancelMarker);
     await reload();
-    expect(await status(b)).not.toContain("CANCELLED-2581");
-    expect((await saved()).document.stash).toEqual(winner.document.stash);
+    await expect.poll(() => status(b)).toBe(offered + cancelMarker);
+    expect((await saved()).document).toEqual(afterCancelPeer.document);
   });
 }, 90_000);

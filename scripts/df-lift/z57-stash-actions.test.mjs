@@ -1148,7 +1148,7 @@ test("#2581 retains refused row words synchronously only for the originating liv
   assert.equal(retain(), false);
   edits.sessionIdentity = identity;
   edits.writable = false;
-  assert.equal(retain(), false);
+  assert.equal(retain(), true); // copy-only recovery is not a canonical write
   edits.writable = true;
   model.projectId = "other";
   assert.equal(retain(), false);
@@ -1161,5 +1161,5 @@ test("#2581 retains refused row words synchronously only for the originating liv
   current = true;
   delete edits.retain;
   assert.equal(retain(), false);
-  assert.deepEqual(calls, ["HARBOUR"]);
+  assert.deepEqual(calls, ["HARBOUR", "HARBOUR"]);
 });

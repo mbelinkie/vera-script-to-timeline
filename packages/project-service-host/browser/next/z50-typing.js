@@ -961,7 +961,7 @@ export function createEdits({ document, status, remount }) {
     /** `beforeRedraw` runs once the edit is in the script. It names where focus goes instead of `after`,
      * or returns false to leave the page as it is until the writer leaves what they are typing in. */
     async stashCommand(resolve, label, focus, basis, research = false, after = focus, beforeRedraw) {
-      if (!edits.writable) return { ok: false };
+      if (!edits.writable) return { ok: false, committed: false };
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.stashCommand(resolve, label, focus, basis, research, after);
       if (writer !== owner) return result;
