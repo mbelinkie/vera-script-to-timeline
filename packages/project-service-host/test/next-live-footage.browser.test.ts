@@ -708,11 +708,10 @@ for (const edge of ["in", "out"] as const) {
       // The collaboration service stamps a fresh sequence, vector and canonical
       // digest when materializing an edit, including an Undo.
       const scriptContent = (document: ScriptDocumentV2) => Object.fromEntries(Object.entries(document).filter(([field]) =>
-        !["liveHeadSequence", "liveStateVector", "liveContentHash", "rowEditRevision"].includes(field)));
+        !["liveHeadSequence", "liveStateVector", "liveContentHash"].includes(field)));
       const assertRevisionAdvance = (prior: ScriptDocumentV2, next: ScriptDocumentV2) => {
         expect(next.liveHeadSequence).toBeGreaterThan(prior.liveHeadSequence);
         expect(Number.isSafeInteger(next.liveHeadSequence)).toBe(true);
-        expect(next.rowEditRevision ?? 0).toBeGreaterThanOrEqual(prior.rowEditRevision ?? 0);
         const vector = Y.decodeStateVector(Buffer.from(next.liveStateVector, "base64"));
         const previous = prior.liveStateVector ? Y.decodeStateVector(Buffer.from(prior.liveStateVector, "base64")) : new Map<number, number>();
         expect(vector.size).toBeGreaterThan(0);
@@ -727,6 +726,10 @@ for (const edge of ["in", "out"] as const) {
       };
       await expect.poll(async () => scriptContent(await documentNow())).toEqual(scriptContent(before));
       const undone = await documentNow();
+      // rowEditRevision belongs to the locally edited document, not the
+      // collaboration clock. Undo restores it along with the other content.
+      expect(after.rowEditRevision).toBe((before.rowEditRevision ?? 0) + 1);
+      expect(undone.rowEditRevision).toBe(before.rowEditRevision);
       assertRevisionAdvance(before, after);
       assertRevisionAdvance(after, undone);
       await expect.poll(highlight).toEqual([word.value]);
