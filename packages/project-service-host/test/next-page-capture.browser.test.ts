@@ -10,6 +10,7 @@ import { PageAuthoringService, type PageAuthoringPort, type ProjectDocumentServi
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import { accountFixture } from "./account-fixture.js";
 import { caret, prose, savedTexts, studio, type Studio } from "./next-live-studio.js";
+import { openPanel, panel } from "./script-preview-panel-fixture.js";
 import { createPageCaptureSeed } from "./page-capture-seed-fixture.js";
 
 // Set to keep a picture of each state at both sizes, for comparing with the approved design.
@@ -227,6 +228,54 @@ it("a refused page offers no Retry, a page that didn’t load does, and a viewer
     const viewer = await s.open("viewer");
     await viewer.locator('[data-z32-kind="web-capture"]').waitFor();
     expect(await viewer.locator(".z32-page-capture").count()).toBe(0);
+  });
+}, 120_000);
+
+it("script preview reads the saved article raster as a viewer and falls back when its cue is removed", async () => {
+  const text = "The jury and the public disagreed about the evidence today";
+  await capturing([text], async (s, seed) => {
+    const page = await s.open("editor");
+    await addCard(page, s.rows[0]!, text.length);
+    await page$(page, "toggle").click();
+    await page$(page, "url").fill("https://capture.example.org/article");
+    await page$(page, "capture").click();
+    await seed.complete(await queuedJob(s));
+    await page$(page, "place").click();
+    await expect.poll(async () => (await identities(s)).length, patient).toBe(1);
+    await page$(page, "presentation").click();
+    const editor = page.getByRole("dialog", { name: "Page presentation editor" });
+    await expect.poll(() => editor.getAttribute("aria-busy"), patient).toBe("false");
+    await drawHighlight(page, "jury", 0);
+    await expect.poll(() => editor.getAttribute("aria-busy"), patient).toBe("false");
+    await editor.getByRole("button", { name: "Done", exact: true }).click();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(async () => {
+      const { document } = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
+      return document.activeDraft.blocks.some(row => row.type === "narration" && row.primaryVisualSequence?.slots.some(slot =>
+        slot.kind === "content" && slot.payload.kind === "visual" && (slot.payload.articlePresentation?.groups.length ?? 0) > 0));
+    }, patient).toBe(true);
+    const viewer = await s.open("viewer");
+    const raster = viewer.waitForResponse(response => response.url().endsWith("/article-raster") && response.ok(), patient);
+    await openPanel(viewer);
+    expect((await raster).status()).toBe(200);
+    const canvas = panel(viewer).locator("canvas.script-preview-article");
+    await expect.poll(() => canvas.isVisible(), patient).toBe(true);
+    const wide = await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL());
+    const slider = panel(viewer).getByRole("slider");
+    await slider.evaluate(node => {
+      const input = node as HTMLInputElement;
+      input.value = String(Math.max(0, Number(input.max) - 2));
+      for (const type of ["input", "change"]) input.dispatchEvent(new Event(type, { bubbles: true }));
+    });
+    await expect.poll(() => canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL()), patient).not.toBe(wide);
+    await caret(page, s.rows[0]!, 4, 9);
+    await page.keyboard.press("Backspace");
+    await expect.poll(() => savedTexts(s.h), patient).toEqual(["The and the public disagreed about the evidence today"]);
+    const stale = await s.open("viewer");
+    await openPanel(stale);
+    await panel(stale).getByText(/Words this article's camera or highlights use were removed/).waitFor(patient);
+    await expect.poll(() => panel(stale).locator(".script-preview-stage img").evaluateAll(nodes => nodes.some(node => (node as HTMLImageElement).complete && (node as HTMLImageElement).naturalWidth > 0 && (node as HTMLElement).style.zIndex === "1")), patient).toBe(true);
+    expect(await panel(stale).locator("canvas.script-preview-article").isVisible()).toBe(false);
   });
 }, 120_000);
 

@@ -170,6 +170,61 @@ it("shows the same zoom and blur at a frame whether it is played to or scrubbed 
   expect(errors).toEqual([]);
 }, 60_000);
 
+it("plays and scrubs the same article camera and highlights under the quote backdrop", async () => {
+  await open();
+  const photo = plan.pictures.find(picture => picture.name === "Photo 0")!;
+  const start = photo.startFrame, end = photo.endFrame, duration = seconds(end - start);
+  const article: NonNullable<PreviewPlanV2["pictures"][number]["article"]> = {
+    pin: { captureId: "article", captureVersion: "1", rasterDigest: "sha256:" + "a".repeat(64) },
+    raster: { width: 1920, height: 1080 }, recordRange: { startFrame: start, endFrame: end }, frameRate: plan.frameRate,
+    input: { page: { width: 1280, height: 720 }, use: { startSeconds: 0, endSeconds: duration },
+      frames: [{ id: "wide", hold: { startSeconds: 0, endSeconds: .4 }, crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease" },
+        { id: "tight", hold: { startSeconds: 2.5, endSeconds: duration }, crop: { x: 160, y: 100, width: 640 }, outgoing: "cut" }],
+      groups: [{ id: "highlight", onSeconds: .6, offSeconds: 1.8, fadeInSeconds: .2, fadeOutSeconds: .2,
+        boxes: [{ id: "line", x: 240, y: 160, width: 250, height: 80 }] }] },
+  };
+  const quote: PreviewPlanV2["graphics"][number] = { id: "article-backdrop", rowId: photo.rowId, timing: "measured",
+    startFrame: start + 24, endFrame: start + 60, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
+    speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
+  await load({ ...plan, graphics: [quote], pictures: plan.pictures.map(picture => picture === photo ? { ...picture, article } : picture) });
+  const canvas = page.locator("canvas.script-preview-article");
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), start + 1);
+  await expect.poll(() => canvas.isVisible()).toBe(true);
+  const wide = await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL());
+  expect(await play({ from: start + 2 })).toBe("playing");
+  const played = await page.evaluate(async ({ start, end }) => {
+    const { preview } = window as unknown as Page_;
+    const canvas = document.querySelector<HTMLCanvasElement>("canvas.script-preview-article")!;
+    const seen: { frame: number; pixels: number[]; filter: string }[] = [];
+    while (preview.player.state().status === "playing" && preview.log.frame! < end - 2) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const frame = preview.log.frame!;
+      if (frame < start || frame >= end || canvas.style.display === "none" || seen.some(sample => sample.frame === frame)) continue;
+      const ctx = canvas.getContext("2d")!;
+      const pixels = [100, 300, 500, 700].flatMap(x => Array.from(ctx.getImageData(x, 180, 1, 1).data));
+      seen.push({ frame, pixels, filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter });
+    }
+    preview.player.pause();
+    return seen;
+  }, { start, end });
+  const selected = [played.find(sample => sample.frame < start + 10), played.find(sample => sample.frame >= start + 25 && sample.frame < start + 40), played.find(sample => sample.frame >= start + 64)];
+  for (const sample of selected) {
+    expect(sample).toBeDefined();
+    await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), sample!.frame);
+    await expect.poll(() => canvas.evaluate(node => {
+      const ctx = (node as HTMLCanvasElement).getContext("2d")!;
+      return [100, 300, 500, 700].flatMap(x => Array.from(ctx.getImageData(x, 180, 1, 1).data));
+    })).toEqual(sample!.pixels);
+    expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toBe(sample!.filter);
+  }
+  expect(selected[1]!.filter).toContain("blur(");
+  expect(selected[2]!.filter).toBe("none");
+  expect(await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL())).not.toBe(wide);
+  await load(plan);
+  await expect.poll(() => canvas.isVisible()).toBe(false);
+  expect(errors).toEqual([]);
+}, 60_000);
+
 it("clears the picture backdrop when a replacement plan removes the effect", async () => {
   await open();
   const filters = () => page.locator(".script-preview-backdrop").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backdropFilter));
