@@ -107,21 +107,23 @@ it("plays through cuts with the frame on screen matching the words being heard",
   expect(errors).toEqual([]);
 }, 60_000);
 
-it("shows the same blur at a frame whether it is played to or scrubbed to", async () => {
+it("shows the same zoom and blur at a frame whether it is played to or scrubbed to", async () => {
   await open();
   const photo = plan.pictures.find(picture => picture.name === "Photo 0")!, from = photo.startFrame + 24, to = from + 60;
   const quote: PreviewPlanV2["graphics"][number] = { id: "played-backdrop", rowId: photo.rowId, timing: "measured",
     startFrame: from, endFrame: to, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
     speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
-  await load({ ...plan, graphics: [quote] });
+  const zoom = { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .58, focusY: .56, scale: 1.2 } };
+  await load({ ...plan, graphics: [quote], pictures: plan.pictures.map(picture => picture === photo ? { ...picture, zoom } : picture) });
   expect(await play({ from: from - 12 })).toBe("playing");
-  type Look = { frame: number; name: string; filter: string };
+  type Look = { frame: number; name: string; filter: string; transform: string };
   const played = await page.evaluate(async until => {
     const { preview } = window as unknown as Page_, looks: Look[] = [];
+    const image = () => [...document.querySelectorAll<HTMLElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1");
     while (preview.player.state().status === "playing" && preview.log.frame! < until) {
       await new Promise(resolve => { requestAnimationFrame(resolve); });
       // The frame and its styles are set in one pass, so they belong together.
-      looks.push({ frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter });
+      looks.push({ frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter, transform: image()?.style.transform ?? "" });
     }
     preview.player.pause();
     return looks;
@@ -135,10 +137,36 @@ it("shows the same blur at a frame whether it is played to or scrubbed to", asyn
     scrubbed.push(await page.evaluate(async at => {
       const { preview } = window as unknown as Page_;
       await preview.player.seek(at);
-      return { frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter };
+      const image = [...document.querySelectorAll<HTMLElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1");
+      return { frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter, transform: image?.style.transform ?? "" };
     }, frame));
   }
   expect(scrubbed).toEqual([...byFrame.values()]);
+  // The zoom goes on through the effect: every later frame is larger, with no jump or restart.
+  const sizes = [...byFrame.values()].map(look => Number(/scale\(([\d.]+)\)/u.exec(look.transform)?.[1]));
+  sizes.forEach((size, index) => { if (index) expect(size).toBeGreaterThan(sizes[index - 1]!); });
+  expect(sizes[0]).toBeGreaterThan(1.05);
+  expect(sizes.at(-1)).toBeLessThan(1.2);
+  // The measured Build route centers the requested source-normalized focus.
+  // Check the actual rendered DOM geometry, not merely the transform string.
+  const frame = photo.endFrame - 1;
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), frame);
+  await expect.poll(visibleName).toBe(`${photo.mediaReferenceId}.jpg`);
+  const projected = await page.evaluate(({ focusX, focusY }) => {
+    const image = [...document.querySelectorAll<HTMLImageElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1")!;
+    const stage = document.querySelector(".script-preview-stage")!.getBoundingClientRect();
+    const bounds = image.getBoundingClientRect();
+    const fit = image.style.objectFit === "cover" ? Math.max : Math.min;
+    const multiplier = fit(bounds.width / image.naturalWidth, bounds.height / image.naturalHeight);
+    return {
+      x: bounds.left + bounds.width / 2 + (focusX - .5) * image.naturalWidth * multiplier - stage.left - stage.width / 2,
+      y: bounds.top + bounds.height / 2 + (focusY - .5) * image.naturalHeight * multiplier - stage.top - stage.height / 2,
+      scale: bounds.width / image.clientWidth,
+    };
+  }, zoom.end);
+  expect(Math.abs(projected.x)).toBeLessThan(.5);
+  expect(Math.abs(projected.y)).toBeLessThan(.5);
+  expect(projected.scale).toBeCloseTo(zoom.end.scale, 3);
   expect(errors).toEqual([]);
 }, 60_000);
 
