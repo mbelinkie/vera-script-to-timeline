@@ -183,6 +183,26 @@ an emoji and accented text. At width 1600, the measured sample fit 7, 9 and
 11 quote lines at sizes 70, 58 and 50. Evaluate `Controls.PanelH` for the
 actual text and attribution. [Studio result and test conditions](https://github.com/mbelinkie/vera-script-to-timeline/issues/629#issuecomment-6985290208).
 
+**#2550 quote backgrounds.** Studio 21.2.1 build 7 retained video-only
+copies on V3 linked to the V4 quote boxes. Tested at 1920×1080 at 23.976,
+24, 25, 29.97 and 30 fps, and at 3840×2160 at 23.976 fps. Exporting a
+clip's seed composition writes the timeline output as a Saver. Importing the
+generated graph replaces the active seed and restores the timeline MediaOut.
+Use the comp render bounds for the panel envelope and the picture's full
+duration for linear Dynamic Zoom. At a touching quote or picture cut, the
+copies continue the same envelope. Fusion scales the Gaussian Blur control
+with resolution. Use the same blur value in its 1080p reference units for
+both output sizes to preserve the normalized radius. Readback verifies the
+copies and their links before counting the authored clips. A 24 fps source
+conformed during Prep rendered on time in the 23.976 Build. A raw 25 fps clip
+on a 30 fps timeline delayed the first blur frame even with aligned cuts.
+Preflight skips copies that still use a different delivered clock and reports
+a counted warning. For the extra 29.97 HD and 23.976
+UHD still-motion profiles, native delivery requires the qualified quote
+background route. On 21.2.1 the admitted mix is pictures, mono narration
+and quote boxes. Music, row sound, native transitions, Tables and lower
+thirds alongside a background remain unqualified there.
+
 **#630 citation spans.** Studio 21.2 build 6 with Local scripting reopened
 the pinned EV24 Quote Box graph for both a generated MLA citation and an edit
 to its preceding text. The V4 controls selected *Café Nord* at 32–40 and

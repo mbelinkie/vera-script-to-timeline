@@ -639,6 +639,7 @@ export type TimelineEventV2 = {
     text: string;
   };
   quoteBox?: QuoteBoxV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   lowerThird?: LowerThirdV2;
   table?: TableV2;
   /**

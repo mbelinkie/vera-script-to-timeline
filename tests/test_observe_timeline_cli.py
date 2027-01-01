@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from vera_timeline_agent.row_timeline_map import (
     make_row_timeline_map,
     observe_item_details,
 )
+from vera_timeline_agent.workflow_v2 import _stamp
 
 
 class Clip(FakeItem):
@@ -141,6 +143,49 @@ def test_reports_move_trim_removal_and_added_clip_under_original_rows(
     report = cli.observe_output(output, resolve_factory=lambda: resolve)
     assert report["rows"][0]["items"][0]["status"] == ["removed"]
     assert report["differenceCount"] == 3
+
+
+def test_background_copies_are_not_reported_as_added_clips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    output, resolve, timeline, video, _ = _baseline(tmp_path, monkeypatch)
+
+    saved = json.loads((output / "row-timeline-map.json").read_text())
+    view = deepcopy(timeline.view)
+    view["events"][0]["v2Event"]["backgroundEffect"] = {"enabled": True}
+    video.stamp = _stamp(view["events"][0])
+    monkeypatch.setattr(Clip, "GetFusionCompCount", lambda _: 0, raising=False)
+
+    class Comp:
+        def FindTool(self, name: str) -> object | None:
+            return object() if name == "VERABackgroundDarken" else None
+
+    class Copy(Clip):
+        def GetFusionCompCount(self) -> int:
+            return 1
+
+        def GetFusionCompByIndex(self, index: int) -> Comp:
+            assert index == 1
+            return Comp()
+
+    copy = Copy(timeline.view["events"][0], "background-copy")
+    copy.stamp = ""
+    timeline.items["video", 2] = [copy]
+    report = cli.observe_current(resolve, saved, view)
+    assert report["differenceCount"] == 0
+    assert [row["rowId"] for row in report["rows"]] == ["row-a"]
+
+    # A moved copy stays VERA's, and real edits in the same row still show.
+    copy.start, copy.duration = 3, 2
+    video.start = 14
+    added = Clip(timeline.view["events"][0], "editor")
+    added.stamp = ""
+    added.start, added.duration = 2, 4
+    timeline.items["video", 2].append(added)
+    report = cli.observe_current(resolve, saved, view)
+    items = [item for row in report["rows"] for item in row["items"]]
+    assert "background-copy" not in {item["resolveItemId"] for item in items}
+    assert [item["status"] for item in items] == [["unchanged"], ["moved"], ["added"]]
 
 
 def test_unreadable_source_and_addition_outside_row(

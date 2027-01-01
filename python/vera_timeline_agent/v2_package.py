@@ -371,6 +371,7 @@ _DECIMALS = {
     "articlePresentation": _PDF_DECIMALS | {"fadeInSeconds", "fadeOutSeconds"},
     "youtubePages": _YOUTUBE_DECIMALS,
     "youtubePageComposite": _YOUTUBE_DECIMALS,
+    "backgroundEffect": frozenset({"blur", "darken"}),
     "table": _TABLE_DECIMALS,
 }
 _NO_DECIMALS: frozenset[str] = frozenset()
@@ -1260,7 +1261,7 @@ def _validate_manifest_semantics(
         and block["payload"]["pictureKind"] == "wall_of_text"
     }
     authored_quotes = {
-        (block["id"], overlay["id"]): overlay["quoteBox"]
+        (block["id"], overlay["id"]): overlay
         for block in document["activeDraft"]["blocks"]
         if block.get("type") == "narration" and block.get("state") == "active"
         for overlay in block.get("overlayEvents", [])
@@ -1269,7 +1270,8 @@ def _validate_manifest_semantics(
     # Independently check the frozen metadata even if a ready report was supplied.
     # Receipt authority and installed bytes are rechecked by the host/native path.
     quote_bindings = dependencies.get("quoteBoxTemplateBindings", [])
-    for quote in authored_quotes.values():
+    for overlay in authored_quotes.values():
+        quote = overlay["quoteBox"]
         revision = quote.get("templateProjectRevisionId")
         if revision is None:
             if (
@@ -1392,12 +1394,20 @@ def _validate_manifest_semantics(
                 raise _error(f"{event_kind} {event_id} must be a generated V4 graphic")
             if event_kind == "quote_box":
                 owner = event["provenance"]
-                quote = authored_quotes.pop(
+                overlay = authored_quotes.pop(
                     (owner["blockId"], owner["overlayEventId"]), None
                 )
-                if quote is None or quote != event.get("quoteBox"):
+                if overlay is None or overlay["quoteBox"] != event.get("quoteBox"):
                     raise _error(
                         f"quote box {event_id} differs from its authored overlay"
+                    )
+                effect = overlay.get("backgroundEffect") or {}
+                if (effect if effect.get("enabled") else None) != event.get(
+                    "backgroundEffect"
+                ):
+                    raise _error(
+                        f"quote box {event_id} background differs "
+                        "from its authored overlay"
                     )
             if event_kind == "lower_third":
                 owner = event["provenance"]
@@ -5195,6 +5205,11 @@ def _native_motion_for_event(
                 frame_rate=(
                     cast(int, timeline["frameRate"]["numerator"]),
                     cast(int, timeline["frameRate"]["denominator"]),
+                ),
+                quote_background=any(
+                    graphic["kind"] == "quote_box"
+                    and graphic.get("backgroundEffect", {}).get("enabled")
+                    for graphic in manifest["events"]
                 ),
             )
         qualified = native_image_motion.admit_motion(
