@@ -12,8 +12,77 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence, youtubeMeasurementFailures } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, captureSide, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence, youtubeMeasurementFailures } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
+
+test("#2476 Z41 base raster compositing is symmetric, scoped, geometry guarded and restored", async () => {
+  const browser = await chromium.launch({ args: LAUNCH_ARGS });
+  try {
+    const { regions } = await loadFidelityInputs();
+    const footers = regions.regions.filter(({ id }) => /^s03\.dfz-z41-footer-used-(single|multiple)\.default$/.test(id));
+    assert.equal(footers.length, 2);
+    for (const viewport of ["1280x800", "1024x768"]) {
+      const page = await browser.newPage({ viewport: VIEWPORTS[viewport] });
+      try {
+        await page.clock.install();
+        const footer = page.locator("#footer");
+        const inline = () => footer.evaluate(element => [
+          element.hasAttribute("style"), element.style.getPropertyValue("will-change"),
+          element.style.getPropertyPriority("will-change"),
+        ]);
+        const nativeScreenshot = page.screenshot.bind(page);
+        let expected, paints;
+        page.screenshot = async options => {
+          assert.deepEqual(await inline(), expected, "capture-time inline compositing");
+          paints++;
+          return nativeScreenshot(options);
+        };
+        const render = (attribute = "", action = '<button data-fplace>Add</button>') => page.setContent(
+          `<style>#footer { min-height: 40px; }</style><body><div id="footer" ${attribute}>${action}</div></body>`);
+        for (const locked of footers) {
+          for (const side of ["design", "app"]) {
+            const region = { ...locked, alignPageY: false, design: { selector: "#footer" }, app: { selector: "#footer" } };
+            const attribute = side === "design" ? "" : 'style="will-change: opacity !important; color: red"';
+            await render(attribute);
+            const before = await inline();
+            const geometry = await footer.boundingBox();
+            expected = [true, "transform", "important"];
+            paints = 0;
+            const result = await captureSide(page, region, side, viewport, async () => {});
+            assert.ok(result.base.stable && paints >= 2);
+            assert.deepEqual(await inline(), before, "restored property, priority and attribute");
+            assert.deepEqual(await footer.boundingBox(), geometry);
+            if (side === "app") assert.equal(await footer.evaluate(element => element.style.color), "red");
+            // A missing action is a valid negative capture, not a capture error.
+            await render('style=""', "");
+            assert.ok((await captureSide(page, region, side, viewport, async () => {})).base.stable);
+            assert.deepEqual(await inline(), [true, "", ""]);
+            // Failure during settle must still restore the original inline state.
+            await render(attribute);
+            await assert.rejects(captureSide(page, region, side, viewport, async () => {
+              throw new Error("injected settle failure");
+            }), /injected settle failure/);
+            assert.deepEqual(await inline(), before);
+            // will-change: transform makes the footer a containing block for
+            // fixed children. A changed action box must reject, not be hidden.
+            await render(attribute, '<button data-fplace style="position:fixed;top:0;left:0">Add</button>');
+            await assert.rejects(captureSide(page, region, side, viewport, async () => {}), /changed geometry/);
+            assert.deepEqual(await inline(), before);
+            await render(attribute);
+            expected = before;
+            for (const unscoped of [{ ...region, id: "s03.dfz-z41-transcript-used-single-plain.default" },
+              { ...region, status: "pending" }]) {
+              await captureSide(page, unscoped, side, viewport, async () => {});
+              assert.deepEqual(await inline(), before);
+            }
+            await captureSide(page, region, side, "other", async () => {});
+            assert.deepEqual(await inline(), before);
+          }
+        }
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+});
 
 test("YouTube requires both app captures at each CI viewport even when pixels differ", async () => {
   const { states, regions } = await loadFidelityInputs();
