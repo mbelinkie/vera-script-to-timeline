@@ -720,9 +720,12 @@ it("keeps the playing row through two saves that supersede a takes refresh", asy
     await editor.keyboard.insertText("other");
     await continueRecordedEdit(editor);
     await expect.poll(() => held).toBe(true);
+    // The first save made this sentence temporary voiceover. The second
+    // edit can save directly while the player's older refresh is still held.
+    await caret(editor, rows[1]!, "The other".length);
     await editor.keyboard.insertText(" studio");
-    await continueRecordedEdit(editor);
     await expect.poll(async () => (await h.saved()).revision).toBe(revision + 2);
+    expect(await editor.getByRole("region", { name: "Recorded sentence edit" }).count()).toBe(0);
     const conflict = p.waitForResponse(response => firstRefresh(new URL(response.url())) && response.status() === 409);
     release();
     await conflict;
