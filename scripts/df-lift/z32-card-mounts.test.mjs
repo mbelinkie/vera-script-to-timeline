@@ -19,9 +19,20 @@ class Element {
     child.parent = this;
     this.nodes.splice(before ? this.nodes.indexOf(before) : this.nodes.length, 0, child);
   }
+  matches(selector) {
+    const attr = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(selector);
+    if (attr) return this.hasAttribute(attr[1]) && (attr[2] === undefined || this.getAttribute(attr[1]) === attr[2]);
+    const cls = /^\.([\w-]+)(:hover)?$/.exec(selector);
+    assert.ok(cls, selector);
+    if (!(this.className ?? this.getAttribute("class") ?? "").split(/\s+/).includes(cls[1])) return false;
+    if (!cls[2]) return true;
+    for (let node = this.ownerDocument.hovered; node instanceof Element; node = node.parent) {
+      if (node === this) return true;
+    }
+    return false;
+  }
   closest(selector) {
-    const name = /^\[([^\]]+)\]$/.exec(selector)[1];
-    return this.hasAttribute(name) ? this : this.parent instanceof Element ? this.parent.closest(selector) : null;
+    return this.matches(selector) ? this : this.parent instanceof Element ? this.parent.closest(selector) : null;
   }
   addEventListener() {}
   querySelectorAll(selector) {
@@ -44,10 +55,8 @@ class Element {
     if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = null; }
   }
   querySelector(selector) {
-    const match = /^\[([^=\]]+)(?:="([^"]*)")?\]$/.exec(selector);
-    assert.ok(match, selector);
     for (const child of this.children) {
-      if (child.hasAttribute(match[1]) && (match[2] === undefined || child.getAttribute(match[1]) === match[2])) return child;
+      if (child.matches(selector)) return child;
       const found = child.querySelector(selector);
       if (found) return found;
     }
@@ -60,7 +69,10 @@ const document = { baseURI: "http://localhost/next/",
   createElementNS: (_, tag) => new Element(document, tag), createTextNode: text => ({ text }),
   addEventListener: (type, listener) => listeners.set(type, [...(listeners.get(type) ?? []), listener]),
   removeEventListener: (type, listener) => listeners.set(type, (listeners.get(type) ?? []).filter(l => l !== listener)) };
-const fire = (type, target) => { for (const listener of listeners.get(type) ?? []) listener({ target }); };
+const fire = (type, target) => {
+  if (type === "pointerover") document.hovered = target;
+  for (const listener of listeners.get(type) ?? []) listener({ type, target });
+};
 const still = payloadId => ({ kind: "visual", payloadId, pictureKind: "image",
   source: { kind: "media_reference", mediaReferenceId: "same-source" }, researchStill: { title: "Same still" } });
 const visual = (payloadId, pictureKind, source) => ({ kind: "visual", payloadId, pictureKind, source });
@@ -193,6 +205,47 @@ test("Reselect range shows on exact word-anchored Still cards, never waiting or 
   fire("focusin", cards(invalid.r1.children[1])[0]);
   assert.equal(invalid.root.querySelectorAll("button").filter(b => b.hasAttribute("data-reselect")).length, 0);
   inert.dispose();
+});
+
+test("Reselect does not shift a pressed Research still credit label, but normal card focus and hover still work", () => {
+  const saved = JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")).document;
+  const row = saved.activeDraft.blocks[0], [parent, child] = row.primaryVisualSequence.slots;
+  parent.payload = { ...parent.payload, pictureKind: "image", researchStill: { title: "Still", credit: "Synthetic credit" } };
+  child.payload = { ...parent.payload, payloadId: "00000000-0000-4000-8000-000000000099" };
+  saved.activeDraft.blocks = [row];
+  const root = new Element(document, "div"); root.id = "z20-script";
+  const band = createZ20Block(document, { id: row.id, type: "narration", kind: "row", label: row.text, sectionId: null }, "1280x800");
+  root.append(band);
+  const mounted = mountZ32Cards(root, saved, "1280x800", "producer", true, { writable: true });
+  try {
+    const [first, second] = cards(band.children[1]);
+    const label = first.querySelector(".z32-still-credit");
+    assert.ok(label);
+    const input = label.querySelector("[data-still-credit]");
+    assert.ok(input);
+    assert.equal(input.disabled, false);
+    const shown = () => root.querySelectorAll("button").filter(b => b.hasAttribute("data-reselect"));
+    fire("pointerover", band.children[0]);
+    fire("pointerover", label);
+    assert.equal(shown().length, 0, "entering the credit label must not insert a button");
+    fire("focusin", first);
+    assert.equal(shown().length, 0, "parent card focus while the label is hovered must not insert a button");
+    fire("pointerover", input);
+    fire("focusin", first);
+    assert.equal(shown().length, 0, "hover on a label descendant also protects parent focus");
+    fire("pointerover", band.children[0]);
+    fire("focusin", first);
+    assert.equal(shown()[0]?.getAttribute("data-reselect"), parent.id, "ordinary card focus still inserts the button");
+    const [button] = shown();
+    fire("pointerover", second.querySelector(".z32-still-credit"));
+    fire("focusin", second);
+    assert.deepEqual(shown(), [button], "credit gesture must not move an existing button between cards");
+    fire("pointerover", second.children[0]);
+    assert.deepEqual(shown().map(b => b.getAttribute("data-reselect")), [child.id]);
+  } finally {
+    mounted.dispose();
+    document.hovered = null;
+  }
 });
 
 test("Reselect range never shows on Web Capture, placeholder, need-to-find, undefined, waiting, wordless or standalone cards", () => {
