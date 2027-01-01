@@ -86,6 +86,16 @@ function editBodyId(button) {
     !button.hasAttribute("data-z44-readonly-content") && button.closest("[data-sitem]")?.getAttribute("data-sitem") === id ? id : null;
 }
 const findEditBody = (host, id) => [...host.querySelectorAll(editBodySelector)].find(button => editBodyId(button) === id);
+// The edits controller is shared across mounts. Its session identity changes
+// when a writer is attached; recovery must stay with the originating writer.
+export function retainSavedRowText(edits, identity, projectId, documentId, current, text) {
+  const model = edits.state()?.document;
+  if (!current() || !identity || edits.sessionIdentity !== identity ||
+      model?.projectId !== projectId || model?.id !== documentId || typeof edits.retain !== "function") return false;
+  edits.retain(text);
+  return true;
+}
+
 const directRestoreSelector = '[data-z68-extras] [data-xrestore]:not([data-z68-unwired]), [data-z68-extras] [data-z68-menu]';
 const findTrigger = (host, id) => [...host.querySelectorAll(selector)].find(el => el.getAttribute("data-more") === id);
 const html = (document, tag, text) => {
@@ -352,17 +362,17 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     dialog.append(footer);
   }
   const focusFor = (id, fromBody = false) => ({ selector: (fromBody ? '[data-open=' : '[data-more=') + JSON.stringify(id) + ']' });
-  async function mutate(basis, resolve, label, research = false, fromBody = false, beforeRedraw) {
-    if (!edits.writable || disposed || pending) return false;
+  async function mutate(basis, resolve, label, research = false, fromBody = false, beforeRedraw, receipt = false) {
+    if (!edits.writable || disposed || pending) return receipt ? { ok: false, committed: false } : false;
     pending = true;
     try {
       const result = await edits.stashCommand(resolve, label, focusFor(basis.entry.rowId, fromBody), basis.model, research,
         label === "Delete saved Stash material" ? { selector: "#next-z11-row2 [data-undo]" } : focusFor(basis.entry.rowId, fromBody), beforeRedraw);
-      return Boolean(result?.ok);
+      return receipt ? (typeof result?.ok === "boolean" ? result : { ok: false }) : Boolean(result?.ok);
     } finally { pending = false; }
   }
-  function actionsFor(basis, fromBody = false, beforeRedraw) {
-    return createStashActions((resolve, label) => mutate(basis, resolve, label, false, fromBody, beforeRedraw), () => basis.model);
+  function actionsFor(basis, fromBody = false, beforeRedraw, receipt = false) {
+    return createStashActions((resolve, label) => mutate(basis, resolve, label, false, fromBody, beforeRedraw, receipt), () => basis.model);
   }
   function showChoices(basis, title, choices, confirm, action) {
     showAuxiliary(basis, title, (dialog, close) => {
@@ -543,8 +553,9 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!carried || carried.focused) input.focus({ preventScroll: !!carried });
   }
   // The classic row editor's modules load on first use: no other visitor needs them.
-  async function editSaved(basis, actions, fromBody = false) {
+  async function editSaved(basis, fromBody = false) {
     const id = basis.entry.rowId;
+    const identity = edits.sessionIdentity;
     const carryEditor = host.querySelector(savingEditor) ? () => ({ fromBody }) : undefined;
     const waiting = auxiliary = { id, fromBody, carryEditor, destroy() {} };
     let mountStashRowEditor;
@@ -556,6 +567,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       return;
     }
     if (auxiliary !== waiting || disposed) return;
+    if (edits.sessionIdentity !== identity) { closeAuxiliary(); return; }
     const current = edits.state()?.document;
     if (!edits.writable || current?.id !== basis.model.id || current?.projectId !== basis.model.projectId ||
         documentStashSnapshot(current) !== basis.snapshot) {
@@ -566,7 +578,6 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         return;
       }
       basis = now;
-      actions = actionsFor(basis, fromBody);
     }
     const styles = ["/rows-editor.css", "/narration-editor.css", "/stash-row-editor.css"].map(href => {
       const css = html(document, "link");
@@ -575,12 +586,21 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       document.head.append(css);
       return css;
     });
+    const scope = { projectId: basis.model.projectId, documentId: basis.model.id };
     const editor = mountStashRowEditor({ host: frame, getDocument: () => edits.state()?.document,
       applyCommand: (...args) => edits.stageStash(...args), fetchProjection: model => edits.stashProjection(model),
-      onSave: (members, meta) => actions.saveMembers(members, meta) });
+      onSave: async (members, meta) => {
+        // Only the detached row Save asks for the writer receipt. Other Stash
+        // actions retain their existing Boolean contract. A bare false here
+        // is saveMembers' own pre-queue validation refusal.
+        const result = await actionsFor(basis, fromBody, undefined, true).saveMembers(members, meta);
+        return result === false ? { ok: false, committed: false } : result;
+      },
+      onRefusedText: text => retainSavedRowText(edits, identity, scope.projectId, scope.documentId,
+        () => !disposed && auxiliary === openedEditor, text) });
     const dialog = frame.querySelector("dialog.stash-row-editor");
     dialog?.setAttribute("data-next-stash-editor", "");
-    auxiliary = { id, fromBody, carryEditor, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
+    const openedEditor = auxiliary = { id, fromBody, carryEditor, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
     dialog?.addEventListener("close", () => { if (auxiliary?.id === id) closeAuxiliary(); });
     const opened = editor.open({ row: basis.entry.row, members: basis.members, groupId: basis.groupId,
       expectedRevision: current.rowEditRevision ?? 0, expectedRowIds: basis.members.map(row => row.id) });
@@ -671,7 +691,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!basis || !stashMenuItems(basis.model, id).some(item => item.key === action.key && item.wired)) return;
     const actions = actionsFor(basis);
     switch (action.key) {
-      case "edit": void editSaved(basis, actions); break;
+      case "edit": void editSaved(basis); break;
       case "open": openClip(basis, state, stashPreviewRow(basis.model, id, "clip"), findTrigger(host, id)); break;
       case "move":
         showChoices(basis, "Move to section", basis.sections.map(section => ({ label: section.title, value: section.id })),
@@ -730,7 +750,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!fresh) return;
     closeMenu();
     if (fresh.entry.kind === "note") editNote(fresh, opener);
-    else if (fresh.entry.kind === "row") void editSaved(fresh, actionsFor(fresh, true), true);
+    else if (fresh.entry.kind === "row") void editSaved(fresh, true);
   };
   editMounts.set(edits, admitEdit);
   const rehomeNote = root => auxiliary?.rehome?.(root);
@@ -928,7 +948,7 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       if (basis && opener && basis.entry.kind === "note" && (basis.entry.row.text ?? "") === carriedEditor.original) {
         editNote(basis, opener, carriedEditor);
       } else if (carriedEditor.draft !== carriedEditor.original) edits.retain?.(carriedEditor.draft);
-    } else if (basis?.entry.kind === "row") void editSaved(basis, actionsFor(basis, carriedEditor.fromBody), carriedEditor.fromBody);
+    } else if (basis?.entry.kind === "row") void editSaved(basis, carriedEditor.fromBody);
   }
   return () => {
     disposed = true;

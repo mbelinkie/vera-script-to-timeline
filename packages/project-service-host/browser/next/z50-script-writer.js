@@ -2488,11 +2488,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     stashCommand(resolve, label, focus, basis, research = false, after = focus) {
       const snapshot = documentStashSnapshot(basis);
+      let commitAttempted = false;
       return run(async () => {
         group = null;
         if (!read().writable || !basis || document.id !== basis.id ||
             document.projectId !== basis.projectId || documentStashSnapshot(document) !== snapshot)
-          return refuse("The saved Stash changed. Choose the item again.");
+          return { ...refuse("The saved Stash changed. Choose the item again."), committed: false };
         try {
           const prior = document;
           const command = resolve(prior);
@@ -2500,19 +2501,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             timelineProjectId: projectId, document: prior, expectedDocumentRevision: prior.rowEditRevision ?? 0,
             ...command,
           }) : await apply(prior, command);
-          if (!read().writable) return refuse("The script is no longer editable.");
+          if (!read().writable) return { ...refuse("The script is no longer editable."), committed: false };
           if (live && latest() !== prior) throw scriptMoved;
           if (document !== prior || next.id !== prior.id || same(next, prior))
-            return refuse("The Stash edit did not change the current saved item.");
+            return { ...refuse("The Stash edit did not change the current saved item."), committed: false };
+          commitAttempted = true;
           commit({ document: prior, label, focus, reverseFocus: after }, next);
           changed();
           if (!await acknowledged()) return { ok: false, committed: true, focus: after, message: read().message };
           return { ok: true, focus: after, undoToken: undoEpoch };
         } catch (error) {
           if (error === scriptMoved) throw error;
-          return refuse(error.message || "The Stash edit could not be applied.");
+          // The staged transform is pure until commit. An exception at or
+          // after commit must not be reported as a proven uncommitted refusal.
+          const result = refuse(error.message || "The Stash edit could not be applied.");
+          return commitAttempted ? result : { ...result, committed: false };
         }
-      });
+      }).then(result => !commitAttempted && result?.ok === false && result.committed === undefined
+        ? { ...result, committed: false } : result);
     },
     async stashCatalog(researchProjectId, clipId) {
       const valid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
