@@ -39,6 +39,58 @@ def _golden_case(
     return document, load("manifest"), load("report")
 
 
+def test_table_highlight_warning_must_be_canonical_and_authored() -> None:
+    from vera_timeline_agent.presenter_warning_validation import _stable_compiler_id
+
+    document, manifest, report = _empty_case()
+    document["activeDraft"]["blocks"] = [
+        {
+            "id": "row",
+            "type": "narration",
+            "state": "active",
+            "overlayEvents": [
+                {"id": "table", "table": {"values": {"highlightWord": {}}}}
+            ],
+        }
+    ]
+    code = "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+    path = "table/values/highlightWord"
+    message = (
+        "The Table highlight word is not applied yet. "
+        "Highlighted rows remain lit for the whole clip."
+    )
+    warning = {
+        "code": code,
+        "id": _stable_compiler_id(f"{code}:overlay_event:table:{path}:{message}"),
+        "entity": {"kind": "overlay_event", "id": "table", "path": path},
+        "severity": "warning",
+        "message": message,
+        "evidence": {"kind": "details", "message": message},
+        "recoveryActionKinds": ["none"],
+    }
+    report["diagnostics"] = [warning]
+    report["recoveryActions"] = [
+        {"kind": "none", "instruction": "No repair action is required."}
+    ]
+    assert validate_temporary_presenter_report(document, manifest, report) == set()
+    for diagnostics, reason in (
+        ([], "exactly one unapplied warning"),
+        ([warning, warning], "non-canonical Table highlight warning"),
+        ([{**warning, "message": "Applied"}], "non-canonical Table highlight warning"),
+        (
+            [{**warning, "severity": "blocking"}],
+            "non-canonical Table highlight warning",
+        ),
+    ):
+        with pytest.raises(OutputConsistencyError, match=reason):
+            validate_temporary_presenter_report(
+                document, manifest, {**report, "diagnostics": diagnostics}
+            )
+    document["activeDraft"]["blocks"][0]["state"] = "excluded"
+    with pytest.raises(OutputConsistencyError, match="non-canonical Table highlight"):
+        validate_temporary_presenter_report(document, manifest, report)
+
+
 def test_no_temporary_presenter_is_valid() -> None:
     assert validate_temporary_presenter_report(*_empty_case()) == set()
 

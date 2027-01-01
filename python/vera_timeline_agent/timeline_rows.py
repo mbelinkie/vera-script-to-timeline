@@ -218,25 +218,56 @@ def row_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> RowChang
     return replace(changes, units=units)
 
 
+def _section_openers(
+    blocks: Sequence[Mapping[str, Any]], rows: set[str]
+) -> dict[str, str]:
+    """Each section heading opens the first timeline row after it."""
+    openers: dict[str, str] = {}
+    following: str | None = None
+    for block in reversed(blocks):
+        block_id = block["id"]
+        if block_id in rows:
+            following = block_id
+        elif block["type"] == "section" and following is not None:
+            openers[block_id] = following
+    return openers
+
+
 def mixed_document(
     before: Mapping[str, Any], after: Mapping[str, Any], chosen: Collection[str]
 ) -> dict[str, Any]:
     """The earlier script with only the chosen rows' changes made.
 
     An added or moved row goes after the nearest row before it in the new
-    script that is really there. Headings and notes keep their place.
+    script that is really there. An existing section travels with its chosen
+    mover if the same row opens it in both scripts. Section content and other
+    non-row edits come from the earlier script.
     """
     chosen = set(chosen)
-    changes = _order_changes(_document_rows(before), _document_rows(after))
-    old_blocks = {b["id"]: b for b in before["activeDraft"]["blocks"]}
-    new_blocks = {b["id"]: b for b in after["activeDraft"]["blocks"]}
+    old_rows, new_rows = _document_rows(before), _document_rows(after)
+    changes = _order_changes(old_rows, new_rows)
+    earlier = before["activeDraft"]["blocks"]
+    current = after["activeDraft"]["blocks"]
+    old_blocks = {b["id"]: b for b in earlier}
+    new_blocks = {b["id"]: b for b in current}
     target = list(new_blocks)
-    rows = set(_document_rows(after))
-    travelling = (changes.added | changes.moved) & chosen
+    rows = set(new_rows)
+    moving = changes.moved & chosen
+    travelling = (changes.added & chosen) | moving
+    old_openers = _section_openers(earlier, set(old_rows))
+    new_openers = _section_openers(current, rows)
+    sections: dict[str, list[str]] = {}
+    carried: set[str] = set()
+    for block in old_blocks:
+        opener = old_openers.get(block)
+        if opener is not None and opener in moving and opener == new_openers.get(block):
+            sections.setdefault(opener, []).append(block)
+            carried.add(block)
     order = [
         block
         for block in old_blocks
         if block not in travelling
+        and block not in carried
         and not (block in changes.removed and block in chosen)
     ]
     waiting = changes.moved - chosen  # Still at its old place, so no anchor.
@@ -264,7 +295,7 @@ def mixed_document(
                 for passed in order[position:heading]
             ):
                 position = heading + 1
-        order.insert(position, row)
+        order[position:position] = [*sections.get(row, []), row]
     draft = {
         **before["activeDraft"],
         "blocks": [

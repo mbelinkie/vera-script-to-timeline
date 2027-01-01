@@ -119,6 +119,36 @@ it.each(sizes)("shows a lower third, a quote, a table and a credit on their own 
   });
 }, 60_000);
 
+it("derives the quote backdrop from the scrubbed frame without filtering the graphic", async () => {
+  const opened = await open(sizes[0], (id, row) => {
+    row.overlayEvents.push(over(id, row, 2, 12, { ...quote(id, row, "The bell rang twice."), backgroundEffect: { enabled: true, blur: .015, darken: .4 } }));
+    return [row];
+  });
+  const { page, plan } = opened;
+  await finish(opened, async () => {
+    const span = only(plan(), "quote_box");
+    const backdrop = panel(page).locator(".script-preview-backdrop");
+    const filter = () => backdrop.evaluate(node => getComputedStyle(node).backdropFilter);
+    await at(page, span.startFrame - 1);
+    await expect.poll(() => panel(page).locator(".script-preview-stage img").evaluateAll(images => images.some(image => (image as HTMLElement).style.zIndex === "1"))).toBe(true);
+    expect(await filter()).toBe("none");
+    await at(page, span.startFrame + 2);
+    expect(await filter()).toBe("none");
+    await at(page, span.startFrame + 14);
+    const held = await filter();
+    expect(held).toMatch(/blur\([\d.]+px\) brightness\(0.6\)/u);
+    // It covers the pictures, and the quote box is outside it.
+    expect(await backdrop.evaluate(node => [...node.parentElement!.children].every(item => item === node || Number(getComputedStyle(item).zIndex) < 2))).toBe(true);
+    expect(await graphic(page, "quote_box").evaluate(node => node.closest(".script-preview-stage") === null && getComputedStyle(node).filter)).toBe("none");
+    await at(page, span.endFrame - 1);
+    expect(await filter()).toBe("none");
+    await at(page, span.startFrame + 14);
+    expect(await filter()).toBe(held);
+    await at(page, span.endFrame);
+    expect(await filter()).toBe("none");
+  });
+}, 60_000);
+
 it("names an empty graphic in its place, and shrinks or shortens long text without spilling", async () => {
   const long = "Every boat in the harbor has a name and every name has a story that somebody on the dock still tells. ".repeat(3).trim();
   const essay = "The harbor was built by hand, stone by stone, over eleven winters. ".repeat(12).trim();

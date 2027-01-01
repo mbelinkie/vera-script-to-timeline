@@ -4,6 +4,7 @@
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { setGraphicNote } from "./z33-graphics.js";
 import { FIELDS, changedWords, labelOf, placedBox, quoteBoxBasis } from "./z33-quote-box-action.js";
+import { graphicBackgroundControls } from "./z33-graphic-background-controls.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
 function createEditor(document, eventId, values) {
@@ -132,6 +133,21 @@ function createSession(document) {
     open = { ...createEditor(document, eventId, values), basis: quoteBoxBasis(liveDocument(), rowId, eventId),
       saved: Object.fromEntries(FIELDS.map(([field]) => [field, values[field]])), left: new Set(), refused: new Map(),
       release: ctx.edits.holdBlurRefresh() };
+    const state = open;
+    state.backgroundSaved = found.event.backgroundEffect ?? null;
+    state.background = graphicBackgroundControls(document, state.backgroundSaved, async value => {
+      state.backgroundBusy = true;
+      state.background.update(value, false);
+      const result = await ctx.edits.panel(state.basis.rowId, { kind: "graphic_background_intent",
+        intent: { basis: state.basis, was: state.backgroundSaved, value } }, "Edit graphic background",
+        { selector: `[data-z33-card="${state.basis.eventId}"]` }).catch(() => ({ ok: false }));
+      state.backgroundBusy = false;
+      const current = placedBox(liveDocument(), state.basis.rowId, state.basis.eventId);
+      state.backgroundSaved = current?.event.backgroundEffect ?? null;
+      state.background.update(state.backgroundSaved, ctx.edits.writable);
+      if (!result.ok && !result.committed) say(state, result.message || "The graphic background could not be saved.");
+    });
+    state.form.append(state.background.node);
     open.node.addEventListener("change", leave);
     open.node.addEventListener("focusout", leave);
     document.defaultView?.addEventListener?.("beforeunload", warnBeforeUnload);
@@ -179,6 +195,10 @@ function createSession(document) {
     open.moving = null;
     if (!found || !card) { close(false); return; }
     refresh(open, found.event.quoteBox);
+    if (!open.backgroundBusy) {
+      open.backgroundSaved = found.event.backgroundEffect ?? null;
+      open.background.update(open.backgroundSaved, ctx.edits.writable);
+    }
     attach(card);
     if (moving?.field && (!document.activeElement || document.activeElement === document.body)) {
       moving.field.focus({ preventScroll: true });

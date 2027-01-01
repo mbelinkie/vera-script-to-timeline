@@ -3331,8 +3331,11 @@ export function applyRowEditV2(
         "Research could not verify a saved passage picture and highlight rectangles for this quote.");
     }
     if (Boolean(box.highlightPassage) === command.enabled) return refused(document, "ROW_EDIT_NO_CHANGE", "The passage already has that setting.");
-    if (command.enabled) box.highlightPassage = true;
-    else delete box.highlightPassage;
+    if (command.enabled) {
+      box.highlightPassage = true;
+      // The blur would hide the highlight, so a quote uses one or the other. Its amounts are kept.
+      if (owner.backgroundEffect) owner.backgroundEffect.enabled = false;
+    } else delete box.highlightPassage;
     owner.version += 1;
     row.version += 1;
     markStashOriginEditedV2(row);

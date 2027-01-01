@@ -624,7 +624,7 @@ async function start() {
     if (liveScript && context) {
       const live = liveScript;
       buildHandoff = mountBuildHandoff(frame, { projectId, headers: () => requestHeaders,
-        role: () => context.archived ? null : context.role, shownHead: live.shownHead, onGuard: live.guardHandoff });
+        role: () => context.archived ? null : context.role, shownHead: live.shownHead, scriptDocument: live.scriptDocument, onGuard: live.guardHandoff });
       addEventListener("pagehide", event => { if (!event.persisted) buildHandoff?.stop(); });
     }
     // The region runtime loads browser-local view preferences only from the

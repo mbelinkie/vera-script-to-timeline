@@ -705,6 +705,7 @@
             "overlay_visual",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "source_audio",
@@ -834,8 +835,14 @@
         "quoteBox": {
           "$ref": "script-document-v2.schema.json#/$defs/QuoteBoxV2"
         },
+        "backgroundEffect": {
+          "$ref": "script-document-v2.schema.json#/$defs/GraphicBackgroundEffectV2"
+        },
         "lowerThird": {
           "$ref": "script-document-v2.schema.json#/$defs/LowerThirdV2"
+        },
+        "table": {
+          "$ref": "script-document-v2.schema.json#/$defs/TableV2"
         },
         "quoteBackgroundParts": {
           "description": "Row-local ownership of one continuous Research quote still.",
@@ -859,6 +866,13 @@
         }
       },
       "allOf": [
+        {
+          "if": {
+            "properties": { "backgroundEffect": {} },
+            "required": ["backgroundEffect"]
+          },
+          "then": { "properties": { "kind": { "const": "quote_box" } } }
+        },
         {
           "if": {
             "properties": { "kind": { "enum": ["music", "row_audio"] } },
@@ -996,6 +1010,26 @@
             }
           },
           "else": { "not": { "properties": { "stillCredit": {} }, "required": ["stillCredit"] } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "table" } }, "required": ["kind"] },
+          "then": {
+            "required": ["table"],
+            "properties": {
+              "table": {},
+              "trackRole": { "const": "overlay" },
+              "provenance": { "type": "object", "properties": {
+                "sourceId": { "type": "null" }, "payloadId": { "type": "null" },
+                "originalSourceHash": { "type": "null" }, "deliveredSourceHash": { "type": "null" }
+              } },
+              "sourceRange": { "type": "null" },
+              "sourceTimeMapping": { "type": "null" },
+              "preparationBindingHash": { "type": "null" },
+              "audio": { "type": "null" },
+              "pictureTreatment": { "type": "null" }
+            }
+          },
+          "else": { "not": { "properties": { "table": {} }, "required": ["table"] } }
         },
         {
           "if": {

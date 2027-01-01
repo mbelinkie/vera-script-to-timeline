@@ -71,6 +71,22 @@ function fixture(trailing = "", role = "viewer", prepareRow = () => {}) {
   const saved = {head,commentView:{projectId:head.projectId,documentRevision:1,commentRevision:1,threads:[thread]},headerContext:{role}};
   return {root,prose,row,saved};
 }
+test("writable brackets are already inert when inserted into the prose", () => {
+  const { root, saved } = fixture("", "editor");
+  const inserted = [];
+  const insert = Node.prototype.insert;
+  Node.prototype.insert = function (node, offset) {
+    if (node.dataset.z22Cap) inserted.push(node.attrs.get("contenteditable"));
+    return insert.call(this, node, offset);
+  };
+  try {
+    mountAnnotations(root, saved, "1280x800", { writable: true }).dispose();
+    assert.deepEqual(inserted, ["false", "false"]);
+  } finally {
+    Node.prototype.insert = insert;
+  }
+});
+
 test("binds exact tokens and saved slots, keeps original nodes and all intervening text, and reverses owned mounts",()=>{
   const {root,prose,row,saved} = fixture();
   const originalRuns = prose.children.flatMap(chunk=>chunk.children);
@@ -82,6 +98,7 @@ test("binds exact tokens and saved slots, keeps original nodes and all interveni
   const caps = root.querySelectorAll("[data-z22-cap]");
   assert.deepEqual(caps.map(node=>[node.dataset.z22Slot,node.dataset.z22Token,node.dataset.z22Glyph]),
     [[slot.id,row.tokens[0].id,"⟦1"],[slot.id,row.tokens.at(-1).id,"1⟧"]]);
+  assert.ok(caps.every(node => !node.attrs.has("contenteditable")));
   assert.ok(caps.every(node=>node.tag==="span"&&node.dataset.dfLift.endsWith("-viewer")));
   // r36 names the row by its words and the edge by its saved word.
   assert.deepEqual(caps.map(node=>node.attrs.get("aria-label")),

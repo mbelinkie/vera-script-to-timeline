@@ -478,6 +478,12 @@ class ItalicSpan(TypedDict):
     end: NonNegativeSafeInteger
 
 
+class GraphicBackgroundEffectV2(TypedDict):
+    enabled: bool
+    blur: float
+    darken: float
+
+
 class ResolveClipV2(TypedDict):
     trackKind: Literal["audio", "video"]
     trackIndex: int
@@ -1259,6 +1265,7 @@ class StashResearchQuoteV2(TypedDict):
     noteRowId: EntityId | None
     kind: Literal["quote"]
     quote: StashResearchQuoteSnapshotV2
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
     originalQuoteCue: NotRequired[OriginalVisualCueV2]
     background: StashResearchQuoteBackgroundV2
 
@@ -1363,6 +1370,7 @@ class OverlayEventV2(TypedDict):
     quoteBox: NotRequired[QuoteBoxV2]
     lowerThird: NotRequired[LowerThirdV2]
     table: NotRequired[TableV2]
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
     version: EntityVersion
 
 

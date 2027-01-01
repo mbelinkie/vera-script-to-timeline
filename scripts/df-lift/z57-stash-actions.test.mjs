@@ -341,7 +341,7 @@ test("plain direction and visual-only row still use the ordinary action order an
   }
 });
 
-import { renderPlacementDialog, renderStashMenu, mountStashPlacement, restoreExtra, rehomeStashNoteEditor } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
+import { renderPlacementDialog, renderStashMenu, mountStashPlacement, restoreExtra, rehomeStashNoteEditor, retainSavedRowText } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
 
 // Lightweight DOM double: these tests exercise the real generated template
 // binders and event handlers without a browser or pixel comparison.
@@ -1133,4 +1133,33 @@ test("#2270 deferred body activation refuses changed identity, permission, saved
   form().querySelector("textarea").value = "Refused after opening";
   form().fire("submit"); await wait(); assert.ok(form());
   dispose();
+});
+
+test("#2581 retains refused row words synchronously only for the originating live editor scope", () => {
+  const identity = {}, calls = [];
+  let current = true;
+  const model = { projectId: "project", id: "document" };
+  const edits = { sessionIdentity: identity, writable: true, state: () => ({ document: model }),
+    retain: text => calls.push(text) };
+  const retain = () => retainSavedRowText(edits, identity, "project", "document", () => current, "HARBOUR");
+  assert.equal(retain(), true);
+  assert.deepEqual(calls, ["HARBOUR"]);
+  edits.sessionIdentity = {};
+  assert.equal(retain(), false);
+  edits.sessionIdentity = identity;
+  edits.writable = false;
+  assert.equal(retain(), true); // copy-only recovery is not a canonical write
+  edits.writable = true;
+  model.projectId = "other";
+  assert.equal(retain(), false);
+  model.projectId = "project";
+  model.id = "other";
+  assert.equal(retain(), false);
+  model.id = "document";
+  current = false;
+  assert.equal(retain(), false);
+  current = true;
+  delete edits.retain;
+  assert.equal(retain(), false);
+  assert.deepEqual(calls, ["HARBOUR", "HARBOUR"]);
 });

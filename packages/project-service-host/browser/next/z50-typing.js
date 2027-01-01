@@ -742,12 +742,14 @@ export function createEdits({ document, status, remount }) {
       if (result.ok && choice === "update" && owner === writer) await redraw();
       return result;
     },
-    /** #2465: a version that only timed the words. Nobody asked for this now,
-     * so an open footage panel keeps its clip, and a local script being typed in is not redrawn. */
-    get canTakeUpTimed() { return !footage && !!writer?.canTakeUpTimed && (!!writer?.live || !editableProse(document.activeElement)); },
+    /** Background timing updates wait for the footage panel to close. An explicit
+     * confirmation from Compare skips that wait and keeps the other writer guards. */
+    canTakeUpTimed(confirmed = false) {
+      return (confirmed || !footage) && !!writer?.canTakeUpTimed && (!!writer?.live || !editableProse(document.activeElement));
+    },
     async takeUpTimed(use) {
       const owner = writer;
-      if (!owner?.read().writable || !edits.canTakeUpTimed) return { ok: false };
+      if (!owner?.read().writable || !edits.canTakeUpTimed(!!use.confirmation)) return { ok: false };
       const result = await owner.takeUpTimed(use);
       // A shared script draws the save when it arrives, around whatever is being typed.
       if (result.ok && owner === writer && !owner.live) {
@@ -970,7 +972,7 @@ export function createEdits({ document, status, remount }) {
     /** `beforeRedraw` runs once the edit is in the script. It names where focus goes instead of `after`,
      * or returns false to leave the page as it is until the writer leaves what they are typing in. */
     async stashCommand(resolve, label, focus, basis, research = false, after = focus, beforeRedraw) {
-      if (!edits.writable) return { ok: false };
+      if (!edits.writable) return { ok: false, committed: false };
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.stashCommand(resolve, label, focus, basis, research, after);
       if (writer !== owner) return result;

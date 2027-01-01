@@ -2,6 +2,10 @@
 // the validator and the browser can all read the same numbers.
 export const EV24_TABLE_SETTING_HASH = "sha256:1fc770b580cb205824a693dee592d7e044764b25e1d58a407fc8d2eb294cb274";
 
+// #1040 verified the protected entrance and exit at 48 and 240 frames.
+// Use the shortest demonstrated duration until a shorter clip is qualified in Resolve.
+export const EV24_TABLE_MINIMUM_FRAMES = 48;
+
 export type Ev24TableLayout = "auto" | "single" | "two_groups";
 export type Ev24TableResolvedLayout = "single" | "two_groups";
 
