@@ -231,7 +231,8 @@ native parity. Dependencies are exactly #157, #158, #159 and #379.
   new UUID. The accepted/refused key namespaces share a transaction advisory
   lock and whole-transaction serialization retries.
 - Only a pre-execution \`blocked\` source-selection refusal may be rechecked
-  by \`resume\`. \`needs_action\`, \`failed\`, and \`waiting_reconcile\` might
+  by \`resume\`. A retry that still cannot run is refused and writes nothing
+  (#76). \`needs_action\`, \`failed\`, and \`waiting_reconcile\` might
   already contain an uncertain native effect, and cannot be automatically
   requeued. Such partials require independent manual/local reconciliation
   through the #157 safety path.

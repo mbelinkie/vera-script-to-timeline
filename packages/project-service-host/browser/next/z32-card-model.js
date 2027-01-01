@@ -1,3 +1,5 @@
+import { quoteBackgroundPicture } from "./quote-passage.js";
+import { captureStashCard } from "./z51-card-action-model.js";
 import { visualOrdinals, z32Kind } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 export { z32Kind };
@@ -5,6 +7,15 @@ export { z32Kind };
 const wanted = new Map([["image", "still"], ["capture", "web-capture"]]);
 const text = value => typeof value === "string" && value.trim() ? value : null;
 const validId = id => typeof id === "string" && id.length > 0;
+
+// A web page saved by its address is named by it, without "https://www." or a closing slash.
+function pageAddress(source) {
+  if (source?.kind !== "url" || !text(source.url)) return null;
+  try {
+    const { host, pathname, search } = new URL(source.url);
+    return host ? host.replace(/^www\./u, "") + pathname.replace(/\/$/u, "") + search : null;
+  } catch { return null; }
+}
 
 export function z32CardData(payload, pin) {
   const kind = z32Kind(payload, pin);
@@ -17,17 +28,20 @@ export function z32CardData(payload, pin) {
   else if (kind === "placeholder") detail = source?.kind === "intentional_placeholder" ? text(source.text) : null;
   else if (kind === "need-to-find" || pending) detail = source?.kind === "unresolved_visual" ? text(source.description) : null;
   else if (kind === "still") detail = text(payload.displayName) ?? text(payload.researchStill?.title);
-  else if (kind === "web-capture") detail = text(payload.displayName);
+  else if (kind === "web-capture") detail = text(payload.displayName) ?? pageAddress(source) ??
+    (source?.identity || source?.kind === "research_page_revision" ? "Saved web page" : null);
 
   const mediaKind = kind === "still" || kind === "web-capture";
   const selected = mediaKind && !pending && (
     (source?.kind === "url" && text(source.url) !== null) ||
     (kind === "still" && source?.kind === "media_reference" && validId(source.mediaReferenceId)) ||
     (kind === "web-capture" && source?.kind === "capture_revision" &&
-      validId(source.captureId) && validId(source.revisionId))
+      validId(source.captureId) && validId(source.revisionId)) ||
+    (kind === "web-capture" && source?.kind === "research_page_revision" && validId(source.captureId) && validId(source.pageId))
   );
   return {
-    kind, pending, selected, detail, payloadId: payload.payloadId,
+    kind, pending, selected, detail, ...(kind === "still" && text(payload.displayName) && text(payload.researchStill?.title) ? {displayName: text(payload.displayName), sourceTitle: text(payload.researchStill.title)} : {}), payloadId: payload.payloadId,
+    ...(kind === "wall-of-text" ? { detail: "Wall of Text", copy: source.text } : {}),
     credit: kind === "still" && !pending ? text(payload.researchStill?.credit) : null,
     url: selected && source.kind === "url" ? source.url : null,
   };
@@ -69,10 +83,17 @@ export function z32Rows(document) {
       const model = z32CardData(payload, pin);
       if (!model) return;
       if (!validId(model.payloadId)) throw Error("Missing Z32 payload identity");
+      const picture = placement === "content" && quoteBackgroundPicture(block, payload);
       cards.push({
+        ...(picture ? { quotePictureRevision: picture.revisionId } : {}),
         ...model, rowId: block.id, occurrenceId: id, ordinal, placement, displayOrdinal, cutaway,
         holdSeconds: placement === "standalone" ? savedHold(timing) : null, rowWords,
+        // The captured Hold input belongs to the standalone Still Image shape.
+        // A default hold may be set, but a source range or music match owns its timing.
+        canEditHold: model.kind === "still" && placement === "standalone" &&
+          timing?.kind === "visual_only" && !timing.matchAudioDuration && !timing.selectedSourceRange,
         canReselect: model.kind === "still" && placement === "content" && spokenTokens,
+        canStash: !!captureStashCard(document, block.id, id, model.payloadId),
       });
     }
     // r36 canSwap: two level-0 visuals, neither On Camera nor a placeholder, and neither

@@ -21,7 +21,7 @@ const rawReceipt = (rev: number, value: ImageBackground | null, clientMutationId
   setting: "imageBackground", value, duplicateDelivery: false,
 });
 const receipt = (rev: number, value: ImageBackground | null, id: string) => Response.json(rawReceipt(rev, value, id));
-const saved = "Saved 10:42 · applies from the next build";
+const saved = "Saved 10:42 am · applies from the next build";
 const conflict = () => Response.json({}, { status: 409 });
 function setup(role = "producer") {
   const request = vi.fn<typeof fetch>();
@@ -99,6 +99,49 @@ describe("project image background controller", () => {
     expect(controller.state()).toMatchObject({ phase: "ready", draft: black, current: { stored: null }, message: saved });
     expect(request.mock.calls.map(([path, init]) => [path, init?.method])).toEqual(
       ["GET", "PATCH", "GET", "PATCH", "GET"].map(method => ["/authoring/projects/" + projectId + "/settings", method]));
+  });
+  it("remembers the custom color through a failed reset and clears it only after verified retry", async () => {
+    const { controller, request, ids } = setup();
+    request.mockResolvedValueOnce(view(1, solid));
+    await controller.open();
+    controller.edit(blur);
+    request.mockResolvedValueOnce(receipt(2, blur, ids[0]!)).mockResolvedValueOnce(view(2, blur));
+    await controller.save();
+
+    const failure = deferred<Response>();
+    request.mockReturnValueOnce(failure.promise).mockResolvedValueOnce(view(2, blur));
+    const resetting = controller.save(true);
+    const whileSaving = controller.solidColor();
+    failure.resolve(Response.json({}, { status: 503 }));
+    await resetting;
+    expect(controller.state()).toMatchObject({ phase: "failed", current: { value: blur } });
+    expect(controller.solidColor()).toBe(solid.color);
+    expect(whileSaving).toBe(solid.color);
+
+    const readback = deferred<Response>();
+    request.mockResolvedValueOnce(receipt(3, null, ids[1]!)).mockReturnValueOnce(readback.promise);
+    const retrying = controller.retry();
+    expect(controller.solidColor()).toBe(solid.color);
+    expect(body(request, 5)).toEqual(body(request, 3));
+    readback.resolve(view(3));
+    await retrying;
+    expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: null } });
+    expect(controller.solidColor()).toBe("#2f353e");
+  });
+  it("clears the remembered color when Read current settings confirms a timed-out Reset", async () => {
+    const { controller, request } = setup();
+    request.mockResolvedValueOnce(view(1, solid));
+    await controller.open();
+    request.mockRejectedValueOnce(new DOMException("slow", "TimeoutError"));
+    await controller.save(true);
+    expect(controller.state().phase).toBe("uncertain");
+    expect(controller.solidColor()).toBe(solid.color);
+
+    request.mockResolvedValueOnce(view(2));
+    await controller.reload();
+    expect(controller.state()).toMatchObject({ phase: "ready", current: { stored: null } });
+    controller.edit({ mode: "solid", color: controller.solidColor() });
+    expect(controller.state().draft).toEqual({ mode: "solid", color: "#2f353e" });
   });
   it.each(["editor", "researcher", "viewer", "unknown", "Producer"])("denies all mutation methods for %s", async role => {
     const { controller, request, mutationId } = setup(role);

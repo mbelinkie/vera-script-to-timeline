@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
 from typing import Any, cast
@@ -64,7 +65,12 @@ SECTION = ROOT / (
 )
 
 
-def prepare(root: Path) -> None:
+def prepare(
+    root: Path,
+    *,
+    wipes: bool = True,
+    customize: Callable[[Path, Json, Json], None] | None = None,
+) -> None:
     issue600_native_prepare.FRAME_COUNT = SOURCE_FRAMES
     media = root / "media"
     inputs = root / "inputs"
@@ -194,7 +200,9 @@ def prepare(root: Path) -> None:
         },
     )
     document["activeDraft"]["blocks"] = rows
-    document["rowTransitions"] = intents
+    document["rowTransitions"] = intents if wipes else []
+    if customize:
+        customize(root, document, deps)
     _refresh_bindings(document, deps)
     script = inputs / "script-document.json"
     dependencies = inputs / "compiler-dependencies.json"
@@ -232,6 +240,12 @@ def prepare(root: Path) -> None:
             paths[f"source:{source['id']}"] = str(result.video_path)
             paths[f"original:{source['id']}"] = str(video)
             receipts[key] = str(result.receipt_path)
+    for event in compiled["manifest"]["events"]:
+        still = event.get("pictureTreatment", {}).get("reference")
+        if event["kind"] == "placeholder" and still:
+            paths[f"event:{event['eventId']}"] = str(
+                root / still["projectRelativeLocator"]
+            )
     _write(inputs / "media-paths.json", paths)
     _write(inputs / "preparation-paths.json", receipts)
 

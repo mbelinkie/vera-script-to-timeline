@@ -73,6 +73,135 @@ const ids = (analysis: PresenterAnalysisV1) => analysis.takes.map((take) => ({ r
   number: take.number, readings: take.readings.map(({ readingId }) => readingId) }));
 
 describe("presenter recordings catalogue", () => {
+  it("measures the complete take, including lead-ins and trailing speech outside the sentence readings", async () => {
+    const h = await setup(), [submission] = example().submissions;
+    const take = submission.takes[0]!;
+    take.said = { firstHeard: 0,
+      words: ["okay", "so", ...take.readings.flatMap(({ said }) => said.words), "there", "you", "go"] };
+    const { analysis } = await h.recordings.publish(PROJECT, h.editor, submission);
+    const sampleMediaReferenceId = analysis.takes[0]!.takeId;
+    const measured = { sampleMediaReferenceId, spokenWords: 18, durationMs: 6256, wordsPerMinute: 173 };
+    const { samples } = await h.recordings.paceSamples(PROJECT, h.viewer);
+    expect(samples.find(({ takeId }) => takeId === sampleMediaReferenceId)).toMatchObject({
+      spokenWords: 18, durationMs: 6256, wordsPerMinute: 173, excerpt: take.said.words.join(" "),
+    });
+    const save = (measurement: typeof measured) => h.service.patchSetting(PROJECT, h.owner, {
+      baseSettingsRevision: 0, clientMutationId: randomUUID(), setting: "narrationPace",
+      value: { source: "measured", manualWordsPerMinute: 150, measured: measurement },
+    });
+    await expect(save({ ...measured, spokenWords: 13, wordsPerMinute: 125 })).rejects.toMatchObject({ status: 400 });
+    await expect(save(measured)).resolves.toMatchObject({ settingsRevision: 1, value: { measured } });
+  });
+
+  it("measures only words heard in a take across its own frames and keeps the facts stable on reanalysis", async () => {
+    const h = await setup(), [first, second] = example().submissions;
+    expect(await h.recordings.paceSamples(PROJECT, h.viewer)).toEqual({ projectId: PROJECT, samples: [] });
+    first.takes[2]!.readings[0]!.said.words[2] = "[pause]";
+    first.takes[2]!.said!.words[2] = "[pause]";
+    const { analysis } = await h.recordings.publish(PROJECT, h.editor, first);
+    const response = await h.recordings.paceSamples(PROJECT, h.viewer);
+    expect(response.samples).toHaveLength(5);
+    expect(response.samples[2]).toEqual({ takeId: analysis.takes[2]!.takeId, recordingName: "A001_C003.mov", takeNumber: 1,
+      shotOn: "2026-12-14", startMs: 14598, durationMs: 3754, spokenWords: 5, excerpt: "nobody could explain the bell", wordsPerMinute: 80 });
+    await h.recordings.publish(PROJECT, h.editor, second);
+    expect(await h.recordings.paceSamples(PROJECT, h.viewer)).toEqual(response);
+  });
+
+  it("excludes takes with a gap in the heard words and refuses to save the partial measurement", async () => {
+    const h = await setup(), [submission] = example().submissions;
+    delete submission.takes[0]!.said;
+    const secondReading = submission.takes[0]!.readings[1]!;
+    // The transcript had an ad-lib between the two readings that neither claimed.
+    secondReading.said.firstHeard++;
+    for (const word of secondReading.words) {
+      if (word.heard) { word.heard.first++; word.heard.last++; }
+    }
+    const { analysis } = await h.recordings.publish(PROJECT, h.editor, submission);
+    const takeId = analysis.takes[0]!.takeId;
+    const value = { source: "measured", manualWordsPerMinute: 150,
+      measured: { sampleMediaReferenceId: takeId, spokenWords: 13, durationMs: 6256, wordsPerMinute: 125 } };
+    await expect(h.service.patchSetting(PROJECT, h.owner, { baseSettingsRevision: 0,
+      clientMutationId: randomUUID(), setting: "narrationPace", value })).rejects.toMatchObject({ status: 400 });
+    expect((await h.service.getSettings(PROJECT, h.viewer)).settingsRevision).toBe(0);
+    const { samples } = await h.recordings.paceSamples(PROJECT, h.viewer);
+    expect(samples.map(sample => sample.takeId)).toEqual(analysis.takes.slice(1).map(take => take.takeId));
+  });
+
+  it("uses the first complete evidence for a take published before whole-take speech was recorded", async () => {
+    const h = await setup(), [complete] = example().submissions;
+    const legacy = structuredClone(complete);
+    delete legacy.takes[0]!.said;
+    const { analysis } = await h.recordings.publish(PROJECT, h.editor, legacy);
+    const takeId = analysis.takes[0]!.takeId;
+    const sample = async () => (await h.recordings.paceSamples(PROJECT, h.viewer)).samples
+      .find((candidate) => candidate.takeId === takeId);
+    expect(await sample()).toBeUndefined();
+    await h.recordings.publish(PROJECT, h.editor, complete);
+    expect(await sample()).toMatchObject({ takeId, spokenWords: 13, wordsPerMinute: 125 });
+    const first = await sample();
+    complete.takes[0]!.span.endFrame += 1;
+    await h.recordings.publish(PROJECT, h.editor, complete);
+    expect(await sample()).toEqual(first);
+  });
+
+  it("refuses forged, missing, foreign, out-of-range, stale and non-Producer measured pace saves", async () => {
+    const h = await setup(), [first] = example().submissions;
+    first.takes[0]!.span.endFrame = 300; // 13 heard words across a longer take than the clean readings.
+    const { analysis } = await h.recordings.publish(PROJECT, h.editor, first);
+    const [slow, valid] = (await h.recordings.paceSamples(PROJECT, h.viewer)).samples;
+    expect(slow?.wordsPerMinute).toBe(67);
+    // The three-word take in the sound-only recording comes in below 60 with a longer span.
+    const tooSlow = structuredClone(first);
+    tooSlow.takes[3]!.span = { startFrame: 0, endFrame: 100 };
+    // Publish it in a second project where it has a new take ID.
+    const otherId = randomUUID();
+    const script = { ...example().script, id: randomUUID(), projectId: otherId };
+    await h.service.createProject(h.owner, { ...initialProject(), projectId: otherId, document: script });
+    const { revision, digest } = await h.service.getDocument(otherId, h.owner);
+    const { analysis: foreign } = await h.recordings.publish(otherId, h.owner, {
+      ...tooSlow, projectId: otherId, script: { documentId: script.id, revision, digest },
+    });
+    const outOfRange = (await h.recordings.paceSamples(otherId, h.owner)).samples.find(
+      ({ takeId }) => takeId === foreign.takes[3]!.takeId)!;
+    expect(outOfRange.wordsPerMinute).toBe(43);
+
+    const measured = { sampleMediaReferenceId: analysis.takes[1]!.takeId, spokenWords: 8, durationMs: 3337, wordsPerMinute: 144 };
+    expect(valid).toMatchObject({ takeId: measured.sampleMediaReferenceId, spokenWords: 8, durationMs: 3337, wordsPerMinute: 144 });
+    const value = { source: "measured" as const, manualWordsPerMinute: 156, measured };
+    const patch = (updates: Partial<typeof measured> = {}, who = h.owner, baseSettingsRevision = 0, projectId = PROJECT) =>
+      h.service.patchSetting(projectId, who, { baseSettingsRevision, clientMutationId: randomUUID(),
+        setting: "narrationPace", value: { ...value, measured: { ...measured, ...updates } } });
+    for (const updates of [
+      { spokenWords: 9, durationMs: 3750 }, // same pace, but the submitted count and length differ
+      { durationMs: 3338 }, { wordsPerMinute: 145 },
+      { sampleMediaReferenceId: randomUUID() }, { sampleMediaReferenceId: foreign.takes[1]!.takeId },
+    ]) {
+      await expect(patch(updates)).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(patch({ sampleMediaReferenceId: outOfRange.takeId, spokenWords: outOfRange.spokenWords,
+      durationMs: outOfRange.durationMs, wordsPerMinute: outOfRange.wordsPerMinute }, h.owner, 0, otherId))
+      .rejects.toMatchObject({ status: 400 });
+    await expect(patch({ sampleMediaReferenceId: outOfRange.takeId, spokenWords: 4,
+      durationMs: 4000, wordsPerMinute: 60 }, h.owner, 0, otherId)).rejects.toMatchObject({ status: 400 });
+    await expect(patch({}, h.viewer)).rejects.toMatchObject({ status: 403 });
+    await expect(patch({}, h.editor)).rejects.toMatchObject({ status: 403 });
+    expect((await h.service.getSettings(PROJECT, h.viewer)).settingsRevision).toBe(0);
+    const full = { schemaVersion: "authoring-project-settings/v2" as const, projectId: PROJECT,
+      id: randomUUID(), version: 1, settingsHash: "sha256:" + "0".repeat(64), narrationPace: value };
+    const put = (settings = full) => h.service.putSettings(PROJECT, h.owner,
+      { expectedSettingsRevision: 0, clientMutationId: randomUUID(), settings });
+    await expect(put({ ...full, narrationPace: { ...value, measured: { ...measured, durationMs: 3338 } } }))
+      .rejects.toMatchObject({ status: 400 });
+    await expect(put()).resolves.toMatchObject({ revision: 1 });
+    await expect(patch()).rejects.toMatchObject({ status: 409 });
+    await expect(patch({}, h.owner, 1)).resolves.toMatchObject({ settingsRevision: 2, value });
+    await h.service.patchSetting(PROJECT, h.owner, {
+      baseSettingsRevision: 2, clientMutationId: randomUUID(), setting: "hideEncodedBars", value: true,
+    });
+    await expect(patch({}, h.owner, 2)).resolves.toMatchObject({ settingsRevision: 4, value });
+    expect((await h.service.getSettings(PROJECT, h.viewer)).effective.narrationPace).toEqual(value);
+  });
+
   it("publishes the shared example exactly", async () => {
     const h = await setup(), expected = example();
     const analyses = [];
@@ -126,7 +255,9 @@ describe("presenter recordings catalogue", () => {
     // Capitals and punctuation in what was heard are not different words; another word is.
     const heard = structuredClone(first);
     heard.takes[0]!.readings[0]!.said.words[0] = "The,";
+    heard.takes[0]!.said!.words[0] = "The,";
     heard.takes[2]!.readings[0]!.said.words[2] = "er";
+    heard.takes[2]!.said!.words[2] = "er";
     const third = ids((await h.recordings.publish(PROJECT, h.owner, heard)).analysis);
     expect(third[0]!.readings).toEqual(one[0]!.readings);
     expect(third[2]!.readings).not.toEqual(one[2]!.readings);
@@ -189,6 +320,7 @@ describe("presenter recordings catalogue", () => {
     // The same words heard elsewhere in the recording are another performance.
     const elsewhere = structuredClone(untimed), moved = elsewhere.takes[1]!.readings[0]!;
     moved.said.firstHeard += 1;
+    elsewhere.takes[1]!.said!.firstHeard += 1;
     for (const word of moved.words) if (word.heard) { word.heard.first += 1; word.heard.last += 1; }
     const other = ids((await h.recordings.publish(PROJECT, h.owner, elsewhere)).analysis);
     expect(other[1]!.take).toBe(one[1]!.take);
@@ -351,6 +483,7 @@ describe("what a submission must prove", () => {
       set(reading(s, 4).words[3]!, { endMs: 7500 });
     }],
     ["a sentence with a word left out", "reading_words", (s) => { reading(s).words.splice(2, 1); }],
+    ["a transcript that disagrees with its reading", "take_said_words", (s) => { s.takes[0]!.said!.words[0] = "other"; }],
     ["words in the wrong order", "reading_words", (s) => { reading(s).words.reverse(); }],
     ["one heard word used twice", "heard_words", (s) => { set(reading(s).words[1]!, { heard: { first: 2, last: 2 } }); }],
     ["an unheard word not listed as a difference", "heard_words", (s) => {

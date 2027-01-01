@@ -1163,6 +1163,14 @@ export interface PrompterExportV1 {
   settings: {
     includeSectionNavigation: boolean;
     includeBeatNumbers: boolean;
+    /**
+     * False leaves stage directions and notes out of the text. Absent means true.
+     */
+    includeNonSpokenAnnotations?: boolean;
+    /**
+     * True omits paired camera cues for assigned islands of at most five spoken words within one sentence. Absent means false.
+     */
+    simplifyCameraChanges?: boolean;
   };
   textSha256: string;
   beats: PrompterBeat[];

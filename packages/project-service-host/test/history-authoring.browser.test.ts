@@ -18,7 +18,7 @@ async function actor(browser: Browser, h: Fixture, who: string, width: number) {
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
-  await page.goto(h.origin + "/?project=" + h.projectId);
+  await page.goto(h.origin + "/classic?project=" + h.projectId);
   await expect.poll(() => page.locator("#save-status").innerText(), wait).toBe("Saved");
   await expect.poll(() => page.locator("#open-history").isVisible(), wait).toBe(true);
   return { page, errors };

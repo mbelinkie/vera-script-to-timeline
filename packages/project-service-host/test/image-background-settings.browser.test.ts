@@ -29,11 +29,12 @@ it("real project gear saves and reads back only the background key, recovers con
     return card;
   };
   try {
+    await h.db.exec("ALTER TABLE stt_settings_revisions ALTER COLUMN created_at SET DEFAULT TIMESTAMPTZ '2026-12-27T15:04:00Z'");
     browser = await chromium.launch({ headless: true, ...(process.platform === "darwin" ? { channel: "chrome" } : {}) });
     const evidence = process.env.VERA_DESIGN_EVIDENCE_DIR;
     if (evidence) await mkdir(evidence, { recursive: true });
     for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
-      const owner = await browser.newContext({ viewport: size });
+      const owner = await browser.newContext({ viewport: size, timezoneId: "UTC" });
       try {
         await owner.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11), url: h.origin, httpOnly: true, sameSite: "Strict" }]);
         const page = await owner.newPage();
@@ -91,6 +92,24 @@ it("real project gear saves and reads back only the background key, recovers con
         await swatch.fill("#123abc"); await saved();
         expect((await read()).settings?.imageBackground).toEqual({ mode: "solid", color: "#123abc" });
         await capture("solid");
+        // The chosen color comes back after another choice, including when the panel was closed in between.
+        await blur.click(); await saved();
+        expect(await swatch.isDisabled()).toBe(true);
+        expect(await swatch.inputValue()).toBe("#123abc");
+        await black.click(); await saved();
+        await page.keyboard.press("Escape");
+        await card.waitFor({ state: "detached" });
+        await page.locator("[data-gear]").click();
+        await page.locator('[data-set-nav="video"]').click();
+        await expect.poll(() => card.getAttribute("data-phase")).toBe("ready");
+        await solid.click(); await saved();
+        expect((await read()).settings?.imageBackground).toEqual({ mode: "solid", color: "#123abc" });
+        // Reset to default clears it, as in r7.
+        await card.locator('[data-ps-reset="bg"]').click(); await saved();
+        expect(await swatch.inputValue()).toBe("#2f353e");
+        await solid.click(); await saved();
+        expect((await read()).settings?.imageBackground).toEqual({ mode: "solid", color: "#2f353e" });
+        await swatch.fill("#123abc"); await saved();
         await open(page);
         expect(await solid.isChecked()).toBe(true);
         expect(await swatch.inputValue()).toBe("#123abc");
@@ -110,7 +129,8 @@ it("real project gear saves and reads back only the background key, recovers con
         expect((await patch({ mode: "black" })).ok).toBe(true);
         await blur.click();
         await card.locator('[data-ps-conflict="bg"]').waitFor({ state: "visible" });
-        expect(await card.locator('[data-ps-conflict="bg"]').innerText()).toContain("Now in effect: Black. Your change, Blurred copy, wasn’t saved.");
+        expect(await card.locator('[data-ps-conflict="bg"]').innerText()).toContain(
+          "Now in effect: Black, saved at 3:04 pm. Your change, Blurred copy, wasn’t saved.");
         expect((await read()).effective.imageBackground).toEqual({ mode: "black" });
         await capture("conflict");
         const conflictRevision = (await read()).settingsRevision;
@@ -132,12 +152,13 @@ it("real project gear saves and reads back only the background key, recovers con
         await solid.click();
         await card.locator('[data-ps-failed="bg"]').waitFor({ state: "visible" });
         expect(await solid.isChecked()).toBe(true);
+        expect(await swatch.inputValue()).toBe("#123abc");
         expect(await card.locator('[data-ps-failed="bg"]').innerText()).toContain("Still in effect: Blurred copy.");
         expect(await card.locator('[data-ps-saved="bg"]').count()).toBe(0);
         await capture("failed");
         await page.unroute(h.origin + path);
         await card.locator('[data-ps-retry="bg"]').click(); await saved();
-        expect((await read()).effective.imageBackground).toEqual({ mode: "solid", color: "#2f353e" });
+        expect((await read()).effective.imageBackground).toEqual({ mode: "solid", color: "#123abc" });
         // Removing the button in use must leave keyboard focus in the card.
         expect(await card.evaluate(el => el.contains(el.ownerDocument.activeElement))).toBe(true);
         await blur.click(); await saved();

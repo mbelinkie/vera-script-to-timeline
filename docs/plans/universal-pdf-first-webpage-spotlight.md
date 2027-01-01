@@ -26,6 +26,18 @@ When optional print fails or the page cannot be represented faithfully, publish 
 
 Use PDF.js's existing Research page/text-layer and selection model. Timeline's capture viewer gains a selectable PDF text layer paired with the registered page; use selectable glyphs for the user's quote or highlight. Image-only content retains OCR/manual selection. Keep exact text, separate line rectangles, direction-aware selection and existing manual override; no inferred word timing or mutation of existing verified anchors. Unusable Unicode or weak mapping keeps the existing manual/OCR path. Disable document actions, attachments, remote resources and active links in the embedded viewer. Use an isolated worker and authorized private responses; never serve a PDF through a public object URL.
 
+### Amendment, December 24, 2026: web pages saved from Chrome are pictures with words
+
+Producer decision, December 24, 2026, about 5:35 pm: a web page is saved by the VERA extension in the person's own Chrome, as pictures with selectable words (Research #865). This replaces the separate page engine and Timeline #2094.
+
+- **One contract.** Research owns it (`packages/contracts/src/saved-page.ts`, Research #904). Timeline reads it in its own `packages/contracts/src/saved-page.ts`. A saved page never needs what made it.
+- **Exact version.** Timeline pins the Research project, source, saved page and one digest that covers its sizes, strips and words. A different project, version or changed byte is refused. Nothing reads "the latest".
+- **One position rule.** A picture pixel is a page point times the saved `scale`. Pictures and masks both use it, never picture width divided by window width.
+- **Strips.** Each keeps the 25-million-pixel limit for one picture. They meet at whole pixels, so a shot reads across a join as one picture.
+- **Sharpness.** A saved page is sharp to about 2x on a Retina capture. The existing softness warning says when a shot goes past its pixels, and suggests adding a PDF of the page.
+- **Builds.** A saved page uses the ordinary PDF pipeline (#1871) with its strips in place of the PDF renderer, so it needs no Poppler. The exact page is kept in the project and frozen with the Build. The script also stores a small overview picture for provenance; no Build may show it.
+- **Unchanged:** PDFs people add, YouTube pages (#1809), existing captures and Builds, no `debugger` permission, and no signed-in page sent to a public capture service.
+
 ## 3. Plan from actual camera motion
 
 Run one pure planner on evaluated source rectangles and compositor footprints plus rational output frame grid and sampling mode. Reuse the active compiler and presentation evaluators. Derive source time from the plan's trim and source clock; enumerate `[In, Out)` by integer frame index. In a continuous native segment include its analytic extrema, clip boundaries and filter footprint, and treat cuts as separate intervals. For current YouTube interpolation, x, y and width mix with one monotone (linear or smoothstep) parameter. Its axis-aligned crop edges and scale have endpoint extrema per uninterrupted segment after trimming. This proof is specific to that evaluator. For additional transforms require a conservative bound over each rendered sample, including projected overscan, mattes, transition overlaps and pixel aspect. Reject an unsupported transform rather than clamp silently. An adapter may supply output-sized frame geometry where a safe native envelope cannot be proven.

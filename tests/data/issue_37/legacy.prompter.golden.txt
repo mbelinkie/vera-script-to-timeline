@@ -1,9 +1,5 @@
-(OC)
-Watch the beacon
-(VO)
-as the fog rolls in.
-(OC)
-Keep your eyes here.
+[OC] Watch the beacon [VO] as the fog rolls in. [OC] Keep your eyes here.
 
-(VO)
-The lights fade.
+[Do not place this direction in the prompter.]
+
+[VO] The lights fade.

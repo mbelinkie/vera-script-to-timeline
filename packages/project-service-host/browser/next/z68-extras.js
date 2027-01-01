@@ -1,18 +1,21 @@
+import { renderPendingStash, renderStashDrop, sortingStashWritable } from "./z56-pending-stash.js";
+import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
+import { wireStashSize } from "./view-preferences.js";
 // DF-68 (#1171): the Extras view, Stash's "From the script" (TL1107 r4).
 // Lifted shapes from the locked design, bound only to the saved project.
 import * as few from "./z68-extras-few.generated.js";
 import * as empty from "./z68-extras-empty.generated.js";
-import { row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
+import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./z11-row2-data.js";
 import { approximateTimesMark } from "./approximate-times.js";
-import { projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
+import { captureExtraRestore, captureExtraSource, extraMenuItems, projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
 
 // The address keeps the view: Stash tab plus `stash-view=script`.
 export const z68View = params => sidebarPanel(params) === "stash" && params.get("stash-view") === "script" ? "script" : null;
 
 export function z68Template(savedProject, params) {
   const role = savedProject?.headerContext?.role;
-  if (!savedProject?.head?.document || !["producer", "editor"].includes(role) ||
-      row2Selected(role, sidebarPanel(params)) !== "stash" || z68View(params) !== "script") return null;
+  if (!savedProject?.head?.document ||
+      row2Tab(row2Selected(role, sidebarPanel(params))) !== "stash" || z68View(params) !== "script") return null;
   const model = projectZ68(savedProject.head.document);
   if (!model) return null;
   return model.extras.length ? few : empty;
@@ -141,12 +144,13 @@ function itemPart(document, viewport, path, item, options) {
   }, options);
 }
 
-function renderItem(document, viewport, item, parentWhere) {
+function renderItem(document, viewport, item, parentWhere, writable, restore, menu) {
   const shape = item.kind === "group" ? shapes.group : item.kind === "clip" ? shapes.clip : item.visual ? shapes.visualRow : parentWhere ? shapes.nestedRow : shapes.row;
   const node = itemPart(document, viewport, shape, item, { shallow: true });
   node.setAttribute("role", "treeitem"); // TL1107's role; the lift does not carry role attributes.
   node.append(itemPart(document, viewport, shape + ".0", item), itemPart(document, viewport, shape + ".1", item));
   const box = itemPart(document, viewport, shape + ".2", item, { shallow: true });
+  box.setAttribute("data-sbox", item.id);
   const open = itemPart(document, viewport, shape + ".2.0", item);
   if (item.kind === "clip") {
     // TL1107's no-thumbnail branch, not the sample clip's image. Keep the
@@ -158,6 +162,19 @@ function renderItem(document, viewport, item, parentWhere) {
     label.append(document.createTextNode("No thumbnail"));
   }
   box.append(open);
+  if (item.quoteCue) {
+    node.setAttribute("data-z68-quote", "");
+    const detail = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    detail.setAttribute("data-z68-quote-detail", "");
+    detail.append(document.createTextNode(item.detail));
+    box.append(detail);
+    if (item.sourceRemoved) {
+      const removed = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+      removed.setAttribute("data-z68-quote-removed", "");
+      removed.append(document.createTextNode("Removed from Research"));
+      box.append(removed);
+    }
+  }
   if (item.approximateTimes) box.append(approximateTimesMark(document));
   // Where it goes back (none when its section was deleted), then Restore and, when
   // Restore can only open Sorting, why.
@@ -165,31 +182,47 @@ function renderItem(document, viewport, item, parentWhere) {
   if (item.why) box.append(itemPart(document, viewport, shapes.goneRow + ".2.2", item));
   else box.append(itemPart(document, viewport, shape + ".2.3", item));
   node.append(box, itemPart(document, viewport, shape + ".3", item));
+  const button = node.querySelector("[data-xrestore]");
+  if (writable === false) {
+    button?.remove();
+    node.querySelector("[data-more]")?.remove();
+  } else if (writable && restore && button && (item.restorePlan || menu)) {
+    button.removeAttribute("disabled");
+    button.addEventListener("click", event => {
+      event.preventDefault();
+      void restore(item);
+    });
+  } else if (button) inert(button);
+  const more = node.querySelector("[data-more]");
+  if (writable && menu && more) {
+    more.setAttribute("data-z68-menu", "");
+    more.removeAttribute("disabled");
+    more.addEventListener("click", event => { event.preventDefault(); menu(more, item); });
+  } else if (more) inert(more);
   return node;
 }
 
-// Not wired yet: Restore, ⋯ and the text size. Each keeps TL1107's look and
-// focus order, says "Not available yet" on hover or keyboard focus (z68-extras.css),
-// and changes nothing.
-const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
-const stop = event => event.preventDefault();
+// Controls without a writable owner keep the inert design state.
 function inert(control) {
   control.removeAttribute("disabled");
-  control.setAttribute("data-z68-unwired", "");
-  control.addEventListener("click", stop);
-  if (control.localName === "input") {
-    control.setAttribute("type", "range");
-    control.setAttribute("min", "80");
-    control.setAttribute("max", "200");
-    control.setAttribute("step", "5");
-    control.value = "100";
-    control.addEventListener("keydown", keep);
-    control.addEventListener("pointerdown", stop);
-    control.addEventListener("mousedown", stop);
-  }
+  markUnavailable(control, "data-z68-unwired", controlDescriptor(control, {
+    "data-xrestore": condition("extras.restore.not-editing"),
+    "data-more": condition("extras.menu.not-editing"),
+  }));
+  control.addEventListener("click", event => event.preventDefault());
 }
 
-export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {} } = {}) {
+export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {}, writable, restore, menu, trial, preferences, putBack } = {}) {
+  if (!["producer", "editor"].includes(savedProject.headerContext?.role)) writable = false;
+  // One immutable display basis, not a full Draft/Stash snapshot for every row.
+  // Capture the command from that basis, never from a later writer head.
+  const basis = writable && (restore || menu) ? structuredClone(savedProject.head.document) : null;
+  const dispatch = basis && restore ? item => {
+    const intent = captureExtraRestore(basis, item.id);
+    if (intent || trial || menu) return restore(intent, item, captureExtraSource(basis, item.id), basis);
+  } : null;
+  const actions = basis && menu ? (trigger, item) => menu(trigger, extraMenuItems(basis, item.id, trial, writable),
+    item, captureExtraSource(basis, item.id), basis) : null;
   const model = projectZ68(savedProject.head.document);
   if (!model) throw Error("Invalid saved Stash projection");
   const template = model.extras.length ? few : empty;
@@ -213,17 +246,28 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
   } else {
     row.append(chrome(document, empty, viewport, "0.0.2.0", model, section), chrome(document, empty, viewport, "0.0.2.1", model, section));
     controls.append(row);
-    root.append(chrome(document, empty, viewport, "0.1", model, section));
+    if (!trial?.pendingOut?.length) root.append(chrome(document, empty, viewport, "0.1", model, section));
   }
   const tree = chrome(document, template, viewport, template === few ? "0.1" : "0.2", model, section, { shallow: true });
   tree.setAttribute("role", "tree");
+  const drop = renderStashDrop(document, savedProject, trial);
+  if (drop) root.append(drop);
   root.append(tree);
+  const pending = renderPendingStash(document, trial, sortingStashWritable(savedProject, trial), putBack);
+  if (pending) tree.append(pending);
   const blocks = model.blocks.filter(block => section === "all" || block.key === section);
   for (const [index, block] of blocks.entries()) {
     const path = index ? shapes.block : shapes.firstBlock;
     const group = blockPart(document, viewport, path, block, { shallow: true });
     group.append(blockPart(document, viewport, path + ".0", block));
-    for (const item of block.items) group.append(renderItem(document, viewport, item, item.where.includes("Under note")));
+    for (const original of block.items) {
+      const held = trial?.held?.some(source => source.id === original.id);
+      const placed = trial?.placed?.includes(original.id);
+      const item = trial ? { ...original, restore: placed ? "Cancel placement" : held ? (original.quoteCue ? "Attach to row…" : "Choose a place…") : "Add to Sorting",
+        restoreAria: placed ? "Cancel placement" : held ? (original.quoteCue ? "Attach to row" : "Choose a place") : "Add to Sorting",
+        why: placed ? "Placement pending until you accept." : held ? "Waiting for a place. Choose a destination." : original.why } : original;
+      group.append(renderItem(document, viewport, item, item.where.includes("Under note"), writable, dispatch, actions));
+    }
     tree.append(group);
   }
   // One tab stop in the list (TL1107: the first item), arrow keys move along it.
@@ -240,7 +284,6 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
       next.focus?.();
     });
   });
-  for (const control of [...root.querySelectorAll("[data-xrestore]"), ...root.querySelectorAll("[data-more]"), ...root.querySelectorAll("[data-strel]")]) inert(control);
   // The view picker is wired: TL1107's radio group, arrow keys included.
   const views = ["notes", "script", "all"];
   for (const option of root.querySelectorAll("[data-xshow-opt]")) {
@@ -255,5 +298,27 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     pick(views[(views.indexOf("script") + step) % 3]);
   });
   root.setAttribute("data-z68-extras", "");
+  root.setAttribute("data-audit-stash-writable", String(!!writable));
+  wireStashSize(root, preferences);
   return root;
+}
+
+/** TL1107 r4 has its own compact two-line menu, not the Stash card menu. */
+export function renderExtraMenu(document, trigger, actions) {
+  const make = (tag, attrs, text) => {
+    const node = document.createElementNS("http://www.w3.org/1999/xhtml", tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (text) node.append(document.createTextNode(text));
+    return node;
+  };
+  const menu = make("div", { role: "menu", "data-smenu": trigger.getAttribute("data-more"),
+    "data-z68-action-menu": "", "aria-label": trigger.getAttribute("aria-label") || "Saved item actions" });
+  for (const action of actions) {
+    const button = make("button", { type: "button", role: "menuitem", "data-sact": action.key,
+      "aria-disabled": String(!action.wired) });
+    button.append(make("span", {}, action.label));
+    if (action.sub) button.append(make("span", { "data-z68-action-sub": "" }, action.sub));
+    menu.append(button);
+  }
+  return menu;
 }

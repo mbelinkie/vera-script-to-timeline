@@ -23,6 +23,7 @@ from issue177_package_fixture import (
     set_editor_note,
 )
 from vera_timeline_agent import native_image_motion, v2_package, workflow_v2
+from vera_timeline_agent.build_compiler_bridge import invoke_bridge
 from vera_timeline_agent.build_timeline_once import (
     CompileResult,
     PreparedInputs,
@@ -72,9 +73,12 @@ def _music_package_case(
     pin_mode: str | None = None,
     fade_out: tuple[int, int] | None = None,
     scenario: str = "default",
+    recompile_ready: bool = False,
 ) -> tuple[Any, str, str]:
     """A real 48 kHz mono PCM bed under a synthetic program row."""
-    case = make_package_case(tmp_path, scenario=scenario)
+    case = make_package_case(
+        tmp_path, scenario=scenario, recompile_ready=recompile_ready
+    )
     document = json.loads(case.document_path.read_text())
     dependencies = json.loads(case.dependencies_path.read_text())
     manifest = json.loads(case.manifest_path.read_text())
@@ -242,6 +246,79 @@ def _music_package_case(
     return case, event_id, source_id
 
 
+def _overlapping_music_case(
+    tmp_path: Path, mutation: str | None = None
+) -> tuple[Any, list[str]]:
+    """The same bed placed twice at once: the second needs an added track (#1194)."""
+    case, first_id, source_id = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    values = [json.loads(path.read_text()) for path in paths]
+    document, dependencies, manifest, report = values
+    span = copy.deepcopy(document["rowAudioSpans"][0])
+    span["id"] = "00000000-0000-4000-8000-000000000204"
+    document["rowAudioSpans"].append(span)
+    artifact = span["source"]["artifactId"]
+    binding = {**dependencies["musicBindings"][0], "spanId": span["id"]}
+    dependencies["musicBindings"].append(binding)
+    second_source = _stable_id(f"music-source:{span['id']}:{artifact}")
+    manifest["sources"].append({"id": second_source, "musicAudio": binding})
+    track = {"id": "sound-a6", "kind": "audio", "index": 6, "name": "A6 Sound"}
+    manifest["tracks"].append(track)
+    event = copy.deepcopy(
+        next(item for item in manifest["events"] if item["eventId"] == first_id)
+    )
+    event["eventId"] = music_event_id(document["id"], span["id"], artifact)
+    event["trackId"] = track["id"]
+    event["music"]["spanId"] = span["id"]
+    event["provenance"]["sourceId"] = second_source
+    if mutation == "same-track":
+        event["trackId"] = "music-a5"
+        manifest["tracks"].pop()
+    elif mutation == "higher-track":
+        track.update({"id": "sound-a7", "index": 7, "name": "A7 Sound"})
+        event["trackId"] = track["id"]
+    elif mutation == "unused-track":
+        manifest["tracks"].append(
+            {"id": "sound-a7", "kind": "audio", "index": 7, "name": "A7 Sound"}
+        )
+    _append_report_event(manifest, report, event)
+    report["summary"]["sourceCount"] += 1
+    for kind in ("source", "original"):
+        case.media_paths[f"{kind}:{second_source}"] = case.media_paths[
+            f"{kind}:{source_id}"
+        ]
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(paths, values, strict=True):
+        path.write_bytes(canonical_json_bytes(value))
+    return case, [first_id, event["eventId"]]
+
+
+def test_overlapping_sounds_are_packaged_on_separate_tracks(tmp_path: Path) -> None:
+    case, event_ids = _overlapping_music_case(tmp_path)
+    built = case.build()
+    verify_v2_package(built.project_root)
+    root = built.project_root / BUILD_DIRECTORY / built.build_id
+    view = json.loads((root / "delivery-view.json").read_text())
+    tracks = {event["id"]: event["trackId"] for event in view["events"]}
+    assert [tracks[event_id] for event_id in event_ids] == ["music-a5", "sound-a6"]
+
+
+@pytest.mark.parametrize("mutation", ["same-track", "higher-track", "unused-track"])
+def test_package_recomputes_the_track_of_an_overlapping_sound(
+    tmp_path: Path, mutation: str
+) -> None:
+    case, _ = _overlapping_music_case(tmp_path, mutation)
+    with pytest.raises(V2PackageError, match=r"tracks differ|free track"):
+        case.build()
+
+
 @pytest.mark.parametrize(
     ("role", "mutation"),
     [
@@ -347,10 +424,10 @@ def _speech_overlap_warning(span_id: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("role", "settings", "fades", "mutation", "error"),
     [
-        ("music", {}, (12, 12), None, None),
+        ("music", {}, (12, 11), None, None),
         ("music", {"fadeInMs": 0}, (0, 12), None, None),
         ("music", {"fadeInFrames": 6}, (6, 12), None, None),
-        ("music", {"fadeOutMs": 1000}, (0, 24), None, None),
+        ("music", {"fadeOutMs": 1000}, (0, 23), None, None),
         ("ambience", {}, (10, 10), None, None),
         ("effects", {}, (0, 0), None, None),
         ("dialogue", {}, (0, 0), None, None),
@@ -442,6 +519,126 @@ def test_signed_treatment_checks_default_fades_and_speech_warning(
     else:
         with pytest.raises(V2PackageError, match=error):
             case.build()
+
+
+@pytest.mark.parametrize("variant", ["valid", "altered", "missing", "without_opt_in"])
+def test_signed_ducking_curve_and_resolve_refusal(tmp_path: Path, variant: str) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    document, dependencies, manifest, report = [
+        json.loads(path.read_text()) for path in paths
+    ]
+    if variant != "without_opt_in":
+        dependencies["rowAudioDucking"] = "speech-v1"
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    points = [
+        {"frameOffset": 0, "gainMilliDb": -18_000},
+        {"frameOffset": 24, "gainMilliDb": -18_000},
+    ]
+    if variant != "missing":
+        event["music"]["levelPoints"] = points
+    if variant == "altered":
+        points[1]["gainMilliDb"] += 1
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(
+        paths, (document, dependencies, manifest, report), strict=True
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+
+    if variant != "valid":
+        with pytest.raises(
+            V2PackageError, match="level points differ from frozen ducking"
+        ):
+            case.build()
+        return
+
+    built = case.build()
+    verify_v2_package(built.project_root)
+    receipt = (
+        built.project_root / BUILD_DIRECTORY / built.build_id / VERIFICATION_FILENAME
+    )
+    assert json.loads(receipt.read_bytes())["status"] == "awaiting_resolve_check"
+    attestation = tmp_path / "ducking-delivery.json"
+    with pytest.raises(
+        workflow_v2.WorkflowV2Error,
+        match="Resolve delivery does not yet support audio ducking",
+    ):
+        attest_package_v2(built.project_root, attestation)
+    assert not attestation.exists()
+
+
+def test_compiled_ducking_curve_packages_when_cue_ends_during_return(
+    tmp_path: Path,
+) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", recompile_ready=True
+    )
+    document = json.loads(case.document_path.read_bytes())
+    dependencies = json.loads(case.dependencies_path.read_bytes())
+    # Extend the program past the 96-frame narration so the cue can end mid-ramp.
+    document["activeDraft"]["blocks"].append(
+        {
+            "type": "visual_only",
+            "id": _stable_id("ducking-tail-row"),
+            "orderKey": "z0",
+            "version": 1,
+            "payload": {
+                "kind": "visual",
+                "payloadId": _stable_id("ducking-tail-payload"),
+                "pictureKind": "intentional_placeholder",
+                "source": {
+                    "kind": "intentional_placeholder",
+                    "text": "Visual-only tail",
+                },
+                "audioPolicy": "mute",
+                "framingPolicy": "contain",
+            },
+            "visualOnlyTiming": {"kind": "visual_only", "durationOverrideMs": 1000},
+        }
+    )
+    document["rowAudioSpans"][0]["timing"] = {
+        "sourceInFrame": 0,
+        "timelineIn": {"kind": "frame", "frame": 48},
+        "timelineOut": {"kind": "frame", "frame": 105},
+    }
+    timeline = dependencies["timeline"]
+    timeline["durationFrames"] = 120
+    dependencies["rowAudioDucking"] = "speech-v1"
+    manifest = json.loads(case.manifest_path.read_bytes())
+    report = json.loads(case.report_path.read_bytes())
+    _refresh_document_closure(document, dependencies, manifest, report)
+    case.document_path.write_bytes(canonical_json_bytes(document))
+    case.dependencies_path.write_bytes(canonical_json_bytes(dependencies))
+
+    compiled = invoke_bridge(
+        "compile", case.document_path, case.dependencies_path
+    ).result
+    assert compiled["report"]["status"] == "ready", compiled["report"]["diagnostics"]
+    case.manifest_path.write_text(compiled["manifestJson"])
+    case.report_path.write_text(compiled["reportJson"])
+    events = compiled["manifest"]["events"]
+    music = next(event["music"] for event in events if event["eventId"] == event_id)
+    assert music["levelPoints"] == [
+        {"frameOffset": 0, "gainMilliDb": -18_000},
+        {"frameOffset": 48, "gainMilliDb": -18_000},
+        {"frameOffset": 57, "gainMilliDb": -13_500},
+    ]
+    slate = next(event for event in events if event["kind"] == "placeholder")
+    slate_path = tmp_path / "tail.png"
+    slate_path.write_bytes(
+        _render_slate("Visual-only tail", timeline["width"], timeline["height"])
+    )
+    case.media_paths[f"event:{slate['eventId']}"] = slate_path
+
+    built = case.build()
+    verify_v2_package(built.project_root)
 
 
 @pytest.mark.parametrize("gain", [-12, -24])
@@ -564,9 +761,10 @@ def test_effects_signed_word_point_and_native_refusal(
         authorize_new_nonproduction=True,
         external_scripting="None",
         adapter_factory=unexpected_adapter,
+        existing_project="Existing",
     )
     assert result["status"] == "stopped_safely"
-    assert "#646 qualification" in json.dumps(result)
+    assert "only into a new project" in result["refusal"]
 
 
 @pytest.mark.parametrize("variant", ["full", "short", "exact", "track", "trim", "gain"])
@@ -779,9 +977,10 @@ def test_dialogue_signed_word_range_and_native_refusal(
         authorize_new_nonproduction=True,
         external_scripting="None",
         adapter_factory=unexpected_adapter,
+        existing_project="Existing",
     )
     assert result["status"] == "stopped_safely"
-    assert "#646 qualification" in json.dumps(result)
+    assert "only into a new project" in result["refusal"]
 
 
 @pytest.mark.parametrize(
@@ -789,7 +988,9 @@ def test_dialogue_signed_word_range_and_native_refusal(
     [
         ("root-child-overlay-return", "word", (500, 12), (24, 24), (10, 24)),
         ("root-child-overlay-return", "row", (3000, 72), (0, 96), (0, 96)),
-        ("intentional-slate", "row", (3000, 75), (0, 75), (0, 75)),
+        # A fade over the whole cue: Resolve holds length - 1 frames of fades,
+        # so the 6-frame fade-in leaves 68 of 75 (#1194).
+        ("intentional-slate", "row", (3000, 68), (0, 75), (0, 75)),
     ],
 )
 def test_music_package_delivers_exact_pins_and_explicit_fades(
@@ -1103,7 +1304,7 @@ def test_music_package_rejects_mutated_data(tmp_path: Path, mutation: str) -> No
 def test_music_otio_verifier_rejects_rehashed_tampering(
     tmp_path: Path, mutation: str
 ) -> None:
-    case, _, _ = _music_package_case(tmp_path, fade_out=(3000, 75))
+    case, _, _ = _music_package_case(tmp_path, fade_out=(3000, 68))
     built = case.build()
     root = built.project_root / BUILD_DIRECTORY / built.build_id
     otio_path = root / OTIO_FILENAME
@@ -1280,6 +1481,29 @@ def test_issue817_split_pair_requires_review_before_draft_accounting() -> None:
         validate_signed_transitions(document, deps, draft, report)
     document["rowTransitions"][0]["state"] = "needs_review"
     assert validate_signed_transitions(document, deps, draft, report) == ()
+
+
+def test_issue1318_omits_a_transition_only_with_missing_inventory_and_warning() -> None:
+    document, deps, manifest, report = _issue88_signed_case()
+    pair = document["rowTransitions"][0]
+    deps["missingResolveTransitions"] = ["Cross Dissolve"]
+    manifest.pop("transitions")
+    report["diagnostics"] = [
+        {
+            "code": "ROW_TRANSITION_CUT_MISSING_EFFECT",
+            "severity": "warning",
+            "entity": {"id": pair["id"]},
+            "message": (
+                f"Cross Dissolve ({pair['fromRowId']} -> {pair['toRowId']}): "
+                "missing from this computer's last Resolve check. Built as Cut."
+            ),
+        }
+    ]
+    assert validate_signed_transitions(document, deps, manifest, report) == ()
+    with pytest.raises(TransitionRefusal):
+        validate_signed_transitions(document, {}, manifest, report)
+    with pytest.raises(TransitionRefusal):
+        validate_signed_transitions(document, deps, manifest, {"diagnostics": []})
 
 
 def test_issue88_signed_package_binds_exact_authored_pair_and_delivered_handles() -> (
@@ -3174,9 +3398,15 @@ def test_root_child_overlay_same_track_overlap_is_refused() -> None:
         )
 
 
-@pytest.mark.parametrize("where", ["event", "script"])
+@pytest.mark.parametrize(
+    ("where", "reason"),
+    [
+        ("event", "prepared pages and the clips that play in them differ"),
+        ("script", "plays inside a YouTube page it was not built with"),
+    ],
+)
 def test_clip_inside_a_youtube_page_is_never_packaged_as_plain_footage(
-    where: str,
+    where: str, reason: str
 ) -> None:
     fixture = Path(__file__).parent / "data/authoring_v2/issue_173/compiler"
     stem = fixture / "flat"
@@ -3194,7 +3424,7 @@ def test_clip_inside_a_youtube_page_is_never_packaged_as_plain_footage(
         payload = row["primaryVisualSequence"]["slots"][0]["payload"]
         payload["youtubePresentation"] = {"enabled": True}
 
-    with pytest.raises(V2PackageError, match="plays inside a YouTube page"):
+    with pytest.raises(V2PackageError, match=reason):
         _validate_manifest_semantics(
             inputs["document"], inputs["dependencies"], manifest
         )

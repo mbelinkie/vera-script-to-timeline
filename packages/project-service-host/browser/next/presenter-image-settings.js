@@ -1,0 +1,105 @@
+import { button, keepFocus } from "./settings-dom.js";
+import { presenterFrame } from "./presenter-image.js";
+
+const maxImageBytes = 8 * 1024 * 1024;
+const refusals = {
+  400: "The image couldn’t be saved. Choose the image again.",
+  403: "Only a Producer can change the presenter image.",
+  413: "Choose an image no larger than 8 MB.",
+  415: "Choose a valid PNG or JPEG image.",
+  422: "Choose a valid PNG or JPEG image within the 16 megapixel decode limit.",
+};
+
+export function mountPresenterImage({ h, row, settings, readOnly, crops, emptyNote }) {
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  const presenter = settings.presenterImage;
+  const focus = keepFocus(row);
+  const upload = readOnly ? null : button(h, "Upload image…", " ps-btn-gold ps-start", { disabled: true });
+  const picker = readOnly ? null : h("input", "", { type: "file", accept: "image/png,image/jpeg", hidden: true, "aria-label": "Presenter image file" });
+  const status = h("span", "ps-saved", { role: "status", hidden: true });
+  const errorText = h("span");
+  const error = h("div", "ps-failed", { role: "alert", hidden: true }, errorText);
+  row.append(...(upload ? [upload, picker] : []), status, error);
+  const frames = Array.from(crops.querySelectorAll(".ps-silhouette"), (frame, index) =>
+    index === 0 ? presenterFrame(frame, "wide", "Wide presenter preview")
+      : presenterFrame(frame, "tight", "Tight presenter preview"));
+  const unsubscribe = presenter.subscribe(picture => {
+    for (const show of frames) show(picture);
+  });
+  let revision, savedId;
+
+  function report(message) {
+    errorText.textContent = message;
+    error.hidden = !message;
+  }
+  function showStatus(message) {
+    status.textContent = message;
+    status.hidden = !message;
+  }
+  function showView(view) {
+    if (signal.aborted) return;
+    revision = view.settingsRevision;
+    const still = view.settings?.presenterStill;
+    savedId = still?.artifactId;
+    if (upload) {
+      upload.textContent = still ? "Replace image…" : "Upload image…";
+      upload.classList.toggle("ps-btn-gold", !still);
+    }
+    emptyNote.hidden = !!still;
+    crops.style.visibility = !still || presenter.current() ? "" : "hidden";
+    emptyNote.style.visibility = "";
+    if (still && !presenter.current()) report("The saved presenter image couldn’t be shown.");
+  }
+
+  function choose(file) {
+    if (upload.disabled || !settings.writable) return;
+    if (file.size > maxImageBytes) {
+      showStatus("");
+      report(refusals[413]);
+      return;
+    }
+    focus.before();
+    upload.disabled = true;
+    void observeUpload(presenter.upload(file, revision, savedId));
+  }
+
+  async function observeUpload(pending) {
+    report("");
+    showStatus("Uploading…");
+    try {
+      const { view, refusal, saved, conflict } = await pending;
+      if (signal.aborted) return;
+      if (view) showView(view);
+      else if (revision === undefined) showView(await presenter.read(signal));
+      if (signal.aborted) return;
+      if (saved) showStatus("Saved.");
+      else if (conflict) report("The presenter image changed while you had settings open. Choose your image again to replace it.");
+      else if (refusal) report(refusals[refusal] ?? "The presenter image couldn’t be saved. Choose the image again.");
+      else report("The upload couldn’t be confirmed. Choose the image again to retry.");
+    } catch {
+      if (!signal.aborted) report("VERA couldn’t confirm the upload. Reopen Project settings to check which image was saved.");
+    } finally {
+      if (!signal.aborted) {
+        if (status.textContent !== "Saved.") showStatus("");
+        upload.disabled = revision === undefined || !settings.writable;
+        focus.after(false);
+      }
+    }
+  }
+
+  upload?.addEventListener("click", () => picker.click());
+  picker?.addEventListener("change", () => {
+    const file = picker.files?.[0];
+    picker.value = "";
+    if (file) choose(file);
+  });
+  if (upload && presenter.pendingUpload) void observeUpload(presenter.pendingUpload);
+  else void presenter.read(signal).then(view => {
+    showView(view);
+    if (!signal.aborted && upload) upload.disabled = !settings.writable;
+  }).catch(() => {
+    if (!signal.aborted) report("The presenter image setting couldn’t be read. Reopen Project settings to try again.");
+  });
+  return () => { lifetime.abort(); unsubscribe(); };
+}

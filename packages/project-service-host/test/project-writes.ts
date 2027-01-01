@@ -38,6 +38,8 @@ export async function projectWrites(h: { documents: ProjectDocumentService; proj
     { method: "POST", path: "/ideas/promotions", body: { expectedIdeasRevision: 1, expectedRevision: 1, ...id(),
       ideaId: idea.id, draftBlockId: randomUUID(), orderKey: "a",
       destination: { sectionId: null, afterRowId: null, beforeRowId: h.document.activeDraft.blocks[0]!.id } } },
+    { method: "POST", path: "/dictionary/words", body: { word: "Ada" } },
+    { method: "DELETE", path: "/dictionary/words/Ada" },
     { method: "POST", path: "/checkpoints", body: { checkpointId: randomUUID(), ...id(), sourceRevision: 0, name: "Changed" } },
     { method: "POST", path: `/checkpoints/${checkpointId}/approve`, body: id() },
     { method: "POST", path: `/checkpoints/${checkpointId}/restore`, body: { expectedRevision: 0, ...id() } },

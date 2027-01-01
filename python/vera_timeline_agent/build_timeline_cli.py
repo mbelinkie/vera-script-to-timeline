@@ -12,6 +12,7 @@ from pathlib import Path
 from .build_jobs import BuildJobError, NeedsAction, UncertainResult
 from .build_music_warnings import publish_latest_music_warnings
 from .build_timeline_once import BuildOptions, StageTimings, build_once
+from .update_plan_job import remember_update_baseline
 
 
 def parser() -> argparse.ArgumentParser:
@@ -30,6 +31,16 @@ def parser() -> argparse.ArgumentParser:
     )
     command.add_argument(
         "--existing-project", help="add a new timeline to this named project"
+    )
+    command.add_argument(
+        "--allow-unverified-2997",
+        action="store_true",
+        help="allow a native 29.97 fps check in the named existing 29.97 project",
+    )
+    command.add_argument(
+        "--recover-assembly",
+        type=Path,
+        help="explicitly recover a failed existing-project build using its receipt",
     )
     command.add_argument(
         "--resolve-app",
@@ -54,8 +65,14 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     command = parser()
     args = command.parse_args(argv)
+    if args.allow_unverified_2997 and args.existing_project is None:
+        command.error("--allow-unverified-2997 requires --existing-project")
     if args.publish_report is not None:
-        if args.script is not None or args.output is not None:
+        if (
+            args.script is not None
+            or args.output is not None
+            or args.recover_assembly is not None
+        ):
             command.error(
                 "--publish-report cannot be combined with --script or --output"
             )
@@ -75,6 +92,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ):
         print("Build refused: invalid existing project name", file=sys.stderr)
         return 2
+    if args.recover_assembly is not None and args.existing_project is None:
+        command.error("--recover-assembly requires --existing-project")
     options = BuildOptions(
         script=args.script,
         inputs=args.inputs,
@@ -82,16 +101,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         existing_project=args.existing_project,
         package_cache=args.package_cache,
         resolve_app=args.resolve_app,
+        recover_assembly=args.recover_assembly,
+        allow_unverified_2997=args.allow_unverified_2997,
     )
     timings = StageTimings(package_detail=args.package_timings)
     try:
         completed = build_once(options, timings=timings)
+        remember_update_baseline(options.output)
         for warning in completed.named_transition_cuts:
             print(f"Named transition built as cut_insufficient_handles: {warning}")
         for warning in completed.music_warnings:
             print(f"Music warning: {warning}")
+        if completed.graphic_background_warning:
+            print(completed.graphic_background_warning)
         for warning in completed.narration_trim_warnings:
             print(f"Narration trim not used: {warning}")
+        for warning in completed.omitted_notes:
+            print(warning)
+        for warning in completed.table_highlight_warnings:
+            print(warning)
         for event_id, outcome in completed.bar_removal_outcomes:
             print(f"Black bar removal for {event_id}: {outcome}")
         token_configured = bool(os.environ.get("VERA_STT_QA_AUTHORING_TOKEN"))

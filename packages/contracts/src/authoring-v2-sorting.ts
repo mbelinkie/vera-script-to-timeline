@@ -13,13 +13,18 @@ import {
   serializeAuthoringDocumentV2,
   type RowEditCommandV2,
   type RowEditResultV2,
+  type StashWordPlacementV2,
 } from "./authoring-v2-rows.js";
 import { LEGACY_VISUAL_HOLD_MS } from "./authoring-v2-wordless.js";
 
 const MAX_EDITS = 1000;
 const MAX_SAVED_CHARACTERS = 5_000_000;
 type VisualAction = { kind: "visual"; command: VisualSequenceEditCommandV2; expectedSequenceVersion: number };
-type Action = RowEditCommandV2 | VisualAction | { kind: "undo" };
+type ReviewedQuoteAction = { kind: "reviewed_quote"; itemId: string;
+  request: import("./research-quote-placement.js").ResearchQuotePlacementV2;
+  resolved: import("./research-quote-placement.js").AuthorizedResearchQuoteV2; ids: string[] };
+type Action = RowEditCommandV2 | VisualAction | ReviewedQuoteAction | { kind: "undo" };
+function replayIds(ids: string[]) { let index = 0; return () => ids[index++] ?? ""; }
 type Phase = "sorting" | "preview" | "accepted" | "discarded";
 export type SortingAcceptanceV2 = "all" | "edits_only" | "sorting_only";
 export type SortingResultV2 = RowEditResultV2 & { changed: boolean; comments?: CommentStateV2 };
@@ -154,7 +159,7 @@ function commandAllowed(command: unknown): command is RowEditCommandV2 {
   const value = command as Record<string, unknown>;
   const selector = Object.hasOwn(value, "payloadId") ? "payloadId" : "clipRowId";
   const allowed = kind === "trim_research_clip" ? [...keys.trim_research_clip!, selector] : Object.hasOwn(keys, kind) ? keys[kind] : undefined;
-  const optional = kind === "create_stash_note" ? ["mode"] : kind === "create_stash_clip" ? ["atStart"] :
+  const optional = kind === "create_stash_note" ? ["mode", "atStart"] : kind === "create_stash_clip" ? ["atStart"] :
     kind === "cleanup_blank_stash_note" ? ["clearText"] : kind === "detach_stash_footage" ? ["destination"] :
     kind === "place_stash_rows" ? ["includeDescendants"] : kind === "stash_rows" ? ["destination"] :
     kind === "delete_rows" ? ["stashBranch"] :
@@ -208,7 +213,8 @@ function commandAllowed(command: unknown): command is RowEditCommandV2 {
   if (kind === "delete_rows") return true;
   if (kind === "create_stash_note" || kind === "create_stash_clip") {
     return typeof value.bundleId === "string" && [value.sectionId, value.parentRowId, value.afterRowId].every((id) => id === null || typeof id === "string") &&
-      (!Object.hasOwn(value, "mode") || value.mode === "default_direction" || value.mode === "authored");
+      (!Object.hasOwn(value, "mode") || value.mode === "default_direction" || value.mode === "authored") &&
+      (!Object.hasOwn(value, "atStart") || value.atStart === true && value.afterRowId === null);
   }
   if ((kind === "stash_rows" || kind === "restore_stash") && typeof value.bundleId !== "string") return false;
   if (kind === "move_section" && typeof value.sectionId !== "string") return false;
@@ -265,8 +271,9 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
   let projection = createSortingProjectionV2(baseline);
   const projectionHistory: typeof projection[] = [];
   const actions: Action[] = [];
+  const placementHistory: StashWordPlacementV2[][] = [];
   const markHistory: Set<string>[] = [];
-  const activeTransfers: Array<RowEditCommandV2 | null> = [];
+  const activeTransfers: Array<RowEditCommandV2 | ReviewedQuoteAction | null> = [];
   let movedRows = new Set<string>();
   let phase: Phase = "sorting";
   let finalDocument: ScriptDocumentV2 | undefined;
@@ -331,6 +338,7 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
         projection = updateSortingProjectionV2(projection, beforeDocument, result.document, command);
         actions.push(structuredClone(command));
         markHistory.push(movedRows);
+        placementHistory.push(result.stashWordPlacements ?? []);
         activeTransfers.push(isStashVisualTransfer(command) ? structuredClone(command) : null);
         const current = positions(result.document);
         const unchanged = originalRowPositions(originalPositions, containers, current);
@@ -361,14 +369,31 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
         projection = updateSortingProjectionV2(projection, beforeDocument, result.document, command);
         actions.push({ kind: "visual", command: structuredClone(command), expectedSequenceVersion });
         markHistory.push(movedRows);
+        placementHistory.push([]);
         activeTransfers.push(null);
       }
       return result;
     },
+    /** Trusted host operation, never accepted as an ordinary browser row command. */
+    applyReviewedQuote(action: ReviewedQuoteAction): RowEditResultV2 {
+      if (phase !== "sorting") return failure("SORTING_READ_ONLY", "Return to Sorting before restoring a quote.");
+      if (actions.filter(a => a.kind !== "undo").length >= MAX_EDITS) return failure("SORTING_TRIAL_LIMIT", "Finish this bounded trial.");
+      const before = session.document;
+      const result = session.applyReviewedQuote(action.itemId, action.request, action.resolved, replayIds(action.ids));
+      if (result.ok) {
+        projectionHistory.push(projection);
+        // Selective projection replays without transfers; all uses the full session.
+        actions.push(structuredClone(action));
+        markHistory.push(movedRows);
+        placementHistory.push([]);
+        activeTransfers.push(structuredClone(action));
+      }
+      return result.ok ? result : { ...result, document: before };
+    },
     undo(): RowEditResultV2 {
       if (phase !== "sorting") return failure("SORTING_READ_ONLY", "Return to Sorting before undoing a trial operation.");
       const result = session.undo();
-      if (result.ok) { actions.push({ kind: "undo" }); movedRows = markHistory.pop()!; projection = projectionHistory.pop()!; activeTransfers.pop(); }
+      if (result.ok) { actions.push({ kind: "undo" }); movedRows = markHistory.pop()!; projection = projectionHistory.pop()!; activeTransfers.pop(); placementHistory.pop(); }
       return result;
     },
     accept(canonical: ScriptDocumentV2, outcome: SortingAcceptanceV2 = "all", comments?: SortingCommentContextV2): SortingResultV2 {
@@ -376,7 +401,7 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
       if (!sameJson(canonical, baseline)) return { ...failure("SORTING_BASELINE_CHANGED", "The saved script or Stash changed. Start a new trial from that document.", canonical), changed: false };
       if (!["all", "edits_only", "sorting_only"].includes(outcome)) return { ...failure("SORTING_OUTCOME_INVALID", "Choose all changes, edits only, or sorting only.", canonical), changed: false };
       if (outcome !== "all" && actions.some((action) => action.kind === "stash_visual" ||
-          action.kind === "insert_stash_visual")) {
+          action.kind === "insert_stash_visual" || action.kind === "reviewed_quote")) {
         const withoutTransfers = createSortingTrialV2(baseline, projectHoldMs);
         const active: boolean[] = [];
         for (const action of actions) {
@@ -389,9 +414,9 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
             active.push(false);
             replay = withoutTransfers.applyVisual(action.command, action.expectedSequenceVersion);
           } else {
-            const transfer = isStashVisualTransfer(action);
+            const transfer = action.kind === "reviewed_quote" || isStashVisualTransfer(action);
             active.push(transfer);
-            if (!transfer) replay = withoutTransfers.apply(action);
+            if (action.kind !== "reviewed_quote" && !transfer) replay = withoutTransfers.apply(action);
           }
           if (replay && !replay.ok) return { ...failure("SORTING_PROJECTION_DEPENDENCY_INVALID",
             "A selective result depends on the Stash visual transfer. Accept all changes or undo the dependent operation.", canonical), changed: false };
@@ -402,7 +427,10 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
         if (outcome === "sorting_only") {
           for (const transfer of activeTransfers) {
             if (!transfer) continue;
-            const moved = applyRowEditV2(intended, intended.rowEditRevision ?? 0, transfer, projectHoldMs);
+            const moved = transfer.kind === "reviewed_quote"
+              ? createRowEditSessionV2(intended, projectHoldMs).applyReviewedQuote(transfer.itemId,
+                { ...transfer.request, expectedDocumentRevision: intended.rowEditRevision ?? 0 }, transfer.resolved, replayIds(transfer.ids))
+              : applyRowEditV2(intended, intended.rowEditRevision ?? 0, transfer, projectHoldMs);
             if (!moved.ok) return { ...failure("SORTING_PROJECTION_DEPENDENCY_INVALID",
               "A Stash visual transfer cannot be applied to the selected organization. Accept all changes or undo the transfer.", canonical), changed: false };
             intended = moved.document;
@@ -422,7 +450,8 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
         phase = "accepted";
         finalDocument = structuredClone(document);
         return { ok: true, document, diagnostics: [], changed,
-          ...(projected.comments ? { comments: projected.comments } : {}) };
+          ...(projected.comments ? { comments: projected.comments } : {}),
+          ...(projected.stashWordPlacements ? { stashWordPlacements: projected.stashWordPlacements } : {}) };
       }
       const projected = outcome === "all" ? { ok: true, document: session.document, diagnostics: [] } : projectSortingDocumentV2(projection, session.document, outcome);
       if (!projected.ok) return { ...projected, document: canonical, changed: false };
@@ -440,7 +469,15 @@ export function createSortingTrialV2(initial: ScriptDocumentV2, projectHoldMs = 
       if (discussion && !discussion.ok) return { ...failure("SORTING_COMMENTS_INVALID", discussion.error, canonical), changed: false };
       phase = "accepted";
       finalDocument = structuredClone(document);
-      return { ok: true, document, diagnostics: [], changed, ...(discussion?.ok ? { comments: discussion.state } : {}) };
+      const activeTokens = new Set(document.activeDraft.blocks.flatMap((row) =>
+        row.type === "narration" ? row.tokens.map(({ id }) => id) : []));
+      const originalRows = new Set(baseline.activeDraft.blocks.map(({ id }) => id));
+      const acceptedRows = new Set(document.activeDraft.blocks.map(({ id }) => id));
+      const stashWordPlacements = placementHistory.flat().filter(({ tokenIds, reversibleCopyId }) => reversibleCopyId
+        ? originalRows.has(reversibleCopyId) && !acceptedRows.has(reversibleCopyId) && tokenIds.every(id => !activeTokens.has(id))
+        : tokenIds.every(id => activeTokens.has(id)));
+      return { ok: true, document, diagnostics: [], changed, ...(discussion?.ok ? { comments: discussion.state } : {}),
+        ...(stashWordPlacements.length ? { stashWordPlacements } : {}) };
     },
     discard(canonical: ScriptDocumentV2, comments?: SortingCommentContextV2): RowEditResultV2 & { comments?: CommentStateV2 } {
       if (!pending()) return failure("SORTING_TRIAL_CLOSED", "This trial has already been accepted or discarded.", canonical);
@@ -476,6 +513,10 @@ export function resumeSortingTrialV2(json: string, projectHoldMs = LEGACY_VISUAL
     } else if (action?.kind === "visual") {
       if (Object.keys(action).length !== 3) throw new Error("Invalid saved Sorting operation.");
       result = trial.applyVisual(action.command, action.expectedSequenceVersion);
+    } else if (action?.kind === "reviewed_quote") {
+      // Serialized local trial is not an authorization boundary. The protected
+      // host re-resolves each public operation, never these trusted fields.
+      result = trial.applyReviewedQuote(action);
     } else {
       result = trial.apply(action);
     }

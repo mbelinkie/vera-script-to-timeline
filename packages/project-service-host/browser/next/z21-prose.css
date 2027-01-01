@@ -6,7 +6,8 @@
   text-wrap-style: auto;
 }
 
-/* The small-state prose reference has the same effective 14.5px type and
+/* Locked text=small capture fixture only (ordinary live zoom uses the default
+   template). The small-state prose reference has the same effective 14.5px type and
    1.8 leading as default, despite the document body's 80% zoom. Compensate
    only the prose runs, not the surrounding cards, caps or row controls.
    The reference's inline measure is about 98.2% of the small-state cell.

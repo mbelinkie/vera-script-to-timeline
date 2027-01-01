@@ -23,7 +23,7 @@ import math
 import re
 import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from functools import cache
 from pathlib import Path
@@ -358,6 +358,10 @@ def _changed(
     return merged, tied
 
 
+def _heard_words(h: Heard, start: int, end: int) -> Json:
+    return {"firstHeard": start, "words": [w["said"] for w in h.words[start:end]]}
+
+
 def _reading(
     sentence: Sentence, heard_of: list[list[int | None]], start: int, end: int, h: Heard
 ) -> Json:
@@ -403,10 +407,7 @@ def _reading(
         "sentenceIndex": sentence.index,
         "cut": cut and {"startFrame": cut["startFrame"], "endFrame": cut["endFrame"]},
         "noCutReason": problem,
-        "said": {
-            "firstHeard": start,
-            "words": [w["said"] for w in h.words[start:end]],
-        },
+        "said": _heard_words(h, start, end),
         "words": out_words,
         "differences": [
             {
@@ -494,6 +495,44 @@ def _readings(
         else:
             rejected.append(sentence.index)
     return readings, rejected
+
+
+def _withhold_repeated_sentences(
+    sentences: list[Sentence], readings: list[Json]
+) -> tuple[list[Json], list[Json]]:
+    """An incomplete repeat does not identify which identical sentence was said."""
+    groups: dict[tuple[str, ...], list[int]] = {}
+    for sentence in sentences:
+        signature = tuple(t for word in sentence.words for t in word.spoken)
+        if signature:
+            groups.setdefault(signature, []).append(sentence.index)
+
+    by_index = {r["sentenceIndex"]: r for r in readings}
+    withheld: set[int] = set()
+    notes: list[Json] = []
+    for indices in groups.values():
+        if len(indices) < 2:
+            continue
+        present = [by_index[i] for i in indices if i in by_index]
+        if not present:
+            continue
+        ranges = [
+            [
+                r["said"]["firstHeard"],
+                r["said"]["firstHeard"] + len(r["said"]["words"]),
+            ]
+            for r in present
+        ]
+        # Ordered, separate readings of every occurrence establish identity,
+        # even with differences from the script. A pickup alone does not.
+        complete = len(present) == len(indices) and all(
+            a[1] <= b[0] for a, b in itertools.pairwise(ranges)
+        )
+        if complete:
+            continue
+        withheld.update(indices)
+        notes.append({"sentenceIndices": indices, "heardRanges": ranges})
+    return [r for r in readings if r["sentenceIndex"] not in withheld], notes
 
 
 def _span(delivery: Json, readings: list[Json], h: Heard) -> Json:
@@ -595,11 +634,16 @@ def build_readings(
     )
     takes: list[Json] = []
     ambiguous: list[Json] = []
+    ambiguous_sentences: list[Json] = []
     mostly_different: list[Json] = []
     read: set[int] = set()
     for order, (_, ident, delivery) in enumerate(found, 1):
         sentences = rows[ident][1]
         readings, rejected = _readings(delivery, sentences, heard)
+        readings, repeated = _withhold_repeated_sentences(sentences, readings)
+        ambiguous_sentences.extend(
+            {"order": order, "rowId": sentences[0].row_id, **note} for note in repeated
+        )
         read |= {r["sentenceIndex"] for r in readings}
         takes.append(
             {
@@ -607,6 +651,7 @@ def build_readings(
                 "recordingSha256": recording_sha256,
                 "order": order,
                 "span": _span(delivery, readings, heard),
+                "said": _heard_words(heard, *delivery["range"]),
                 "readings": readings,
             }
         )
@@ -622,6 +667,7 @@ def build_readings(
     notes = {
         "sentencesNotRead": [s.index for s in script.sentences if s.index not in read],
         "takesThatFitOtherRows": ambiguous,
+        "takesThatFitOtherSentences": ambiguous_sentences,
         "mostlyDifferentWords": mostly_different,
         "wordsWithNothingToSay": [
             w.id for s in script.sentences for w in s.words if not w.spoken
@@ -738,11 +784,15 @@ def find_readings(
     out: Path,
     *,
     separate_audio: Path | None = None,
+    offset_s: float | None = None,
     frame_rate: str | None = None,
     shot_on: str | None = None,
     shot_at: str | None = None,
+    engine_timeout_s: float | None = None,
     progress: Progress = lambda event: None,
 ) -> PresenterAnalysisSubmissionV1:
+    """`offset_s` is where the recording starts in the separate audio, when that
+    has already been measured or a person has set it. It is then used as given."""
     stages = [
         "reading_files",
         *(["lining_up_sound"] if separate_audio else []),
@@ -761,11 +811,15 @@ def find_readings(
             }
         )
 
+    if offset_s is not None and separate_audio is None:
+        raise TakesError("An offset needs separate sound.")
     if shot_at is not None and shot_on is None:
         raise TakesError("--shot-at needs --shot-on.")
     step("reading_files")
     script = read_vera_script(script_path)
     config = EngineConfig.from_env()
+    if engine_timeout_s is not None:
+        config = replace(config, timeout_s=engine_timeout_s)
     dictionary_text = load_dictionary(config)
     probed = probe_media(media, frame_rate)
     if separate_audio is not None and probed.size is None:
@@ -785,7 +839,8 @@ def find_readings(
     if separate_audio is not None:
         step("lining_up_sound")
         separate = decode_audio(separate_audio)
-        offset_s = find_offset(sound, separate, RATE).offset_s
+        if offset_s is None:
+            offset_s = find_offset(sound, separate, RATE).offset_s
         sound, _ = shift_to_video(separate, offset_s, sound)
         sync = {"state": "paired", "offsetMs": _ms(offset_s)}
     duration_s = min(media_s, len(sound) / RATE)

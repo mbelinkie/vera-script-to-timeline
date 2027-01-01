@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -13,7 +13,11 @@ import {
   serializeAuthoringDocumentV2,
   validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import { boundPrimaryFixture, researchStillFixture } from "./issue-367-fixture.js";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
+import { pinNewPlacement } from "../src/page-revision.js";
+import { pageSource } from "../src/research-clip-client.js";
+import { buildBaseHistory, ids as pageIds } from "./page-revision-scenario.js";
 import type {
   CompilerDependenciesV2,
   ContentSlot,
@@ -30,6 +34,31 @@ type AttachCommand = Extract<VisualSequenceEditCommandV2, { kind: "attach_visual
 type AddCommand = Extract<VisualSequenceEditCommandV2, { kind: "add_visual_on_selection" }>;
 type ChangeCommand = Extract<VisualSequenceEditCommandV2, { kind: "change_visual_type" }>;
 type StashCommand = Extract<RowEditCommandV2, { kind: "stash_visual" }>;
+
+it("#2296 replaces a Research cutaway on the same words without changing its parent, return or neighbours", () => {
+  const { slot } = boundPrimaryFixture();
+  if (slot.payload.kind !== "visual") throw new Error("Missing pinned clip");
+  const fixture = twoRows();
+  const start = act(fixture, add(fixture, 2, 2, 3)).document;
+  const cutaway = placed(start, 2, "ADD")!;
+  cutaway.payload = slot.payload;
+  const command = { kind: "replace_research_clip", blockId: rowId(2), slotId: cutaway.id,
+    payloadId: slot.payload.payloadId, newSlotId: randomUUID(), newPayloadId: randomUUID(),
+    visualType: "visual_undefined" } as const;
+  const before = find(start, 2).primaryVisualSequence!;
+  const result = applyVisualSequenceEditV2(start, before.version, command);
+  expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+  const after = find(result.document, 2).primaryVisualSequence!;
+  expect(after.slots.filter(item => item.id !== command.newSlotId)).toEqual(before.slots.filter(item => item !== cutaway));
+  expect(after.slots[1]).toMatchObject({
+    id: command.newSlotId, relation: cutaway.relation, boundaryBefore: cutaway.boundaryBefore,
+    payload: { kind: "undefined", payloadId: command.newPayloadId },
+  });
+  expect(result.evidence?.dropped?.map(detail => detail.what)).toEqual(["source", "trim", "research_clip"]);
+  const camera = applyVisualSequenceEditV2(start, before.version, { kind: "replace_research_clip",
+    blockId: command.blockId, slotId: command.slotId, payloadId: command.payloadId, visualType: "on_camera" });
+  expect(camera).toMatchObject({ ok: false, document: start, diagnostics: [{ code: "RESEARCH_CLIP_CAMERA_CUTAWAY" }] });
+});
 
 /**
  * #578: move a visual to another row unattached, attach it to words, change
@@ -177,7 +206,7 @@ function act(
 }
 
 function isVisualCommand(command: VisualSequenceEditCommandV2 | RowEditCommandV2): command is VisualSequenceEditCommandV2 {
-  return ["move_visual_to_row", "attach_visual_to_words", "add_visual_on_selection", "change_visual_type", "delete_visual"].includes(command.kind);
+  return ["move_visual_to_row", "attach_visual_to_words", "add_visual_on_selection", "add_waiting_visual", "change_visual_type", "delete_visual"].includes(command.kind);
 }
 
 function refusedWith(start: ScriptDocumentV2, command: VisualSequenceEditCommandV2 | RowEditCommandV2, code: string): string {
@@ -498,42 +527,42 @@ describe("#621 move whole pictures across narrated and wordless rows", () => {
   });
 });
 
-describe("#578 an unattached visual and the build", () => {
-  function compilerDependencies(doc: ScriptDocumentV2): CompilerDependenciesV2 {
-    const row = find(doc, 2);
-    const deps = JSON.parse(readFileSync(`${repo}tests/data/authoring_v2/compiler-dependencies-v2.json`, "utf8")) as CompilerDependenciesV2;
-    const half = (count: number) => count % 2 === 0 ? { numerator: count / 2, denominator: 1 } : { numerator: count, denominator: 2 };
-    const map = deps.narrationTimingMaps[0]!;
-    map.blockId = row.id;
-    map.blockRevision = row.version;
-    map.textHash = digest(row.text);
-    map.tokenizationVersion = "script-document/v2-frozen-tokens";
-    const timed = row.tokens.map((token, index) => ({
-      tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
-      startTime: half(index), audibleEnd: half(index + 1), endBasis: "evidenced_audible_end" as const,
-    }));
-    map.tokens = [timed[0]!, ...timed.slice(1)];
-    map.audio = {
-      narrationAssetId: map.narrationAssetId, audioHash: map.audioHash, timingHash: map.timingHash, cacheAssetId: "a".repeat(64),
-      locator: "Builds/narration/row.wav", durationSamples: row.tokens.length * 24_000, sampleRate: 48_000, channels: 1,
-    };
-    deps.document.textHash = map.textHash;
-    deps.timeline.durationFrames = row.tokens.length * 12;
-    deps.occurrenceResolutions = [];
-    deps.preparedMedia = [];
-    deps.tracks.push(
-      { id: "placeholder", kind: "video", index: 2, name: "Placeholder" },
-      { id: "presenter", kind: "video", index: 3, name: "Presenter" },
-      { id: "markers", kind: "video", index: 4, name: "Markers" },
-      { id: "video-child", kind: "video", index: 5, name: "Cutaways" },
-    );
-    deps.roles.presenterTrackId = "presenter";
-    deps.roles.placeholderTrackId = "placeholder";
-    deps.roles.markerTrackId = "markers";
-    deps.roles.childTrackIds = ["video-child"];
-    return deps;
-  }
+function compilerDependencies(doc: ScriptDocumentV2, rowNumber = 2): CompilerDependenciesV2 {
+  const row = find(doc, rowNumber);
+  const deps = JSON.parse(readFileSync(`${repo}tests/data/authoring_v2/compiler-dependencies-v2.json`, "utf8")) as CompilerDependenciesV2;
+  const half = (count: number) => count % 2 === 0 ? { numerator: count / 2, denominator: 1 } : { numerator: count, denominator: 2 };
+  const map = deps.narrationTimingMaps[0]!;
+  map.blockId = row.id;
+  map.blockRevision = row.version;
+  map.textHash = digest(row.text);
+  map.tokenizationVersion = "script-document/v2-frozen-tokens";
+  const timed = row.tokens.map((token, index) => ({
+    tokenId: token.id, startOffset: token.startOffset, endOffset: token.endOffset, quotedText: token.value,
+    startTime: half(index), audibleEnd: half(index + 1), endBasis: "evidenced_audible_end" as const,
+  }));
+  map.tokens = [timed[0]!, ...timed.slice(1)];
+  map.audio = {
+    narrationAssetId: map.narrationAssetId, audioHash: map.audioHash, timingHash: map.timingHash, cacheAssetId: "a".repeat(64),
+    locator: "Builds/narration/row.wav", durationSamples: row.tokens.length * 24_000, sampleRate: 48_000, channels: 1,
+  };
+  deps.document.textHash = map.textHash;
+  deps.timeline.durationFrames = row.tokens.length * 12;
+  deps.occurrenceResolutions = [];
+  deps.preparedMedia = [];
+  deps.tracks.push(
+    { id: "placeholder", kind: "video", index: 2, name: "Placeholder" },
+    { id: "presenter", kind: "video", index: 3, name: "Presenter" },
+    { id: "markers", kind: "video", index: 4, name: "Markers" },
+    { id: "video-child", kind: "video", index: 5, name: "Cutaways" },
+  );
+  deps.roles.presenterTrackId = "presenter";
+  deps.roles.placeholderTrackId = "placeholder";
+  deps.roles.markerTrackId = "markers";
+  deps.roles.childTrackIds = ["video-child"];
+  return deps;
+}
 
+describe("#578 an unattached visual and the build", () => {
   it("leaves the unattached visual out of the build and reports why", () => {
     const moved = act(twoRows(), move("F")).document;
     // Build the receiving row on its own: the fixture supplies timing for one row.
@@ -729,6 +758,10 @@ describe("#578 stash one visual", () => {
     const { document } = act(twoRows(), stash("F", 1));
     expect(cards(document, 1)).toEqual(["OC wide 0-10"]);
     expect(document.stash).toHaveLength(1);
+    expect(document.stash![0]!.originalVisualCue).toEqual({
+      rowId: rowId(1), sectionId: null, startTokenId: word(document, 1, 0), endTokenId: word(document, 1, 3),
+      tokenIds: find(document, 1).tokens.slice(0, 4).map(token => token.id),
+    });
     expect(document.stashOutline).toEqual([{ rowId: id(60_002), kind: "clip", parentRowId: null, sectionId: null }]);
     const clip = document.stash![0]!.rows[0] as VisualOnlyBlockV2;
     expect(document.stash![0]!.rows).toHaveLength(1);
@@ -765,6 +798,122 @@ describe("#578 stash one visual", () => {
     const stashed = act(waiting, { ...stash("F", 2), slotId: slotId(1, "F") }).document;
     expect(cards(stashed, 2)).toEqual(["S1 0-5", "S2 5-10"]);
     expect(stashed.stash).toHaveLength(1);
+    expect(stashed.stash![0]).not.toHaveProperty("originalVisualCue");
+  });
+
+  it("records exact authored parent and child intervals and the script section", () => {
+    const nested = rowOf(1, TEN, [
+      { at: 0, visual: "F" }, { at: 2, visual: "S1", in: "F" },
+      { at: 5, resume: "R1", of: "F" }, { at: 8, onCamera: "OC1" },
+    ]);
+    const start = documentOf([nested]);
+    const sectionId = id(60_010);
+    start.activeDraft.blocks.unshift({ type: "section", id: sectionId, orderKey: "a0", title: "Original section", version: 1 });
+    for (const [name, from, to] of [["F", 0, 8], ["S1", 2, 5]] as const) {
+      const saved = act(start, stash(name, 1)).document;
+      const tokenIds = nested.tokens.slice(from, to).map(token => token.id);
+      expect(saved.stash![0]!.originalVisualCue).toEqual({
+        rowId: nested.id, sectionId, startTokenId: tokenIds[0], endTokenId: tokenIds.at(-1), tokenIds,
+      });
+      expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(saved))).toEqual({ ok: true, document: saved });
+    }
+  });
+
+  it.each(["visual", "camera"] as const)("#2239 restores a parent without removing its %s cutaway", kind => {
+    const nested = rowOf(1, TEN, [
+      { at: 0, visual: "F" }, { at: 2, visual: "S1", in: "F" },
+      { at: 5, resume: "R1", of: "F" }, { at: 8, onCamera: "OC1" },
+    ]);
+    if (kind === "camera") {
+      placed(documentOf([nested]), 1, "S1")!.payload = { kind: "on_camera", presenterChoiceId: null, framing: "tight" };
+    }
+    const original = documentOf([nested]);
+    const before = cards(original, 1);
+    const saved = act(original, stash("F", 1)).document;
+    const cue = saved.stash![0]!.originalVisualCue!;
+    expect(cue.cameraCutaways).toEqual(kind === "camera"
+      ? [{ startTokenId: word(original, 1, 2), endTokenId: word(original, 1, 4) }] : undefined);
+    const returnedId = id(60_003);
+    const inserted = act(saved, { kind: "insert_stash_visual", stashRowId: id(60_002),
+      destinationRowId: rowId(1), destinationSlotId: returnedId }).document;
+    const attached = act(inserted, { kind: "attach_visual_to_words", blockId: rowId(1), slotId: returnedId,
+      startTokenId: cue.startTokenId, endTokenId: cue.endTokenId,
+      restoreCutaways: cue.cameraCutaways ?? [] }).document;
+    const receiver = find(attached, 1);
+    const projection = projectPrimarySequenceV2(attached).rows.find(row => row.blockId === receiver.id)!;
+    expect(projection.cards.map(card => [card.kind, card.startTokenIndex, card.endTokenIndexExclusive]))
+      .toEqual([["visual", 0, 2], [kind === "camera" ? "on_camera" : "visual", 2, 5],
+        ["visual", 5, 8], ["on_camera", 8, 10]]);
+    expect(projection.cards.filter(card => card.slotId === returnedId)).toHaveLength(2);
+    expect(receiver.unattachedVisuals ?? []).toEqual([]);
+    if (kind === "visual") {
+      expect(placed(attached, 1, "S1")).toMatchObject({ relation: { kind: "cutaway", parentSlotId: returnedId },
+        payload: placed(original, 1, "S1")!.payload });
+      expect(before).toContain("S1 2-5");
+    } else {
+      const cut = receiver.primaryVisualSequence!.slots.find(slot => slot.kind === "content" &&
+        slot.relation.kind === "cutaway" && slot.relation.parentSlotId === returnedId);
+      expect(cut).toMatchObject({ payload: { kind: "on_camera", framing: "tight" } });
+      const invalid = structuredClone(saved);
+      invalid.stash![0]!.originalVisualCue!.cameraCutaways![0].startTokenId = cue.startTokenId;
+      expect(deserializeAuthoringDocumentV2(JSON.stringify(invalid))).toMatchObject({ ok: false,
+        diagnostics: [expect.objectContaining({ code: "STASH_VISUAL_CUE_INVALID" })] });
+    }
+  });
+
+  it("#2239 restores a cutaway that sat beside On Camera inside the same visual", () => {
+    const row = rowOf(1, TEN, [
+      { at: 0, visual: "F" }, { at: 1, visual: "S3", in: "F" }, { at: 3, visual: "S1", in: "F" },
+      { at: 4, visual: "S2", in: "F" },
+      { at: 6, resume: "R1", of: "F" },
+    ]);
+    const original = documentOf([row]);
+    placed(original, 1, "S2")!.payload = { kind: "on_camera", presenterChoiceId: null };
+    expect(cards(original, 1)).toEqual(["F 0-1", "S3 1-3", "S1 3-4", "OC wide 4-6", "F resumes 6-10"]);
+    const saved = act(original, stash("S1", 1)).document;
+    expect(cards(saved, 1)).toEqual(["F 0-1", "S3 1-3", "OC wide 3-6", "F resumes 6-10"]);
+    const cue = saved.stash![0]!.originalVisualCue!;
+    const inserted = act(saved, { kind: "insert_stash_visual", stashRowId: id(60_002),
+      destinationRowId: rowId(1), destinationSlotId: slotId(1, "S1") }).document;
+    const attached = act(inserted, { kind: "attach_visual_to_words", blockId: rowId(1), slotId: slotId(1, "S1"),
+      startTokenId: cue.startTokenId, endTokenId: cue.endTokenId, restoreCutaways: [] }).document;
+    expect(cards(attached, 1)).toEqual(cards(original, 1));
+  });
+
+  it("keeps missing historical references readable, rejects malformed cues, and preserves old JSON", () => {
+    const stashed = act(twoRows(), stash("F", 1)).document;
+    const cue = stashed.stash![0]!.originalVisualCue!;
+    const old = structuredClone(stashed);
+    delete old.stash![0]!.originalVisualCue;
+    const oldJson = JSON.stringify(old);
+    expect(serializeAuthoringDocumentV2(old)).toBe(oldJson);
+    const missing = act(stashed, { kind: "delete_rows", rowIds: [rowId(1)] }).document;
+    expect(missing.stash![0]!.originalVisualCue).toEqual(cue);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(missing))).toEqual({ ok: true, document: missing });
+    const malformed = structuredClone(stashed);
+    malformed.stash![0]!.originalVisualCue!.endTokenId = id(999_999);
+    expect(deserializeAuthoringDocumentV2(JSON.stringify(malformed))).toMatchObject({
+      ok: false, diagnostics: [expect.objectContaining({ code: "STASH_VISUAL_CUE_INVALID" })],
+    });
+  });
+
+  it("#2239 preserves the same historical cue through actual split, join and move commands", () => {
+    const stashed = act(twoRows(), stash("F", 1)).document;
+    const cue = stashed.stash![0]!.originalVisualCue!;
+    const session = createRowEditSessionV2(stashed);
+    const fresh = id(60_004);
+    const split = session.apply({ kind: "split_row", rowId: rowId(1), newRowId: fresh,
+      at: { beforeTokenId: cue.tokenIds[2]! } });
+    expect(split.ok, JSON.stringify(split.diagnostics)).toBe(true);
+    expect(split.document.stash![0]!.originalVisualCue).toEqual(cue);
+    const joined = session.apply({ kind: "join_rows", rowId: fresh, direction: "previous", words: null });
+    expect(joined.ok, JSON.stringify(joined.diagnostics)).toBe(true);
+    expect(joined.document.stash![0]!.originalVisualCue).toEqual(cue);
+    const moved = session.apply({ kind: "move_rows", rowIds: [rowId(1)],
+      destination: { sectionId: null, afterRowId: rowId(2), beforeRowId: null } });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    expect(moved.document.stash![0]!.originalVisualCue).toEqual(cue);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(moved.document))).toEqual({ ok: true, document: moved.document });
   });
 
   it("is refused for On Camera, for footage with no chosen length, and for IDs already in use", () => {
@@ -870,5 +1019,311 @@ describe("#588 a name belongs to one visual placement", () => {
       kind: "change_visual_type", blockId: rowId(1), slotId: slotId(1, "F"), to: { type: "graphic" },
     }).document;
     expect(placed(unsupported, 1, "F")!.payload).not.toHaveProperty("displayName");
+  });
+});
+
+describe("#2226 row-end and selected visual choices", () => {
+  it("parks supported source-free pictures without moving any coverage; one Undo and reload", () => {
+    const start = twoRows();
+    for (const visualType of ["onscreen_placeholder", "need_to_find", "web_capture"] as const) {
+      const command = { kind: "add_waiting_visual" as const, blockId: rowId(2),
+        slotId: slotId(2, "ADD"), payloadId: addedPayloadId, visualType };
+      const result = act(start, command).document;
+      const row = find(result, 2);
+      expect(row.primaryVisualSequence!.slots).toEqual(find(start, 2).primaryVisualSequence!.slots);
+      expect(row.primaryVisualSequence!.version).toBe(2);
+      expect(row.unattachedVisuals).toHaveLength(1);
+      expect(row.unattachedVisuals![0]).toMatchObject({ slotId: command.slotId, payload: { payloadId: addedPayloadId } });
+      if (visualType === "web_capture") expect(row.unattachedVisuals![0]!.payload).toMatchObject({
+        source: { kind: "unresolved_visual", wantedPictureKind: "capture" },
+      });
+      expect(applyVisualSequenceEditV2(result, 1, command).ok).toBe(false);
+      expect(applyVisualSequenceEditV2(result, 2, command).ok).toBe(false);
+    }
+  });
+
+  it("selected capture stores an unresolved wanted capture, never a manufactured source", () => {
+    const start = twoRows();
+    const result = act(start, add(start, 2, 3, 6, "web_capture")).document;
+    expect(placed(result, 2, "ADD")?.payload).toMatchObject({
+      kind: "visual", payloadId: addedPayloadId, source: { kind: "unresolved_visual", wantedPictureKind: "capture" },
+    });
+    expect(cards(result, 2)).toEqual(["S1 0-3", "ADD 3-7", "S2 7-10"]);
+  });
+
+  it("camera selection replaces exactly overlapping edges and parks fully displaced pictures", () => {
+    const start = twoRows();
+    const edge = act(start, add(start, 2, 3, 6, "on_camera")).document;
+    expect(cards(edge, 2)).toEqual(["S1 0-3", "OC wide 3-7", "S2 7-10"]);
+    const entire = act(start, add(start, 2, 0, 4, "on_camera")).document;
+    expect(cards(entire, 2)).toContain("S1 unattached");
+    expect(cards(entire, 2)).toContain("OC wide 0-5");
+    expect(cards(entire, 2)).toContain("S2 5-10");
+    refusedWith(start, add(start, 1, 5, 6, "on_camera"), "RANGE_UNCHANGED");
+  });
+});
+
+describe("#2330 On Camera in the middle of a visual", () => {
+  /** Footage on every word of row 1, and a plain second row. */
+  const whole = () => documentOf([rowOf(1, TEN, [{ at: 0, visual: "F" }]), rowOf(2, TEN, [{ at: 0, onCamera: "OC1" }])]);
+  const camera = (first: number, last: number, doc = whole()) => act(doc, add(doc, 1, first, last, "on_camera")).document;
+  /** A second visual or On Camera needs an identity of its own. */
+  const also = (doc: ScriptDocumentV2, first: number, last: number, visualType: AddCommand["visualType"]): AddCommand =>
+    ({ ...add(doc, 1, first, last, visualType), slotId: slotId(1, "S3"), payloadId: id(800_002) });
+  const type = (doc: ScriptDocumentV2, first: number, count: number, insertedText = ""): RowEditCommandV2 => {
+    const { tokens } = find(doc, 1);
+    return { kind: "edit_narration_text", rowId: rowId(1), startOffset: tokens[first]!.startOffset,
+      endOffset: count ? tokens[first + count - 1]!.endOffset : tokens[first]!.startOffset, insertedText, editId: id(800_003) };
+  };
+  const framing = (doc: ScriptDocumentV2, first: number, last: number): VisualSequenceEditCommandV2 => ({
+    kind: "set_on_camera_framing_range", blockId: rowId(1), startTokenId: word(doc, 1, first), endTokenId: word(doc, 1, last), framing: "tight" });
+  const visual = (doc: ScriptDocumentV2, command: VisualSequenceEditCommandV2) => {
+    const session = createRowEditSessionV2(doc), result = session.applyVisualEdit(command);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    expect({ ...session.undo().document, rowEditRevision: 0 }).toEqual({ ...doc, rowEditRevision: 0 });
+    return result.document;
+  };
+
+  it("shows On Camera on those words, and the footage resumes with the same source and trim", () => {
+    const doc = camera(3, 6);
+    expect(cards(doc, 1)).toEqual(["F 0-3", "OC wide 3-7", "F resumes 7-10"]);
+    expect(placed(doc, 1, "F")).toEqual(placed(whole(), 1, "F"));
+    // The form a Placeholder on the same words already uses.
+    const slots = find(doc, 1).primaryVisualSequence!.slots;
+    expect(slots.map((slot) => slot.kind)).toEqual(["content", "content", "return"]);
+    expect(slots[1]).toMatchObject({ relation: { kind: "cutaway", parentSlotId: slotId(1, "F") }, payload: { kind: "on_camera", presenterChoiceId: null } });
+  });
+
+  it("builds: the footage event is the one it had, and On Camera covers it for exactly those words", () => {
+    const build = (doc: ScriptDocumentV2) => {
+      const one = documentOf([find(doc, 1)]), compiled = compileTimelineV2(one, compilerDependencies(one, 1));
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled).slice(0, 2000));
+      return compiled.manifest.events;
+    };
+    const still = documentOf([rowOf(1, TEN, [{ at: 0, visual: "S1" }])]);
+    const before = build(still), after = build(camera(3, 6, still));
+    const picture = (events: typeof before) => events.find((event) => event.provenance.slotId === slotId(1, "S1"));
+    expect(picture(after)?.recordRange).toEqual(picture(before)?.recordRange);
+    const presenter = after.find((event) => event.provenance.slotId === slotId(1, "ADD"));
+    expect(presenter).toMatchObject({ kind: "placeholder", trackRole: "child", pictureTreatment: { kind: "still" } });
+    expect(presenter!.recordRange.startFrame).toBeGreaterThan(picture(after)!.recordRange.startFrame);
+    expect(presenter!.recordRange.endFrame).toBeLessThan(picture(after)!.recordRange.endFrame);
+  });
+
+  it("takes a cutaway's own words, parking the cutaway, and refuses only words in its middle", () => {
+    const start = whole(), cut = act(start, also(start, 3, 6, "onscreen_placeholder")).document;
+    const doc = act(cut, add(cut, 1, 3, 6, "on_camera")).document;
+    expect(cards(doc, 1)).toEqual(["F 0-3", "OC wide 3-7", "F resumes 7-10", "S3 unattached"]);
+    expect(cards(act(cut, add(cut, 1, 5, 7, "on_camera")).document, 1)).toEqual(["F 0-3", "S3 3-5", "OC wide 5-8", "F resumes 8-10"]);
+    expect(refusedWith(cut, add(cut, 1, 4, 5, "on_camera"), "CAMERA_INTERIOR_RANGE_UNSUPPORTED")).toContain("middle of a cutaway");
+    const changed = act(cut, { kind: "change_visual_type", blockId: rowId(1), slotId: slotId(1, "S3"), to: { type: "on_camera" } }).document;
+    expect(cards(changed, 1)).toEqual(["F 0-3", "OC wide 3-7", "F resumes 7-10"]);
+  });
+
+  it("grows, says when nothing changes, and refuses a second separate stretch instead of cutting the footage short", () => {
+    const doc = camera(3, 6);
+    refusedWith(doc, also(doc, 4, 5, "on_camera"), "RANGE_UNCHANGED");
+    const wider = act(doc, also(doc, 1, 4, "on_camera")).document;
+    expect(cards(wider, 1)).toEqual(["F 0-1", "OC wide 1-7", "F resumes 7-10"]);
+    expect(placed(wider, 1, "ADD")).toBeDefined(); // its comments stay on it
+    const narrow = camera(3, 4);
+    expect(refusedWith(narrow, also(narrow, 7, 8, "on_camera"), "CAMERA_INTERIOR_RANGE_UNSUPPORTED")).toContain("only resume once");
+    expect(refusedWith(narrow, also(narrow, 7, 8, "onscreen_placeholder"), "RANGE_RETURN_ORPHANED")).toContain("only resume once");
+    expect(cards(act(doc, also(doc, 5, 9, "on_camera")).document, 1)).toEqual(["F 0-3", "OC wide 3-10"]);
+  });
+
+  it("comes back after a visual placed on top of it, and gets the words back when that visual goes", () => {
+    const doc = camera(2, 7);
+    const covered = act(doc, also(doc, 4, 5, "onscreen_placeholder")).document;
+    expect(cards(covered, 1)).toEqual(["F 0-2", "OC wide 2-4", "S3 4-6", "OC wide resumes 6-8", "F resumes 8-10"]);
+    const removed = act(covered, { kind: "delete_visual", blockId: rowId(1), slotId: slotId(1, "S3") }).document;
+    expect(cards(removed, 1)).toEqual(cards(doc, 1));
+    expect(cards(visual(covered, { kind: "set_visual_range", blockId: rowId(1), slotId: slotId(1, "S3"),
+      startTokenId: word(covered, 1, 4), endTokenId: word(covered, 1, 4) }), 1))
+      .toEqual(["F 0-2", "OC wide 2-4", "S3 4-5", "OC wide resumes 5-8", "F resumes 8-10"]);
+  });
+
+  it("gives its words back to the footage when deleted, or when the footage is given its own words again", () => {
+    const doc = camera(3, 6);
+    const deleted = act(doc, { kind: "delete_visual", blockId: rowId(1), slotId: slotId(1, "ADD") }).document;
+    const again = visual(doc, { kind: "set_visual_range", blockId: rowId(1), slotId: slotId(1, "F"),
+      startTokenId: word(doc, 1, 0), endTokenId: word(doc, 1, 9) });
+    for (const back of [deleted, again]) {
+      expect(cards(back, 1)).toEqual(["F 0-10"]);
+      expect(find(back, 1).primaryVisualSequence!.slots).toEqual(find(whole(), 1).primaryVisualSequence!.slots);
+    }
+  });
+
+  it("becomes ordinary On Camera when the footage is deleted, moved, or stops at it", () => {
+    const doc = camera(3, 6);
+    expect(cards(act(doc, move("F", 1, 2)).document, 1)).toEqual(["OC wide 0-10"]);
+    expect(cards(visual(doc, { kind: "set_visual_range", blockId: rowId(1), slotId: slotId(1, "F"),
+      startTokenId: word(doc, 1, 0), endTokenId: word(doc, 1, 4) }), 1)).toEqual(["F 0-5", "OC wide 5-10"]);
+  });
+
+  it("changes Wide and Tight on all or part of it", () => {
+    const doc = camera(3, 6);
+    const tight = visual(doc, { kind: "set_on_camera_framing", blockId: rowId(1), slotId: slotId(1, "ADD"), framing: "tight" });
+    expect(cards(tight, 1)).toEqual(["F 0-3", "OC tight 3-7", "F resumes 7-10"]);
+    expect(cards(visual(doc, framing(doc, 5, 6)), 1)).toEqual(["F 0-3", "OC wide 3-5", "OC tight 5-7", "F resumes 7-10"]);
+    const repeat = createRowEditSessionV2(tight).applyVisualEdit(framing(tight, 3, 6));
+    expect(repeat.diagnostics.map((item) => item.code)).toEqual(["FRAMING_UNCHANGED"]);
+  });
+
+  it("lets the author type and delete on, inside and around it", () => {
+    const doc = camera(3, 6);
+    const after = (first: number, count: number, text = "") => cards(act(doc, type(doc, first, count, text)).document, 1);
+    expect(after(3, 1)).toEqual(["F 0-3", "OC wide 3-6", "F resumes 6-9"]); // its first word
+    expect(after(7, 1)).toEqual(["F 0-3", "OC wide 3-7", "F resumes 7-9"]); // the word the footage resumes on
+    expect(after(3, 4)).toEqual(["F 0-6"]); // every On Camera word
+    expect(after(0, 1)).toEqual(["OC wide 0-9", "F unattached"]); // the footage's first word, as for any visual
+    expect(after(4, 0, "new words ")).toEqual(["F 0-3", "OC wide 3-9", "F resumes 9-12"]);
+    expect(after(5, 5)).toEqual(["F 0-3", "OC wide 3-5"]);
+  });
+
+  it("keeps its framing in both rows when the row is split inside it", () => {
+    const doc = camera(3, 6);
+    const tight = visual(doc, framing(doc, 3, 6));
+    const { tokens } = find(tight, 1);
+    const session = createRowEditSessionV2(tight);
+    const split = session.apply({ kind: "split_row", rowId: rowId(1), newRowId: rowId(5), at: { beforeTokenId: tokens[5]!.id } });
+    expect(split.ok, JSON.stringify(split.diagnostics)).toBe(true);
+    expect(cards(split.document, 1)).toEqual(["F 0-3", "OC tight 3-5"]);
+    expect(cards(split.document, 5)).toEqual(["OC tight 0-5"]);
+  });
+});
+
+it("#2397 moves a page's exact position and Research pin through Stash, but refuses word-bound cues", () => {
+  const start = twoRows(), slot = placed(start, 1, "F")!;
+  const history = buildBaseHistory(), revision = history.revisions.at(-1)!;
+  const payloadId = footage(1).payloadId;
+  const payload: NarratedVisualPayloadV2 = {
+    kind: "visual", payloadId, pictureKind: "capture", audioPolicy: "mute", sourceUsage: null, framingPolicy: "contain",
+    source: pageSource(id(60_051), revision),
+    pagePin: pinNewPlacement(history, { placementId: payloadId, cuedGroupIds: [] }),
+    pageFraming: { startPercent: 30, endPercent: 90, target: { kind: "group", groupId: pageIds.revenue } },
+  };
+  slot.payload = payload;
+  const stash: StashCommand = { kind: "stash_visual", rowId: rowId(1), slotId: slot.id, bundleId: id(60_052),
+    stashRowId: id(60_053), sectionId: null, parentRowId: null, afterRowId: null };
+  const stashed = act(start, stash).document;
+  const destinationSlotId = id(60_054);
+  const returned = act(stashed, { kind: "insert_stash_visual", stashRowId: stash.stashRowId,
+    destinationRowId: rowId(2), destinationSlotId }).document;
+  const attached = act(returned, { kind: "attach_visual_to_words", blockId: rowId(2), slotId: destinationSlotId,
+    startTokenId: word(returned, 2, 5), endTokenId: word(returned, 2, 9) }).document;
+  expect(find(attached, 2).primaryVisualSequence!.slots.find(item => item.id === destinationSlotId)).toMatchObject({ payload });
+
+  const token = find(start, 1).tokens[0]!;
+  slot.payload = { ...payload, pagePin: pinNewPlacement(history, { placementId: payloadId, cuedGroupIds: [pageIds.revenue] }),
+    pageCues: [{ id: id(60_055), anchor: { blockId: rowId(1), tokenId: token.id, affinity: "before",
+      quotedWord: token.value, anchorVersion: 1 }, changes: [{ groupId: pageIds.revenue, direction: "on" }] }] };
+  expect(validateScriptDocumentV2(start).diagnostics.filter(item => item.severity !== "warning")).toEqual([]);
+  refusedWith(start, stash, "WORDLESS_PAGE_CAPTURE_UNSUPPORTED");
+});
+
+describe("#2343 a Research still on words can be stashed and placed again", () => {
+  const { still } = researchStillFixture(984_000);
+  const payload: NarratedVisualPayloadV2 = {
+    kind: "visual", payloadId: footage(1).payloadId, pictureKind: "image", source: footage(1).source, sourceUsage: null,
+    audioPolicy: "mute", framingPolicy: "contain", displayName: "Low light still",
+    researchStill: { ...still, credit: "Synthetic archive" }, showResearchStillCredit: true,
+  };
+  const withStill = (change: Partial<NarratedVisualPayloadV2> = {}) => {
+    const start = twoRows();
+    placed(start, 1, "F")!.payload = { ...structuredClone(payload), ...change };
+    return start;
+  };
+  const stash: StashCommand = { kind: "stash_visual", rowId: rowId(1), slotId: slotId(1, "F"), bundleId: id(60_001),
+    stashRowId: id(60_002), sectionId: null, parentRowId: null, afterRowId: null };
+  const insert = { kind: "insert_stash_visual" as const, stashRowId: id(60_002), destinationRowId: rowId(2), destinationSlotId: id(60_003) };
+
+  it("keeps its Research identity, version, credit and name through Stash, reload, Place and Undo", () => {
+    const start = withStill(), session = createRowEditSessionV2(start);
+    expect(cards(start, 1)).toEqual(["F 0-4", "OC wide 4-10"]);
+    const result = session.apply(stash);
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const stashed = session.document;
+    expect(cards(stashed, 1)).toEqual(["OC wide 0-10"]);
+    expect(stashed.stashOutline).toEqual([{ rowId: id(60_002), kind: "row", parentRowId: null, sectionId: null }]);
+    expect(stashed.stash![0]!.originalVisualCue).toEqual({
+      rowId: rowId(1), sectionId: null, startTokenId: word(start, 1, 0), endTokenId: word(start, 1, 3),
+      tokenIds: [0, 1, 2, 3].map((index) => word(start, 1, index)),
+    });
+    expect(session.undo().document).toEqual({ ...start, rowEditRevision: 2 });
+
+    const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(stashed));
+    if (!loaded.ok) throw new Error(JSON.stringify(loaded));
+    expect(loaded.document).toEqual(stashed);
+    const returned = act(loaded.document, insert).document;
+    expect(returned.stash?.flatMap((bundle) => bundle.rows)).toEqual([]);
+    expect(find(returned, 2).unattachedVisuals).toEqual([{ slotId: insert.destinationSlotId, version: 1, payload }]);
+    const attached = act(returned, { kind: "attach_visual_to_words", blockId: rowId(2), slotId: insert.destinationSlotId,
+      startTokenId: word(returned, 2, 5), endTokenId: word(returned, 2, 9) }).document;
+    expect(find(attached, 2).primaryVisualSequence!.slots.find((slot) => slot.id === insert.destinationSlotId)).toMatchObject({ payload });
+  });
+
+  it("never comes back as a row of its own, which could not be built", () => {
+    const stashed = act(withStill(), stash).document;
+    const destination = { sectionId: null, afterRowId: null, beforeRowId: rowId(1) };
+    for (const kind of ["restore_stash_rows", "place_stash_rows"] as const) {
+      refusedWith(stashed, { kind, rowIds: [id(60_002)], destination }, "STASH_STILL_NEEDS_WORDS");
+    }
+  });
+
+  describe("after the card saved beside it was placed as its own row", () => {
+    const clip = id(60_012), other = rowId(5);
+    /** Stash holds another saved row, the still and a trimmed Footage card, in that order; then the Footage is placed. */
+    const neighbourPlaced = () => {
+      const start = documentOf([
+        rowOf(1, TEN, [{ at: 0, visual: "F" }, { at: 4, onCamera: "OC1" }]),
+        rowOf(2, TEN, [{ at: 0, visual: "F" }, { at: 5, visual: "S2" }]),
+      ]);
+      placed(start, 1, "F")!.payload = structuredClone(payload);
+      start.stash = [{ id: id(60_021), rows: [rowOf(5, TEN, [{ at: 0, onCamera: "OC1" }])], supportingItems: [] }];
+      start.stashOutline = [{ rowId: other, kind: "row", parentRowId: null, sectionId: null }];
+      const still = act(start, { ...stash, afterRowId: other }).document;
+      const both = act(still, { kind: "stash_visual", rowId: rowId(2), slotId: slotId(2, "F"), bundleId: id(60_011),
+        stashRowId: clip, sectionId: null, parentRowId: null, afterRowId: id(60_002) }).document;
+      expect(both.stashOutline?.map((entry) => entry.rowId)).toEqual([other, id(60_002), clip]);
+      const result = act(both, { kind: "place_stash_rows", rowIds: [clip],
+        destination: { sectionId: null, afterRowId: null, beforeRowId: rowId(1) } }).document;
+      expect(result.activeDraft.blocks[0]).toMatchObject({ id: clip, stashOrigin: { afterSiblingRowId: id(60_002) } });
+      return result;
+    };
+
+    it("places on a row with words, and one Undo takes it back", () => {
+      const start = neighbourPlaced();
+      // act() also proves the one Undo, a valid script and an identical reload.
+      const result = act(start, insert).document;
+      expect(result.stashOutline?.map((entry) => entry.rowId)).toEqual([other]);
+      expect(find(result, 2).unattachedVisuals).toEqual([{ slotId: insert.destinationSlotId, version: 1, payload }]);
+      expect(result.activeDraft.blocks[0]).toEqual(start.activeDraft.blocks[0]);
+    });
+
+    it("lets the neighbour return to its own place in Stash", () => {
+      const result = act(act(neighbourPlaced(), insert).document,
+        { kind: "stash_rows", rowIds: [clip], bundleId: id(60_031) }).document;
+      expect(result.stashOutline).toEqual([
+        { rowId: other, kind: "row", parentRowId: null, sectionId: null },
+        { rowId: clip, kind: "clip", parentRowId: null, sectionId: null },
+      ]);
+    });
+
+    it("is still refused while a comment depends on it", () => {
+      const start = neighbourPlaced();
+      start.rowReferences = [{ id: id(60_041), kind: "comment", rowId: id(60_002), anchor: { kind: "row" } }];
+      expect(validateScriptDocumentV2(start).diagnostics.filter((item) => item.severity !== "warning")).toEqual([]);
+      refusedWith(start, insert, "STASH_VISUAL_UNAVAILABLE");
+    });
+  });
+
+  it("still refuses a quote picture and leaves it on its words", () => {
+    const { researchStill, ...plain } = payload;
+    delete plain.showResearchStillCredit;
+    const start = twoRows();
+    placed(start, 1, "F")!.payload = { ...plain, researchQuotePicture: { researchProjectId: researchStill!.researchProjectId,
+      ownerKind: "source", ownerId: researchStill!.sourceId, revisionId: researchStill!.itemId, original: researchStill!.original } };
+    refusedWith(start, stash, "WORDLESS_RESEARCH_STILL_UNSUPPORTED");
   });
 });

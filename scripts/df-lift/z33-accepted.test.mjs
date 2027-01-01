@@ -22,7 +22,25 @@ const ACCEPTED = {
 };
 
 const inputs = await loadFidelityInputs();
-const z33 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z33-"));
+const all = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z33-"));
+// The card's name is a separate approval (#138, 2026-12-22): Graphic cards are named by their saved text.
+const NAME_APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/138#issuecomment-7964815319";
+const named = all.filter((exception) => exception.id.startsWith("z33-saved-graphic-name-"));
+const z33 = all.filter((exception) => !named.includes(exception));
+
+test("the approved name changes the card's words and nothing else", () => {
+  assert.deepEqual(named.map((exception) => [exception.region.split(".").at(-1), exception.viewport]).sort(),
+    ["default", "role-viewer"].flatMap((role) => ["1024x768", "1280x800"].map((viewport) => [role, viewport])));
+  for (const exception of named) {
+    assert.deepEqual(exception.approval, { by: "Producer", link: NAME_APPROVAL });
+    // The card's own label, the small picture and the title: their text, and the box that text needs.
+    for (const property of exception.structure.ignoreProperties) {
+      assert.match(property, /^div(?:>div:1>(?:span:0(?:>span:0){0,2}|div:1>span:0>span:0))? (?:aria\.aria-label|text|box\.(?:x|width|height))$/u);
+    }
+    assert.ok(exception.structure.ignoreProperties.every((property) => !/^div box/u.test(property)), "the card keeps its size");
+    assert.equal(exception.pixels.rectangles.length, 2);
+  }
+});
 
 test("both z33 regions stay pending: the lock is blocked by differences nobody accepted", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z33-"));

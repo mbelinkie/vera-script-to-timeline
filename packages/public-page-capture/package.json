@@ -16,12 +16,14 @@
     "youtube:live-check": "VERA_YOUTUBE_LIVE_CHECK=1 vitest run test/youtube-watch.live.test.ts --reporter=verbose",
     "typecheck": "tsc --project tsconfig.json",
     "test": "vitest run",
-    "test:fast": "vitest run --exclude test/acceptance.test.ts --exclude test/commit.test.ts --exclude test/migration.test.ts --exclude test/service.test.ts --exclude test/worker-browser.test.ts --exclude test/worker-lifecycle.test.ts --exclude test/youtube-watch-pdf.browser.test.ts"
+    "test:fast": "vitest run --exclude test/acceptance.test.ts --exclude test/commit.test.ts --exclude test/migration.test.ts --exclude test/service.test.ts --exclude test/worker-browser.test.ts --exclude test/worker-lifecycle.test.ts --exclude test/youtube-watch-pdf.browser.test.ts --exclude test/ordinary-page-pdf.browser.test.ts"
   },
   "dependencies": {
     "@vera/contracts": "0.0.0",
+    "@vera/spotlight-matte": "0.0.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
+    "jpeg-js": "0.4.4",
     "pg": "8.23.0",
     "playwright": "1.63.0",
     "pngjs": "7.0.0"

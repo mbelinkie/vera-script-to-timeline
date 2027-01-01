@@ -1,14 +1,16 @@
-import { sourceSection } from "./z57-placement-model.js";
+import { renderPendingStash, renderStashDrop, sortingStashWritable } from "./z56-pending-stash.js";
+import { debt, condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
+import { wireStashSize } from "./view-preferences.js";
+import { sourceSection, stashPreviewEntryRow, stashPreviewIdentity } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
-import { row2Selected } from "./z11-row2-data.js";
+import { row2Selected, row2Tab } from "./z11-row2-data.js";
 import { approximateTimesMark, rowHasApproximateTimes } from "./approximate-times.js";
-import { projectZ44, stashBreakdown, stashName, clipPresentation } from "./z44-stash-model.js";
+import { projectZ44, stashBreakdown, stashName, clipPresentation, visibleZ44Entries } from "./z44-stash-model.js";
 
 export function z44Template(savedProject, requested) {
   if (!savedProject?.head?.document ||
-      !["producer", "editor"].includes(savedProject.headerContext?.role) ||
-      row2Selected(savedProject.headerContext?.role, requested) !== "stash") return null;
+      row2Tab(row2Selected(savedProject.headerContext?.role, requested)) !== "stash") return null;
   const projection = projectZ44(savedProject.head.document);
   if (!projection) return null;
   return projection.count === 0 ? empty : populated;
@@ -87,20 +89,64 @@ export function z44ChromePart(document, template, viewport, marker, breakdown, s
   return template.instantiate(document, viewport, chromeBindings(part, breakdown, shallow), { path: part.path, shallow });
 }
 
-// Not wired yet (Stash actions are DF-57, #1164). Each control keeps r36's look,
+// Unwired controls keep r36's look,
 // semantics and focus order, says "Not available yet" on hover or keyboard focus
-// (z44-stash.css) and changes nothing: no toggle, no slide, no menu.
+// (z44-stash.css) and changes nothing: no toggle or menu.
 const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
 const stop = event => event.preventDefault();
-export function z44Inert(root, writable = false) {
+export function z44Inert(root, writable = false, checklist = null) {
+  const canComplete = Boolean(writable && checklist?.complete);
+  const canFilter = Boolean(checklist?.setHideCompleted);
+  root.setAttribute("data-audit-stash-completion", String(canComplete));
+  root.setAttribute("data-audit-stash-filter", String(canFilter));
+  root.setAttribute("data-audit-stash-writable", String(!!writable));
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
-    control.removeAttribute("disabled");
-    if (writable && control.hasAttribute("data-more")) {
-      control.setAttribute("type", "button");
-      control.setAttribute("aria-expanded", "false");
+    if (control.hasAttribute("data-strel")) continue;
+    if ((canComplete && control.hasAttribute("data-done")) ||
+        (canFilter && control.hasAttribute("data-hidedone"))) {
+      control.removeAttribute("disabled");
       continue;
     }
-    control.setAttribute("data-z44-unwired", "");
+    if (control.hasAttribute("data-z44-readonly-content")) continue;
+    control.removeAttribute("disabled");
+    if (control.hasAttribute("data-z44-group-fold") || control.hasAttribute("data-z44-section-fold") ||
+        control.hasAttribute("data-z44-note-fold")) {
+      control.setAttribute("type", "button");
+      continue;
+    }
+    if (control.hasAttribute("data-clipopen") || control.hasAttribute("data-footthumb") ||
+        control.hasAttribute("data-foottitle")) {
+      control.setAttribute("type", "button");
+      if (writable && control.hasAttribute("data-z44-preview-identity")) continue;
+      const reason = writable ? "This saved clip has no verified Research version." :
+        "Clip preview is unavailable in this read-only session.";
+      control.setAttribute("disabled", "");
+      control.setAttribute("data-z44-readonly-content", "");
+      control.setAttribute("title", reason);
+      control.setAttribute("aria-description", reason);
+      continue;
+    }
+    if (writable && ["data-open", "data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"].some(marker => control.hasAttribute(marker))) {
+      control.setAttribute("type", "button");
+      if (control.hasAttribute("data-more") || control.hasAttribute("data-addnotemenu") || control.hasAttribute("data-secmorest")) control.setAttribute("aria-expanded", "false");
+      continue;
+    }
+    markUnavailable(control, "data-z44-unwired", controlDescriptor(control, {
+      "data-addnote": debt("stash.add-note"),
+      "data-addnotemenu": debt("stash.add-menu"),
+      "data-addsec": condition("stash.add-section.read-only"),
+      "data-hidedone": condition("stash.hide-completed.no-controller"),
+      "data-done": condition("stash.complete-item.no-controller"),
+      "data-open": condition("stash.edit-item.read-only"),
+      "data-more": condition("stash.item-menu.read-only"),
+      "data-sechead": condition("stash.section-fold.no-controller"),
+      "data-secmorest": condition("stash.section-menu.read-only"),
+      "data-chev": condition("stash.note-fold.no-controller"),
+      "data-stfind": debt("stash.find-source"),
+      "data-streplace": debt("stash.replace-source"),
+      "data-secnote": debt("stash.section-add-note"),
+      "data-secclip": debt("stash.section-add-clip")
+    }));
     if (control.localName === "button") control.setAttribute("type", "button");
     control.addEventListener("click", stop);
     if (control.localName === "input") {
@@ -109,17 +155,14 @@ export function z44Inert(root, writable = false) {
       control.addEventListener("mousedown", stop);
     }
   }
+  // The wrapper's inherited tooltip must not promise an unavailable action.
+  for (const foot of root.querySelectorAll("[data-foot]")) {
+    const thumb = foot.querySelectorAll("[data-footthumb]")[0];
+    if (thumb?.hasAttribute("disabled")) foot.setAttribute("title", thumb.getAttribute("title"));
+  }
   for (const input of root.querySelectorAll("input")) {
-    if (input.hasAttribute("data-strel")) {
-      input.setAttribute("type", "range");
-      input.setAttribute("min", "80");
-      input.setAttribute("max", "200");
-      input.setAttribute("step", "5");
-      input.value = "100";
-    } else {
-      input.setAttribute("type", "checkbox");
-      if (input.hasAttribute("data-hidedone")) input.checked = false;
-    }
+    if (input.hasAttribute("data-strel")) continue;
+    input.setAttribute("type", "checkbox");
   }
   return root;
 }
@@ -170,18 +213,18 @@ function part(document, viewport, path, bind, { shallow = false, skip = () => fa
 }
 
 const quoted = text => "“" + text + "”";
-function sectionPart(document, viewport, path, section, options) {
+function sectionPart(document, viewport, path, section, options, collapsed = false) {
   const id = section.id ?? "_top";
   return part(document, viewport, path, (key, marker, nodePath) => {
     if (key.startsWith("data-")) return id;
     if (key === "aria-haspopup") return "menu";
     if (key === "aria-label") {
       if (marker === "data-secmorest") return "Section actions for " + quoted(section.title) + ": Rename, Delete section";
-      if (marker === "data-sechead") return "Collapse section " + section.title + ", " + section.count + " items";
+      if (marker === "data-sechead") return (collapsed ? "Expand section " : "Collapse section ") + section.title + ", " + section.count + " items";
       return section.id === null ? "Top of Stash" : "Section " + section.title;
     }
     if (key === "text") {
-      if (marker === "data-sechead") return nodePath.endsWith(".0.0.0.0") ? "▾" : nodePath.endsWith(".0.2.0.0") ? section.count : section.title;
+      if (marker === "data-sechead") return nodePath.endsWith(".0.0.0.0") ? (collapsed ? "▸" : "▾") : nodePath.endsWith(".0.2.0.0") ? section.count : section.title;
       if (marker === "data-secmorest") return "⋯";
       if (marker === "data-secnote") return "+ Note";
       if (marker === "data-secclip") return "+ Clip";
@@ -238,7 +281,7 @@ function entryPart(document, viewport, path, entry, options) {
 
 function researchNode(document, saved) {
   // No quote/still/audio sample shape exists in the locked Stash states.
-  // Preserve the real saved content in a plain, explicitly typed read-only item.
+  // Preserve the real saved content in a plain, explicitly typed item; the placement controller owns actions.
   const node = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
   node.setAttribute("data-z44-research-id", saved.id);
   node.setAttribute("data-z44-research-kind", saved.kind);
@@ -251,27 +294,56 @@ function researchNode(document, saved) {
 const noAttribution = node => Object.hasOwn(node.attrs ?? {}, "data-by") ||
   Object.hasOwn(node.attrs ?? {}, "data-unavail");
 
-function renderEntry(document, viewport, entry, model) {
+function markPreview(control, entry, kind) {
+  const row = stashPreviewEntryRow(entry, kind);
+  if (!row) return;
+  control.setAttribute("data-z44-preview-row", row.id);
+  control.setAttribute("data-z44-preview-identity", stashPreviewIdentity(row));
+}
+
+function renderEntry(document, viewport, entry, model, fold = null, complete = null) {
   const shape = String(Math.min(entry.depth, 2)) + (entry.hasChildren ? "+" : "");
   const node = entryPart(document, viewport,
     (entry.kind === "clip" && paths.clipRow[shape]) || paths.row[shape], entry, { shallow: true });
   node.setAttribute("role", "treeitem"); // r36's role; the lift does not carry role attributes.
   node.setAttribute("data-z44-parent", entry.parentRowId ?? "");
-  if (entry.hasChildren) node.setAttribute("aria-expanded", "true");
+  if (entry.hasChildren) node.setAttribute("aria-expanded", String(!(fold?.kind === "note" && fold.collapsed)));
   else node.removeAttribute("aria-expanded");
   if (entry.groupId) {
     node.setAttribute("data-z44-group-id", entry.groupId);
     node.setAttribute("data-z44-group-size", String(entry.groupSize));
   }
-  node.append(entryPart(document, viewport, entry.hasChildren ? paths.chev : paths.noChev, entry));
-  const checkbox = entryPart(document, viewport, paths.done, entry);
-  checkbox.checked = entry.completed;
-  node.append(checkbox);
+  const chevron = entryPart(document, viewport, fold || entry.hasChildren ? paths.chev : paths.noChev, entry);
+  if (fold) {
+    const noteFold = fold.kind === "note";
+    const id = noteFold ? entry.rowId : entry.groupId;
+    chevron.setAttribute(noteFold ? "data-z44-note-fold" : "data-z44-group-fold", id);
+    chevron.setAttribute("aria-expanded", String(!fold.collapsed));
+    chevron.setAttribute("aria-label", (fold.collapsed ? "Expand" : "Collapse") +
+      (noteFold ? " items under " + quoted(stashName(entry, 80)) : " saved group"));
+    chevron.textContent = fold.collapsed ? "▸" : "▾";
+    chevron.addEventListener("click", () => fold.toggle(id));
+  }
+  node.append(chevron);
+  if (entry.completed) node.setAttribute("data-z44-completed", "");
+  // The approved checklist applies to notes and standalone clips, not saved rows/groups.
+  if (entry.kind !== "row") {
+    const checkbox = entryPart(document, viewport, paths.done, entry);
+    checkbox.checked = entry.completed;
+    if (complete) checkbox.addEventListener("change", () => {
+      const next = checkbox.checked;
+      // Display the acknowledged saved value until the writer redraws.
+      checkbox.checked = entry.completed;
+      if (next !== entry.completed) void complete(entry, next);
+    });
+    node.append(checkbox);
+  }
   let content;
   if (entry.kind === "clip") {
     content = entryPart(document, viewport, paths.clipBox, entry, { shallow: true });
     const clip = entryPart(document, viewport, paths.clip, entry, { skip: noAttribution });
     clip.querySelectorAll("[aria-hidden]")[0].setAttribute("data-z44-picture-row", entry.rowId);
+    markPreview(clip, entry, "clip");
     content.append(clip);
     if (clipPresentation(entry.row).approximateTimes) content.append(approximateTimesMark(document));
   } else {
@@ -282,6 +354,8 @@ function renderEntry(document, viewport, entry, model) {
     if (entry.attachment) {
       const foot = entryPart(document, viewport, paths.foot, entry);
       const thumb = foot.querySelectorAll("[data-footthumb]")[0];
+      markPreview(thumb, entry, "attachment");
+      markPreview(foot.querySelectorAll("[data-foottitle]")[0], entry, "attachment");
       thumb.setAttribute("data-z44-nothumb", "");
       thumb.setAttribute("data-z44-picture-row", entry.attachment.row.id);
       if (entry.attachment.approximateTimes) foot.append(approximateTimesMark(document));
@@ -290,6 +364,8 @@ function renderEntry(document, viewport, entry, model) {
   }
   if (entry.kind === "row") {
     content.setAttribute("data-z44-saved-row", "1");
+    // One line only for a name too long to show whole. A shorter one wraps, so no word of it is hidden.
+    if (!entry.toldApartBy && stashName(entry, 80) !== entry.label) content.setAttribute("data-z44-long-name", "");
     const provenance = sourceSection(model, entry.rowId);
     if (provenance) {
       const line = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
@@ -326,13 +402,18 @@ export function paintZ44Picture(document, viewport, root, rowId, picture) {
   thumb.style.backgroundImage = 'url("' + picture + '")';
 }
 
-export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map()) {
+export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), preferences, folding = null, trial, putBack, checklist = null) {
   const projection = projectZ44(savedProject.head.document);
   if (!projection) throw Error("Invalid saved Stash projection");
   const breakdown = stashBreakdown(projection);
+  const restricted = ["viewer", "researcher"].includes(savedProject.headerContext?.role);
+  const complete = writable && !restricted ? checklist?.complete : null;
   const root = z44ChromePart(document, template, viewport, "data-cmt-stash", breakdown, true);
   root.append(z44ChromePart(document, template, viewport, "data-stashctl", breakdown));
-  if (!projection.count) root.append(z44ChromePart(document, template, viewport, "data-empty", breakdown));
+  const hide = root.querySelectorAll("[data-hidedone]")[0];
+  hide.checked = checklist?.hideCompleted === true;
+  if (checklist?.setHideCompleted) hide.addEventListener("change", () => checklist.setHideCompleted(hide.checked));
+  if (!projection.count && !trial?.pendingOut?.length) root.append(z44ChromePart(document, template, viewport, "data-empty", breakdown));
   const tree = z44ChromePart(document, template, viewport, "data-tree", breakdown, true);
   tree.setAttribute("role", "tree");
   tree.setAttribute("aria-label", "Stash items");
@@ -344,23 +425,40 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     const group = sectionPart(document, viewport, section.id === null ? paths.top :
       noItems ? paths.emptySection : paths.section, section, { shallow: true });
     group.setAttribute("data-z44-section-index", String(index));
-    if (section.id !== null) group.append(sectionPart(document, viewport, paths.header, section));
+    if (section.id !== null) {
+      const collapsed = Boolean(folding?.foldedSections?.has(section.id));
+      const header = sectionPart(document, viewport, paths.header, section, undefined, collapsed);
+      if (folding?.toggleSection) {
+        const toggle = header.querySelectorAll("[data-sechead]")[0];
+        toggle.setAttribute("data-z44-section-fold", section.id);
+        toggle.setAttribute("aria-expanded", String(!collapsed));
+        toggle.addEventListener("click", () => folding.toggleSection(section.id));
+      }
+      group.append(header);
+      if (collapsed) { tree.append(group); continue; }
+    }
     if (noItems && section.id !== null) group.append(sectionPart(document, viewport, paths.emptyMessage, section));
     let groupNode, previousGroup;
-    for (const entry of section.entries) {
+    for (const entry of visibleZ44Entries(section.entries, folding?.toggleNote ? folding.foldedNotes : null, hide.checked)) {
       if (!entry.groupId) {
-        group.append(renderEntry(document, viewport, entry, savedProject.head.document));
+        const noteFold = entry.kind === "note" && entry.hasChildren && folding?.toggleNote
+          ? { kind: "note", collapsed: Boolean(folding.foldedNotes?.has(entry.rowId)), toggle: folding.toggleNote }
+          : null;
+        group.append(renderEntry(document, viewport, entry, savedProject.head.document, noteFold, complete));
         previousGroup = null;
         continue;
       }
-      if (entry.groupId !== previousGroup) {
+      const first = entry.groupId !== previousGroup;
+      if (first) {
         groupNode = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
         groupNode.setAttribute("role", "group");
         groupNode.setAttribute("data-z44-group", entry.groupId);
         groupNode.setAttribute("aria-label", "Saved group · " + entry.groupSize + " rows");
         group.append(groupNode);
       }
-      groupNode.append(renderEntry(document, viewport, entry, savedProject.head.document));
+      const collapsed = Boolean(folding?.folded.has(entry.groupId));
+      if (first || !collapsed) groupNode.append(renderEntry(document, viewport, entry, savedProject.head.document,
+        first && folding ? { collapsed, toggle: folding.toggle } : null, complete));
       previousGroup = entry.groupId;
     }
     for (const saved of section.research) group.append(researchNode(document, saved));
@@ -368,5 +466,28 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     tree.append(group);
   }
   for (const [rowId, picture] of pictures) paintZ44Picture(document, viewport, root, rowId, picture);
-  return z44Inert(root, writable);
+  if (["viewer", "researcher"].includes(savedProject.headerContext?.role)) {
+    writable = false;
+    for (const marker of ["data-addsplit", "data-addsec", "data-secmorest", "data-secnote", "data-secclip", "data-more", "data-done"]) {
+      for (const control of root.querySelectorAll("[" + marker + "]")) control.remove();
+    }
+    // Preserve the content and the design's typography, but make the edit label static.
+    for (const marker of ["data-open", "data-footopen"]) {
+      for (const control of root.querySelectorAll("[" + marker + "]")) {
+        control.removeAttribute(marker);
+        control.removeAttribute("aria-label");
+        control.setAttribute("data-z44-readonly-content", "");
+        control.setAttribute("disabled", "");
+        control.setAttribute("tabindex", "-1");
+      }
+    }
+  }
+  root.setAttribute("data-audit-stash-folding", String(!!folding?.toggleSection));
+  z44Inert(root, writable, checklist);
+  const drop = renderStashDrop(document, savedProject, trial);
+  if (drop) tree.before(drop);
+  const pending = renderPendingStash(document, trial, sortingStashWritable(savedProject, trial), putBack);
+  if (pending) tree.prepend(pending);
+  wireStashSize(root, preferences);
+  return root;
 }

@@ -1,0 +1,62 @@
+/* #85: files from this Mac. The Library's own card, button and message colours; drawn only on
+   the Mac install, so the locked Library regions are unchanged everywhere else. */
+#next-side-panel [data-z46-bar],
+#next-side-panel [data-z46-list] {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  font: 500 12px/1.45 Inter, sans-serif;
+  color: #2b2f36;
+}
+#next-side-panel [data-z46-list]:empty { display: none; }
+#next-side-panel :is([data-z46-bar], [data-z46-list]) [hidden] { display: none; }
+#next-side-panel :is([data-z46-bar], [data-z46-list]) button {
+  justify-self: start;
+  min-height: 24px;
+  padding: 3px 10px;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #2b2f36;
+  font: 600 11.5px/1.3 Inter, sans-serif;
+  cursor: pointer;
+}
+#next-side-panel :is([data-z46-bar], [data-z46-list]) button:hover { border-color: #3f4650; }
+#next-side-panel :is([data-z46-bar], [data-z46-list]) button:focus-visible { outline: 2px solid #c49b50; outline-offset: 1px; }
+#next-side-panel :is([data-z46-bar], [data-z46-list]) button:disabled { cursor: not-allowed; opacity: .55; }
+#next-side-panel [data-z46-bar] button[data-z46-confirm] { background: #2b2f36; border-color: #2b2f36; color: #ffffff; }
+#next-side-panel [data-z46-panel] {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  background: #ffffff;
+}
+#next-side-panel [data-z46-panel][data-z46-alert] { border-color: #a68142; background: #fff8e8; }
+#next-side-panel [data-z46-panel] p { margin: 0; }
+#next-side-panel :is([data-z46-name], [data-z46-text] strong) { font-weight: 600; overflow-wrap: anywhere; }
+#next-side-panel :is([data-z46-facts], [data-z46-promise], [data-z46-note]) { color: #3f4650; }
+#next-side-panel [data-z46-actions] { display: flex; gap: 8px; margin-top: 4px; }
+#next-side-panel [data-z46-actions]:not(:has(button:not([hidden]))) { display: none; }
+#next-side-panel [data-z46-file] {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 10px;
+  padding: 8px;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  background: #ffffff;
+}
+#next-side-panel [data-z46-thumb] {
+  display: grid;
+  place-items: center;
+  height: 41px;
+  border-radius: 4px;
+  background: #dfe2e6 center / contain no-repeat;
+  font-size: 18px;
+}
+#next-side-panel [data-z46-text] { display: grid; gap: 3px; }
+#next-side-panel [data-z46-missing] { color: #8a4b12; font-weight: 600; }
+/* "Nothing in the Library yet" is about Research clips and quotes. Added files answer it. */
+#next-side-panel [data-z46-has-files] [data-z43-status="empty"] { display: none !important; }

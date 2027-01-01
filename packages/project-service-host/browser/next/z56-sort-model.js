@@ -5,6 +5,7 @@
 import { narrationRuns } from "./narration-data.js";
 import { isFootage, z32Kind } from "./z20-card-order.js";
 import { z32CardData } from "./z32-card-model.js";
+import { plainResearchCard } from "../plain-research-card.js";
 
 const text = value => typeof value === "string" && value.trim() ? value.trim() : null;
 const rowTypes = new Set(["narration", "direction", "visual_only"]);
@@ -34,15 +35,17 @@ function rowWords(block) {
   return { kind: "words", words };
 }
 
-function beatName(payload, pin) {
+export function beatName(payload, pin) {
   if (payload?.kind === "on_camera") return "On camera";
-  if (isFootage(payload, pin)) return text(payload.displayName) ?? text(pin?.video?.title) ?? "Footage";
+  if (isFootage(payload, pin)) return text(payload.displayName) ?? plainResearchCard(pin)?.title ?? text(pin?.video?.title) ?? "Footage";
   return z32CardData(payload, pin)?.detail ?? text(payload?.displayName) ?? "Visual";
 }
 
 function beat(rowId, payload, pin) {
   if (payload?.kind === "on_camera") return { kind: "on-camera", name: "On camera" };
+  const plain = plainResearchCard(pin);
   return { kind: "picture", rowId, payloadId: payload?.payloadId, payload, name: beatName(payload, pin),
+    ...(plain ? { plain } : {}),
     undefinedVisual: z32Kind(payload, pin) === "undefined" };
 }
 
@@ -77,8 +80,23 @@ export function distinctPhrase(words, others) {
   return words.slice(shared, shared + 5).join(" ").replace(/[.,;:!?]+$/u, "");
 }
 
+// Full inspection comes from the same trial block as the summary, preserving
+// whitespace, camera coverage and all visual beats rather than an excerpt.
+export function rowSummaryDetail(block, row) {
+  if (!block || block.id !== row.id) return null;
+  if (row.kind === "clip") {
+    const transcript = text(block.researchClip?.englishText) ?? text(block.researchClip?.loggedSelection?.text);
+    return { runs: [{ kind: "narration", text: transcript ?? "" }], beats: row.beats };
+  }
+  const runs = typeof block.text === "string" && block.text.length
+    ? narrationRuns(block) : [];
+  return { runs, beats: row.beats };
+}
+
 // r36 srtShort: the name Sorting gives a row in labels.
 export function rowName(row) {
+  const plain = row.beats[0]?.plain;
+  if (row.kind === "visual-only" && plain) return [row.beats[0].name, plain.range, plain.words].filter(Boolean).join(" · ");
   if (row.kind === "visual-only") return "Visual only · " + (row.beats[0]?.name ?? "no visual");
   const w = row.words.map(word => word.t);
   const core = w.length <= 10 ? w.join(" ") : w.slice(0, 5).join(" ") + " … " + w.slice(-5).join(" ");

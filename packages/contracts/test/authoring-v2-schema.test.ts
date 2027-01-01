@@ -910,6 +910,18 @@ describe("authoring v2 document and project-settings schemas", () => {
     expectDocumentValid(document);
     expect(validateScriptDocumentV2(document).valid).toBe(true);
 
+    const effect = { enabled: true, blur: .015, darken: .4 };
+    const withEffect = documentWithBlock(narrationBlock({ overlays: [{ ...overlay, backgroundEffect: effect }] }));
+    expectDocumentValid(withEffect);
+    const savedEffect = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(withEffect as Parameters<typeof serializeAuthoringDocumentV2>[0]));
+    expect(savedEffect.ok).toBe(true);
+    if (savedEffect.ok) expect(savedEffect.document.activeDraft.blocks[0]).toMatchObject({ overlayEvents: [{ backgroundEffect: effect }] });
+    const ordinaryGraphic = { id: overlay.id, payload: overlay.payload, timing: overlay.timing, version: overlay.version };
+    expectDocumentInvalid(documentWithBlock(narrationBlock({ overlays: [{ ...ordinaryGraphic, backgroundEffect: effect }] })));
+    for (const backgroundEffect of [{ ...effect, blur: -0.1 }, { ...effect, darken: 1.1 }, { ...effect, enabled: "yes" }, { ...effect, startFrame: 2 }]) {
+      expectDocumentInvalid(documentWithBlock(narrationBlock({ overlays: [{ ...overlay, backgroundEffect }] })));
+    }
+
     const serialized = serializeAuthoringDocumentV2(
       document as Parameters<typeof serializeAuthoringDocumentV2>[0],
     );
@@ -1320,6 +1332,24 @@ describe("authoring v2 document and project-settings schemas", () => {
     const unknownSettingsField = projectSettings();
     setAt(unknownSettingsField, ["schemaVersion"], "authoring-project-settings/v2");
     expectSettingsInvalid(unknownSettingsField);
+  });
+
+  it("accepts optional original visual cues with non-owning stable word references", () => {
+    const document = documentWithBlock();
+    const bundle = {
+      id: "00000000-0000-4000-8000-000000009001",
+      rows: [visualOnlyBlock("clip", { kind: "visual_only", selectedSourceRange: { startFrame: 0, durationFrames: 120 } })],
+      supportingItems: [],
+    };
+    const cue = { rowId: ids.narration, sectionId: null, startTokenId: ids.tokenOne,
+      endTokenId: ids.tokenTwo, tokenIds: [ids.tokenOne, ids.tokenTwo] };
+    expectDocumentValid({ ...document, stash: [bundle] });
+    expectDocumentValid({ ...document, stash: [{ ...bundle, originalVisualCue: cue }] });
+    for (const invalid of [null, {}, { ...cue, tokenIds: [] },
+      { ...cue, tokenIds: [ids.tokenOne, ids.tokenOne] }, { ...cue, startTokenId: "bad" },
+      { ...cue, extra: true }, { ...cue, sectionId: "bad" }]) {
+      expectDocumentInvalid({ ...document, stash: [{ ...bundle, originalVisualCue: invalid }] });
+    }
   });
 
   it("accepts optional exact historical section-end evidence only on a Stash bundle", () => {

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { canAddWallOfText } from "../../packages/project-service-host/browser/view.js";
 import { beginRowRange, chooseRowRange, captureRowRange, rowActionFor,
   matchesRowAction, sameRowIntent, rowDeleteNeedsConfirmation, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
 
@@ -113,7 +114,17 @@ test("blank narration keeps the no-confirm convention; authored content asks fir
   for (const extra of [{ text: "words" }, { text: "[direction]" }, { type: "direction", text: "" },
     { type: "visual_only" }, { plainDirection: true }, { state: "excluded" }, { notes: ["note"] }, { annotations: [{}] }, { performanceBeats: [{}] },
     { overlayEvents: [{}] }, { attachedFootage: {} }, { unattachedVisuals: [{}] }, { stashOrigin: {} },
+    ...["presenterReadings", "presenterPickups", "presenterCuts", "presenterShortlist", "presenterRemoved"].map(field => ({ [field]: [{}] })),
     { primaryVisualSequence: { slots: [{ payload: { kind: "visual" } }] } },
     { primaryVisualSequence: { slots: [{ payload: { kind: "on_camera", presenterChoiceId: "choice" } }] } },
   ]) assert.equal(rowDeleteNeedsConfirmation({ ...blank, ...extra }), true, JSON.stringify(extra));
+});
+
+test("#1965: an empty row that still holds take choices is not offered to become a picture", () => {
+  const blank = { type: "narration", state: "active", text: "", tokens: [], notes: [], overlayEvents: [], version: 1,
+    primaryVisualSequence: { version: 1, slots: [{ kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval" }] } };
+  assert.equal(canAddWallOfText(blank), true);
+  for (const field of ["presenterReadings", "presenterPickups", "presenterCuts", "presenterShortlist", "presenterRemoved"])
+    assert.equal(canAddWallOfText({ ...blank, [field]: [{}] }), false, field);
 });

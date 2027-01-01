@@ -298,11 +298,11 @@ The extension uses the Control key on a Mac too. You can change both at
 
 There are **two versions of the script editor** right now.
 
-- **The original editor** opens by default. It does the most, and it is the one
-  to use for real work today.
-- **The rebuilt editor** is the new design. Add `/next/` after the address to
-  see it, for example `…/next/?project=…`. Parts of it still say "Not available
-  yet". It will replace the original one when it is finished.
+- **The rebuilt editor** opens by default. It is the new design. Parts of it
+  still say "Not available yet".
+- **The original editor** is still available for tasks such as adding an audio
+  bed. From an open script, press **VERA** to go home, then **Use classic Authoring**. Its address
+  has `/classic` in it. Both editors open the same saved script.
 
 Everything below is about the original editor unless it says otherwise. The
 rebuilt one has its own section.
@@ -318,6 +318,7 @@ the normal sign-in.
 | **New script** | Type a **Project name** and press **Start script**. | Everyone | **Works** |
 | **Open a saved script** | Paste the script's address or its project ID. | Everyone in the project | **Works** |
 | Rename the project | Click the name beside **Project ·** at the top. | Producers | **Works** |
+| **Lock script for Editors** | A checkbox above the script, in both versions of the editor. While it is ticked only Producers can edit; everyone else can read and comment. | Producers | **Works, by test** |
 | Saving | Happens by itself as you type. The word **Saved** shows at the top. | — | **Works** |
 | **Aa** and **Thumbnails** sliders | Make the text or the pictures bigger. This changes only your own view. | Everyone | **Works** |
 
@@ -326,6 +327,7 @@ the normal sign-in.
 | Feature | What it does, and how to get there | State |
 | --- | --- | --- |
 | **+ Add row** | Adds a new row of narration. | **Works** |
+| **Spell check** | Misspelled words you type get a red underline. Right-click one for suggestions, **Add to project dictionary** or **Ignore**. Quotes and transcripts are never marked. | **Works, by test** |
 | ★ Split a row | Press `Tab` where you want the break. | **Works** |
 | Join two rows | Press `Backspace` at the very start of the second one. | **Works** |
 | ★ Selected-words bar | Select any words and a small bar appears: **Add visual**, **Make stage direction**, **Split into new row**, **Stash words**. | **Works** |
@@ -413,7 +415,7 @@ both editors, and a Viewer posted a reply in the rebuilt one.
 | --- | --- |
 | Live editing | Two people can type in the same script, even in the same row. |
 | Who is here | Names of the people in the script, and where they are. |
-| Working offline | Your typing is kept and joined up when you reconnect. |
+| Working offline | Your typing is kept and joined up when you reconnect, or when you sign in again and open the script. VERA says so once it’s saved. |
 | **Comments** | Discuss words, a picture, a row or the gap between rows. Mention people, reply, **Resolve** and **Reopen**. |
 | ★ **Show contributions** | Highlights what others changed since your last visit. |
 
@@ -430,7 +432,7 @@ both editors, and a Viewer posted a reply in the rebuilt one.
 
 | Feature | What it does | State |
 | --- | --- | --- |
-| ★ **Export prompter…** | Makes a plain text file of the spoken words for a teleprompter. It leaves out directions and the Stash. A second file records the beats. | **Works** to prepare both files. They were not downloaded. |
+| ★ **Export prompter…** | Makes a plain text file for a teleprompter: the spoken words, with every stage direction in square brackets. It leaves out the Stash. Words with no camera choice are labeled `[OC]`; nothing unfinished in the script stops it. A second file records the beats. | **Works** to prepare both files. They were not downloaded. |
 | **Latest build** | Shows problems from the last time the video was built, such as music that ends early. | **Works** when there is no build. The rest passes by test. |
 | ★ **Play while you wait** | A small game, Clip Breaker, made from your own script. It is offered while a long build runs. | **Works, by test** |
 
@@ -451,12 +453,13 @@ is **Seen in code only**.
 
 ## The rebuilt editor
 
-What worked on 23 December 2026, at `/next/`.
+What worked on 23 December 2026. It was tested at its old address, `/next/`,
+which still works. The table also includes later additions.
 
 | Feature | State |
 | --- | --- |
 | Typing, `Tab` to split, `Backspace` to join, Undo | **Works** in a small script. In a long sample script, saving stopped with **Sync failed** after a few edits. |
-| First row of an empty script | **Not yet**. There is no way to add one here; add it in the original editor. |
+| First row of an empty script | **Works, by test**. Use **Add row**. |
 | Selected-words bar | **Works** to open. It also has **Add comment**. |
 | **Library**: browse, search, filter, and a clip player | **Works** |
 | Placing a quote | **Partly**. The window opens and asks you to pick a spot. Placing one was not finished by hand. |
@@ -467,7 +470,10 @@ What worked on 23 December 2026, at `/next/`.
 | Stash a row | **Works** |
 | ★ **Sort rows** by keyboard | **Works** for selecting. Press `Space` to pick rows, `Shift+↑` `Shift+↓` for more, and `M` to choose where they go. |
 | ★ Running time | **Works**. The bottom bar estimates the video's length from your word count and reading speed. Click it to change the speed. |
-| **Project settings** | **Partly**. You can change the project name, reading speed, how long stills last, image zoom, image background, hiding black bars, the countdown before a Wall of Text, and highlights. Everything else is switched off. |
+| **Project settings** | **Partly**. You can change the project name, reading speed, how long stills last, image zoom, image background, hiding black bars, the countdown before a Wall of Text, and highlights. |
+| **Members** | On hosts that manage membership in Authoring, Producers can add members, change roles and remove members in **Project settings → Members**. A signed-in person without access can copy their member code from the script link and give it to a Producer. |
+| **Prompter** | Open **Prompter** above the script to download the saved script for a teleprompter, with its matching beat file. |
+| **Clip Breaker** | Build progress appears for the saved script. During a long build, choose **Play while you wait** to open the game. With reduced motion enabled, press `Space` or **Step ball** to advance play. |
 | **Report a problem** | **Works** to open (the bug button). Nothing was sent. |
 | **History** | **Works** to open, though it can take several seconds. |
 | **Comments** | **Works**. Opening a discussion and replying were both tried. |

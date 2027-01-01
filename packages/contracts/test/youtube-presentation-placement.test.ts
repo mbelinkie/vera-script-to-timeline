@@ -4,7 +4,9 @@ import type { ScriptDocumentV2, YouTubePresentationV2 } from "../src/generated/c
 import type { ResearchWordEvidence } from "../src/research-clip-client.js";
 import { presentationTimeBase, type ResearchPresentationTiming } from "../src/research-presentation-timing.js";
 import { evaluateYouTubePresentation } from "../src/youtube-presentation-evaluator.js";
-import { boundPrimaryFixture, researchId, researchMirroredNote, researchNestedNote, researchOccurrence, researchStashFixture } from "./issue-367-fixture.js";
+import { isDefaultYouTubeMoveV2, youtubePresentationModeV2, youtubeNarrationCoverageV2,
+  lookupYouTubeNarrationAnchorV2, youtubeNarrationCueProblemsV2 } from "../src/authoring-v2-youtube-presentation.js";
+import { boundPrimaryFixture, plainOccurrence, researchId, researchMirroredNote, researchNestedNote, researchOccurrence, researchStashFixture } from "./issue-367-fixture.js";
 
 const hash = `sha256:${"a".repeat(64)}`;
 function word(index: number) {
@@ -29,6 +31,162 @@ function fixture() {
   Object.assign(row.payload, { youtubePresentation: state });
   return { doc, row, state };
 }
+
+function narrationFixture() {
+  const { doc, row, slot } = boundPrimaryFixture();
+  if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
+  const payload = slot.payload;
+  row.text = "same same then end";
+  row.tokens = ["same", "same", "then", "end"].map((value, i) => {
+    const startOffset = [0, 5, 10, 15][i]!;
+    return { id: researchId(879000 + i), value, startOffset, endOffset: startOffset + value.length, spoken: true };
+  });
+  const coverage = () => youtubeNarrationCoverageV2(doc, row.id, slot.id, payload.payloadId);
+  const anchors = coverage();
+  const legacy = authored();
+  const state: YouTubePresentationV2 = {
+    ...legacy, frames: [], groups: [], narration: {
+      frames: [{ ...legacy.frames[0]!, first: anchors[1]!, last: anchors[2]! }],
+      groups: [{ ...legacy.groups[0]!, on: anchors[0]!, off: anchors[3]! }],
+    },
+  };
+  return { doc, row, slot, payload, coverage, anchors, state, cues: state.narration! };
+}
+
+describe("narration-clock YouTube presentation intent", () => {
+  it("round trips exact canonical anchors, rejects mixed or malformed intent, and never renders it using source timing", () => {
+    const { doc, row, payload, state, anchors } = narrationFixture();
+    expect(anchors.map(word => word.quotedWord)).toEqual(["same", "same", "then", "end"]);
+    expect(anchors[0]!.tokenId).not.toBe(anchors[1]!.tokenId);
+    expect(youtubePresentationModeV2(undefined, true)).toBe("narration");
+    expect(youtubePresentationModeV2(undefined, false)).toBe("source");
+    expect(youtubePresentationModeV2(authored(), true)).toBe("source");
+    expect(youtubePresentationModeV2(state, false)).toBe("narration");
+    expect(isDefaultYouTubeMoveV2(state)).toBe(false);
+    payload.youtubePresentation = state;
+    expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(doc))).toEqual({ ok: true, document: doc });
+    expect(resolveYouTubePresentationV2(state, timing()).status).toBe("review");
+    for (const corrupt of [
+      (next: YouTubePresentationV2) => { next.frames = presentation(920000).frames; },
+      (next: YouTubePresentationV2) => { next.narration!.frames[0]!.crop.x = 1280; },
+      (next: YouTubePresentationV2) => { next.narration!.groups[0]!.boxes[0].x = 1250; },
+      (next: YouTubePresentationV2) => { next.narration!.groups[0]!.boxes[0].id = next.narration!.frames[0]!.id; },
+      (next: YouTubePresentationV2) => { next.narration!.frames[0]!.id = row.id; },
+      (next: YouTubePresentationV2) => { Object.assign(next.narration!.frames[0]!.first, { affinity: "after" }); },
+    ]) {
+      const next = structuredClone(state);
+      corrupt(next);
+      payload.youtubePresentation = next;
+      expectRejected(doc);
+    }
+  });
+
+  it("uses only exact current covered spoken words, including surviving words whose covered order changes", () => {
+    const { doc, row, slot, payload, coverage, anchors, state, cues } = narrationFixture();
+    payload.youtubePresentation = state;
+    const lookup = (anchor: typeof anchors[number]) => lookupYouTubeNarrationAnchorV2(anchor, row, coverage());
+    expect(lookup(anchors[1]!)).toEqual({ ok: true, index: 1 });
+    expect(lookup({ ...anchors[1]!, tokenId: researchId(879999) })).toEqual({ ok: false, reason: "missing" });
+    expect(lookup({ ...anchors[1]!, quotedWord: "other" })).toEqual({ ok: false, reason: "rewritten" });
+    // The row it was saved in is history: the word's own ID decides, and an unknown word of another row stays outside.
+    expect(lookup({ ...anchors[1]!, blockId: researchId(879999) })).toEqual({ ok: true, index: 1 });
+    expect(lookup({ ...anchors[1]!, blockId: researchId(879999), tokenId: researchId(879998) })).toEqual({ ok: false, reason: "outside" });
+    // A real structural change: the first word is now On Camera, the clip begins on the second.
+    slot.relation = { kind: "sequential" };
+    slot.boundaryBefore = { kind: "spoken_word", anchor: anchors[1]! };
+    row.primaryVisualSequence!.slots.unshift({ id: researchId(879010), kind: "content", version: 1,
+      relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval" });
+    row.version++;
+    expect(coverage().map(anchor => anchor.tokenId)).toEqual(anchors.slice(1).map(anchor => anchor.tokenId));
+    expect(lookup(anchors[1]!)).toEqual({ ok: true, index: 0 });
+    expect(lookup(anchors[0]!)).toEqual({ ok: false, reason: "outside" });
+    expect(youtubeNarrationCueProblemsV2(cues, row, coverage())).toEqual([{ id: cues.groups[0]!.id, edge: "on", reason: "outside" }]);
+    expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(doc))).toEqual({ ok: true, document: doc });
+    const direction = structuredClone(row);
+    direction.tokens[1]!.spoken = false;
+    expect(lookupYouTubeNarrationAnchorV2(anchors[1]!, direction, coverage())).toEqual({ ok: false, reason: "outside" });
+    const duplicated = structuredClone(row);
+    duplicated.tokens[2]!.id = anchors[1]!.tokenId;
+    expect(lookupYouTubeNarrationAnchorV2(anchors[1]!, duplicated, coverage())).toEqual({ ok: false, reason: "ambiguous" });
+  });
+
+  it("keeps cues on the words the page still covers when its row is split or joined, and flags the rest", () => {
+    const { doc, row, slot, payload, anchors, state, cues } = narrationFixture();
+    payload.youtubePresentation = state;
+    // The page starts on the second word, so splitting there moves it to the new row.
+    slot.relation = { kind: "sequential" };
+    slot.boundaryBefore = { kind: "spoken_word", anchor: anchors[1]! };
+    row.primaryVisualSequence!.slots.unshift({ id: researchId(879010), kind: "content", version: 1,
+      relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval" });
+    cues.groups[0]!.on = anchors[1]!;
+    const problems = (document: typeof doc, rowId: string) => {
+      const owner = findYouTubePresentationOwnerV2(document, rowId, payload.payloadId)!;
+      expect(owner.payload.youtubePresentation).toEqual(state);
+      const current = document.activeDraft.blocks.find(item => item.id === rowId);
+      return youtubeNarrationCueProblemsV2(cues, current?.type === "narration" ? current : undefined,
+        youtubeNarrationCoverageV2(document, rowId, owner.slot!.id, payload.payloadId));
+    };
+    const edit = (document: typeof doc, command: Parameters<typeof applyRowEditV2>[2]) => {
+      const result = applyRowEditV2(document, document.rowEditRevision ?? 0, command);
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      expect(validateScriptDocumentV2(result.document).diagnostics).toEqual([]);
+      return result.document;
+    };
+    expect(problems(doc, row.id)).toEqual([]);
+    const newRowId = researchId(879020);
+    const split = edit(doc, { kind: "split_row", rowId: row.id, newRowId, at: { beforeTokenId: anchors[1]!.tokenId } });
+    expect(problems(split, newRowId)).toEqual([]);
+    const joined = edit(split, { kind: "join_rows", rowId: newRowId, direction: "previous", words: null });
+    expect(joined.activeDraft.blocks).toHaveLength(doc.activeDraft.blocks.length);
+    expect(problems(joined, row.id)).toEqual([]);
+    // Splitting inside the page leaves its last word behind in another row: only that cue needs review.
+    const inside = edit(doc, { kind: "split_row", rowId: row.id, newRowId, at: { beforeTokenId: anchors[3]!.tokenId } });
+    expect(problems(inside, row.id)).toEqual([{ id: cues.groups[0]!.id, edge: "off", reason: "missing" }]);
+  });
+
+  it("admits untimed narration gestures with exact proof, preserves stale intent after text edits, and permits explicit repair", () => {
+    const { doc, row, payload, anchors, cues } = narrationFixture();
+    const session = createRowEditSessionV2(doc);
+    const run = (edit: YouTubePresentationCommandV2["edit"], withProof = true) => {
+      const command = gesture(session.document, row.id, payload.payloadId, edit);
+      const trusted = { ...proof(session.document, command), timing: { status: "cue_only" as const } };
+      expect(validYouTubePresentationCommandV2(command)).toBe(true);
+      return session.apply(command, session.revision, undefined, withProof ? trusted : undefined);
+    };
+    const saved = () => findYouTubePresentationOwnerV2(session.document, row.id, payload.payloadId)!.payload.youtubePresentation!;
+    expect(run({ kind: "set_enabled", enabled: true }).ok).toBe(true);
+    expect(run({ kind: "set_authored", frames: presentation().frames, groups: [] }).ok).toBe(false);
+    expect(run({ kind: "set_narration_authored", ...cues }, false).ok).toBe(false);
+    const reversed = { ...cues, frames: [{ ...cues.frames[0]!, first: anchors[3]!, last: anchors[0]! }] };
+    expect(run({ kind: "set_narration_authored", ...reversed }).ok).toBe(false);
+    const overlap = { ...cues, frames: [...cues.frames, { ...cues.frames[0]!, id: researchId(879011) }] };
+    expect(run({ kind: "set_narration_authored", ...overlap }).ok).toBe(false);
+    expect(run({ kind: "set_narration_authored", ...cues }).ok).toBe(true);
+    expect(saved().narration).toEqual(cues);
+    expect(session.undo().ok).toBe(true);
+    expect(saved().narration).toBeUndefined();
+    expect(session.redo().ok).toBe(true);
+    expect(saved().narration).toEqual(cues);
+    const change = session.apply({ kind: "edit_narration_text", rowId: row.id, startOffset: 5, endOffset: 9,
+      insertedText: "new", editId: researchId(879012) });
+    expect(change.ok, JSON.stringify(change.diagnostics)).toBe(true);
+    expect(saved().narration).toEqual(cues);
+    const owner = findYouTubePresentationOwnerV2(session.document, row.id, payload.payloadId)!;
+    if (owner.row.type !== "narration" || !owner.slot) throw new Error("Expected narrated owner");
+    const current = youtubeNarrationCoverageV2(session.document, row.id, owner.slot.id, payload.payloadId);
+    expect(youtubeNarrationCueProblemsV2(cues, owner.row, current)).toEqual([
+      { id: cues.frames[0]!.id, edge: "first", reason: "rewritten" },
+    ]);
+    expect(run({ kind: "set_narration_authored", frames: cues.frames, groups: [] }).ok).toBe(true);
+    expect(run({ kind: "set_narration_authored", frames: [{ ...cues.frames[0]!, first: current[1]! }], groups: [] }).ok).toBe(true);
+    expect(run({ kind: "set_enabled", enabled: false }, false).ok).toBe(true);
+    expect(saved().narration?.frames[0]!.first).toEqual(current[1]);
+  });
+});
 function expectRejected(doc: unknown) {
   expect(validateScriptDocumentV2(doc).valid).toBe(false);
   expect(deserializeAuthoringDocumentV2(JSON.stringify(doc)).ok).toBe(false);
@@ -61,6 +219,13 @@ describe("saved YouTube presentation per placement", () => {
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(doc))).toEqual({ ok: true, document: doc });
   });
+  it("saves and reopens a framing past the page, its preset and the comment it was measured from", () => {
+    const { doc, state } = fixture();
+    Object.assign(state, { topComment: { revisionId: state.capture.revisionId, x: 32, y: 1510, width: 1200, height: 270, textRight: 460 } });
+    Object.assign(state.frames[0]!, { crop: { x: -579.047619047619, y: 0, width: 2438.095238095238 }, preset: "whole_player" });
+    expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(doc))).toEqual({ ok: true, document: doc });
+  });
   it("accepts one-word and adjacent holds, absent fade-out and empty authored state", () => {
     const { doc, state } = fixture();
     state.frames[0]!.last = word(0);
@@ -73,8 +238,12 @@ describe("saved YouTube presentation per placement", () => {
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
   });
   it.each([
-    ["crop overflow", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.x = 1000; }],
-    ["crop vertical overflow", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.y = 2800; }],
+    ["crop off the page", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.x = 1280; }],
+    ["crop too wide", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.width = 2561; }],
+    ["unknown framing", (s: ReturnType<typeof presentation>) => { Object.assign(s.frames[0]!, { preset: "close_up" }); }],
+    ["comment outside the page", (s: ReturnType<typeof presentation>) => { Object.assign(s, { topComment: { revisionId: s.capture.revisionId, x: 32, y: 2700, width: 1200, height: 270 } }); }],
+    ["comment text left of its comment", (s: ReturnType<typeof presentation>) => { Object.assign(s, { topComment: { revisionId: s.capture.revisionId, x: 32, y: 1510, width: 1200, height: 270, textRight: 20 } }); }],
+    ["crop below the page", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.y = 2880; }],
     ["crop min width", (s: ReturnType<typeof presentation>) => { s.frames[0]!.crop.width = 159; }],
     ["box overflow", (s: ReturnType<typeof presentation>) => { s.groups[0]!.boxes[0]!.x = 1200; }],
     ["box zero width", (s: ReturnType<typeof presentation>) => { s.groups[0]!.boxes[0]!.width = 0; }],
@@ -101,14 +270,14 @@ describe("saved YouTube presentation per placement", () => {
   it("rejects malformed parked geometry as fatal rather than a warning", () => {
     const { doc, clip } = researchStashFixture();
     const state = presentation();
-    state.frames[0]!.crop.x = 1000;
+    state.frames[0]!.crop.x = 1280;
     Object.assign(clip.payload, { youtubePresentation: state });
     expectRejected(doc);
   });
   it("rejects semantic corruption in waiting and overlay payloads", () => {
     const { doc, row } = boundPrimaryFixture();
     const broken = presentation();
-    broken.frames[0]!.crop.x = 1000;
+    broken.frames[0]!.crop.x = 1280;
     Object.assign(row.unattachedVisuals![0]!.payload, { youtubePresentation: broken });
     expectRejected(doc);
     const overlayRow = researchNestedNote(900500);
@@ -160,6 +329,14 @@ describe("saved YouTube presentation per placement", () => {
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
     mirror.frames[0]!.crop.x = 20;
     expectRejected(doc);
+  });
+  it("rejects a clip without transcript evidence, though an unresolved transcript clip may keep its page", () => {
+    const { doc } = fixture();
+    for (const [row, codes] of [[researchOccurrence(900600, false), []], [plainOccurrence(900600), ["RESEARCH_CLIP_INVALID"]]] as const) {
+      Object.assign(row.payload, { youtubePresentation: presentation() });
+      doc.activeDraft.blocks = [row];
+      expect(validateScriptDocumentV2(doc).diagnostics.map(({ code }) => code)).toEqual(codes);
+    }
   });
   it("rejects an ordinary non-Research clip owner", () => {
     const { doc, row } = fixture();
@@ -376,6 +553,25 @@ describe("atomic presentation gestures", () => {
       ...findYouTubePresentationOwnerV2(before, second.id, second.payload.payloadId)!.payload.youtubePresentation, enabled: false });
     expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document))).toEqual({ ok: true, document: session.document });
   });
+  it("enables an untimed default camera but rejects authored word cues without timing", () => {
+    const { doc } = researchStashFixture();
+    const row = researchOccurrence(950100);
+    doc.activeDraft.blocks = [row];
+    const session = createRowEditSessionV2(doc);
+    const enable = gesture(session.document, row.id, row.payload.payloadId, { kind: "set_enabled", enabled: true });
+    for (const reason of ["unbound_range", "invalid_range"] as const) {
+      expect(session.apply(enable, session.revision, undefined, {
+        ...proof(session.document, enable), timing: { status: "unavailable", reason },
+      }).ok).toBe(false);
+    }
+    const timing = { status: "cue_only" } as const;
+    expect(session.apply(enable, session.revision, undefined, { ...proof(session.document, enable), timing }).ok).toBe(true);
+    const saved = findYouTubePresentationOwnerV2(session.document, row.id, row.payload.payloadId)!;
+    expect(saved.payload.youtubePresentation).toMatchObject({ enabled: true, frames: [], groups: [] });
+    const { frames, groups } = authored();
+    const edit = gesture(session.document, row.id, row.payload.payloadId, { kind: "set_authored", frames, groups });
+    expect(session.apply(edit, session.revision, undefined, { ...proof(session.document, edit), timing }).ok).toBe(false);
+  });
   it("records the measured player on enable, and corrects or resets it as one Undo entry each", () => {
     const { doc } = researchStashFixture();
     const row = researchOccurrence(950100);
@@ -391,8 +587,11 @@ describe("atomic presentation gestures", () => {
       return session.apply(command, session.revision, undefined, { ...proof(session.document, command), ...extra });
     };
     expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: { ...measured, revisionId: researchId(999999) } }).ok).toBe(false);
-    expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: measured }).ok).toBe(true);
+    const measuredComment = { revisionId, x: 32, y: 1750, width: 1200, height: 324, textRight: 968 };
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredComment: { ...measuredComment, revisionId: researchId(999999) } }).ok).toBe(false);
+    expect(run({ kind: "set_enabled", enabled: true }, { measuredPlayer: measured, measuredComment }).ok).toBe(true);
     expect(saved().player).toEqual({ measured });
+    expect(saved().topComment).toEqual(measuredComment);
     const rect = { x: 0, y: 200, width: 1280, height: 720 };
     expect(run({ kind: "set_player", rect }).ok).toBe(true);
     expect(saved().player).toEqual({ measured, correction: { revisionId, ...rect } });
@@ -474,7 +673,7 @@ describe("atomic presentation gestures", () => {
       [cmd, { ...trusted, selectedSourceRange: { startFrame: 25, durationFrames: 35 } }],
       [cmd, { ...trusted, capture: { ...trusted.capture, revisionId: researchId(999999) } }],
       [cmd, { ...trusted, timing: { status: "cue_only" } }],
-      [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, crop: { x: 1200, y: 0, width: 640 } }], groups } }, trusted],
+      [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, crop: { x: 1280, y: 0, width: 640 } }], groups } }, trusted],
       [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, last: { ...word(1), ref: { ...word(1).ref, tokenId: "missing" } } }], groups } }, trusted],
     ] as [YouTubePresentationCommandV2, TrustedYouTubePresentationV2 | undefined][]) {
       const result = applyGesture(doc, command, evidence);
@@ -487,6 +686,30 @@ describe("atomic presentation gestures", () => {
     expect(session.apply(cmd).ok).toBe(false);
     expect(session.undoDepth).toBe(0);
   });
+  it.each<ResearchPresentationTiming>([{ status: "unavailable", reason: "missing_clock" }, { status: "cue_only" }])(
+    "saves the default camera without word timing, but nothing anchored to a word: %o", untimed => {
+      const { doc } = researchStashFixture();
+      const row = researchOccurrence(950100);
+      doc.activeDraft.blocks = [row];
+      const session = createRowEditSessionV2(doc);
+      const payloadId = row.payload.payloadId;
+      const run = (edit: YouTubePresentationCommandV2["edit"], evidence: ResearchPresentationTiming) => {
+        const command = gesture(session.document, row.id, payloadId, edit);
+        return session.apply(command, session.revision, undefined, { ...proof(session.document, command), timing: evidence });
+      };
+      const saved = () => findYouTubePresentationOwnerV2(session.document, row.id, payloadId)!.payload.youtubePresentation;
+      expect(run({ kind: "set_enabled", enabled: true }, untimed).ok).toBe(true);
+      expect(saved()).toMatchObject({ enabled: true, frames: [], groups: [] });
+      expect(run({ kind: "set_player", rect: { x: 0, y: 200, width: 1280, height: 720 } }, untimed).ok).toBe(true);
+      const { frames, groups } = authored();
+      for (const edit of [{ frames, groups: [] }, { frames: [], groups }]) {
+        expect(run({ kind: "set_authored", ...edit }, untimed).ok).toBe(false);
+      }
+      expect(saved()).toMatchObject({ frames: [], groups: [] });
+      expect(run({ kind: "set_authored", frames, groups }, timing(24, 36)).ok).toBe(true);
+      expect(run({ kind: "set_enabled", enabled: false }, untimed).ok).toBe(true);
+      expect(run({ kind: "set_enabled", enabled: true }, untimed).ok).toBe(false);
+    });
   it("retains presentation through trim and restore, without changing the authored IDs or anchors", () => {
     const { doc, row, state } = fixture();
     const trimmed = applyRowEditV2(doc, 0, { kind: "trim_research_clip", clipRowId: row.id, edge: "range", startFrame: 36, endFrame: 60 });

@@ -16,10 +16,12 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from test_inbound_decisions import example
+from vera_timeline_agent import inbound_write
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.observe_timeline_cli import _item_change
 from vera_timeline_agent.review_target_rules import inbound_review
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
+from vera_timeline_agent.v2_package import _compiler_hash
 
 Json = dict[str, Any]
 ROOT = Path(__file__).parent.parent
@@ -144,7 +146,28 @@ def expand(case: Json, history: Json) -> tuple[Json, Json]:
             cut = block.get("resolveCut", {})
             if "narrationAudioHash" in cut:
                 cut["narrationAudioHash"] = digest(cut["narrationAudioHash"])
+    case["baselineWordTiming"] = {
+        timing["blockId"]: timing
+        for timing in base["dependencies"]["narrationTimingMaps"]
+    }
     return frozen["dependencies"], base["dependencies"]
+
+
+def quiet_edges(case: Json) -> None:
+    """Every word is spoken in frames 30 to 60, so these trims only take silence."""
+    case["baselineWordTiming"] = {
+        row["rowId"]: {
+            "tokens": [
+                {
+                    "tokenId": f"{row['rowId']}-word",
+                    "quotedText": "word",
+                    "startTime": {"numerator": 30, "denominator": 24},
+                    "audibleEnd": {"numerator": 60, "denominator": 24},
+                }
+            ]
+        }
+        for row in case["baselineMap"]["rows"]
+    }
 
 
 def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
@@ -421,25 +444,11 @@ def test_round_trip() -> None:
                 assert script == original
                 continue
             if name == "C13":
-                assert script == reconcile_script(
-                    original, case, dict(reversed(answers.items())), history
-                )
-                for first, second in (("r6", "r7"), ("r7", "r6")):
-                    partial = reconcile_script(
-                        original,
-                        case,
-                        {uid(first): choice, uid(second): "Defer"},
-                        history,
-                    )
-                    remaining = dict(case, currentDocument=json.loads(partial))
-                    assert (
-                        reconcile_script(
-                            partial,
-                            remaining,
-                            {uid(first): "Keep current script", uid(second): choice},
-                            history,
-                        )
-                        == script
+                # One decision covers both rows; half of it can't be answered.
+                assert list(answers) == [uid("r6")]
+                with pytest.raises(ValueError, match="No decidable card"):
+                    reconcile_script(
+                        original, case, {**answers, uid("r7"): "Defer"}, history
                     )
             if name.startswith("C17"):
                 side = (
@@ -561,6 +570,146 @@ def _block(script: bytes, key: str) -> Json:
     return next(
         b for b in json.loads(script)["activeDraft"]["blocks"] if b["id"] == key
     )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "unchanged",
+        "trimmed",
+        "slipped",
+        "replaced",
+        "removed",
+        "script-combine",
+        "script-accept",
+    ],
+)
+def test_c12_merge_keeps_one_music_representation(change: str) -> None:
+    case, history, _ = _raw("C12")
+    span = {
+        "id": "M1",
+        "startRowId": "r8",
+        "endRowId": "r9",
+        "source": {
+            "mediaReferenceId": "media-harbor-tide-bed",
+            "artifactId": uid("c12-music-artifact"),
+            "artifactVersion": 1,
+            "contentHash": digest("c12-music"),
+        },
+        "settings": {"gainDb": -14},
+        "role": "music",
+    }
+    # The same source can be used in a different authored occurrence.
+    other = dict(deepcopy(span), id="M2", startRowId="r19", endRowId="r20")
+    other["settings"] = {"gainDb": -10}
+    for side in ("baselineDocument", "currentDocument"):
+        case[side]["rowAudioSpans"] = [deepcopy(span), deepcopy(other)]
+    for side in ("baselineManifest", "currentManifest"):
+        bed = next(e for e in case[side]["events"] if e["eventId"] == "music-M1")
+        bed["music"].update(endRowId="r9", requestedEndFrame=2700)
+        bed["recordRange"]["endFrame"] = 2700
+        bed["sourceRange"]["endFrame"] = 600
+        second = next(e for e in case[side]["events"] if e["eventId"] == "music-M2")
+        second["provenance"]["deliveredSourceHash"] = bed["provenance"][
+            "deliveredSourceHash"
+        ]
+    saved = next(
+        i
+        for r in case["baselineMap"]["rows"]
+        for i in r["items"]
+        if i["eventId"] == "music-M1"
+    )
+    saved.update(durationFrames=600, sourceEndFrame=600)
+    second_saved = next(
+        i
+        for r in case["baselineMap"]["rows"]
+        for i in r["items"]
+        if i["eventId"] == "music-M2"
+    )
+    second_saved.update(mediaId=saved["mediaId"], name=saved["name"])
+    delta = next(i for i in _row(case, "r8")["items"] if i.get("eventId") == "music-M1")
+    if change == "trimmed":
+        delta.update(
+            status=["trimmed"],
+            changes={
+                "durationFrames": {"before": 600, "after": 540},
+                "sourceEndFrame": {"before": 600, "after": 540},
+            },
+        )
+    elif change == "slipped":
+        delta.update(
+            status=["trimmed"],
+            changes={
+                "sourceStartFrame": {"before": 0, "after": 30},
+                "sourceEndFrame": {"before": 600, "after": 630},
+            },
+        )
+    elif change == "replaced":
+        delta.update(
+            status=["cannot tell"],
+            changes={
+                "mediaId": {
+                    "before": saved["mediaId"],
+                    "after": "media-replacement-bed",
+                },
+                "name": {"before": saved["name"], "after": "replacement-bed"},
+            },
+        )
+    elif change == "removed":
+        delta.update(status=["removed"], before=deepcopy(saved))
+    elif change.startswith("script-"):
+        case["currentDocument"]["rowAudioSpans"][0]["settings"]["gainDb"] = -8
+        bed = next(
+            e for e in case["currentManifest"]["events"] if e["eventId"] == "music-M1"
+        )
+        bed["music"]["gainDb"] = -8
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == ["r8"]
+    assert card["coveredRows"] == ["r8", "r9"]
+    assert "merge" in card["kinds"]
+    assert ("music" in card["kinds"]) == (
+        change in {"trimmed", "slipped", "replaced", "removed"}
+    )
+    for choice in ("Keep current script", "Defer"):
+        assert reconcile_script(original, case, {"r8": choice}, history) == original
+    choice = "Combine both changes" if change == "script-combine" else "Accept Resolve"
+    assert choice in card["choices"]
+    accepted = reconcile_script(original, case, {"r8": choice}, history)
+    document = json.loads(accepted)
+    assert len(document["activeDraft"]["blocks"]) == 24
+    native = [
+        c
+        for c in _block(accepted, "r8")["resolveCut"]["clips"]
+        if c["mediaId"] in {saved["mediaId"], "media-replacement-bed"}
+    ]
+    authored = [s for s in document["rowAudioSpans"] if s["id"] == "M1"]
+    assert [s for s in document["rowAudioSpans"] if s["id"] != "M1"] == [other]
+    if change in {"unchanged", "script-combine"}:
+        expected = deepcopy(case["currentDocument"]["rowAudioSpans"][0])
+        expected["endRowId"] = "r8"
+        assert authored == [expected]
+        assert not native
+    elif change == "removed":
+        assert not authored and not native
+    else:
+        assert not authored
+        (clip,) = native
+        assert clip["mediaId"] == (
+            "media-replacement-bed" if change == "replaced" else saved["mediaId"]
+        )
+        expected_range = {
+            "trimmed": (0, 540, 0, 540),
+            "slipped": (0, 600, 30, 630),
+            "replaced": (0, 600, 0, 600),
+            "script-accept": (0, 600, 0, 600),
+        }
+        assert (
+            clip["offset"],
+            clip["durationFrames"],
+            clip["sourceStartFrame"],
+            clip["sourceEndFrame"],
+        ) == expected_range[change]
 
 
 def test_c12_accept_merges_rows_and_preserves_live_references() -> None:
@@ -831,6 +980,7 @@ def test_blocked_only_review_reconciles_unchanged() -> None:
 
 def test_narration_head_trim_keeps_source_in_point() -> None:
     case, history, original = _raw("C02")
+    quiet_edges(case)
     item = next(i for i in _row(case, "r8")["items"] if i["eventId"] == "r8-a1-vo-r8")
     item["changes"] = {
         "sourceStartFrame": {"before": 0, "after": 12},
@@ -872,6 +1022,258 @@ def test_new_row_keeps_linked_audio() -> None:
     assert len(added) == 1
     clips = added[0]["resolveCut"]["clips"]
     assert sorted(c["trackKind"] for c in clips) == ["audio", "video"]
+
+
+def test_repeat_accept_gap_with_deferred_card(tmp_path: Path) -> None:
+    from vera_timeline_agent.review_memory import last_review, remember_review
+
+    case, history, original = _raw("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    gap[0]["durationFrames"] = 137
+    gap.insert(0, dict(gap[0], resolveItemId="copy", startFrame=1338))
+    assert [c["rows"] for c in inbound_review(case, history)["cards"]] == [
+        ["r4b"],
+        ["r4c"],
+    ]
+    first_answers = {"r4b": "Accept Resolve", "r4c": "Defer"}
+    first_review = inbound_review(case, history, first_answers)
+    first = reconcile_script(original, case, first_answers, history)
+    memory = tmp_path / "review.json"
+    remember_review(memory, first_review, case, history)
+    history = last_review(memory)
+    reopened = deepcopy(case)
+    reopened["currentDocument"] = json.loads(first)
+    original_ids = {b["id"] for b in case["currentDocument"]["activeDraft"]["blocks"]}
+    (accepted,) = [
+        b
+        for b in reopened["currentDocument"]["activeDraft"]["blocks"]
+        if b["id"] not in original_ids
+    ]
+    preview = inbound_review(reopened, history)
+    assert next(c for c in preview["cards"] if c["rows"] == ["r4c"])["carriedOver"]
+    answers = {"r4b": "Accept Resolve", "r4c": "Accept Resolve"}
+    second_review = inbound_review(reopened, history, answers)
+    second = reconcile_script(first, reopened, answers, history)
+    remember_review(memory, second_review, reopened, history)
+    blocks = json.loads(second)["activeDraft"]["blocks"]
+    assert sum(b["id"] == accepted["id"] for b in blocks) == 1
+    assert len({b["id"] for b in blocks}) == len(blocks)
+    # Accepting both at once is the reference for content and chronological order.
+    expected = json.loads(reconcile_script(original, case, answers))["activeDraft"][
+        "blocks"
+    ]
+    assert blocks == expected
+    added = [b for b in blocks if b["id"] not in original_ids]
+    assert [b["id"] for b in added] == [
+        uid(f"{case['currentDocument']['id']}:{item['resolveItemId']}")
+        for item in sorted(gap, key=lambda i: (i["startFrame"], i["resolveItemId"]))
+    ]
+    assert not last_review(memory)["deferred"]
+
+
+@pytest.mark.parametrize("linked_audio", [False, True])
+def test_repeat_accept_gap_is_byte_identical(linked_audio: bool) -> None:
+    case, history, original = _raw("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    if linked_audio:
+        picture = gap[0]
+        gap.append(
+            dict(
+                picture,
+                resolveItemId=picture["resolveItemId"] + "-audio",
+                trackKind="audio",
+                trackIndex=2,
+            )
+        )
+    (card,) = inbound_review(case, history)["cards"]
+    answers = {card["rows"][0]: "Accept Resolve"}
+    first = reconcile_script(original, case, answers, history)
+    reopened = deepcopy(case)
+    reopened["currentDocument"] = json.loads(first)
+    assert reconcile_script(first, reopened, answers, history) == first
+
+
+def _accepted_gap() -> tuple[Json, Json, Json, str]:
+    case, history, original = _raw("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    picture = gap[0]
+    gap.append(
+        dict(picture, resolveItemId="linked-audio", trackKind="audio", trackIndex=2)
+    )
+    (card,) = inbound_review(case, history)["cards"]
+    key = card["rows"][0]
+    old_ids = {b["id"] for b in case["currentDocument"]["activeDraft"]["blocks"]}
+    first = reconcile_script(original, case, {key: "Accept Resolve"}, history)
+    case["currentDocument"] = json.loads(first)
+    (row,) = [
+        b
+        for b in case["currentDocument"]["activeDraft"]["blocks"]
+        if b["id"] not in old_ids
+    ]
+    return case, history, row, key
+
+
+@pytest.mark.parametrize(
+    "edit", ["payload", "timing", "clip", "missing", "type", "extra", "duplicate"]
+)
+def test_gap_conflict_refuses_accept_even_if_preview_is_bypassed(
+    edit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, history, row, key = _accepted_gap()
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    if edit == "payload":
+        row["payload"]["source"]["text"] = "Edited placeholder"
+    elif edit == "timing":
+        row["visualOnlyTiming"]["durationOverrideMs"] += 100
+    elif edit == "clip":
+        row["resolveCut"]["clips"][0]["sourceStartFrame"] += 1
+    elif edit == "missing":
+        row["resolveCut"]["clips"].pop()
+    elif edit == "type":
+        row["type"] = "narration"
+    elif edit == "extra":
+        row["notes"] = ["My notes"]
+    else:
+        blocks.append(deepcopy(row))
+    original = json.dumps(case["currentDocument"], indent=3).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == [key]
+    assert card["state"] == "both_conflict" and not card["blocked"]
+    assert "already has a row" in card["cannotAccept"]
+    assert card["choices"] == ["Keep current script", "Defer"]
+    for answer in ("Accept Resolve", "Combine both changes"):
+        with pytest.raises(ValueError, match="Invalid choice"):
+            reconcile_script(original, case, {key: answer}, history)
+    for answer in card["choices"]:
+        assert reconcile_script(original, case, {key: answer}, history) == original
+    # A stale or future caller that bypasses the preview must still hit the
+    # independent guard on the actual mutable list, even for identical duplicates.
+    monkeypatch.setattr(
+        "vera_timeline_agent.inbound_write.inbound_review",
+        lambda *_: {
+            "cannotTell": [],
+            "canReconcile": True,
+            "cards": [dict(card, decision="Accept Resolve")],
+        },
+    )
+    with pytest.raises(ValueError, match="already has a row"):
+        reconcile_script(original, case, {key: "Accept Resolve"}, history)
+
+
+def test_gap_metadata_only_replay_preserves_bytes_and_review_pin() -> None:
+    case, history, row, key = _accepted_gap()
+    row.update(orderKey="a-custom-order", version=7)
+    original = json.dumps(case["currentDocument"], indent=3).encode()
+    answers = {key: "Accept Resolve"}
+    assert inbound_review(case, history, answers)["canReconcile"]
+    assert reconcile_script(original, case, answers, history) == original
+    with pytest.raises(ValueError, match="differs from the reviewed version"):
+        reconcile_script(
+            original.replace(b"a-custom-order", b"a-changed-order"),
+            case,
+            answers,
+            history,
+        )
+
+
+@pytest.mark.parametrize("edited_since", [True, False])
+@pytest.mark.parametrize("choice", ["Keep current script", "Defer"])
+def test_gap_conflict_does_not_prevent_accepting_deferred_gap(
+    tmp_path: Path, choice: str, edited_since: bool
+) -> None:
+    from vera_timeline_agent.review_memory import last_review, remember_review
+
+    case, history, original = _raw("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    gap[0].update(durationFrames=137, sourceEndFrame=137)
+    gap.append(dict(gap[0], resolveItemId="second-gap", startFrame=1338))
+    answers = {"r4b": "Accept Resolve", "r4c": "Defer"}
+    first = reconcile_script(original, case, answers, history)
+    memory = tmp_path / "review.json"
+    remember_review(memory, inbound_review(case, history, answers), case, history)
+    history = last_review(memory)
+    case["currentDocument"] = json.loads(first)
+    key = uid(f"{case['currentDocument']['id']}:{gap[0]['resolveItemId']}")
+    row = next(
+        b for b in case["currentDocument"]["activeDraft"]["blocks"] if b["id"] == key
+    )
+    if edited_since:
+        row["payload"]["source"]["text"] = "Edited since acceptance"
+    before = deepcopy(row)
+    edited = json.dumps(case["currentDocument"]).encode()
+    answers = {"r4b": choice, "r4c": "Accept Resolve"}
+    review = inbound_review(case, history, answers)
+    assert review["canReconcile"]
+    assert (review["cards"][0]["state"] == "both_conflict") == edited_since
+    assert review["cards"][1]["carriedOver"]
+    second = reconcile_script(edited, case, answers, history)
+    blocks = json.loads(second)["activeDraft"]["blocks"]
+    assert len({b["id"] for b in blocks}) == len(blocks)
+    assert len(blocks) == len(case["currentDocument"]["activeDraft"]["blocks"]) + 1
+    second_key = uid(f"{case['currentDocument']['id']}:second-gap")
+    ids = [b["id"] for b in blocks]
+    # The later clip follows the row accepted earlier, whatever its card says now.
+    assert ids.index(second_key) == ids.index(key) + 1
+    assert _block(second, key) == dict(before, orderKey=_block(second, key)["orderKey"])
+    assert (
+        _block(second, second_key)["resolveCut"]["clips"][0]["mediaId"]
+        == gap[1]["mediaId"]
+    )
+    remember_review(memory, review, case, history)
+    assert last_review(memory)["deferred"] == (["r4b"] if choice == "Defer" else [])
+
+
+@pytest.mark.slow
+def test_gap_saved_script_reopens_against_same_resolve_read(tmp_path: Path) -> None:
+    from test_inbound_cut_preservation import compile_inputs
+    from vera_timeline_agent.review_memory import last_review, remember_review
+
+    case, history = example("C04")
+    gap = case["observation"]["rows"][-1]["items"]
+    gap[0].update(durationFrames=137, sourceEndFrame=137)
+    gap.append(dict(gap[0], resolveItemId="second-gap", startFrame=1338))
+    sources = expand(case, history)
+    original = json.dumps(case["currentDocument"]).encode()
+    first_key, second_key = [
+        c["rows"][0] for c in inbound_review(case, history)["cards"]
+    ]
+    answers = {first_key: "Accept Resolve", second_key: "Defer"}
+    first_path = tmp_path / "first.json"
+    first_path.write_bytes(reconcile_script(original, case, answers, history))
+    memory = tmp_path / "review.json"
+    remember_review(memory, inbound_review(case, history, answers), case, history)
+    first = first_path.read_bytes()
+    reopened = deepcopy(case)
+    reopened["currentDocument"] = json.loads(first)
+    reopened["currentManifest"] = compile_inputs(bind(first, sources))
+    history = last_review(memory)
+    review = inbound_review(reopened, history)
+    assert [c["rows"][0] for c in review["cards"]] == [first_key, second_key]
+    assert review["cards"][1]["carriedOver"]
+    assert reconcile_script(first, reopened, answers, history) == first
+    answers[second_key] = "Accept Resolve"
+    second_path = tmp_path / "second.json"
+    second_path.write_bytes(reconcile_script(first, reopened, answers, history))
+    second = second_path.read_bytes()
+    compiled = compile_inputs(bind(second, sources))
+    ids = [
+        uid(f"{reopened['currentDocument']['id']}:{i['resolveItemId']}") for i in gap
+    ]
+    blocks = json.loads(second)["activeDraft"]["blocks"]
+    assert all(sum(b["id"] == key for b in blocks) == 1 for key in ids)
+    assert len(blocks) == len(case["currentDocument"]["activeDraft"]["blocks"]) + 2
+    for key in ids:
+        (event,) = [
+            e
+            for e in compiled["events"]
+            if e["kind"] == "resolve_clip" and e["provenance"].get("blockId") == key
+        ]
+        assert event["resolveClip"]["mediaId"] == gap[0]["mediaId"]
+        assert event["sourceRange"] == {"startFrame": 0, "endFrame": 137}
+    remember_review(
+        memory, inbound_review(reopened, history, answers), reopened, history
+    )
+    assert last_review(memory)["deferred"] == []
 
 
 def test_move_with_new_picture() -> None:
@@ -920,15 +1322,608 @@ def test_remove_row_with_its_music_bed() -> None:
     assert "r19" not in ids
 
 
+@pytest.mark.parametrize("join", ["exact", "edited", "partial"])
+def test_joined_away_row_cannot_be_restored(join: str) -> None:
+    case, history = example("C02")
+    expand(case, history)
+    quiet_edges(case)
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    survivor = next(b for b in blocks if b["id"] == uid("r7"))
+    removed = next(b for b in blocks if b["id"] == uid("r8"))
+    tokens = deepcopy(removed["tokens"])
+    if join == "edited":
+        tokens[0]["value"] = tokens[0]["value"].upper()
+    elif join == "partial":
+        tokens = tokens[:2]
+    offset = len(survivor["text"]) + 1
+    for token in tokens:
+        token["startOffset"] = offset
+        offset += len(token["value"])
+        token["endOffset"] = offset
+        offset += 1
+    survivor["text"] += " " + " ".join(t["value"] for t in tokens)
+    survivor["tokens"].extend(tokens)
+    blocks.remove(removed)
+    case["currentManifest"]["events"] = [
+        e
+        for e in case["currentManifest"]["events"]
+        if e["provenance"].get("blockId") != uid("r8")
+    ]
+    original = json.dumps(case["currentDocument"], indent=3).encode() + b"\n"
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == [uid("r8")]
+    assert card["state"] == "both_conflict"
+    assert not card["blocked"]
+    assert card["choices"] == ["Keep current script", "Defer"]
+    assert card["cannotAccept"]
+    for choice in card["choices"]:
+        assert (
+            reconcile_script(original, case, {uid("r8"): choice}, history) == original
+        )
+    for choice in ("Accept Resolve", "Combine both changes"):
+        with pytest.raises(ValueError, match="Invalid choice"):
+            reconcile_script(original, case, {uid("r8"): choice}, history)
+
+
+def _join_or_delete(
+    case: Json, *, join: bool, first: str = "r7", second: str = "r8"
+) -> None:
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    survivor = next(b for b in blocks if b["id"] == uid(first))
+    removed = next(b for b in blocks if b["id"] == uid(second))
+    if join:
+        offset = len(survivor["text"]) + 1
+        survivor["text"] += " " + removed["text"]
+        survivor["tokens"].extend(
+            {
+                **t,
+                "startOffset": t["startOffset"] + offset,
+                "endOffset": t["endOffset"] + offset,
+            }
+            for t in removed["tokens"]
+        )
+    blocks.remove(removed)
+    case["currentManifest"]["events"] = [
+        e
+        for e in case["currentManifest"]["events"]
+        if e["provenance"].get("blockId") != uid(second)
+    ]
+
+
+def _forge_accept(
+    monkeypatch: pytest.MonkeyPatch, case: Json, history: Json, key: str
+) -> None:
+    review = inbound_review(case, history)
+    card = next(c for c in review["cards"] if c["rows"][0] == uid(key))
+    assert "Accept Resolve" not in card["choices"]
+    card["decision"] = "Accept Resolve"
+    review["canReconcile"] = True
+    monkeypatch.setattr(inbound_write, "inbound_review", lambda *_: review)
+
+
+@pytest.mark.parametrize(
+    "scenario,first,second", [("C02", "r7", "r8"), ("C12", "r8", "r9")]
+)
+def test_writer_refuses_forged_join_accept(
+    monkeypatch: pytest.MonkeyPatch, scenario: str, first: str, second: str
+) -> None:
+    case, history = example(scenario)
+    expand(case, history)
+    quiet_edges(case)
+    _join_or_delete(case, join=True, first=first, second=second)
+    _forge_accept(monkeypatch, case, history, second if scenario == "C02" else first)
+    original = json.dumps(case["currentDocument"]).encode()
+    with pytest.raises(ValueError, match="already in another script row"):
+        reconcile_script(original, case, {}, history)
+    assert json.loads(original) == case["currentDocument"]
+
+
+@pytest.mark.parametrize("stash_same_row", [True, False])
+def test_writer_refuses_forged_stash_accept(
+    monkeypatch: pytest.MonkeyPatch, stash_same_row: bool
+) -> None:
+    case, history = example("C02")
+    expand(case, history)
+    quiet_edges(case)
+    parked = deepcopy(
+        next(
+            b
+            for b in case["currentDocument"]["activeDraft"]["blocks"]
+            if b["id"] == uid("r8")
+        )
+    )
+    if not stash_same_row:
+        parked["id"] = uid("parked-other")
+    _join_or_delete(case, join=False)
+    case["currentDocument"]["stash"] = [{"rows": [parked]}]
+    _forge_accept(monkeypatch, case, history, "r8")
+    original = json.dumps(case["currentDocument"]).encode()
+    with pytest.raises(ValueError, match="in Stash"):
+        reconcile_script(original, case, {}, history)
+    assert json.loads(original) == case["currentDocument"]
+
+
+@pytest.mark.parametrize("kind", ["row", "token"])
+def test_writer_final_identity_guard_after_word_cut(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    case, history = example("C02")
+    expand(case, history)
+    quiet_edges(case)
+    _join_or_delete(case, join=False)
+    original = json.dumps(case["currentDocument"]).encode()
+
+    # Inject at the final editor boundary: the restore guard has already passed.
+    def duplicate_after_cut(document: Json, _cards: list[Json]) -> Json:
+        rows = document["activeDraft"]["blocks"]
+        row = next(b for b in rows if b["id"] == uid("r8"))
+        if kind == "row":
+            rows.append(deepcopy(row))
+        else:
+            row["tokens"].append(deepcopy(row["tokens"][0]))
+        return document
+
+    monkeypatch.setattr(inbound_write, "_cut_words", duplicate_after_cut)
+    with pytest.raises(ValueError, match="duplicate row/token identity"):
+        reconcile_script(original, case, {uid("r8"): "Accept Resolve"}, history)
+
+
+def compile_reconciliation_inputs(document: Path, dependencies: Path) -> Json:
+    """Use the actual compiler core, without the bridge's separate media-needs pass.
+
+    These synthetic Resolve-cut inputs bind native clips rather than authored
+    media. The media-needs CLI does not pass native track slots to its planner.
+    """
+    result = subprocess.run(
+        [
+            "node",
+            "--input-type=module",
+            "--eval",
+            """
+import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
+const directory = new URL('./packages/contracts/src/', import.meta.url).href;
+registerHooks({resolve(specifier, context, nextResolve) {
+  return nextResolve(context.parentURL?.startsWith(directory) &&
+    specifier.startsWith('./') && specifier.endsWith('.js')
+    ? specifier.slice(0,-3) + '.ts' : specifier, context);
+}});
+const {compileTimelineV2} = await import(
+  './packages/contracts/src/compiler-core-v2.ts');
+const [document, dependencies] = process.argv.slice(1)
+  .map(p => JSON.parse(readFileSync(p, 'utf8')));
+console.log(JSON.stringify(compileTimelineV2(document, dependencies)));
+""",
+            str(document),
+            str(dependencies),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    compiled: Json = json.loads(result.stdout)
+    assert compiled["ok"], compiled.get("diagnostics")
+    assert compiled["report"]["status"] == "ready", compiled["report"]["diagnostics"]
+    return compiled
+
+
+def _repeat_row_text(case: Json) -> None:
+    # Independently authored repeated words, not a join: expand assigns
+    # distinct identities to tokens in each row.
+    for side in ("baselineDocument", "currentDocument"):
+        blocks = case[side]["activeDraft"]["blocks"]
+        first = next(b for b in blocks if b["id"] == "r7")
+        second = next(b for b in blocks if b["id"] == "r8")
+        first["text"] += " " + second["text"]
+
+
+def test_accept_resolve_restores_deleted_row_with_repeated_text() -> None:
+    case, history = example("C02")
+    _repeat_row_text(case)
+    expand(case, history)
+    quiet_edges(case)
+    _join_or_delete(case, join=False)
+    original = json.dumps(case["currentDocument"]).encode()
+    (card,) = inbound_review(case, history)["cards"]
+    assert card["rows"] == [uid("r8")]
+    assert "Accept Resolve" in card["choices"]
+    saved = reconcile_script(original, case, {uid("r8"): "Accept Resolve"}, history)
+    rows = json.loads(saved)["activeDraft"]["blocks"]
+    first = next(b for b in rows if b["id"] == uid("r7"))
+    second = next(b for b in rows if b["id"] == uid("r8"))
+    assert second["text"] in first["text"]
+    assert rows.index(second) == rows.index(first) + 1
+    old = next(
+        b
+        for b in case["baselineDocument"]["activeDraft"]["blocks"]
+        if b["id"] == uid("r8")
+    )
+    assert second["tokens"] == old["tokens"]
+    ids = [t["id"] for b in rows for t in b.get("tokens", [])]
+    assert len(ids) == len(set(ids))
+
+
+@pytest.mark.parametrize(
+    ("join", "repeat"), [(True, False), (False, False), (False, True)]
+)
+@pytest.mark.slow
+def test_saved_v2_join_or_deletion_is_valid_and_compiles(
+    tmp_path: Path, join: bool, repeat: bool
+) -> None:
+    case, history = example("C02")
+    if repeat:
+        _repeat_row_text(case)
+    sources = expand(case, history)
+    quiet_edges(case)
+    _join_or_delete(case, join=join)
+    document = case["currentDocument"]
+    document["liveContentHash"] = _compiler_hash(
+        {k: v for k, v in document.items() if k != "liveContentHash"}
+    )
+    original = json.dumps(document).encode()
+    # Recompile the joined/deleted draft, not an abbreviated manifest.
+    current = bind(original, sources)
+    current_path = tmp_path / "current.json"
+    current_path.write_bytes(original)
+    dependencies = tmp_path / "dependencies.json"
+    dependencies.write_text(json.dumps(current["dependencies"]))
+    case["currentManifest"] = compile_reconciliation_inputs(current_path, dependencies)[
+        "manifest"
+    ]
+    card = next(
+        c for c in inbound_review(case, history)["cards"] if c["rows"][0] == uid("r8")
+    )
+    if join:
+        assert card["choices"] == ["Keep current script", "Defer"]
+        with pytest.raises(ValueError, match="Invalid choice"):
+            reconcile_script(original, case, {uid("r8"): "Accept Resolve"}, history)
+    answers = {
+        c["rows"][0]: (
+            "Accept Resolve"
+            if not join and c["rows"][0] == uid("r8")
+            else "Keep current script"
+        )
+        for c in inbound_review(case, history)["cards"]
+        if not c["blocked"]
+    }
+    saved = reconcile_script(original, case, answers, history)
+    if join:
+        assert saved == original
+    restored = json.loads(saved)
+    rows = restored["activeDraft"]["blocks"]
+    baseline = next(
+        b
+        for b in case["baselineDocument"]["activeDraft"]["blocks"]
+        if b["id"] == uid("r8")
+    )
+    for token in baseline["tokens"]:
+        assert (
+            sum(t["id"] == token["id"] for b in rows for t in b.get("tokens", [])) == 1
+        )
+    assert sum(b["id"] == uid("r8") for b in rows) == (0 if join else 1)
+    if not join:
+        assert [b["id"] for b in rows].index(uid("r8")) == [
+            b["id"] for b in rows
+        ].index(uid("r7")) + 1
+    target = tmp_path / "saved.json"
+    target.write_bytes(saved)
+    validated = subprocess.run(
+        [
+            "node",
+            str(ROOT / "packages/contracts/src/script-validator-cli.ts"),
+            str(target),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert validated.returncode == 0, validated.stdout + validated.stderr
+    dependencies.write_text(json.dumps(bind(saved, sources)["dependencies"]))
+    result = compile_reconciliation_inputs(target, dependencies)
+    assert result["report"]["status"] == "ready"
+    assert not result["report"]["diagnostics"]
+
+
 def test_accept_resolve_restores_row_the_script_deleted() -> None:
     case, history, _ = _raw("C02")
-    case = deepcopy(case)
+    quiet_edges(case)
     blocks = case["currentDocument"]["activeDraft"]["blocks"]
     blocks[:] = [b for b in blocks if b["id"] != "r8"]
     original = json.dumps(case["currentDocument"]).encode()
     card = inbound_review(case, history)["cards"][0]
     assert card["state"] == "both_conflict"
+    assert "Accept Resolve" in card["choices"]
     script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
     ids = [b["id"] for b in json.loads(script)["activeDraft"]["blocks"]]
     assert ids.index("r8") == ids.index("r7") + 1
     assert "resolveCut" in _block(script, "r8")
+
+
+def _choices(row: Json, name: str) -> Json:
+    """Take choices as the script page saves them (#1965), without word checks."""
+    # The abbreviated harbour fixtures have no tokens.
+    count = len(row["text"].split())
+    ids = [token["id"] for token in row.get("tokens", [])] or [uid(f"{name}-word")]
+    first, last = ids[0], ids[-1]
+    return {
+        "presenterReadings": [
+            {
+                "id": uid(f"{name}-choice"),
+                "readingId": uid(f"{name}-reading"),
+                "words": {
+                    "startTokenId": first,
+                    "endTokenId": last,
+                    "from": 0,
+                    "to": count - 1,
+                    "wordMarks": "abcd" * count,
+                },
+                "chosenBy": "editor",
+            }
+        ],
+        "presenterShortlist": [{"id": uid(f"{name}-take")}],
+    }
+
+
+def test_merging_rows_in_resolve_keeps_both_rows_take_choices() -> None:
+    case, history = example("C12")
+    expand(case, history)
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    chosen = {}
+    for key in ("r8", "r9"):
+        row = next(b for b in blocks if b["id"] == uid(key))
+        chosen[key] = _choices(row, key)
+        row.update(deepcopy(chosen[key]))
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {uid("r8"): "Accept Resolve"}, history)
+    merged = _block(script, uid("r8"))
+    for field in ("presenterReadings", "presenterShortlist"):
+        assert merged[field] == chosen["r8"][field] + chosen["r9"][field]
+
+
+def test_accepting_resolve_over_a_script_edit_keeps_take_choices() -> None:
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    quiet_edges(case)
+    row = next(
+        b for b in case["currentDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    row["text"] += " Slowly."
+    chosen = _choices(row, "r8")
+    row.update(deepcopy(chosen))
+    original = json.dumps(case["currentDocument"]).encode()
+    card = inbound_review(case, history)["cards"][0]
+    assert card["state"].startswith("both_")
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    accepted = _block(script, "r8")
+    assert {field: accepted[field] for field in chosen} == chosen
+    # The rest of the row is the one Resolve was built from.
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    assert accepted["text"] == baseline["text"]
+
+
+def test_a_row_removed_in_resolve_hands_its_take_choices_to_the_row_above() -> None:
+    case, history, _ = _raw("C01")
+    case = deepcopy(case)
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    index = next(i for i, b in enumerate(blocks) if b["id"] == "r19")
+    blocks[index].update(_choices(blocks[index], "r19"))
+    above = next(b for b in reversed(blocks[:index]) if b.get("type") == "narration")
+    original = json.dumps(case["currentDocument"]).encode()
+    saved = next(r for r in case["baselineMap"]["rows"] if r["rowId"] == "r19")
+    _row(case, "r19")["items"] = [
+        {
+            "before": item,
+            "eventId": item["eventId"],
+            "resolveItemId": item["resolveItemId"],
+            "status": ["removed"],
+        }
+        for item in saved["items"]
+    ]
+    cards = inbound_review(case, history)["cards"]
+    answers = {c["rows"][0]: "Accept Resolve" for c in cards}
+    script = reconcile_script(original, case, answers, history)
+    (removed,) = _block(script, above["id"])["presenterRemoved"]
+    assert removed["text"] == blocks[index]["text"]
+    assert removed["readings"] == blocks[index]["presenterReadings"]
+
+
+def test_scripts_without_take_choices_gain_no_lists() -> None:
+    case, history, original = _raw("C02")
+    quiet_edges(case)
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    assert b"presenterRe" not in script
+
+
+def test_a_row_restored_by_resolve_takes_its_choices_back() -> None:
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    quiet_edges(case)
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    chosen = _choices(baseline, "r8")
+    baseline.update(deepcopy(chosen))
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    blocks[:] = [b for b in blocks if b["id"] != "r8"]
+    entry = {"id": uid("removed"), "readings": chosen["presenterReadings"]}
+    blocks[0]["presenterRemoved"] = [entry]
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    assert _block(script, "r8")["presenterReadings"] == chosen["presenterReadings"]
+    assert "presenterRemoved" not in _block(script, blocks[0]["id"])
+
+
+def _kept(name: str, chosen: Json, **more: list[Json]) -> Json:
+    """How the script page keeps the choices of a row it deleted."""
+    return {
+        "id": uid(f"{name}-removed"),
+        "text": "Deleted.",
+        "wordMarks": "----",
+        "place": {"afterTokenId": None, "beforeTokenId": None},
+        "readings": deepcopy(chosen["presenterReadings"]),
+        **deepcopy(more),
+    }
+
+
+def _pickup_and_flag(chosen: Json, name: str) -> tuple[Json, Json]:
+    """A pickup and a flagged cut on the words of the row's own choice."""
+    reading = chosen["presenterReadings"][0]
+    words = {k: v for k, v in reading["words"].items() if k not in ("from", "to")}
+    token = words["startTokenId"]
+    return (
+        {"id": uid(f"{name}-pickup"), "words": words, "note": "slower"},
+        {
+            "id": uid(f"{name}-cut"),
+            "at": {
+                "tokenId": token,
+                "fromReadingId": None,
+                "toReadingId": reading["readingId"],
+            },
+            "flag": {"note": "breath", "clearedTiming": False},
+        },
+    )
+
+
+def _restore_r8(
+    built: Json, kept: list[Json], instead: Json | None = None
+) -> tuple[Json, Json]:
+    """Delete r8 after the build, accept Resolve; return r8 and the keeper row."""
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    quiet_edges(case)
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    baseline.update(deepcopy(built))
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    index = next(i for i, b in enumerate(blocks) if b["id"] == "r8")
+    blocks[index : index + 1] = [instead] if instead else []
+    if kept:
+        blocks[0]["presenterRemoved"] = deepcopy(kept)
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    return _block(script, "r8"), _block(script, blocks[0]["id"])
+
+
+def test_a_restored_row_keeps_the_pickup_and_flag_made_after_the_build() -> None:
+    chosen = _choices({"text": "one two"}, "r8")
+    pickup, cut = _pickup_and_flag(chosen, "r8")
+    entry = _kept("r8", chosen, pickups=[pickup], cuts=[cut])
+    row, keeper = _restore_r8(chosen, [entry])
+    assert row["presenterReadings"] == chosen["presenterReadings"]
+    assert row["presenterPickups"] == [pickup]
+    assert row["presenterCuts"] == [cut]
+    assert row["presenterShortlist"] == chosen["presenterShortlist"]
+    assert "presenterRemoved" not in keeper
+
+
+def test_a_row_turned_into_pictures_brings_its_newer_choices_when_restored() -> None:
+    chosen = _choices({"text": "one two"}, "r8")
+    pickup, _ = _pickup_and_flag(chosen, "r8")
+    pictures = {"type": "visual_only", "id": "r8", "version": 9}
+    entry = _kept("r8", chosen, pickups=[pickup])
+    row, keeper = _restore_r8(chosen, [entry], pictures)
+    assert row["type"] == "narration"
+    assert row["presenterReadings"] == chosen["presenterReadings"]
+    assert row["presenterPickups"] == [pickup]
+    assert "presenterRemoved" not in keeper
+
+
+def test_a_restored_row_uses_the_take_chosen_after_the_build() -> None:
+    built = _choices({"text": "one two"}, "r8")
+    newer = deepcopy(built)
+    newer["presenterReadings"][0].update(id=uid("newer"), readingId=uid("take-2"))
+    row, keeper = _restore_r8(built, [_kept("r8", newer)])
+    assert row["presenterReadings"] == newer["presenterReadings"]
+    assert "presenterRemoved" not in keeper
+
+
+def test_a_choice_cleared_after_the_build_stays_cleared_when_restored() -> None:
+    built = _choices({"text": "one two"}, "r8")
+    pickup, _ = _pickup_and_flag(built, "r8")
+    entry = _kept("r8", {"presenterReadings": []}, pickups=[pickup])
+    row, keeper = _restore_r8(built, [entry])
+    assert "presenterReadings" not in row
+    assert row["presenterPickups"] == [pickup]
+    assert "presenterRemoved" not in keeper
+    # Cleared or given up altogether: nothing is kept, so nothing comes back.
+    row, _ = _restore_r8(built, [])
+    assert "presenterReadings" not in row
+
+
+def test_restoring_a_row_leaves_the_kept_choices_of_other_words_alone() -> None:
+    chosen = _choices({"text": "one two"}, "r8")
+    other = _choices({"text": "three four"}, "typed-later")
+    mixed = _kept(
+        "mixed",
+        {"presenterReadings": chosen["presenterReadings"] + other["presenterReadings"]},
+    )
+    untouched = _kept("other", _choices({"text": "five"}, "r7"))
+    row, keeper = _restore_r8(chosen, [mixed, untouched])
+    assert row["presenterReadings"] == chosen["presenterReadings"]
+    assert keeper["presenterRemoved"] == [
+        {**mixed, "readings": other["presenterReadings"]},
+        untouched,
+    ]
+
+
+def test_choices_that_share_an_id_are_all_restored() -> None:
+    chosen = _choices({"text": "one two"}, "r8")
+    pickup, _ = _pickup_and_flag(chosen, "r8")
+    second = {**pickup, "note": "louder"}
+    row, _ = _restore_r8(
+        chosen,
+        [
+            _kept("a", chosen, pickups=[pickup]),
+            _kept("b", {"presenterReadings": []}, pickups=[second]),
+        ],
+    )
+    assert [item["note"] for item in row["presenterPickups"]] == ["slower", "louder"]
+    assert len({item["id"] for item in row["presenterPickups"]}) == 2
+
+
+def test_the_only_narration_row_is_restored_with_the_choices_of_the_build() -> None:
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    quiet_edges(case)
+    baseline = next(
+        b for b in case["baselineDocument"]["activeDraft"]["blocks"] if b["id"] == "r8"
+    )
+    chosen = _choices(baseline, "r8")
+    baseline.update(deepcopy(chosen))
+    # With no narration row left, the script had nowhere to keep the choices.
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    blocks[:] = [b for b in blocks if b["type"] != "narration"]
+    original = json.dumps(case["currentDocument"]).encode()
+    answers = {
+        card["rows"][0]: "Accept Resolve"
+        for card in inbound_review(case, history)["cards"]
+    }
+    row = _block(reconcile_script(original, case, answers, history), "r8")
+    assert row["presenterReadings"] == chosen["presenterReadings"]
+
+
+def test_a_deleted_row_joined_in_resolve_brings_its_newer_choices() -> None:
+    case, history = example("C12")
+    expand(case, history)
+    baseline = next(
+        b
+        for b in case["baselineDocument"]["activeDraft"]["blocks"]
+        if b["id"] == uid("r9")
+    )
+    chosen = _choices(baseline, "r9")
+    baseline.update(deepcopy(chosen))
+    pickup, _ = _pickup_and_flag(chosen, "r9")
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    blocks[:] = [b for b in blocks if b["id"] != uid("r9")]
+    survivor = next(b for b in blocks if b["id"] == uid("r8"))
+    survivor["presenterRemoved"] = [_kept("r9", chosen, pickups=[pickup])]
+    original = json.dumps(case["currentDocument"]).encode()
+    script = reconcile_script(original, case, {uid("r8"): "Accept Resolve"}, history)
+    merged = _block(script, uid("r8"))
+    assert merged["presenterReadings"] == chosen["presenterReadings"]
+    assert merged["presenterPickups"] == [pickup]
+    assert "presenterRemoved" not in merged

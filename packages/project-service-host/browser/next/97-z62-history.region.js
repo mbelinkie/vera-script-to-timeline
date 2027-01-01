@@ -14,10 +14,12 @@ export function mountZ62(ctx, load = () => import("./z62-history.js")) {
   // The lazy panel independently pins each read and action to an acknowledged basis.
   // A script redraw takes the page's receipt away for a moment and gives it the next one.
   let receipt = saved;
-  const { requestHeaders, membershipVersion } = saved;
+  const { requestHeaders, membershipVersion, actorId } = saved;
+  const role = saved.headerContext?.role, mode = saved.headerContext?.mode;
   ctx.onScriptRedraw?.(() => {
     receipt = ctx.savedProject;
-    if (receipt.requestHeaders === requestHeaders && receipt.membershipVersion === membershipVersion) return;
+    if (receipt && receipt.requestHeaders === requestHeaders && receipt.membershipVersion === membershipVersion &&
+        receipt.actorId === actorId && receipt.headerContext?.role === role && receipt.headerContext?.mode === mode) return;
     // Renewed access: History reads again from the start with that, not the old one.
     dispose();
     void mountZ62(ctx, load);
@@ -42,15 +44,17 @@ export function mountZ62(ctx, load = () => import("./z62-history.js")) {
     onResize: render => { redraw = render; },
   });
   if (!current()) return;
-  return load().then(module => {
+  const reads = load().then(module => {
     if (current()) return module.mountHistory(late, saved, current, controller);
   });
+  if (!ctx.readyAfter?.(reads)) return reads;
 }
 
 export default {
   id: "z62-history",
   // It follows the script by itself, so a redraw never closes it or drops what is in it.
   persistOnScriptRemount: true,
+  view: "float",
   styleOrder: 162,
   shouldLoadStyles: ctx => Boolean(ctx.savedProject) && requestedFloat(ctx.params) === "history",
   styles: [
@@ -58,6 +62,7 @@ export default {
     "z62-checkpoint-label.generated.css",
     "z62-checkpoint-controls.generated.css",
     "z62-history.css",
+    "history-visual-compare.css",
   ],
   mount: mountZ62,
 };

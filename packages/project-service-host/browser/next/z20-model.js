@@ -1,5 +1,12 @@
 const rowTypes = new Set(["narration", "direction", "note_draft", "visual_only"]);
 
+// A row comment names a unique active row, not its current words or a visual.
+export function rowCommentAnchor(document, blockId) {
+  if (typeof blockId !== "string" || !blockId) return null;
+  const matches = document?.activeDraft?.blocks?.filter(block => block.id === blockId);
+  return matches?.length === 1 && rowTypes.has(matches[0].type) ? {kind: "block", blockId} : null;
+}
+
 // r36 names a row by its words, never by its number (cmOpening, cmUniqueName in
 // S03 Integrated Authoring r36). Bracketed directions are not words.
 const words = text => String(text ?? "").replace(/\[[^\]]*\]/gu, " ").replace(/\s+/gu, " ").trim()

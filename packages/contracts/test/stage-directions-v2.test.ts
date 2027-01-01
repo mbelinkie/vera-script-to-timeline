@@ -207,7 +207,7 @@ describe("paragraph layout in frozen narration rows", () => {
 
     const exported = exportPrompter(restored.document, { includeSectionNavigation: false, includeBeatNumbers: false });
     requireSuccess(exported);
-    expect(exported.text).toBe(`(OC)\n${text}\n`);
+    expect(exported.text).toBe(`[OC] ${text}\n`);
     expect(exported.sidecar.textSha256).toBe(digest(exported.text));
     expect(exportPrompter(restored.document, { includeSectionNavigation: false, includeBeatNumbers: false })).toEqual(exported);
   });
@@ -231,12 +231,12 @@ describe("paragraph layout in frozen narration rows", () => {
     expect(validateScriptDocumentV2(document).valid).toBe(true);
     const exported = exportPrompter(document, { includeSectionNavigation: false, includeBeatNumbers: false });
     requireSuccess(exported);
-    expect(exported.text).toBe("(OC)\nfirst\nline\n\n\nsecond line\n");
+    expect(exported.text).toBe("[OC] first\nline\n\n\nsecond line\n");
 
     row.text = "first\nline";
     const withoutTerminal = exportPrompter(document, { includeSectionNavigation: false, includeBeatNumbers: false });
     requireSuccess(withoutTerminal);
-    expect(withoutTerminal.text).toBe("(OC)\nfirst\nline\n\nsecond line\n");
+    expect(withoutTerminal.text).toBe("[OC] first\nline\n\nsecond line\n");
   });
 
   it("keeps a visible annotation cue anchored to a word after a paragraph break", () => {
@@ -251,7 +251,7 @@ describe("paragraph layout in frozen narration rows", () => {
     expect(validateScriptDocumentV2(document).valid).toBe(true);
     const exported = exportPrompter(document, { includeSectionNavigation: false, includeBeatNumbers: false });
     requireSuccess(exported);
-    expect(exported.text).toBe("(OC)\nhello\n[PERFORMANCE: Emphasize]\nworld\n\n");
+    expect(exported.text).toBe("[OC] hello\n[PERFORMANCE: Emphasize]\nworld\n\n");
     expect(exported.sidecar.textSha256).toBe(digest(exported.text));
     expect(exported.sidecar.beats.flatMap((beat) => beat.annotations).some((entry) => entry.id === id(970))).toBe(true);
   });
@@ -354,7 +354,8 @@ describe("paired stage-direction operations", () => {
     const exported = exportPrompter(saved.document, { includeSectionNavigation: true, includeBeatNumbers: false });
     if (!exported.ok) throw new Error(JSON.stringify(exported.diagnostics));
     expect(exported.text).toContain("hello");
-    expect(exported.text).not.toContain("blue");
+    expect(exported.text).toContain("[blue]");
+    expect(exported.sidecar.beats.map((beat) => beat.expectedText)).toEqual(["hello world"]);
     expect(exported.sidecar.beats.flatMap((beat) => beat.annotations).some((annotation) => annotation.id === annotationId && annotation.visibleInPrompter)).toBe(true);
 
     const commentUpdate = applyCommentOperationV2(comments, 1, {
@@ -439,7 +440,8 @@ describe("paired stage-direction operations", () => {
     expect(projectPrimarySequenceV2(edit.document).rows[0]!.tokens).toEqual([]);
     const exported = exportPrompter(edit.document, { includeSectionNavigation: true, includeBeatNumbers: false });
     if (!exported.ok) throw new Error(JSON.stringify(exported.diagnostics));
-    expect(exported.text).toBe("");
+    expect(exported.text).toBe("[quietly now]\n");
+    expect(exported.sidecar.beats).toEqual([]);
 
     const madeSpoken = applyStageDirectionEditV2(edit.document, directionRow.version, {
       kind: "make_spoken", blockId: row.id,

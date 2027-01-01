@@ -1,5 +1,6 @@
+import { recordingRead } from "./recording-read.js";
 import { row2Tab } from "./sidebar-navigation.js";
-export { row2States, row2State, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+export { row2States, row2State, row2Selected, row2Tab, sidebarPanel, tabAddress, closeExtrasAddress } from "./sidebar-navigation.js";
 
 // The locked stCount counts saved rows individually (including group members),
 // notes, clip cards and clips attached to notes. The current product additionally
@@ -42,14 +43,16 @@ export function activeCommentCount(panelView) {
 }
 
 // Counts the row shows. `null` is unknown, never guessed.
-// Show contributions has no read route yet (#356), so its count stays unknown.
+// Show contributions stays unknown until this person's catch-up has been read (#793).
 export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = undefined) {
+  const recording = recordingRead(savedProject);
   return {
     library: hiddenLibraryCounts === undefined ? libraryCount(savedProject?.libraryFootage, quotes) :
       libraryBadgeCount(hiddenLibraryCounts),
     stash: savedStashCount(savedProject?.head?.document),
     comments: activeCommentCount(savedProject?.commentPanelView),
-    contributions: null,
+    contributions: savedProject?.catchUp?.state.pendingCount ?? null,
+    ...(recording && { recording: recording.count, lastPrompter: recording.status?.lastPrompter }),
   };
 }
 
@@ -66,8 +69,8 @@ const plural = (count, one, many = one + "s") => count + " " + (count === 1 ? on
 // Paths come from the settled r36 slot inventory, identical at both sizes.
 // Viewer has fewer controls, so its History, Contributions and tab paths differ.
 // Labels are r36's own wording (fpBtnAria, stashBtnAria, cmViewBtnAria, cxBtnAria).
-export function row2Bindings(state, counts) {
-  const viewer = state === "role-viewer" || state === "viewer-comments";
+export function row2Bindings(state, counts, viewport) {
+  const viewer = state === "role-viewer" || state.startsWith("viewer-");
   const tab = row2Tab(state);
   const history = viewer ? "0.1" : "0.3";
   const contributions = viewer ? "0.2" : "0.4";
@@ -88,7 +91,8 @@ export function row2Bindings(state, counts) {
     [contributions + ":data-cxbtn"]: "1",
     [contributions + ":aria-label"]: "Show contributions" + (pending === null ? ", count unavailable" :
       pending ? ", " + pending + " unreviewed changes by others" : "") + ". Shows the contributions bar.",
-    [contributions + ".0.0:text"]: "Show contributions",
+    // Shorter in a small window, so every button fits (Prompter r3, picture 1b). The spoken name stays whole.
+    [contributions + ".0.0:text"]: viewport === "1024x768" ? "Contributions" : "Show contributions",
     [contributions + ".1:data-cxpend"]: "1",
     [contributions + ".1.0.0:text"]: pending === null ? unknown : String(pending),
     [tabs + ":data-r33side"]: "1",
@@ -128,6 +132,23 @@ export function row2Bindings(state, counts) {
     "0.1.0:text": "Sort rows",
   });
   return values;
+}
+
+// The Recording tab (S03 Recording Status r6.3, #1929) is not in r36: these fill a second Comments tab.
+export function recordingBindings(state, counts) {
+  const tab = state === "role-viewer" || state.startsWith("viewer-") ? "0.4.2" : "0.6.2", count = counts.recording ?? null;
+  return { ...row2Bindings(state, counts),
+    [tab + ":aria-label"]: (count === null ? "Recording, count unavailable. " : "Recording, " + plural(count, "passage") + " to record. ") +
+      (row2Tab(state) === "recording" ? "Closes" : "Opens") + " the recording list in the sidebar.",
+    [tab + ".0.0:text"]: "Recording",
+    [tab + ".1.0.0:text"]: count === null ? "—" : String(count),
+  };
+}
+
+// The Prompter button (r3, #2010) is not in r36: these fill a second Build button.
+export function prompterBindings(state, counts) {
+  const build = state === "role-viewer" || state.startsWith("viewer-") ? "0.6" : "0.8";
+  return { ...row2Bindings(state, counts), [build + ".0.0:text"]: "Prompter" };
 }
 
 // Badges r36 leaves out: the Library count it cannot read (fpCountOn), and the

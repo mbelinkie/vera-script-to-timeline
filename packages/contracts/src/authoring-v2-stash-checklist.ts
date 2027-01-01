@@ -1,4 +1,5 @@
 import type { NarrationBlockV2, ScriptDocumentV2, StashChecklistV2, StashOutlineEntryV2 } from "./generated/contracts-v2.js";
+import { withoutPresenterChoicesV2 } from "./presenter-choices.js";
 
 type StashRow = NonNullable<ScriptDocumentV2["stash"]>[number]["rows"][number];
 
@@ -94,14 +95,17 @@ export function copyStashNoteAsSpokenV2(note: NarrationBlockV2, seed: string): N
   };
   const copyPresentation = (state: import("./generated/contracts-v2.js").YouTubePresentationV2) => {
     const copy = structuredClone(state);
-    for (const frame of copy.frames) frame.id = presentationId(frame.id);
-    for (const group of copy.groups) {
+    // Narration cues name this row's own words, which the copy has renamed.
+    if (copy.narration) copy.narration = replace(copy.narration) as NonNullable<typeof copy.narration>;
+    for (const frame of [...copy.frames, ...copy.narration?.frames ?? []]) frame.id = presentationId(frame.id);
+    for (const group of [...copy.groups, ...copy.narration?.groups ?? []]) {
       group.id = presentationId(group.id);
       for (const box of group.boxes) box.id = presentationId(box.id);
     }
     return copy;
   };
-  const copied = replace(note) as NarrationBlockV2;
+  // The copy is unrecorded until someone chooses a take for it; the note keeps its choices.
+  const copied = replace(withoutPresenterChoicesV2(note)) as NarrationBlockV2;
   copied.orderKey = `stash-copy-${copied.id}`;
   delete copied.stashOrigin;
   delete copied.stashChecklist;

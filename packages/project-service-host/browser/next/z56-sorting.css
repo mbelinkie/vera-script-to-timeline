@@ -5,15 +5,6 @@
   margin-top: -0.0625px;
 }
 
-/* The empty startup message follows the nav in the shell. In Sorting
-   reserve r36's title bar above the nav instead of two paragraph margins
-   between Back and the toolbar. */
-#next-frame:has(> #next-sort-toolbar) > #next-status:empty {
-  order: -1;
-  margin-block: 0;
-  flex: 0 0 var(--titlebar-h);
-}
-
 /* r36's style-hover and style-focus for the Sorting list (S03 Integrated Authoring r36.dc.html, lines 524-560). */
 #next-sort-body [data-osechandle]:hover,
 #next-sort-body [data-ocollapse]:hover {
@@ -27,8 +18,10 @@
   outline: 2px solid #c49b50;
   outline-offset: -2px;
 }
-#next-sort-body [data-orow]:focus-visible {
+#next-sort-body [data-orow]:focus-visible,
+#next-sort-body [data-orow][aria-expanded="true"]:focus {
   outline: 2px solid #c49b50;
+  outline-offset: -2px;
 }
 #next-sort-body [data-ogutter]:hover {
   background: #1c2028;
@@ -41,6 +34,16 @@
 #next-sort-body [data-otile="picture"] {
   background-size: cover;
   background-position: center;
+}
+
+#next-sort-body [data-orow]:has([data-z56-clip-details]) {
+  grid-template-rows: minmax(38px, auto);
+}
+#next-sort-body [data-z56-clip-details] {
+  height: auto;
+  min-height: 36px;
+  padding: 2px;
+  overflow-wrap: anywhere;
 }
 
 /* Not wired yet: the control looks exactly as designed and says so only on
@@ -120,3 +123,32 @@
 }
 [data-z56-dialog] button:focus-visible { outline: 2px solid #c49b50; }
 [data-z56-dialog] button[data-oaccept] { color: #f4e1b9; border-color: #c49b50; }
+
+/* r36 expanded occurrence: a light row under the unchanged dark summary.
+   Inspection is deliberately not a second live authoring surface. */
+#next-sort-body [data-orow][aria-expanded="true"]:not([data-z56-selected]) {
+  background: #171a20;
+  border-bottom-color: transparent;
+}
+#next-sort-body [data-z56-detail] {
+  min-width: 0;
+  position: relative;
+  margin: 0 26px 10px 72px;
+  padding: 8px 10px;
+  border: 1px solid #d8dbdf;
+  border-top: none;
+  border-radius: 0 0 6px 6px;
+  background: #fff;
+  color: #16181c;
+  /* This is a read-only inspection, not a second authoring surface. */
+  pointer-events: none;
+}
+#next-sort-body [data-z56-detail] * { pointer-events: none !important; }
+#next-sort-body [data-z56-detail] [data-z35-card-gap] {
+  display: flex;
+  min-height: 10px;
+}
+#next-sort-body [data-obody][aria-disabled="true"] { cursor: default; }
+/* The words cannot be scrolled in here, so the box grows to hold all of them. */
+#next-sort-body [data-z56-detail] [data-z32-kind="wall-of-text"] textarea { field-sizing: content; resize: none; }
+#next-sort-body [data-z56-detail] [data-z32-kind="wall-of-text"] summary { display: none; }

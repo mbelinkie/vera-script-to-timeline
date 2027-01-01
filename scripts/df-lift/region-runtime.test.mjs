@@ -235,6 +235,60 @@ test("first breakpoint crossing restores both variants before region layout, wit
   }
 });
 
+test("the page and isolated History root restore only their own styles before resizing", async () => {
+  const document = styleDocument();
+  document.documentElement = { dataset: { nextFiles: "/published/next/" } };
+  const historyStatic = {};
+  const shadow = { adoptedStyleSheets: [historyStatic] };
+  const pageEnv = { ...fixture(), document };
+  const historyEnv = { ...fixture(), document, styleRoot: shadow };
+  historyEnv.compact.matches = true;
+
+  const pageSeen = [], historySeen = [];
+  const page = createRegionRuntime(pageEnv, [{
+    ...descriptor("page", 10, ctx => ctx.onResize(() => pageSeen.push(document.css))),
+    styles: ["page.generated.css"],
+  }]);
+  const history = createRegionRuntime(historyEnv, [{
+    ...descriptor("history", 10, ctx => ctx.onResize(() => historySeen.push(shadow.adoptedStyleSheets[1].css))),
+    styles: ["history.generated.css"],
+  }]);
+  page.prepare();
+  history.prepare();
+
+  const pageReady = page.loadBaseStyles(), historyReady = history.loadBaseStyles();
+  const historyWide = viewportRule("1280x800", "history"), historyNarrow = viewportRule("1024x768", "history");
+  const historyCSS = generatedHeader + historyWide + historyNarrow;
+  document.finish("page.generated.css", { css: pairedCSS });
+  document.finish("history.generated.css", { css: historyCSS });
+  await Promise.all([pageReady, historyReady]);
+  assert.deepEqual(document.requests.map(({ url }) => url), [
+    "https://example.test/published/next/page.generated.css",
+    "https://example.test/published/next/history.generated.css",
+  ]);
+  await page.mount({});
+  await history.mount({});
+  const initialPageSheet = document.adoptedStyleSheets[1];
+  assert.equal(initialPageSheet.css, generatedHeader + wideRule);
+  assert.equal(shadow.adoptedStyleSheets[1].css, generatedHeader + historyNarrow);
+
+  historyEnv.compact.matches = false;
+  historyEnv.compact.dispatchEvent(new Event("change"));
+  assert.deepEqual(historySeen, [historyCSS]);
+  assert.equal(document.adoptedStyleSheets[1], initialPageSheet);
+  const historySheet = shadow.adoptedStyleSheets[1];
+
+  pageEnv.compact.matches = true;
+  pageEnv.compact.dispatchEvent(new Event("change"));
+  assert.deepEqual(pageSeen, [pairedCSS]);
+  assert.equal(shadow.adoptedStyleSheets[1], historySheet);
+  assert.equal(document.adoptedStyleSheets[0], document.staticSheet);
+  assert.equal(shadow.adoptedStyleSheets[0], historyStatic);
+  assert.equal(document.requests.length, 2);
+  page.close();
+  history.close();
+});
+
 test("crossing before mount or while a family delta is pending cannot publish stale viewport CSS", async () => {
   for (const when of ["fetch", "mount", "delta"]) {
     const document = styleDocument(), env = { ...fixture(), document };
@@ -413,6 +467,41 @@ test("script redraw retains only opted-in owners through state styles and closes
   env.compact.dispatchEvent(new Event("change"));
   assert.deepEqual(events, ["header mounted", "script mounted 1", "script cleaned", "header resized",
     "script mounted 2", "header resized", "script resized", "script cleaned", "header cleaned", "header released"]);
+});
+
+for (const asked of [false, true]) test("#1982: opening a view replaces only its own kept owners, and readiness waits for its " + (asked ? "returned" : "announced") + " reads", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  let arrived;
+  const read = new Promise(resolve => { arrived = resolve; });
+  const owner = (id, order, extra) => ({ ...descriptor(id, order, ctx => {
+    events.push(id + " mounted" + (ctx.opensView("panel") ? " open" : ""));
+    ctx.defer(() => events.push(id + " cleaned"));
+    // Either way of handing over its reads holds back readiness only.
+    if (id === "panel") return asked && ctx.opensView("panel") ? read : ctx.readyAfter(read) ? undefined : Promise.resolve();
+  }), ...extra });
+  const seen = [];
+  const runtime = createRegionRuntime(env, [owner("header", 10, { persistOnScriptRemount: true }), owner("script", 20),
+    owner("panel", 30, { persistOnScriptRemount: true, view: "panel", read: ctx => { seen.push(ctx.params.get("panel")); } }),
+    owner("float", 40, { persistOnScriptRemount: true, view: "float" })]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { project: {}, headerContext: {}, requestHeaders: {}, head: {} };
+  await runtime.mount(saved);
+  events.length = 0;
+  // The next view is read with its own address, and the mounted one is not touched.
+  await runtime.prepareView({ ...saved }, new URLSearchParams("panel=stash"), () => {});
+  assert.deepEqual([seen, events, env.params.get("panel")], [["stash"], [], null]);
+  const { settled } = await runtime.remount({ ...saved }, new Set(["panel"]));
+  assert.deepEqual(events, ["panel cleaned", "script cleaned", "script mounted open", "panel mounted open"]);
+  let ready = false;
+  void settled.then(() => { ready = true; });
+  await tick();
+  assert.equal(ready, false);
+  arrived();
+  await settled;
+  events.length = 0;
+  await runtime.remount({ ...saved });
+  assert.deepEqual(events, ["script cleaned", "script mounted"], "an ordinary redraw keeps every kept owner");
 });
 
 test("failed or cancelled script redraw cleans and releases the retained header exactly once", async () => {
@@ -627,4 +716,39 @@ test("#1979: a script redraw measures again after every owner has mounted, befor
     assert.deepEqual(events, ["cards mounted", "zones mounted", "cards measured in the redraw"]);
   }
   runtime.close();
+});
+
+test("view preferences follow verified mount receipts and clear on teardown", async () => {
+  const env = fixture(), persisted = new Map(), observed = [];
+  env.document.defaultView = { localStorage: {
+    getItem: key => persisted.get(key),
+    setItem: (key, value) => persisted.set(key, value),
+  } };
+  let preferences;
+  const region = descriptor("personal-view", 10, ctx => {
+    preferences = ctx.viewPreferences;
+    observed.push(preferences.get().size);
+    ctx.defer(preferences.subscribe(values => observed.push(values.size)));
+  });
+  const runtime = createRegionRuntime(env, [region]);
+  runtime.prepare();
+  await runtime.mount({ actorId: "one" });
+  preferences.set("size", 145);
+  assert.deepEqual(observed, [100, 145]);
+  runtime.dispose();
+  assert.equal(preferences.get().size, 100);
+  assert.deepEqual(observed, [100, 145], "owner unsubscribes before actor clears");
+  await runtime.mount({ actorId: "two" });
+  assert.equal(preferences.get().size, 100);
+  preferences.set("size", 85);
+  runtime.dispose();
+  await runtime.mount({ actorId: "one" });
+  assert.equal(preferences.get().size, 145);
+  runtime.dispose();
+  await runtime.mount({ actorId: null });
+  assert.equal(preferences.get().size, 100);
+  preferences.set("size", 150);
+  runtime.close();
+  assert.equal(preferences.get().size, 100);
+  assert.equal(persisted.size, 2, "anonymous state never writes to storage");
 });

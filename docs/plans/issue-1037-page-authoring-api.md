@@ -42,5 +42,5 @@ their former contracts and golden outputs.
 This is the trusted **frozen-input** handoff: host orchestration that obtains
 authorized capture bytes, independently qualifies their source descriptors and
 registers those inputs with the native Build job remains explicitly deferred
-to #319. It does not imply a Resolve placement, framing/cue render, or native
+to #319 (see [the #319 delivery notes](issue-319-page-delivery.md)). It does not imply a Resolve placement, framing/cue render, or native
 save/reopen. DF-75 owns the screen.

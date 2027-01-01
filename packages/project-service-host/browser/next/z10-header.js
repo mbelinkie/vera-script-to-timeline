@@ -1,3 +1,4 @@
+import { markUnavailable, identifyUnavailable, debt, condition } from "./unavailable-control.js";
 import * as editor from "./z10-header-authoring-editor.generated.js";
 import * as producer from "./z10-header-authoring-producer.generated.js";
 import * as viewer from "./z10-header-authoring-viewer.generated.js";
@@ -12,6 +13,7 @@ import { createReportController, reportTemplates } from "./z10-report.js";
 import { createAccountController } from "./z10-account.js";
 import { createSaveStatus } from "./z10-save-status.js";
 import { wireRowTips } from "./z10-row1-tips.js";
+import { connectResearch, researchAddress } from "./open-research.js";
 
 import { attachSettingsGear } from "./project-settings-panel.js";
 
@@ -59,7 +61,6 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     "0:data-topline1": "1",
     "0.0:data-vera-home": "1",
     "0.0:aria-label": "VERA home",
-    "0.0.0:text": "VERA",
     "0.2:data-toptitle": "1",
     "0.2:data-trunc": "1",
     "0.2:title": model.title,
@@ -136,14 +137,17 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     link.setAttribute("role", "link");
     link.setAttribute("tabindex", "0");
   }
+  identifyUnavailable(root.querySelector("[data-vera-home]"), debt("header.home"));
+  identifyUnavailable(root.querySelector("[data-vs-btn]"), condition("header.view-settings.no-controller"));
   // The approved invited-person row has neither mode selected. The marker
   // is presentation-only, and is never derived from a URL or live receipt.
+  root.setAttribute("data-audit-header-state", state);
   if (state === "authoring-not-available") {
-    root.querySelector('[data-mode="authoring"]').setAttribute("data-authoring-unavailable", "1");
+    markUnavailable(root.querySelector('[data-mode="authoring"]'), "data-authoring-unavailable", condition("header.authoring.rollout"), "1");
   }
   const account = root.querySelector("[data-acct-btn]");
   // Live mounts attach the menu controller; pure/synthetic rows remain inert until then.
-  if (!model.canSignOut) account.removeAttribute("aria-haspopup");
+  if (!model.canSignOut && !model.canOpenYourSettings) account.removeAttribute("aria-haspopup");
   root.querySelector("[data-gear]").setAttribute("title", "Project settings");
   return root;
 }
@@ -169,7 +173,7 @@ export function headerSaveStatus(host) { return reports.get(host)?.saveStatus; }
 // Use the existing mount's row replacement, not a second mount/listener.
 export function refreshHeader(host) { reports.get(host)?.render?.(); }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151px)"), projectSettings, viewFactory, edits) {
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151px)"), projectSettings, viewFactory, edits, saved = () => receipt) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -231,8 +235,22 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1151p
     entry.view?.detach();
     const row = renderHeader(host.ownerDocument, viewport, headerModel(receipt));
     host.replaceChildren(row);
+    // The standalone production entry owns the existing local chooser. The
+    // shared VERA home remains with the front-door rollout.
+    if (host.ownerDocument.defaultView?.location.pathname === "/") {
+      const home = row.querySelector("[data-vera-home]");
+      if (home) {
+        home.setAttribute("href", `/?open=${encodeURIComponent(receipt.project.projectId)}`);
+        home.removeAttribute("aria-disabled");
+      }
+    }
+    const research = researchAddress(host.ownerDocument.defaultView?.location.href, receipt.project.projectId);
+    if (research) {
+      connectResearch(row.querySelector('[data-mode="research"]'), { address: research, edits, saved });
+    }
     // A signed-in person's role can change while the header stays.
-    if (!edits?.live || writes(headerModel(receipt).role)) saveStatus?.attach(row, viewport);
+    // Someone who only reads has no save state, just the retry for drafts kept in this browser (#1193).
+    saveStatus?.attach(row, viewport, { draftReadsOnly: !!edits?.live && !writes(headerModel(receipt).role) });
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     account.attach(host.querySelector('[data-popwrap="acct"]'), viewport);
     entry.view?.attach(host.querySelector('[data-popwrap="vs"]'), viewport);

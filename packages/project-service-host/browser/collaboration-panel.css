@@ -55,7 +55,9 @@
   outline: 2px solid #f4e1b9;
   outline-offset: 2px;
 }
-.collaboration-panel__restore-notice {
+.collaboration-panel__restore-notice,
+.collaboration-panel__lock-notice,
+.collaboration-panel__draft-read-notice {
   margin-top: 4px;
   color: #f4e1b9;
   font-size: 12px;

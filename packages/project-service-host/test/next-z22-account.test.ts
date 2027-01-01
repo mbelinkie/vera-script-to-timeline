@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
-import { accountFixture, isPresenceTicket } from "./account-fixture.js";
+import { accountFixture, holdCommentRefresh, isPresenceTicket } from "./account-fixture.js";
 
 it("renders persisted authorized Viewer text highlights at both sizes without writes", async () => {
   const h = await accountFixture();
@@ -25,6 +25,7 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+      await holdCommentRefresh(context);
       await context.addCookies([{ name: "qa_account", value: h.cookies.viewer!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await context.newPage();

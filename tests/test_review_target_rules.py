@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from vera_timeline_agent import review_target_cli as cli
-from vera_timeline_agent.review_target_rules import Json, outbound_cards, script_changes
+from vera_timeline_agent.review_target_rules import (
+    Json,
+    inbound_cards,
+    outbound_cards,
+    script_changes,
+)
 
 REPORT = {entry["id"]: entry for entry in cli.run(cli.DEFAULT_ROOT)}
 NOT_RUNNABLE = {"I07", "O01a", "O08", "O10"}
@@ -26,6 +33,99 @@ def test_a_ripple_is_one_change() -> None:
     """Removing r11-r13 slides every later row, but only the removal is a card."""
     cards = REPORT["C05"]["inbound"]["cards"]
     assert [card["rows"] for card in cards] == [["r11", "r12", "r13"]]
+
+
+def _i01_existing_picture() -> tuple[Json, Json, Json]:
+    fixture = json.loads((cli.DEFAULT_ROOT / "I01/inbound.json").read_bytes())
+    item_id = "res-r9-v1-narrow-opening_0822"
+    for row in fixture["observation"]["rows"]:
+        row["items"] = [i for i in row["items"] if "added" not in i["status"]]
+    seen = next(
+        i
+        for row in fixture["observation"]["rows"]
+        for i in row["items"]
+        if i["resolveItemId"] == item_id
+    )
+    base = next(
+        i
+        for row in fixture["baselineMap"]["rows"]
+        for i in row["items"]
+        if i["resolveItemId"] == item_id
+    )
+    seen.pop("changes")
+    seen["status"] = ["unchanged"]
+    return fixture, base, seen
+
+
+@pytest.mark.parametrize(
+    ("status", "changes", "crosses"),
+    [
+        ("moved", {"startFrame": 2550, "trackIndex": 2}, True),
+        ("trimmed", {"durationFrames": 450, "sourceEndFrame": 450}, True),
+        ("moved", {"startFrame": 2410, "trackIndex": 2, "durationFrames": 290}, False),
+        ("trimmed", {"durationFrames": 150, "sourceEndFrame": 150}, False),
+    ],
+    ids=["crossing-move", "crossing-lengthening", "within-move", "within-trim"],
+)
+def test_existing_picture_heading_crossing(
+    status: str, changes: dict[str, int], crosses: bool
+) -> None:
+    fixture, base, seen = _i01_existing_picture()
+    seen.update(
+        status=[status],
+        changes={
+            field: {"before": base[field], "after": value}
+            for field, value in changes.items()
+        },
+    )
+    (card,) = inbound_cards(fixture, {})
+    assert card["rows"] == (["r9", "r10"] if crosses else ["r9"])
+    assert card["blocked"] is crosses
+    assert "row-edited" in card["kinds"]
+    if crosses:
+        assert "crosses-heading" in card["kinds"]
+        assert (
+            card["blockedReason"] == "One script visual cannot cross a section heading."
+        )
+        assert card["choices"] == []
+    else:
+        assert card["choices"] == ["Accept Resolve", "Keep current script", "Defer"]
+
+
+@pytest.mark.parametrize("ripple", [False, True], ids=["unchanged", "rippled"])
+def test_unchanged_existing_picture_crossing_heading_is_not_newly_blocked(
+    ripple: bool,
+) -> None:
+    fixture, base, _ = _i01_existing_picture()
+    base.update(durationFrames=450, sourceEndFrame=450)
+    event = next(
+        e
+        for e in fixture["baselineManifest"]["events"]
+        if e["eventId"] == base["eventId"]
+    )
+    event["recordRange"]["endFrame"] = 2850
+    event["sourceRange"]["endFrame"] = 450
+    fixture["currentManifest"] = fixture["baselineManifest"]
+    if ripple:
+        # Delete the first row and slide every subsequent clip back by 300 frames.
+        items = {
+            i["resolveItemId"]: i
+            for row in fixture["baselineMap"]["rows"]
+            for i in row["items"]
+        }
+        for row in fixture["observation"]["rows"]:
+            for item in row["items"]:
+                if row["rowId"] == "r1":
+                    item["status"] = ["removed"]
+                else:
+                    start = items[item["resolveItemId"]]["startFrame"]
+                    item.update(
+                        status=["moved"],
+                        changes={"startFrame": {"before": start, "after": start - 300}},
+                    )
+    cards = inbound_cards(fixture, {})
+    assert [card["rows"] for card in cards] == ([["r1"]] if ripple else [])
+    assert not any(card["blocked"] for card in cards)
 
 
 def _music_bed(event_id: str, owner: str, end_row: str) -> Json:
@@ -185,7 +285,59 @@ def test_only_changed_open_cards_offer_update() -> None:
         outbound_cards(case, {}, latest_document=latest)
 
 
-def test_a_youtube_page_turned_on_is_a_script_change() -> None:
+def test_unedited_sound_tracks_show_no_changes_in_either_direction() -> None:
+    """Ambience spans both rows, so its length must not stretch the first row."""
+    from vera_timeline_agent.review_target_rules import resolve_changes
+
+    def clip(event: str, kind: str, row: str, start: int, end: int) -> Json:
+        bed = _music_bed(event, row, "r2")
+        bed.update(kind=kind, recordRange={"startFrame": start, "endFrame": end})
+        if kind == "narration":
+            del bed["music"]
+        else:
+            bed["music"]["requestedEndFrame"] = end
+        return bed
+
+    events = [
+        clip("n1", "narration", "r1", 0, 48),
+        clip("n2", "narration", "r2", 48, 96),
+        clip("ambience", "row_audio", "r1", 12, 90),
+        clip("effect", "row_audio", "r2", 50, 56),
+    ]
+    lanes = {"n1": 1, "n2": 1, "ambience": 6, "effect": 7}
+    rows = [
+        {
+            "rowId": row,
+            "startFrame": start,
+            "items": [
+                {
+                    "resolveItemId": f"native-{event['eventId']}",
+                    "eventId": event["eventId"],
+                    "trackKind": "audio",
+                    "trackIndex": lanes[event["eventId"]],
+                    "startFrame": event["recordRange"]["startFrame"],
+                    "durationFrames": event["recordRange"]["endFrame"]
+                    - event["recordRange"]["startFrame"],
+                    "status": ["unchanged"],
+                }
+                for event in events
+                if event["provenance"]["blockId"] == row
+            ],
+        }
+        for row, start in (("r1", 0), ("r2", 48))
+    ]
+    fixture = _outbound_fixture(["r1", "r2"], events, events)
+    fixture["baselineDocument"] = fixture["currentDocument"]
+    fixture["baselineMap"] = {"rows": rows}
+    fixture["observation"] = {"rows": rows}
+    assert outbound_cards(fixture, {})[0] == []
+    seen = resolve_changes(fixture, {})
+    assert (seen["edited"], seen["music"], seen["added"]) == ({}, {}, [])
+    assert seen["moved"] == seen["removed"] == []
+    assert seen["starts"] == {"r1": 0, "r2": 48}
+
+
+def test_changes_to_a_page_composite_are_script_changes() -> None:
     """#165: otherwise accepting Resolve's trim would drop the page unseen."""
 
     def manifest(**extra: object) -> Json:
@@ -208,4 +360,10 @@ def test_a_youtube_page_turned_on_is_a_script_change() -> None:
     }
     assert script_changes(case)["changed"] == {}
     case["currentManifest"] = manifest(youtubePageComposite={"version": 1})
+    assert script_changes(case)["changed"] == {"r1": {"clip"}}
+
+    case["baselineManifest"] = manifest(pageSpotlight={"cues": [{"frame": 1}]})
+    case["currentManifest"] = manifest(pageSpotlight={"cues": [{"frame": 1}]})
+    assert script_changes(case)["changed"] == {}
+    case["currentManifest"] = manifest(pageSpotlight={"cues": [{"frame": 2}]})
     assert script_changes(case)["changed"] == {"r1": {"clip"}}

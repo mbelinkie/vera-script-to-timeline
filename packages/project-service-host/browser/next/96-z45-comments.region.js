@@ -1,5 +1,8 @@
 import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
+import { closeSidebar } from "./sidebar-navigation.js";
+import { requestSortExit, sortingRequested } from "./z56-sorting.js";
 import { renderComments } from "./z45-comments.js";
+import { refreshComments } from "./comment-refresh.js";
 
 export default {
   id: "z45-comments",
@@ -15,13 +18,20 @@ export default {
     saved.commentPanelView = await readCommentPanel(get, saved.head, saved.headerContext?.mode, scope, showing);
   },
   mount(ctx) {
+    let refresh, reading = () => ({});
+    const kept = ctx.carry?.(() => ({ ...reading(), due: refresh?.due() }));
+    // A redraw can come just before the comments of its revision do: that must not end the refresh.
+    if (ctx.savedProject.commentAccount?.active && (ctx.savedProject.commentPanelView || kept?.due !== undefined || ctx.savedProject.observeBuild)) {
+      refresh = refreshComments(ctx, undefined, kept?.due);
+      ctx.defer(refresh);
+    }
     if (row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) !== "comments") return;
     let owned, panel, originalLabel;
     // Orphaned and Resolved start collapsed (r36 `cmGrp`); opening one is view state only.
     const expanded = new Set();
     // A script redraw is not the panel opening: the reader's groups and place stay as they were.
-    const kept = ctx.carry?.(() => ({ expanded: [...expanded], opened,
-      place: owned?.some(node => node.contains(ctx.document.activeElement)) ? place : null }));
+    reading = () => ({ expanded: [...expanded], opened,
+      place: owned?.some(node => node.contains(ctx.document.activeElement)) ? place : null });
     for (const key of kept?.expanded ?? []) expanded.add(key);
     const clear = () => {
       for (const node of owned ?? []) node.remove();
@@ -67,6 +77,12 @@ export default {
       });
     };
     const click = event => {
+      if (event.target.closest?.("[data-cmt-side-close]")) {
+        const go = () => closeSidebar(ctx, "comments");
+        if (sortingRequested(ctx.params)) requestSortExit(ctx.document.defaultView, ctx.savedProject, go);
+        else go();
+        return;
+      }
       const button = event.target.closest?.("[data-cmt-grp]");
       if (!button) return;
       const key = button.getAttribute("data-cmt-grp");
@@ -100,7 +116,12 @@ export default {
     render();
     ctx.defer(clear);
     // Z58 posts a reply and reads the saved comments again: list them anew.
-    const changed = () => render();
+    // An open page refreshes at any moment (#1075), so keep a keyboard reader on their thread.
+    const changed = () => {
+      const held = owned?.some(node => node.contains(ctx.document.activeElement));
+      render();
+      if (held) focusPlace();
+    };
     ctx.frame.addEventListener("vera-comments-changed", changed);
     ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
     ctx.onResize(() => {
@@ -109,7 +130,7 @@ export default {
       render();
       if (lost) focusPlace();
     });
-    if (ctx.scriptRemountToken) {
+    if (ctx.scriptRemountToken && !ctx.opensView?.("panel")) {
       const active = ctx.document.activeElement;
       if (kept?.place && (!active || active === ctx.document.body)) {
         ({ place, opened } = kept);

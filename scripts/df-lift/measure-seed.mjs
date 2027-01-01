@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
-import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
+import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, nextProjectUrl, stageDesign } from "../visual-fidelity.mjs";
 import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, resolveState, withMeasurementState } from "./measure-region.mjs";
 import { isZ11Viewer } from "./z11-row2.measure-state.mjs";
 import { isZ23AudioVisualOnly } from "./z23-music-brackets.measure-state.mjs";
@@ -48,7 +48,29 @@ export function isNextLibraryRead(request, origin) {
   } catch { return false; }
 }
 
+// A signed-in page reads new comments every 2.5 s while it is visible (#1075). That read has its
+// own clock, so it can land during any click. A check that counts requests holds it, as a hidden page
+// does: then every request it counts, a comment read included, was caused by what the check did.
+export const holdCommentRefresh = page => page.addInitScript(() => {
+  Object.defineProperty(globalThis.document, "hidden", { get: () => true });
+});
+
 const recorders = new WeakMap();
+
+/**
+ * A selected capture may only read: same-origin GETs. A screen that reads its content with a
+ * POST names that one address in its own plan (`readPosts`, patterns anchored at both ends);
+ * every other region keeps the rule as it was, and the saved receipt is still checked after.
+ */
+export function unexpectedCaptureRequests(requests, origin, plan) {
+  const reads = plan?.readPosts ?? [];
+  for (const read of reads) if (!/^\^.*\$$/u.test(read.source)) throw Error("readPosts needs whole addresses");
+  return requests.filter(request => {
+    const url = new URL(request.url);
+    if (url.origin !== origin) return true;
+    return request.method !== "GET" && !(request.method === "POST" && !url.search && reads.some(read => read.test(url.pathname)));
+  });
+}
 
 // Records /next/ traffic. The two exact read-only media exceptions are tracked
 // separately; every other request stays in requests for the GET-only assertions.
@@ -93,6 +115,30 @@ export async function withSeed(afterSeed, { variant = "default", audioVisualOnly
       ...(variant === "default" ? [] : ["--quote-variant", variant]),
       ...(audioVisualOnly ? ["--z23-audio-visual-only"] : [])], { afterSeed, viewer, ...(editor ? { editor } : {}), ...(researcher ? { researcher } : {}) });
   } finally { await rm(scratch, { recursive: true, force: true }); }
+}
+
+// Only F19 uses the dedicated real-host fixture. Read its actual receipt through
+// the enrolled browser before capture; the ordinary seed remains unchanged.
+export async function withF19Seed(afterSeed) {
+  const { startHost, AppSession } = await import("../seed-design-script.mjs");
+  const { chromium } = await import("playwright");
+  const host = await startHost({ VERA_FIDELITY_F19_COMPARE: "1" });
+  let browser;
+  try {
+    browser = await chromium.launch();
+    const page = await browser.newPage();
+    await page.goto(`${host.origin}/#launch=${host.launchCode}`);
+    await page.waitForFunction(() => Boolean(globalThis.localStorage.getItem("vera.authoring.sessionProof")), null, { timeout: 30_000 });
+    const session = new AppSession(page, host.origin);
+    const readSaved = () => session.request(`/authoring/projects/${host.projectId}/document`);
+    const saved = await readSaved();
+    assert.equal(saved.projectId, host.projectId);
+    await afterSeed({ page, origin: host.origin, projectId: host.projectId, saved, readSaved,
+      report: { fixtureVariant: "f19" }, f19: true });
+    assert.deepEqual(await readSaved(), saved, "F19 capture preserves the saved receipt");
+  } finally {
+    try { await browser?.close(); } finally { await host.stop(); }
+  }
 }
 
 export async function enrolledContext(browser, page) {
@@ -238,9 +284,14 @@ export function needsViewer(region) {
   );
 }
 
-/** The one Editor capture (#1170): the seed's own Editor member, through a real account session. */
+/**
+ * The Editor captures: the seed's own Editor member, through a real account session.
+ * The settings card (#1170), and History, whose locked design is drawn for an Editor.
+ * The enrolled Producer rightly also has Approve there (#896).
+ */
 export const needsEditor = region =>
-  region.id === "tl1106.image-background.role-editor" && region.state === region.id;
+  (region.id === "tl1106.image-background.role-editor" && region.state === region.id) ||
+  (region.id === "s03.dfz-z62-history.history" && region.state === "s03.history");
 
 
 /** The real account a region must be captured from, or null for the enrolled Producer. */
@@ -328,9 +379,10 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
   const { chromium } = await import("playwright");
   const { LAUNCH_ARGS, startStaticServer, STAGING_ROOT } = await import("../visual-fidelity-capture.mjs");
   let run;
-  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, report, viewer, editor, researcher }) => {
-    assert.equal(report.quoteVariant ?? "default", variant);
-    assert.equal(saved.document.title, "Harbor Lights Explainer");
+  const seedRun = variant === "f19" ? withF19Seed : withSeed;
+  await seedRun(async ({ page, origin, projectId, saved, readSaved, account, report, viewer, editor, researcher }) => {
+    assert.equal(report.fixtureVariant ?? report.quoteVariant ?? "default", variant);
+    if (variant !== "f19") assert.equal(saved.document.title, "Harbor Lights Explainer");
     const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
     const staged = new Map();
     for (const { region } of pairs) {
@@ -371,16 +423,13 @@ async function measureSeededFixture(inputs, pairs, hooks, variant, audioVisualOn
             next.on("pageerror", error => errors.push(error.message));
             try {
               await next.setViewportSize(VIEWPORTS[viewport]);
-              const url = new URL("/next/", captureOrigin);
-              url.searchParams.set("project", prepared.projectId);
-              for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
-              await next.goto(url.href);
+              await next.goto(nextProjectUrl({ origin: captureOrigin, projectId: prepared.projectId },
+                plan.query, region.app.entryPath));
               await assertReceipt(next, prepared.projectId, prepared.saved, "before state setup");
               const result = await withMeasurementState(plan, { page: next, viewport, saved: prepared.saved, report }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
               await assertReceipt(next, prepared.projectId, prepared.saved, "after state restore");
-              assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
-                "next loads only same-origin GETs");
+              assert.deepEqual(unexpectedCaptureRequests(requests, captureOrigin, plan), [], "next loads only same-origin GETs");
               assert.deepEqual(errors, []);
               if (plan.provisionFixture) await selected.verifySaved();
               return result;

@@ -28,14 +28,21 @@ from .narration.models import identity_hash, sha256_bytes
 from .narration.normalize import Normalizer
 from .narration.service import VOICE_PROFILES, NarrationService
 from .narration.stage_directions import is_direction_only
+from .ordinary_pdf_delivery import verify_ordinary_pdf_artifacts
 from .placeholder_slate import render_placeholder_slate
 from .prep_media_inputs import (
     compiler_media_needs,
+    frozen_still_background,
     prepare_cut_inputs,
     prepare_still_inputs,
     read_json_object,
-    refuse_blurred_background,
 )
+from .prep_media_pages import (
+    HANDOFF_FILE,
+    page_occurrences,
+    prepare_page_captures,
+)
+from .prep_media_research import refuse_plain_research_clips
 from .prep_media_research_still import (
     KeptStillReader,
     ResearchStillError,
@@ -43,7 +50,12 @@ from .prep_media_research_still import (
     materialize_research_quote_picture,
     materialize_research_still,
 )
-from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
+from .quote_box_inputs import (
+    freeze_lower_third_inputs,
+    freeze_quote_box_inputs,
+    freeze_table_inputs,
+)
+from .quote_spotlight import bind_quote_passages, highlighted_quotes
 from .research_cut_binding import (
     bind_narrated_research_cut,
     bind_research_cut,
@@ -54,6 +66,7 @@ from .research_cut_binding import (
 from .research_music import locate_research_music
 from .still_credit import freeze_still_credit_inputs
 from .v2_package import _compiler_hash
+from .wall_countdown import MAX_MANIFEST_BYTES, countdown_frames, has_wall_of_text
 
 Json = dict[str, Any]
 
@@ -63,6 +76,56 @@ def _plain(path: Path) -> Path:
     if ".." in path.parts or any(part.is_symlink() for part in (path, *path.parents)):
         raise ValueError("Prep Media paths must be local and cannot use symlinks")
     return path
+
+
+def _bind_countdown(
+    document: Json, settings: Json | None, dependencies: Json, media_paths: Json
+) -> None:
+    if not has_wall_of_text(document):
+        return
+    if settings is not None:
+        if (
+            settings.get("schemaVersion") != "authoring-project-settings/v2"
+            or settings.get("projectId") != document["projectId"]
+            or settings.get("settingsHash") != dependencies["document"]["settingsHash"]
+        ):
+            raise ValueError("Countdown settings belong to a different frozen project")
+        descriptor = settings.get("wallOfTextCountdown")
+        if descriptor is None:
+            dependencies.pop("wallOfTextCountdown", None)
+            return
+    else:
+        descriptor = dependencies.get("wallOfTextCountdown")
+        if descriptor is None:
+            return
+
+    def locator(name: str, default: Path | None = None) -> Path:
+        value = media_paths.get(f"countdown:{name}", default)
+        if not isinstance(value, (str, Path)) or not Path(value).is_absolute():
+            raise ValueError(f"Prep Media requires a local countdown path for {name}")
+        path = _plain(Path(value))
+        if not path.is_file():
+            raise ValueError(f"Prep Media could not find countdown file {name}")
+        return path
+
+    try:
+        manifest_path = locator("manifest.json")
+        with manifest_path.open("rb") as manifest:
+            frames = countdown_frames(
+                manifest.read(MAX_MANIFEST_BYTES + 1), descriptor, document["projectId"]
+            )
+        for name, length, digest in frames:
+            frame = locator(name, manifest_path.with_name(name))
+            if frame.stat().st_size != length or "sha256:" + hash_file(frame) != digest:
+                raise ValueError(
+                    f"Countdown frame {name} differs from its frozen manifest"
+                )
+            media_paths[f"countdown:{name}"] = str(frame)
+        dependencies["wallOfTextCountdown"] = {
+            key: descriptor[key] for key in ("assetId", "contentHash", "frameCount")
+        }
+    except (KeyError, TypeError, OSError) as error:
+        raise ValueError(f"Invalid frozen countdown inputs: {error}") from error
 
 
 def _label(snapshot: Json) -> str:
@@ -288,10 +351,17 @@ def _research_still_occurrences(document: Json) -> list[tuple[Json, Json]]:
     draft = document.get("activeDraft")
     blocks = draft.get("blocks") if isinstance(draft, dict) else None
     for block in blocks if isinstance(blocks, list) else []:
-        if not isinstance(block, dict) or (block.get("type"), block.get("state")) != (
-            "narration",
-            "active",
-        ):
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "visual_only":
+            owner = {"kind": "visual_only_block", "blockId": block.get("id")}
+            add(block.get("payload"), owner)
+            additional = block.get("additionalVisuals")
+            for visual in additional if isinstance(additional, list) else []:
+                if isinstance(visual, dict):
+                    add(visual.get("payload"), owner)
+            continue
+        if block.get("type") != "narration" or block.get("state") != "active":
             continue
         sequence = block.get("primaryVisualSequence")
         if isinstance(sequence, dict) and isinstance(
@@ -390,7 +460,19 @@ def _prepare_research_stills(
                 "Research still source identity differs from its occurrence descriptor"
             )
         if isinstance(quote_picture, Mapping):
-            materialized = materialize_research_quote_picture(quote_picture, media_root)
+            try:
+                materialized = materialize_research_quote_picture(
+                    quote_picture, media_root
+                )
+            except ResearchStillError as error:
+                if any(
+                    item["payloadId"] == payload_id
+                    for item in dependencies.get("pageSpotlights", [])
+                ):
+                    raise NeedsAction(
+                        f"The saved quote passage picture is unavailable: {error}"
+                    ) from error
+                raise
         elif isinstance(snapshot, Mapping):
             materialized = materialize_research_still(
                 snapshot,
@@ -398,6 +480,8 @@ def _prepare_research_stills(
                 reader=reader,
                 research_origin=research_origin,
             )
+            if owner["kind"] == "visual_only_block":
+                descriptor["researchStill"] = snapshot
         else:
             raise ResearchStillError("Research picture pin is invalid")
         dependencies["occurrenceResolutions"][index] = bind_research_still_descriptor(
@@ -440,7 +524,6 @@ def prepare_project(
     dependencies = read_json_object(dependency_path)
     if dependencies.get("schemaVersion") != "compiler-dependencies/v2":
         raise ValueError("Prep Media requires v2 compiler settings")
-    refuse_blurred_background(dependencies)
     if speech_cuts and dependencies["compiler"]["version"] == "compiler/v2":
         dependencies["compiler"]["version"] = "compiler/v2-speech-cuts"
     # Builds frozen here retain readable citation text in their report. Builds
@@ -459,9 +542,11 @@ def prepare_project(
     ):
         if raw_document[document_key] != frozen[frozen_key]:
             raise ValueError("Compiler inputs belong to a different frozen script")
+    refuse_plain_research_clips(raw_document)
     authored_digest = _compiler_hash(raw_document)
     freeze_quote_box_inputs(raw_document, dependencies)
     freeze_lower_third_inputs(raw_document, dependencies)
+    freeze_table_inputs(raw_document, dependencies)
     freeze_still_credit_inputs(raw_document, dependencies)
 
     def validated_document() -> Json:
@@ -484,10 +569,20 @@ def prepare_project(
 
     preparations = companion("preparation-paths.json")
     media_paths = companion("media-paths.json")
+    settings_path = _companion(input_root, "settings.json")
+    settings = read_json_object(settings_path) if settings_path is not None else None
+    _bind_countdown(raw_document, settings, dependencies, media_paths)
+    verify_ordinary_pdf_artifacts(dependencies, media_paths, (media_root,))
     kept_stills = _research_still_occurrences(raw_document)
+    has_quote_passages = next(highlighted_quotes(raw_document), None) is not None
+    page_handoff = _companion(input_root, HANDOFF_FILE)
+    has_pages = page_handoff is not None or bool(page_occurrences(raw_document))
     document = (
         validated_document()
-        if kept_stills or raw_document.get("rowAudioSpans")
+        if kept_stills
+        or has_pages
+        or has_quote_passages
+        or raw_document.get("rowAudioSpans")
         else None
     )
     if document is not None and (
@@ -501,6 +596,12 @@ def prepare_project(
         dependencies, media_paths = music.dependencies, music.media_paths
         frozen = dependencies["document"]
     tools = tools or MediaTools()
+    if has_quote_passages:
+        bind_quote_passages(raw_document, dependencies)
+        kept_stills = _research_still_occurrences(raw_document)
+        raw_document.pop("liveContentHash")
+        raw_document["liveContentHash"] = _compiler_hash(raw_document)
+        frozen["contentHash"] = raw_document["liveContentHash"]
     if kept_stills:
         _prepare_research_stills(
             kept_stills,
@@ -511,16 +612,30 @@ def prepare_project(
             research_origin=catalog_origin,
             reader=research_still_reader,
         )
+    pages: list[Json] = []
+    if has_pages:
+        pages = prepare_page_captures(
+            raw_document,
+            dependencies,
+            media_paths,
+            media_root,
+            page_handoff,
+            tools=tools,
+        )
+        if pages:
+            raw_document.pop("liveContentHash")
+            raw_document["liveContentHash"] = _compiler_hash(raw_document)
+            frozen["contentHash"] = raw_document["liveContentHash"]
+        for page in pages:
+            detail = f" ({page['reason']}); labelled slate" if page["reason"] else ""
+            report(f"Webpage {page['payloadId']}: {page['status']}{detail}")
     root = _plain(media_root / "Build Inputs")
     root.mkdir(exist_ok=True)
     key = identity_hash(
         {
             "version": (
                 5
-                if dependencies.get("authoringDefaults", {})
-                .get("imageBackground", {})
-                .get("mode")
-                == "solid"
+                if frozen_still_background(dependencies) is not None
                 else 4
                 if _narrated_research_occurrences(raw_document)
                 else 3
@@ -724,6 +839,7 @@ def prepare_project(
                     "reusable": not failed,
                     "authoredDocumentDigest": authored_digest,
                     "preparedScriptSha256": hash_file(prepared_script),
+                    **({"pageCaptures": pages} if pages else {}),
                     "assets": {
                         path: hash_file(_plain(Path(path))) for path in sorted(assets)
                     },

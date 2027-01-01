@@ -12,7 +12,8 @@ import { placementAnchorKeyV2, resolveTimedPlacementV2 } from "./authoring-v2-pl
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { defaultWordlessHoldV2, wordlessPlacementsV2 } from "./authoring-v2-wordless.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
-import { narrationTrimV2, resolveAuthoringRecordGeometryV2, sourceFramesForDurationV2 } from "./compiler-core-v2.js";
+import { researchClipTitleV2, transcriptResearchClipV2 } from "./research-plain-clip.js";
+import { narrationTrimV2, omittedImageFramingMotion, resolveAuthoringRecordGeometryV2, sourceFramesForDurationV2 } from "./compiler-core-v2.js";
 import { EV24_COUNTRY_IDS, type readEv24AutomaticText } from "./ev24-lower-third.js";
 import type {
   AuthoringDefaultsV2, CompilerDependenciesV2, ContentSlot, FrameRangeV2, LowerThirdV2, NarratedVisualPayloadV2,
@@ -25,6 +26,8 @@ import {
   availableMusicFrames, planAmbienceFrames, planAnchoredMusicFrames, planMusicSpanFrames, planRowAudioFrames,
   planSpeechSpanFrames, type MusicRowBounds,
 } from "./row-audio-music.js";
+import { youtubeNarrationCoverageV2, youtubePresentationModeV2 } from "./authoring-v2-youtube-presentation.js";
+import { planYouTubeNarrationTiming, youtubeVisibleRanges, type YouTubeNarrationPlan } from "./youtube-narration-timing.js";
 import { countdownPlacementV2 } from "./wall-countdown-v2.js";
 
 /** The project default pace (packages/project-documents/src/model.ts), used only when no valid pace is supplied. */
@@ -36,6 +39,8 @@ export interface PreviewPlanInputV2 {
   /** Effective project narration pace (60-260), as the footer's runtime estimate uses. */
   wordsPerMinute: number | null;
   visualOnlyStillDurationMs: AuthoringDefaultsV2["visualOnlyStillDurationMs"];
+  /** The project's saved picture zoom; absent is VERA's automatic zoom. */
+  imageMotionDefault?: AuthoringDefaultsV2["imageMotionDefault"];
   /** Generated narration timing. A row is used only when it still matches the row's words. */
   timing?: readonly NarrationTokenTimingMapV2[];
   boundaryEvidence?: readonly NarrationBoundaryEvidenceV1[];
@@ -91,6 +96,9 @@ export interface PreviewRowV2 extends FrameRangeV2 {
   notices: string[];
 }
 
+/** The point of the picture held at the middle of the frame, and its size against its framing. */
+export interface PreviewZoomV2 { focusX: number; focusY: number; scale: number }
+
 /** Paint order: a higher layer covers a lower one; within a layer the later array entry is on top. */
 export const PREVIEW_LAYERS = { main: 1, cutaway: 2, overlay: 3, supporting: 4 } as const;
 
@@ -105,6 +113,8 @@ export interface PreviewPictureV2 extends Entry {
   source: NarratedVisualPayloadV2["source"] | StandaloneVisualPayloadV2["source"] | null;
   mediaReferenceId: string | null;
   framingPolicy?: "contain" | "cover" | "native";
+  /** Stills only: the slow zoom the build gives this picture, from its first frame to its last. */
+  zoom?: { start: PreviewZoomV2; end: PreviewZoomV2 };
   onCamera?: { framing: "wide" | "tight"; takeId: string | null };
   /** Clips only. Frames count at `frameRate`, which is null when the clip's own rate is unknown. */
   clip?: { sourceInFrame: number; sourceOutFrame: number | null; frameRate: RationalRate | null };
@@ -126,8 +136,8 @@ export interface PreviewShotV2 extends FrameRangeV2 {
 
 export type PreviewGraphicV2 = Entry & { name: string; status: "available" | "missing"; card: string | null } & (
   | { kind: "lower_third"; lines: [string, string]; values: LowerThirdV2["values"] }
-  | { kind: "quote_box"; quote: string; speaker: string; speakerTitle: string; citation: string; italicSpan: QuoteBoxV2["italicSpan"] }
-  | { kind: "table"; table: TableV2["values"]; highlightFrame: number | null }
+  | { kind: "quote_box"; quote: string; speaker: string; speakerTitle: string; citation: string; italicSpan: QuoteBoxV2["italicSpan"]; backgroundEffect?: OverlayEventV2["backgroundEffect"] }
+  | { kind: "table"; table: TableV2["values"]; highlightFrame: number | null; backgroundEffect?: OverlayEventV2["backgroundEffect"] }
   | { kind: "photo_credit"; text: string; pictureId: string }
   | { kind: "countdown"; assetRange: FrameRangeV2; pictureId: string });
 
@@ -153,6 +163,8 @@ export interface PreviewPlanV2 {
   shots: PreviewShotV2[];
   graphics: PreviewGraphicV2[];
   sounds: PreviewSoundV2[];
+  /** Derived narration-clock cues; source-clock presentations keep their existing path. */
+  youtubeNarration?: { payloadId: string; pictureId: string; plan: YouTubeNarrationPlan }[];
   /** Content that belongs to the script but has no moment in it. */
   unplaced: PreviewUnplacedV2[];
 }
@@ -248,7 +260,7 @@ function spreadMap(row: NarrationBlockV2, words: readonly WordTime[], samples: n
 function pictureName(payload: Payload): string {
   if (payload.displayName) return payload.displayName;
   const narrated = payload as NarratedVisualPayloadV2;
-  const title = narrated.researchClip?.video.title ?? narrated.researchStill?.title;
+  const title = narrated.researchClip ? researchClipTitleV2(narrated.researchClip) : narrated.researchStill?.title;
   if (title) return title;
   switch (payload.source.kind) {
     case "unresolved_visual": return payload.source.description;
@@ -260,7 +272,8 @@ function pictureName(payload: Payload): string {
 }
 
 /** The clip receipt's own rate: logged frames against logged milliseconds, never a project default. */
-function receiptRate(pin: NarratedVisualPayloadV2["researchClip"], binding: NarratedVisualPayloadV2["frameBinding"]): RationalRate | null {
+function receiptRate(clip: NarratedVisualPayloadV2["researchClip"], binding: NarratedVisualPayloadV2["frameBinding"]): RationalRate | null {
+  const pin = transcriptResearchClipV2(clip);
   const ms = (pin?.loggedSelection.exportEndMs ?? 0) - (pin?.loggedSelection.exportStartMs ?? 0);
   const frames = (binding?.loggedEndFrame ?? 0) - (binding?.loggedStartFrame ?? 0);
   return Number.isSafeInteger(ms) && ms > 0 && Number.isSafeInteger(frames) && frames > 0 ? rational(BigInt(frames) * 1000n, BigInt(ms)) : null;
@@ -344,6 +357,23 @@ function rangesOneByOne(input: PreviewPlanInputV2, row: NarrationBlockV2, map: T
   return { ranges: clipped, refused };
 }
 
+/**
+ * The build's slow zoom and the framing it needs, including a held photo with implicit cover framing. A picture follows
+ * `mediaStillTreatment`; a page follows `resolve_page_motion` in prep_media_pages.py, which fills the frame to zoom.
+ */
+function stillZoom(payload: Payload, projectDefault: PreviewPlanInputV2["imageMotionDefault"]): { zoom?: NonNullable<PreviewPictureV2["zoom"]>; framingPolicy: PreviewPictureV2["framingPolicy"] } | null {
+  const page = payload.pictureKind === "capture";
+  if (!page && payload.pictureKind !== "image" && payload.pictureKind !== "graphic") return null;
+  // An article presentation moves its own camera.
+  if (payload.articlePresentation) return null;
+  const implicitPhotoCover = payload.pictureKind === "image" && payload.framingPolicy === undefined;
+  const filled = page || implicitPhotoCover;
+  const heldPage = page && !payload.imageMotion && payload.pageFraming?.endPercent === 0;
+  const motion = heldPage ? undefined : payload.imageMotion ?? projectDefault ?? (filled ? omittedImageFramingMotion : undefined);
+  if (motion?.mode !== "native_dynamic_zoom") return implicitPhotoCover ? { framingPolicy: "cover" } : null;
+  return { zoom: structuredClone({ start: motion.start, end: motion.end }), framingPolicy: filled ? "cover" : payload.framingPolicy };
+}
+
 export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   const { document, frameRate } = input;
   if (![frameRate.numerator, frameRate.denominator].every((value) => Number.isSafeInteger(value) && value > 0)) throw new RangeError("frame rate must be positive safe integers");
@@ -372,10 +402,12 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     const known = mediaReferenceId ? media.get(mediaReferenceId) : undefined;
     const status: PreviewStatusV2 = wanted ? "missing" : payload.source.kind === "wall_of_text" ? "available"
       : payload.source.kind === "url" && !descriptor ? "unsupported" : known ?? "unchecked";
+    const still = stillZoom(payload, input.imageMotionDefault);
+    const framingPolicy = still?.framingPolicy ?? payload.framingPolicy;
     const picture: PreviewPictureV2 = {
       ...entry, layer, payloadId: payload.payloadId, kind: payload.pictureKind, name, status,
       card: wanted ? `Need to find: ${name}` : status === "offline" ? `Media offline: ${name}` : status === "unsupported" ? `Page not captured yet: ${name}` : null,
-      source: payload.source, mediaReferenceId, ...(payload.framingPolicy ? { framingPolicy: payload.framingPolicy } : {}),
+      source: payload.source, mediaReferenceId, ...(framingPolicy ? { framingPolicy } : {}), ...(still?.zoom ? { zoom: still.zoom } : {}),
     };
     if (payload.pictureKind === "clip" && clip) {
       picture.clip = { sourceInFrame: clip.inFrame, sourceOutFrame: clip.outFrame, frameRate: clip.rate };
@@ -487,8 +519,9 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       for (const overlay of block.overlayEvents) leave(overlay.id, overlayName(overlay), "This row has no spoken words to place it on.");
       row.notices.push(placed ? "Nothing is spoken here; the picture is held for the default time." : "Nothing to see or hear in this row yet.");
       if (!placed) return;
+      row.timing = "estimated";
       row.endFrame = cursor + holdFrames(holdMs);
-      addSlot({ id: placed.id, rowId: block.id, startFrame: row.startFrame, endFrame: row.endFrame, timing: "estimated" }, placed);
+      addSlot({ id: placed.id, rowId: block.id, startFrame: row.startFrame, endFrame: row.endFrame, timing: row.timing }, placed);
       return;
     }
 
@@ -639,11 +672,11 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         graphics.push({ ...shown(!lines.some((line) => line.trim()), "no text yet"), kind: "lower_third", lines, values: lowerThird.values });
       } else if (quoteBox) {
         graphics.push({ ...shown(!quoteBox.displayText.trim(), "no quote yet"), kind: "quote_box", quote: quoteBox.displayText, speaker: quoteBox.speakerName,
-          speakerTitle: quoteBox.speakerTitle, citation: quoteBox.citationText, italicSpan: quoteBox.italicSpan });
+          speakerTitle: quoteBox.speakerTitle, citation: quoteBox.citationText, italicSpan: quoteBox.italicSpan, ...(overlay.backgroundEffect && { backgroundEffect: structuredClone(overlay.backgroundEffect) }) });
       } else if (table) {
         const word = table.values.highlightWord ? times.get(table.values.highlightWord.tokenId) : undefined;
         graphics.push({ ...shown(!table.values.tableData.flat().some((cell) => cell.trim()), "no rows yet"), kind: "table", table: table.values,
-          highlightFrame: word ? row.startFrame + frameAt(word.start, frameRate) : null });
+          highlightFrame: word ? row.startFrame + frameAt(word.start, frameRate) : null, ...(overlay.backgroundEffect && { backgroundEffect: structuredClone(overlay.backgroundEffect) }) });
       } else addPicture(entry, "overlay", overlay.payload, narratedClip(overlay.payload));
     }
   }
@@ -735,7 +768,8 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     // The countdown covers only the unbroken last stretch of the clip the viewer is watching.
     const last = shots.findLast((shot) => shot.endFrame === wall.startFrame);
     const clip = last && pictures.find((picture) => picture.id === last.pictureId);
-    if (!last || clip?.kind !== "clip" || clip.endFrame !== wall.startFrame) continue;
+    if (!last || clip?.kind !== "clip" || clip.endFrame !== wall.startFrame ||
+        (clip.status !== "available" && clip.status !== "unchecked")) continue;
     const placement = countdownPlacementV2({ startFrame: last.startFrame, endFrame: last.endFrame }, wall.startFrame, input.countdownAssetFrames);
     if (placement) graphics.push({ id: `countdown:${wall.id}`, rowId: clip.rowId, ...placement.recordRange, timing: clip.timing, kind: "countdown",
       name: "Countdown", status: "available", card: null, assetRange: placement.sourceRange, pictureId: clip.id });
@@ -817,9 +851,27 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       source: span.source, endRowId: rowAt(range.endFrame - 1)?.rowId ?? to.rowId, sourceRange, gainDb: gain.ok ? gain.offsetDb : null });
   }
 
+  const youtubeNarration: NonNullable<PreviewPlanV2["youtubeNarration"]> = [];
+  for (const { block, row } of planned) {
+    if (block.type !== "narration") continue;
+    for (const slot of block.primaryVisualSequence?.slots ?? []) {
+      if (slot.kind !== "content" || slot.payload.kind !== "visual") continue;
+      const state = slot.payload.youtubePresentation;
+      if (!state || youtubePresentationModeV2(state, true) !== "narration") continue;
+      const picture = pictures.find(item => item.id === slot.id && item.rowId === block.id);
+      const coverage = youtubeNarrationCoverageV2(document, block.id, slot.id, slot.payload.payloadId);
+      const plan: YouTubeNarrationPlan = picture ? planYouTubeNarrationTiming({
+        state, row: block, coverage, words: row.words, picture: { startFrame: picture.startFrame, endFrame: picture.endFrame },
+        visible: youtubeVisibleRanges(picture, pictures.filter(item => picture.layer === "main" && item.rowId === block.id && item.layer === "cutaway")),
+        frameRate, timing: row.wordTiming === "measured" ? picture.timing : "estimated",
+      }) : { status: "review", issues: [{ id: "presentation", edge: "picture", reason: "outside" }] };
+      youtubeNarration.push({ payloadId: slot.payload.payloadId, pictureId: slot.id, plan });
+    }
+  }
   const order = (a: Entry, b: Entry): number => a.startFrame - b.startFrame;
   return { schemaVersion: "preview-plan/v2", documentId: document.id, frameRate, durationFrames: programEnd, pace, rows: planned.map(({ row }) => row),
-    pictures, shots, graphics: graphics.sort(order), sounds: sounds.sort(order), unplaced };
+    pictures, shots, graphics: graphics.sort(order), sounds: sounds.sort(order), unplaced,
+    ...(youtubeNarration.length ? { youtubeNarration } : {}) };
 }
 
 function flattenShots(pictures: readonly PreviewPictureV2[], rows: readonly PreviewRowV2[], frameRate: RationalRate): PreviewShotV2[] {

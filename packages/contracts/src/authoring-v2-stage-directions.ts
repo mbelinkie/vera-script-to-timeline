@@ -72,7 +72,14 @@ export function spokenNarrationViewV2(row: NarrationBlockV2): SpokenNarrationVie
   if (row.plainDirection === true) return { text: "", tokens: [] };
   const { runs, issues } = inspectStageDirectionsV2(row);
   if (issues.length > 0) throw new Error(issues[0]!.message);
+  return removeStageDirectionsV2(row, runs);
+}
 
+/** The spoken view once these bracketed ranges are taken out. */
+export function removeStageDirectionsV2(
+  row: NarrationBlockV2,
+  runs: readonly Pick<StageDirectionRunV2, "openOffset" | "closeOffset">[],
+): SpokenNarrationViewV2 {
   const removals = runs.map(({ openOffset, closeOffset }) => {
     let start = openOffset;
     let end = closeOffset + 1;

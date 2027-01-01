@@ -1,7 +1,7 @@
 /** Pure, one-revision bridge from an authorized Research candidate to a script picture. */
 import { randomUUID } from "node:crypto";
 
-import type { RowGapV2, ScriptDocumentV2 } from "./generated/contracts-v2.js";
+import type { ResearchPlainClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "./generated/contracts-v2.js";
 import { createResearchClipOccurrenceV2, type ResearchLoggedCandidateInputV2 } from "./authoring-v2-research-snapshot.js";
 import { isCoverageRefusalV2 } from "./authoring-v2-coverage.js";
 import { applyRowEditV2, type RowEditCommandV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
@@ -21,6 +21,7 @@ export interface ResearchClipBrowserInsertV2 {
   researchProjectId: string;
   clipId: string;
   clipVersion: number;
+  form?: ResearchPlainClipSnapshotV2["form"];
   placement: ResearchClipBrowserDestinationV2;
 }
 
@@ -41,14 +42,18 @@ function reservedIds(value: unknown, ids = new Set<string>()): Set<string> {
 /** A refused insertion returns the exact original document object, never a partially edited clone. */
 export function insertResearchClipBrowserV2(
   document: ScriptDocumentV2,
-  candidate: ResearchLoggedCandidateInputV2,
+  candidate: ResearchLoggedCandidateInputV2 | ResearchPlainClipSnapshotV2,
   request: ResearchClipBrowserInsertV2,
   makeId: () => string = randomUUID,
 ): RowEditResultV2 & { rowCommands?: RowEditCommandV2[] } {
-  if (!request || !candidate || !uuid.test(request.researchProjectId ?? "") ||
+  const identity = candidate && ("transcriptEvidence" in candidate
+    ? { projectId: candidate.researchProjectId, id: candidate.clipId, version: candidate.clipVersion, form: candidate.form }
+    : candidate);
+  if (!request || !identity || !uuid.test(request.researchProjectId ?? "") ||
       !uuid.test(request.clipId ?? "") || !Number.isSafeInteger(request.clipVersion) || request.clipVersion < 1 ||
-      request.researchProjectId.toLowerCase() !== candidate.projectId?.toLowerCase() ||
-      request.clipId.toLowerCase() !== candidate.id?.toLowerCase() || request.clipVersion !== candidate.version) {
+      request.researchProjectId.toLowerCase() !== identity.projectId?.toLowerCase() ||
+      request.clipId.toLowerCase() !== identity.id?.toLowerCase() || request.clipVersion !== identity.version ||
+      request.form !== ("form" in identity ? identity.form : undefined)) {
     return refused(document, "RESEARCH_CLIP_STALE", "The authorized Research clip identity, project or version has changed.");
   }
   if (!Number.isSafeInteger(request.expectedDocumentRevision) ||
@@ -104,7 +109,8 @@ export function insertResearchClipBrowserV2(
       }
       const create: RowEditCommandV2 = {
         kind: "create_stash_clip", row: occurrence, bundleId: nextId(),
-        sectionId: placement.sectionId, parentRowId: null, afterRowId: null, atStart: true,
+        sectionId: placement.sectionId, parentRowId: null, afterRowId: null,
+        ...(placement.sectionId === null || note ? { atStart: true as const } : {}),
       };
       const added = applyRowEditV2(document, request.expectedDocumentRevision, create);
       if (!added.ok) return added;

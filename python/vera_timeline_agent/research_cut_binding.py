@@ -470,11 +470,10 @@ def _frame_binding(snapshot: Json, digest: str, frame_count: int) -> Json:
     }
 
 
-def bind_research_cut(
-    row: Json, folder: Path, tools: MediaTools, *, require_revision: bool = False
-) -> tuple[Path, MediaInspection, Json]:
-    """Bind a standalone occurrence; logged milliseconds never enter frame math."""
-    snapshot = row["researchClip"]
+def inspect_verified_cut(
+    folder: Path, snapshot: Json, tools: MediaTools, *, require_revision: bool = False
+) -> tuple[Path, MediaInspection]:
+    """Read the pinned package and qualify its exact decoded source clock."""
     video, digest = verify_cut(folder, snapshot, require_revision=require_revision)
     # Research's renderer writes one video and one audio stream, in that order.
     media = inspect_media(
@@ -482,6 +481,18 @@ def bind_research_cut(
     )
     if media.content_hash != digest:
         raise ValueError("Research cut changed during inspection")
+    return video, media
+
+
+def bind_research_cut(
+    row: Json, folder: Path, tools: MediaTools, *, require_revision: bool = False
+) -> tuple[Path, MediaInspection, Json]:
+    """Bind a standalone occurrence; logged milliseconds never enter frame math."""
+    snapshot = row["researchClip"]
+    video, media = inspect_verified_cut(
+        folder, snapshot, tools, require_revision=require_revision
+    )
+    digest = media.content_hash
     frame_count = len(media.video_frames)
     binding = _frame_binding(snapshot, digest, frame_count)
     media_id = binding["mediaReferenceId"]

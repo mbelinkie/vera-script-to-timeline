@@ -79,6 +79,20 @@ sent to `VERA_RESEARCH_URL`. Research checks it on every read. Without the file,
 for a person not listed in it, Compare, Keep and Update are refused;
 `VERA_RESEARCH_BEARER` is never used in its place.
 
+To capture web pages from a script, make a separate PostgreSQL database named
+`vera_page_capture` (or `vera_page_capture_<name>`) with its own login, and have the
+database administrator run `CREATE ROLE ... NOLOGIN` once for `vera_capture_reader`,
+`vera_capture_api` and `vera_capture_worker`. Make a private folder (mode `0700`) and a
+private mode-`0600` file, both outside the checkout:
+`{"version": 1, "databaseUrl", "objectRoot", "secret"}`. The address must be on
+`127.0.0.1`, and `secret` is 32 random bytes as hex. Then run `npm run page-capture:setup
+--workspace @vera/project-service-host` once with `VERA_PAGE_CAPTURE_FILE` set to that
+file, and start the host with it set. The shared host takes the same file as
+`VERA_STT_SHARED_PAGE_CAPTURE_FILE`. The host then opens public pages in a clean
+Chromium and refuses private and local addresses. Keep the database, folder and secret
+together, and back them up: the script database backup does not include them. Without the
+file, writing works as before and the card says page capture isn't set up.
+
 Project countdown PNG sequences are copied into a private, persistent directory
 named `countdowns-<database name>` beside the QA identity file. The host creates
 it with mode `0700` if needed. Keep this directory with the database when backing
@@ -97,6 +111,9 @@ macOS Keychain:
 ```sh
 export VERA_INTAKE_GITHUB_TOKEN="$(security find-generic-password -s vera-intake-github-token -w)"
 ```
+
+Shared mode (Research #287) reads the same token from a private file instead; see
+Research's shared catalog runbook.
 
 Reports are accepted from the project's Authoring members (Viewer and up). A
 person who is only a Research member gets 403 for now; that is cut to #1411.
@@ -142,6 +159,8 @@ prints a `WARNING` line in its own window when history reaches 10 GB, when less 
 disk is free, or when the last week's pace would fill the disk within 60 days. A finished
 backup prints the size too. Free space is read on the disk with your home folder; if the
 database is elsewhere, set `VERA_STT_DATABASE_DISK` to a folder on that disk.
+The shared service makes the same check. For its database, set `VERA_STT_SHARED_DATABASE_URL`
+to the address it uses, instead of `VERA_STT_QA_DATABASE_URL`, and run the same command.
 [How the limits were chosen](docs/verification/issue-540-history-size.md).
 
 For scripts with Research quote boxes, set `VERA_RESEARCH_BEARER` for the local
@@ -189,6 +208,11 @@ narration timing and checks the audio against its saved hash. Refresh the
 prepared inputs after changing the narration. A replacement also needs a
 verified Research cut in the configured project media or export root.
 
+The script preview plays that same prepared narration while it matches a row's
+words. On a Mac, other spoken rows use the built-in `say` voice, made and kept
+on that computer; elsewhere they are silent for their estimated length. The
+computer voice is never used in a build.
+
 Narration uses the selected voice profile and the same project-local cache on
 each run. If the script needs narration, pass the matching `--data-policy`.
 To generate audio missing from the cache, also pass `--confirm-provider-call`
@@ -210,6 +234,12 @@ and narration timing), `preparation-paths.json`, and `media-paths.json`, with
 absolute paths to local assets. Optional matching `media-needs.json` and
 `media-needs.dependencies.json` may be included. The command **does not**
 interpret prose, download footage or call a paid narration provider.
+
+For a Wall of Text countdown, give Prep Media the frozen project
+`settings.json` alongside `compiler-dependencies.json`. Map the selected
+sequence manifest in `media-paths.json` as `countdown:manifest.json`. Prep Media
+looks for frames alongside it or at explicit `countdown:<frame filename>`
+paths and checks them against the frozen setting before publishing build inputs.
 
 To hide black bars already encoded in video, set `hideEncodedBars` to
 `true` in the saved project settings. For standalone CLI inputs, set it in
@@ -319,6 +349,15 @@ saves and briefly closes/reopens the named project as part of verification.
 **Whole-timeline native OTIO imports** are refused in existing-project
 mode because they cannot safely target a nonempty project using this SDK route.
 
+If importing media fails before the timeline exists, the build may write
+`failed-assembly-recovery.json` in its output directory. Inspect the project
+and retry explicitly with the same project and timeline name, a fresh
+`--output` directory, and `--recover-assembly /path/to/failed-assembly-recovery.json`.
+The retry checks the recorded project, timeline inventory, bin IDs and media
+inventory before moving the failed assembly into a new recovery bin. It does
+not delete media or overwrite an existing timeline. A changed or ambiguous
+inventory refuses recovery; inspect the retained target instead.
+
 The command prints `preparation`, `media needs`, `compile`, `package`,
 `attest`, `connect`, `preflight`, `build`, `save/reopen`, and `verify` with
 elapsed seconds, plus `Resolve step + check` for the entire locked native route
@@ -395,6 +434,22 @@ For a build made with `--existing-project`, an absent map also requires
 `--project "Exact already open project name"`. An existing but malformed map
 is an error, not a reason to fall back to mapless mode. The readback is not an
 edit-diff report, render check, or substitute for the original delivery check.
+
+### List the script rows an edit changed
+
+After editing the original VERA timeline in Resolve, leave it open and run:
+
+```sh
+uv run --frozen python -m vera_timeline_agent.changed_rows_cli \
+  --output "/absolute/path/to/previous-result-directory"
+```
+
+It prints one line per script row: `unchanged`, `changed` with the proposed
+script change, or `edit not understood`. It recognizes a moved boundary between
+two pictures, a trimmed clip and words cut from the narration, one per row.
+Any other edit is `edit not understood` on its own row, and a clip lying outside
+or across rows gets its own line. The command changes neither the script nor the
+timeline. It does not check volume, effects, grades, transitions or markers.
 
 ### See what changed after editing
 
@@ -491,6 +546,11 @@ closes and reopens the project and checks that every clip it did not mean to
 change, every transition, every clip you added and the archive read back as
 expected.
 
+Production notes are green markers. Changed, new and removed ones are listed as
+`Production notes`; to choose that line alone, type `notes`. Markers you made
+yourself stay as they are. Notes are updated only when `compiler-dependencies.json`
+has a `productionNotes` list; an empty list removes every note marker.
+
 What it can do depends on the Resolve version:
 
 - **Studio 21.2.0 build 6.** Rows can get longer or shorter. Later rows move
@@ -508,8 +568,14 @@ What it can do depends on the Resolve version:
   version can only do it by recreating clips and losing their finishing.
 
 Exit **0** means updated or nothing to do, **2** refused before any change, and
-**3** that a change could not be confirmed: do not run it again; the archive
-is the way back. Use the update directory as `--baseline-output` for the next
+**3** that a change could not be confirmed. VERA saved the project just before
+that update changed anything. If it has not been saved since, close it in
+Resolve without saving, open it again and run the update again before changing
+anything else. This may not undo that update: Live Save may already have kept
+part of it. If VERA then says that an earlier update stopped partway, build the
+timeline afresh. The archive timeline still has your work, but VERA cannot
+update that copy. These recovery steps haven't been tried in real Resolve yet.
+Use the update directory as `--baseline-output` for the next
 `observe`, compare or update, and keep the earlier directories: an update
 that left rows out builds on them.
 
@@ -609,7 +675,8 @@ representative sample/default values only while D-P004 remains pending.
 D-0004's 24000/1001 rate, 1920x1080 dimensions, and 48 kHz sample rate are
 schema defaults, not constants; explicit positive alternatives are valid.
 
-Create the narration-only prompter text and canonical beat sidecar with:
+Create the prompter text (spoken words, with stage directions in square brackets)
+and canonical beat sidecar with:
 
 ```sh
 npm run export:prompter -- script.json \
@@ -619,10 +686,11 @@ npm run export:prompter -- script.json \
   --include-beat-numbers
 ```
 
-The two inclusion flags are optional and default off. Validation failures write
-neither artifact; success reports the SHA-256 of the exact text and sidecar
-bytes. Output paths must be new, distinct files in existing directories; the
-CLI refuses to overwrite an existing output. See the
+The two inclusion flags are optional and default off. An unreadable script writes
+neither artifact; an unfinished one is exported with warnings. Success reports
+the SHA-256 of the exact text and sidecar bytes. Output paths must be new,
+distinct files in existing directories; the CLI refuses to overwrite an existing
+output. See the
 [bounded prompter plan](docs/plans/issue-37-prompter-export.md) for compatibility,
 default beat segmentation, mixed-state recording semantics, and verification.
 

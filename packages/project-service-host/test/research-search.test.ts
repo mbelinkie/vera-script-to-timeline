@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { describe, expect, it } from "vitest";
 import { indexResearchClipUsageV2 } from "../../contracts/src/research-clip-usage-v2.js";
 import { validateScriptDocumentV2 } from "../../contracts/src/authoring-v2-validation.js";
@@ -78,7 +79,7 @@ describe("Research footage usage mirrors", () => {
     if (slot.kind !== "content" || slot.payload.kind !== "visual" || !slot.payload.researchClip) {
       throw new Error("Expected a Research mirror");
     }
-    const snapshot = slot.payload.researchClip;
+    const snapshot = transcriptResearchClipV2(slot.payload.researchClip)!;
     const reversed = <T extends object>(value: T): T =>
       Object.fromEntries(Object.entries(value).reverse()) as T;
     slot.payload.researchClip = reversed({
@@ -239,6 +240,18 @@ describe("kept still Library groundwork", () => {
       scriptCount: 3, scriptUses: [{ rowId: "row", placementId: "slot-a" }, { rowId: "row", placementId: "slot-b" },
         { rowId: "row", placementId: "waiting" }] }]);
     expect(researchStillUsage({ ...model, activeDraft: { blocks: [] } })).toEqual([]);
+  });
+
+  it("counts the main and additional stills in a wordless row", () => {
+    const still = { kind: "visual", payloadId: "main", researchStill: { researchProjectId: projectId, itemId: "a" } };
+    const row = { id: "wordless", type: "visual_only", payload: still, additionalVisuals: [
+      { payload: { ...still, payloadId: "additional" } },
+      { payload: still },
+    ] };
+    const usage = researchStillUsage({ activeDraft: { blocks: [row] } });
+    expect(usage).toEqual([{ kind: "still", researchProjectId: projectId, itemId: "a", scriptCount: 2,
+      scriptUses: [{ rowId: row.id, placementId: row.id }, { rowId: row.id, placementId: "additional" }] }]);
+    expect(filterResearchLibraryItems([], [], usage, { projectId, kind: "stills" }, stills)).toEqual([]);
   });
 });
 

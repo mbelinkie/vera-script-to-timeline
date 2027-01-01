@@ -6,6 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { extractValues, formatReport, newValues, readRules } from "./design-values-report.mjs";
+import { labelColors } from "../packages/project-service-host/browser/next/z41-library-data.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const rules = readRules((file) => readFileSync(path.join(root, file), "utf8"));
@@ -49,6 +50,66 @@ test("the report says what to use instead, and says when there is nothing", () =
   const found = newValues([{ file: "x/a.css", before: "", after: ".a { border-radius: 4px }" }], rules);
   assert.match(formatReport(found, 1), /\| Corner \| `4px` \| 5 px.*\| `a\.css` \|/);
   assert.match(formatReport([], 1), /None\./);
+});
+
+test("a novel literal OKLCH survives extraction, canonicalization and the full report", () => {
+  const value = "oklch(0.6 0.12 235)";
+  const file = "packages/project-service-host/browser/next/probe.js";
+  const after = 'el.style.color = "oklch(0.60 0.12 235)";';
+  assert.equal(extractValues(after, false).get(`color ${value}`), 1);
+  assert.deepEqual(css("", ".a { color: OKLCH(60% 30% 235deg / 100%); }"), [`color ${value}`]);
+  const found = newValues([{ file, before: "", after }], rules);
+  assert.deepEqual(found, [{ kind: "color", value, use: "", files: [file] }]);
+  assert.ok(formatReport(found, 1).includes("| Color | `oklch(0.6 0.12 235)` | Not in the rules | `probe.js` |"));
+  const style = ".a { color: oklch(.6 .12 235); }";
+  assert.deepEqual(css(style, ".a { color: OKLCH(0.60  0.120 235deg); }"), []);
+  assert.deepEqual(css(style, ""), []);
+  assert.deepEqual(newValues([{ file: "a.css", before: style, after: "" }, { file, before: "", after }], rules), []);
+});
+
+test("only complete literal OKLCH colors count, with distinct nonzero alpha", () => {
+  const code = 'const dynamic = "oklch(0.56 0.12 " + hue + ")"; // oklch(.6 .1 123)\n' +
+    'const valid = "oklch(.6 .12 235 / 50%)"; const malformed = "oklch(.6 .12 nope)";' +
+    'const nested = "oklch(var(--l) .12 235)"; const overflow = "oklch(1e999 .12 235)";' +
+    'const template = `oklch(.6 .12 ${hue})`; const missing = "oklch(.6 .12)";';
+  assert.deepEqual([...extractValues(code, false)], [["color oklch(0.6 0.12 235 / 0.5)", 1]]);
+  const style = '.a { color: oklch(.6 .12 235 / 0%); background: url("oklch(.6 .12 234)"); } /* oklch(.6 .12 233) */';
+  assert.equal(extractValues(style, true).size, 0);
+  assert.deepEqual(css("", ".a { color: oklch(.6 .12 235 / .5); background: oklch(.6 .12 235); }"),
+    ["color oklch(0.6 0.12 235 / 0.5)", "color oklch(0.6 0.12 235)"]);
+});
+
+test("documented OKLCH decisions use complete canonical values and first cells only", () => {
+  const comparison = [
+    "## Colors to add", "| Color | Name |", "| --- | --- |",
+    "| `oklch(.63 .12 235)` | oklch(.66 .12 235) in reason |",
+    "## Colors that are exceptions", "| `OKLCH(.61 .12 235)` | local exception | test |",
+    "## Colors to switch", "| `oklch(.62 .12 235)` | use an existing value |",
+    "## Text sizes", "## Corners",
+  ].join("\n");
+  const local = readRules(file => file === "docs/design-rules/comparison.md"
+    ? comparison : readFileSync(path.join(root, file), "utf8"));
+  for (const l of ["0.61", "0.63"]) assert.ok(local.approved.has(`color oklch(${l} 0.12 235)`));
+  for (const l of ["0.62", "0.66"]) assert.ok(!local.approved.has(`color oklch(${l} 0.12 235)`));
+  const found = newValues([{ file: "a.css", before: "", after: ".a { color: oklch(.62 .12 235); }" }], local);
+  assert.deepEqual(found, [{ kind: "color", value: "oklch(0.62 0.12 235)", use: "use an existing value", files: ["a.css"] }]);
+  assert.ok(formatReport(found, 1).includes("| Color | `oklch(0.62 0.12 235)` | use an existing value | `a.css` |"));
+});
+
+test("the eight actual Library palette colors are individual inventory exceptions", () => {
+  const expected = [235, 75, 20, 150, 300, 195, 110, 350].map(hue => `oklch(0.56 0.12 ${hue})`);
+  const colors = labelColors([{ clipId: "fixture", loggedAt: "2026-12-01T00:00:00.000Z",
+    labels: Array.from({ length: 9 }, (_, i) => `Label ${i}`) }]);
+  assert.deepEqual([...colors.values()], [...expected, expected[0]]);
+  const comparison = readFileSync(path.join(root, "docs/design-rules/comparison.md"), "utf8");
+  const exceptions = comparison.split("## Colors that are exceptions\n")[1].split("## Colors to switch\n")[0];
+  const rows = [...exceptions.matchAll(/^\| `([^`]+)` \|/gm)].map(([, value]) => value);
+  assert.deepEqual(rows.filter(value => value.startsWith("oklch(")), expected);
+  for (const value of expected) {
+    assert.ok(rules.approved.has(`color ${value}`), value);
+    assert.deepEqual(css("", `.a { color: ${value}; }`), []);
+  }
+  assert.deepEqual(css("", ".a { color: oklch(.56 .12 236); }"), ["color oklch(0.56 0.12 236)"]);
 });
 
 test("it never fails, even when it cannot read the pull request", () => {

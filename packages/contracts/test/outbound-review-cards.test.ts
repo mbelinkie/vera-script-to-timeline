@@ -59,7 +59,7 @@ describe("outbound review — complete saved #137 examples", () => {
     ["C10", [card(["r2"], "row-edited")]],
     ["C11", [card(["r7"], "row-edited")]],
     ["C12", [card(["r8"], "row-edited")]],
-    ["C13", [card(["r6"], "row-edited"), card(["r7"], "row-edited")]],
+    ["C13", [card(["r6", "r7"], "clips-traded", "row-edited")]],
     ["C14", [card(["r21"], "row-edited")]],
     ["C15a", [card(["r8"], "music")]],
     ["C15b", [card(["r8"], "music")]],
@@ -118,6 +118,15 @@ describe("outbound review — complete saved #137 examples", () => {
     const latest = { ...input.currentDocument, rowAudioSpans: [{ startRowId: "r19", endRowId: "r22" }] };
     const { cards } = buildOutboundReviewCards(input, latest);
     expect(cards.filter(c => c.badge).map(c => c.newerRows)).toEqual([["r19"]]);
+  });
+
+  it("keeps a trade with a moved row as one card, with no row on two cards", () => {
+    const input = structuredClone(fixture("C13"));
+    const blocks = [...input.currentDocument.activeDraft.blocks];
+    const [row] = blocks.splice(blocks.findIndex(({ id }) => id === "r7"), 1);
+    blocks.splice(blocks.findIndex(({ id }) => id === "r12"), 0, row!);
+    const moved = { ...input, currentDocument: { ...input.currentDocument, activeDraft: { blocks } } };
+    expect(buildOutboundReviewCards(moved).cards.map(({ rows }) => [...rows].sort())).toEqual([["r6", "r7"]]);
   });
 
   it("covers every live outbound fixture exactly once", () => {
@@ -198,6 +207,16 @@ describe("outbound review structural and row-local cards", () => {
       expect(buildOutboundReviewCards(synthetic(["r1"], ["r1"], [baseline], [changed])).cards)
         .toEqual([card(["r1"], "row-edited")]);
     }
+  });
+
+  it("marks a changed page highlight as a row edit", () => {
+    const before = { ...event("a", "r1", 0), pageSpotlight: { cues: [{ frame: 1 }] } };
+    const after = { ...before, pageSpotlight: { cues: [{ frame: 2 }] } };
+    const compare = (current: typeof before) => buildOutboundReviewCards(
+      synthetic(["r1"], ["r1"], [before], [current]),
+    ).cards;
+    expect(compare(structuredClone(before))).toEqual([]);
+    expect(compare(after)).toEqual([card(["r1"], "row-edited")]);
   });
 
   it("chooses the passage moved later on an equal-length swap", () => {
@@ -305,6 +324,17 @@ describe("outbound music, markers and presentation", () => {
       .toEqual([card(["r1"], "music")]);
     const shifted = [ripple[0]!, ripple[1]!, bed(23, 65)];
     expect(buildOutboundReviewCards(synthetic(rows, rows, baseline, shifted)).cards)
+      .toEqual([card(["r1"], "music")]);
+  });
+
+  it("#646 treats ambience, effects and speech like a bed", () => {
+    const rows = ["r1", "r2"];
+    const sound = (...range: Parameters<typeof bed>) => ({ ...bed(...range), kind: "row_audio", trackId: "A6", trackRole: "ambience" });
+    const baseline = [event("a", "r1", 10), event("b", "r2", 30), sound(12, 40)];
+    const ripple = [event("a", "r1", 20), event("b", "r2", 55), sound(22, 65)];
+    expect(buildOutboundReviewCards(synthetic(rows, rows, baseline, ripple)).cards).toEqual([]);
+    const quieter = { ...sound(12, 40), music: { ...sound(12, 40).music, gainDb: -20 } };
+    expect(buildOutboundReviewCards(synthetic(rows, rows, baseline, [baseline[0]!, baseline[1]!, quieter])).cards)
       .toEqual([card(["r1"], "music")]);
   });
 

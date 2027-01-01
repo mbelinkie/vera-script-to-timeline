@@ -7,6 +7,9 @@ import json
 import os
 import wave
 from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import replace
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +20,7 @@ from vera_timeline_agent import (
     build_timeline_cli,
     build_timeline_once,
     quote_box_inputs,
+    resolve_studio_versions,
     studio_spike,
 )
 from vera_timeline_agent.build_compiler_bridge import BlockedBuildReport, BridgeOutput
@@ -379,7 +383,8 @@ def test_generated_effect_and_legacy_music_through_prep_and_signed_package(
     # The Producer's defaults: an effect has no fade; a short bed fades at half.
     assert placed["music"]["fadeInFrames"] == placed["music"]["fadeOutFrames"] == 0
     bed = events["music"]["music"]
-    assert bed["fadeInFrames"] == bed["fadeOutFrames"] == 12
+    # Resolve holds both fades only up to one frame less than the sound.
+    assert (bed["fadeInFrames"], bed["fadeOutFrames"]) == (12, 11)
     assert placed["eventId"] != events["music"]["eventId"]
     source_id = placed["provenance"]["sourceId"]
     verified = next(s for s in package.view["sources"] if s["id"] == source_id)
@@ -990,6 +995,104 @@ def _verified_native_map(
     )
 
 
+@pytest.mark.slow
+def test_2997_package_preserves_samples_and_word_frames_after_ten_minutes(
+    tmp_path: Path,
+) -> None:
+    options = _inputs(tmp_path / "inputs", "presenter-still-fallback")
+    root = options.script.parent
+    dependencies_path = root / "compiler-dependencies.json"
+    deps = json.loads(dependencies_path.read_bytes())
+    rate = {"numerator": 30000, "denominator": 1001}
+    deps["timeline"].update(frameRate=rate, durationFrames=18011)
+    torso = (
+        Path(__file__).resolve().parents[1]
+        / "packages/contracts/src/assets/generic-torso-v1.svg"
+    )
+    deps["authoringDefaults"]["presenterStill"] = json.loads(
+        torso.with_suffix(".json").read_bytes()
+    )
+    timing = deps["narrationTimingMaps"][0]
+    audio = timing["audio"]
+    audio_path = tmp_path / "synthetic-voice.wav"
+    # Each five frames at 30000/1001 spans exactly 8008 samples at 48 kHz.
+    # Add one sample to the frame boundaries to catch a rounded-down 29.97 clock.
+    samples = 3602 * 8008 + 1
+    with wave.open(str(audio_path), "wb") as wav:
+        wav.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes(samples * 2))
+    audio["durationSamples"] = samples
+    timing["audioHash"] = audio["audioHash"] = "sha256:" + hash_file(audio_path)
+    document = json.loads(options.script.read_bytes())
+    block = document["activeDraft"]["blocks"][0]
+    block["text"] = "hello again"
+    timing["textHash"] = deps["document"]["textHash"] = (
+        "sha256:" + hashlib.sha256(block["text"].encode()).hexdigest()
+    )
+    token_id = "00000000-0000-4000-8000-000000000050"
+    block["tokens"].append(
+        dict(
+            block["tokens"][0], id=token_id, value="again", startOffset=6, endOffset=11
+        )
+    )
+    timing["tokens"].append(
+        dict(
+            timing["tokens"][0],
+            tokenId=token_id,
+            quotedText="again",
+            startOffset=6,
+            endOffset=11,
+        )
+    )
+    for token, start_sample in zip(
+        timing["tokens"], (3600 * 8008 + 1, 3601 * 8008 + 1), strict=True
+    ):
+        for key, sample in (
+            ("startTime", start_sample),
+            ("audibleEnd", start_sample + 1000),
+        ):
+            seconds = Fraction(sample, 48000)
+            token[key] = {
+                "numerator": seconds.numerator,
+                "denominator": seconds.denominator,
+            }
+
+    note_fixture = json.loads(
+        (FIXTURES / "editor-note-marker.input.golden.json").read_bytes()
+    )
+    onset = note_fixture["document"]["activeDraft"]["supportingItems"][0]
+    second = deepcopy(onset)
+    second.update(id="00000000-0000-4000-8000-000000000047", orderKey="a2")
+    second["placement"]["anchor"]["anchor"].update(tokenId=token_id, quotedWord="again")
+    document["activeDraft"]["supportingItems"] = [onset, second]
+    del document["liveContentHash"]
+    document["liveContentHash"] = deps["document"]["contentHash"] = _compiler_hash(
+        document
+    )
+    options.script.write_text(json.dumps(document))
+    dependencies_path.write_text(json.dumps(deps))
+    (root / "preparation-paths.json").write_text("{}")
+    media_paths = root / "media-paths.json"
+    paths = {f"source:{audio['narrationAssetId']}": str(audio_path)}
+    media_paths.write_text(json.dumps(paths))
+
+    timings = StageTimings(emit=lambda _: None)
+    compiled = compile_prepared(options, timings=timings)
+    manifest = json.loads(compiled.manifest.read_bytes())
+    stand_in = next(e for e in manifest["events"] if e["kind"] == "placeholder")
+    paths[f"event:{stand_in['eventId']}"] = str(torso)
+    media_paths.write_text(json.dumps(paths))
+    checked, _, _ = package_compiled(compiled, timings=timings)
+    assert checked.manifest["timeline"]["frameRate"] == rate
+    assert checked.manifest["timeline"]["durationFrames"] == 18011
+    narration = next(e for e in checked.view["events"] if e["kind"] == "narration")
+    assert narration["recordRange"] == {"startFrame": 0, "durationFrames": 18011}
+    assert [m["frame"] for m in checked.view["markers"]] == [18001, 18006]
+    delivered_audio = next(s for s in checked.view["sources"] if s["kind"] == "audio")
+    with wave.open(str(checked.root / delivered_audio["path"]), "rb") as wav:
+        assert (wav.getframerate(), wav.getnframes()) == (48000, samples)
+
+
 def test_real_package_and_attestation_precede_external_preflight_and_native_build(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1054,6 +1157,26 @@ def test_real_package_and_attestation_precede_external_preflight_and_native_buil
         "verify",
         "Resolve step + check",
     ]
+
+    # The CLI must register the actual verified package for the next app plan.
+    from vera_timeline_agent import update_plan_job
+
+    registry = update_plan_job.UpdateBaselines(tmp_path / "baseline-index")
+    monkeypatch.setattr(update_plan_job, "UpdateBaselines", lambda: registry)
+    monkeypatch.setattr(build_timeline_cli, "build_once", lambda *_args, **_kw: first)
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    assert (
+        build_timeline_cli.main(
+            ["--script", str(compiled.inputs.script), "--output", str(compiled.output)]
+        )
+        == 0
+    )
+    document = json.loads(compiled.inputs.script.read_bytes())
+    baseline = registry.get(document["projectId"], document["id"])
+    assert baseline is not None
+    assert baseline.folder == compiled.output
+    assert baseline.timeline_name == first.timeline_name
+
     first_snapshot = dict(created)
     compiled2 = CompileResult(
         compiled.inputs,
@@ -1240,8 +1363,9 @@ def test_resolve_step_plus_check_fails_on_refusal_or_uncertain_native_write(
     assert lines[-1].startswith("FAIL: timeline was not delivered")
 
 
+@pytest.mark.parametrize("allow_2997", [False, True])
 def test_named_existing_project_is_used_only_by_explicit_opt_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allow_2997: bool
 ) -> None:
     compiled = _package_inputs(tmp_path)
     monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
@@ -1251,6 +1375,7 @@ def test_named_existing_project_is_used_only_by_explicit_opt_in(
         _resolve: Any, attestation: Path, digest: str, **kwargs: Any
     ) -> dict[str, Any]:
         assert kwargs["allow_fractional_native"] is False
+        assert kwargs["allow_unverified_2997"] is allow_2997
         calls.append(
             (kwargs.get("action", "preflight"), kwargs.get("existing_project"))
         )
@@ -1273,10 +1398,104 @@ def test_named_existing_project_is_used_only_by_explicit_opt_in(
         compiled,
         timings=StageTimings(emit=lambda _: None),
         existing_project="Review Project",
+        allow_unverified_2997=allow_2997,
     )
     assert result.project_name == "Review Project"
     assert result.timeline_name != result.project_name
     assert calls == [("preflight", "Review Project"), ("build", "Review Project")]
+
+
+def test_build_says_when_a_table_highlight_word_is_not_applied(
+    tmp_path: Path, capsys: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compiled = _package_inputs(tmp_path)
+    message = "The Table highlight word is not applied yet."
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
+
+    def workflow(
+        _resolve: Any, attestation: Path, digest: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        if kwargs.get("action") != "build":
+            return {"status": "preflight_passed"}
+        # The package is already checked; two Tables give the same report message.
+        report = json.loads(compiled.report.read_bytes())
+        report["diagnostics"] += [
+            {"code": "TABLE_HIGHLIGHT_WORD_UNAPPLIED", "message": message}
+        ] * 2
+        compiled.report.write_text(json.dumps(report))
+        for stage in ("build", "save/reopen", "verify"):
+            kwargs["stage_observer"](stage, 0.01, True)
+        return {
+            "status": "verified",
+            "verified": True,
+            "discrepancies": [],
+            "partialTargetRetained": False,
+            "rowTimelineMap": _verified_native_map(attestation, digest),
+        }
+
+    monkeypatch.setattr(build_timeline_once, "run_workflow_delivery_v2", workflow)
+    monkeypatch.setattr(
+        build_timeline_cli,
+        "build_once",
+        lambda _options, *, timings: deliver_compiled(compiled, timings=timings),
+    )
+    monkeypatch.delenv("VERA_STT_QA_AUTHORING_TOKEN", raising=False)
+    options = _inputs(tmp_path / "inputs")
+    code = build_timeline_cli.main(
+        ["--script", str(options.script), "--output", str(options.output)]
+    )
+    assert code == 0
+    assert capsys.readouterr().out.splitlines().count(message) == 1
+
+
+def test_failed_existing_build_publishes_receipt_and_explicit_retry_passes_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    compiled = _package_inputs(tmp_path)
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", object)
+    monkeypatch.setattr(
+        build_timeline_once,
+        "package_compiled",
+        lambda *_args, **_kwargs: (None, tmp_path / "attestation.json", "digest"),
+    )
+    receipt = {"assemblyBinId": "created-bin"}
+    calls: list[tuple[str, Any]] = []
+
+    def fake_workflow(*_args: Any, **kwargs: Any) -> dict[str, Any]:
+        calls.append(
+            (kwargs.get("action", "preflight"), kwargs.get("assembly_recovery"))
+        )
+        if kwargs.get("action") == "build":
+            if kwargs.get("assembly_recovery") is not None:
+                return {"status": "mutation_failed", "partialTargetRetained": True}
+            return {
+                "status": "mutation_failed",
+                "partialTargetRetained": True,
+                "failedAssemblyRecovery": receipt,
+            }
+        return {"status": "preflight_passed"}
+
+    monkeypatch.setattr(build_timeline_once, "run_workflow_delivery_v2", fake_workflow)
+    with pytest.raises(UncertainResult, match="--recover-assembly"):
+        deliver_compiled(
+            compiled,
+            timings=StageTimings(emit=lambda _: None),
+            existing_project="Review Project",
+        )
+    receipt_path = compiled.output / "failed-assembly-recovery.json"
+    assert json.loads(receipt_path.read_text()) == receipt
+    assert calls == [("preflight", None), ("build", None)]
+    compiled = replace(compiled, output=tmp_path / "retry")
+    compiled.output.mkdir()
+    with pytest.raises(UncertainResult, match="named existing project retained"):
+        deliver_compiled(
+            compiled,
+            timings=StageTimings(emit=lambda _: None),
+            existing_project="Review Project",
+            recover_assembly=receipt_path,
+        )
+    assert calls[-2:] == [("preflight", receipt), ("build", receipt)]
+    assert not (compiled.output / receipt_path.name).exists()
 
 
 def test_cli_existing_project_output_and_bad_name(
@@ -1299,11 +1518,35 @@ def test_cli_existing_project_output_and_bad_name(
     assert "New timeline in named Studio project" in output.out
     assert "PASS: 250 frames" in output.out
     assert observed[0].existing_project == "Review Project"
+    assert observed[0].allow_unverified_2997 is False
+    receipt = tmp_path / "failed-assembly-recovery.json"
+    assert (
+        build_timeline_cli.main(
+            [
+                *arguments,
+                "--existing-project",
+                "Review Project",
+                "--recover-assembly",
+                str(receipt),
+                "--allow-unverified-2997",
+            ]
+        )
+        == 0
+    )
+    assert observed[1].recover_assembly == receipt
+    assert observed[1].allow_unverified_2997 is True
+    with pytest.raises(SystemExit):
+        build_timeline_cli.main([*arguments, "--allow-unverified-2997"])
+    assert (
+        "--allow-unverified-2997 requires --existing-project" in capsys.readouterr().err
+    )
+    with pytest.raises(SystemExit):
+        build_timeline_cli.main([*arguments, "--recover-assembly", str(receipt)])
     assert (
         build_timeline_cli.main([*arguments, "--existing-project", " Review Project "])
         == 2
     )
-    assert len(observed) == 1
+    assert len(observed) == 2
     assert "invalid existing project name" in capsys.readouterr().err
 
 
@@ -1595,15 +1838,33 @@ def _set_scripting_preference(
 
 
 @pytest.mark.parametrize(
-    ("version", "bundle_build", "runtime_version", "runtime_build", "mode", "allowed"),
+    (
+        "version",
+        "bundle_build",
+        "runtime_version",
+        "runtime_build",
+        "mode",
+        "allowed",
+        "widen_policy",
+    ),
     [
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "1", True),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "2", False),  # Network
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "0", False),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", "bogus", False),
-        ("21.2.0", "21.2.00006", "21.2.0", "6", None, False),  # unreadable
-        ("21.1.1", "21.1.10010", "21.1.1", "10", "2", True),  # 21.1.1 unchanged
-        ("21.1.1", "21.1.10010", "21.1.1", "10", None, True),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "1", True, False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "2", False, False),  # Network
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "0", False, False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", "bogus", False, False),
+        ("21.2.0", "21.2.00006", "21.2.0", "6", None, False, False),  # unreadable
+        ("21.1.1", "21.1.10010", "21.1.1", "10", "2", True, False),
+        ("21.1.1", "21.1.10010", "21.1.1", "10", None, True, False),
+        pytest.param(
+            "21.1.1",
+            "21.1.10010",
+            "21.1.1",
+            "10",
+            "2",
+            False,
+            True,
+            id="newly-qualified-transition-build",
+        ),
     ],
 )
 def test_studio_212_requires_local_scripting_preference_before_any_write(
@@ -1615,7 +1876,17 @@ def test_studio_212_requires_local_scripting_preference_before_any_write(
     runtime_build: str,
     mode: str | None,
     allowed: bool,
+    widen_policy: bool,
 ) -> None:
+    if widen_policy:
+        monkeypatch.setattr(
+            resolve_studio_versions,
+            "RESTRICTED_TRANSITION_IDENTITIES",
+            (
+                *resolve_studio_versions.RESTRICTED_TRANSITION_IDENTITIES,
+                (runtime_version, runtime_build),
+            ),
+        )
     app, _ = _temporary_resolve_app(tmp_path)
     monkeypatch.setattr(studio_spike, "DEFAULT_APP_PATH", app)
     resolve = object()
@@ -1644,8 +1915,13 @@ def test_studio_212_requires_local_scripting_preference_before_any_write(
     if allowed:
         assert build_timeline_once._external_resolve() is resolve
     else:
-        with pytest.raises(NeedsAction, match="External scripting set to Local"):
+        with pytest.raises(
+            NeedsAction, match="External scripting set to Local"
+        ) as refused:
             build_timeline_once._external_resolve()
+        assert str(refused.value).startswith(
+            f"Studio {runtime_version} build {runtime_build} "
+        )
 
 
 def test_scripting_preference_conflicting_values_are_not_local(
@@ -1890,7 +2166,8 @@ def test_only_real_audio_and_fractional_refusals_get_specific_messages() -> None
             existing_project=True,
         )
     with pytest.raises(
-        UncertainResult, match=r"retained.*\(verify: event-source-range, track-name\)"
+        UncertainResult,
+        match=r"retained.*\(verify: event-source-range, track-name\); placeholder at",
     ):
         build_timeline_once._require_workflow_status(
             {
@@ -1898,6 +2175,7 @@ def test_only_real_audio_and_fractional_refusals_get_specific_messages() -> None
                 "partialTargetRetained": True,
                 "failureStage": "verify",
                 "discrepancies": ["track-name", "event-source-range", "track-name"],
+                "sourceRangeDetails": ["placeholder at frame 216 for 72"],
             },
             "verified",
             existing_project=True,

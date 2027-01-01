@@ -7,24 +7,148 @@ import hashlib
 import json
 import shutil
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 import pytest
 from test_recorded_conform import EDITED_ROSTER, WORDS, edited_sample, sample
+from vera_timeline_agent import recorded_conform_cli
+from vera_timeline_agent.atomic_rename import rename_no_replace
 from vera_timeline_agent.recorded_conform import ConformRefused
-from vera_timeline_agent.recorded_conform_cli import build_preview
+from vera_timeline_agent.recorded_conform_cli import build_preview, main
 from vera_timeline_agent.recorded_word_evidence import canonical_json
 
 
-def _case(tmp_path: Path) -> tuple[dict[str, Path], dict[str, Any]]:
+@pytest.mark.slow
+def test_freeze_saved_choices_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    example = json.loads(
+        (
+            Path(__file__).parent / "data/presenter_recordings/example.v1.json"
+        ).read_bytes()
+    )
+    script, catalogue = example["script"], example["catalogue"]
+    latest = example["analyses"][1]
+    first = latest["takes"][0]["readings"][0]
+    words = latest["sentences"][0]["words"]
+    script["activeDraft"]["blocks"][0]["presenterReadings"] = [
+        {
+            "id": "00000008-0000-4000-8000-000000000001",
+            "readingId": first["readingId"],
+            "chosenBy": "editor",
+            "words": {
+                "startTokenId": words[0]["id"],
+                "endTokenId": words[-1]["id"],
+                "from": 0,
+                "to": len(words) - 1,
+                # The saved word marks for the example's first sentence.
+                "wordMarks": "efy4d911dnc2fmv7g168eu95",
+            },
+        }
+    ]
+    args: list[str] = []
+    for name, value in [
+        ("script", script),
+        ("catalogue", catalogue),
+        ("analysis", example["analyses"][0]),
+        ("analysis", latest),
+    ]:
+        path = tmp_path / f"{name}-{len(args)}.json"
+        path.write_bytes(canonical_json(value))
+        args.extend([f"--{name}", str(path)])
+    one, two = tmp_path / "one", tmp_path / "two"
+    assert main([*args, "--out", str(one)]) == 0
+    assert main([*args, "--out", str(two)]) == 0
+    output = (one / "snapshot.json").read_bytes()
+    assert output == (two / "snapshot.json").read_bytes()
+    snapshot = json.loads(output)
+    assert snapshot["schemaVersion"] == "recorded-conform-snapshot/2"
+    assert snapshot["frameRate"] == {"numerator": 24000, "denominator": 1001}
+    assert snapshot["plays"][0]["durationFrames"] == 66
+    assert snapshot["sources"][0]["separateSound"] == {
+        "sha256": catalogue["recordings"][0]["separateSound"]["sha256"],
+        "offsetMs": 1520.5,
+    }
+    assert [play["kind"] for play in snapshot["plays"]] == ["take"] + [
+        "temp_narration"
+    ] * 3
+    assert list(one.iterdir()) == [one / "snapshot.json"]
+    assert main([*args, "--out", str(one)]) == 1
+    assert "output already exists" in capsys.readouterr().err
+    assert (one / "snapshot.json").read_bytes() == output
+
+    refused = tmp_path / "refused"
+    assert main([*args[:-2], "--out", str(refused)]) == 1
+    assert "latest analysis" in capsys.readouterr().err
+    assert not refused.exists()
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_saved_choices_publication_can_be_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, published: bool
+) -> None:
+    source, output = tmp_path / "input.json", tmp_path / "output"
+    source.write_text("{}")
+    snapshot = b'{"schemaVersion":"recorded-conform-snapshot/2"}\n'
+    monkeypatch.setattr(
+        recorded_conform_cli, "saved_choices_snapshot", lambda *_: snapshot
+    )
+
+    def interrupt(directory: int, stage: str, target: str) -> None:
+        if published:
+            rename_no_replace(directory, stage, target)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        # Interrupt at the publish operation, on either side of its commit point.
+        patch.setattr(recorded_conform_cli, "rename_no_replace", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            recorded_conform_cli.build_saved_snapshot(source, source, [], [], output)
+
+    assert not list(tmp_path.glob(".vera-saved-choices-*"))
+    if published:
+        assert (output / "snapshot.json").read_bytes() == snapshot
+        with pytest.raises(ConformRefused, match="output already exists"):
+            recorded_conform_cli.build_saved_snapshot(source, source, [], [], output)
+    else:
+        assert not output.exists()
+        recorded_conform_cli.build_saved_snapshot(source, source, [], [], output)
+        assert (output / "snapshot.json").read_bytes() == snapshot
+
+
+def test_saved_choices_publication_keeps_a_competing_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, output = tmp_path / "input.json", tmp_path / "output"
+    source.write_text("{}")
+    monkeypatch.setattr(
+        recorded_conform_cli, "saved_choices_snapshot", lambda *_: b"{}"
+    )
+
+    def compete(directory: int, stage: str, target: str) -> None:
+        output.mkdir()
+        rename_no_replace(directory, stage, target)
+
+    monkeypatch.setattr(recorded_conform_cli, "rename_no_replace", compete)
+    with pytest.raises(ConformRefused, match="output already exists"):
+        recorded_conform_cli.build_saved_snapshot(source, source, [], [], output)
+    assert output.is_dir()
+    assert not list(output.iterdir())
+    assert not list(tmp_path.glob(".vera-saved-choices-*"))
+
+
+def _case(
+    tmp_path: Path, source_rate: Fraction = Fraction(30)
+) -> tuple[dict[str, Path], dict[str, Any]]:
     root, prepared, outputs = (
         tmp_path / name for name in ("inputs", "prepared", "outputs")
     )
     root.mkdir()
     prepared.mkdir()
     outputs.mkdir()
-    data = sample()
+    data = sample(source_rate)
     video = root / "made-up.mov"
     video.write_bytes(b"fictional-source-camera-bytes-only")
     sha = "sha256:" + hashlib.sha256(video.read_bytes()).hexdigest()
@@ -57,7 +181,9 @@ def _case(tmp_path: Path) -> tuple[dict[str, Path], dict[str, Any]]:
     return paths, data
 
 
-def _invoke(paths: dict[str, Path], output: Path, compiler: Any) -> dict[str, Any]:
+def _invoke(
+    paths: dict[str, Path], output: Path, compiler: Any, framing: Path | None = None
+) -> dict[str, Any]:
     return build_preview(
         paths["takes"],
         paths["video"],
@@ -65,6 +191,7 @@ def _invoke(paths: dict[str, Path], output: Path, compiler: Any) -> dict[str, An
         paths["script"],
         paths["prepared"],
         output,
+        framing,
         compiler=compiler,
     )
 

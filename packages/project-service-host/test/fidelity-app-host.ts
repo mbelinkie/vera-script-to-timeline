@@ -17,6 +17,10 @@
 // clock instead of now(); a stdin line `CLOCK <ISO time>` sets it (`CLOCK now` clears it) and
 // is answered `CLOCK_OK`. No row is ever rewritten, and production hosts have no such clock.
 //
+// Optional: VERA_FIDELITY_PAGE_CAPTURE=1 adds disposable public capture infrastructure.
+// PAGE_CAPTURE_COMPLETE <jobId> on stdin stages and commits generated observation bytes
+// through the real worker/service contract; no public website is contacted.
+//
 // Prints one line `FIDELITY_APP_READY {"origin":…,"launchCode":…}` and runs
 // until it receives SIGTERM or SIGINT, or its stdin closes.
 
@@ -37,7 +41,8 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
-  applyProjectSubtitleCopiesMigration,
+  applyProjectPresenterRecordingsMigration,
+  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
 } from "@vera/project-documents";
 
 import { createResearchClient } from "@vera/contracts/research-clip-client";
@@ -48,7 +53,8 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
-import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+import { createPresentationSeed, presentationSeedHighlights } from "./youtube-presentation-seed-fixture.js";
+import { createPageCaptureSeed } from "./page-capture-seed-fixture.js";
 import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
@@ -133,6 +139,8 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
+    await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
     return [];
@@ -141,7 +149,39 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
   }
 };
 
+// F19's saved and changed ranges come from the real-host browser fixture. This
+// opt-in host has its own disposable project and synthetic Research read port;
+// it never enables Research readers on the ordinary Harbor Lights seed.
+async function runF19Host(): Promise<void> {
+  const { researchRangeFixture } = await import("./research-range-fixture.js");
+  const fixture = await researchRangeFixture({ singleUse: true });
+  fixture.change();
+  const launchCode = fixture.host.host.authoringLaunchCode;
+  if (!launchCode) {
+    await fixture.stop();
+    throw new Error("F19 fixture did not issue a launch code");
+  }
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    await fixture.stop();
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => { void stop(); });
+  process.on("SIGINT", () => { void stop(); });
+  process.stdin.on("end", () => { void stop(); });
+  process.stdin.resume();
+  process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
+    origin: fixture.host.origin, launchCode, projectId: fixture.host.projectId,
+  })}\n`);
+}
+
 async function main(): Promise<void> {
+  if (process.env.VERA_FIDELITY_F19_COMPARE === "1") {
+    await runF19Host();
+    return;
+  }
   const directory = await mkdtemp(join(tmpdir(), "vera-fidelity-app-"));
   const authoringToken = randomBytes(32).toString("hex");
   const identityFile = join(directory, "identity.json");
@@ -176,13 +216,17 @@ async function main(): Promise<void> {
   await database.waitReady;
   const pool = pglitePool(database);
   const researchCatalog = researchCatalogFromEnvironment(process.env);
+  const pageCapture = process.env.VERA_FIDELITY_PAGE_CAPTURE === "1" ? createPageCaptureSeed(pool) : undefined;
   const fixtureClock = process.env.VERA_FIDELITY_CLOCK === "1";
-  const migrate: typeof migratePGlite = fixtureClock ? async (target, qaConfig) => {
+  const migrate: typeof migratePGlite = fixtureClock || pageCapture ? async (target, qaConfig) => {
     const applied = await migratePGlite(target, qaConfig);
     const db = await target.connect();
     try {
-      if (!db.exec) throw new Error("the fixture clock needs a pool that runs SQL scripts");
-      await db.exec(FIXTURE_CLOCK_SQL);
+      if (pageCapture) await pageCapture.migrate(db);
+      if (fixtureClock) {
+        if (!db.exec) throw new Error("the fixture clock needs a pool that runs SQL scripts");
+        await db.exec(FIXTURE_CLOCK_SQL);
+      }
     } finally {
       db.release?.();
     }
@@ -190,11 +234,12 @@ async function main(): Promise<void> {
   } : migratePGlite;
   const researchMedia = researchMediaFromEnvironment(process.env);
   // The YouTube seed runs a separate host, not the shared Harbor Lights project.
-  const presentationSeed = process.env.VERA_FIDELITY_YOUTUBE_PRESENTATION === "1"
-    ? await createPresentationSeed(directory) : undefined;
+  const presentationMode = process.env.VERA_FIDELITY_YOUTUBE_PRESENTATION;
+  const presentationSeed = presentationMode === "1" || presentationMode === "highlights"
+    ? await createPresentationSeed(directory, undefined, presentationMode === "highlights") : undefined;
   // Only the canonical synthetic seed project gets its verified fixture identities.
   const historyProject = process.env.VERA_FIDELITY_HISTORY_PROJECT;
-  if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || researcher || fixtureClock || historyProject)) {
+  if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || researcher || fixtureClock || historyProject || pageCapture)) {
     throw new Error("YouTube presentation seed requires an isolated host");
   }
   const historyNames = new Map<string, string>();
@@ -204,7 +249,7 @@ async function main(): Promise<void> {
       return name ? [[id, name] as const] : [];
     }) : []);
   const host = await startQaServer(config, { createPool: () => pool, migrate, historyAuthorNames, ...(researchCatalog ? { researchCatalog } : {}),
-    ...(researchMedia ? { researchMedia } : {}), ...presentationSeed?.infrastructure });
+    ...(researchMedia ? { researchMedia } : {}), ...presentationSeed?.infrastructure, ...(pageCapture ? { pageAuthoring: pageCapture.infrastructure } : {}) });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
   const clipBreakerFixtures = process.env.VERA_FIDELITY_CLIP_BREAKER === "1"
@@ -243,6 +288,7 @@ async function main(): Promise<void> {
       createPool: () => ({ ...pool, close: async () => {} }),
       migrate: () => Promise.resolve([]), historyAuthorNames,
       ...(researchMedia ? { researchMedia } : {}),
+      ...(pageCapture ? { pageAuthoring: pageCapture.infrastructure } : {}),
       accountMode: {
         // Each screenshot gateway is its own server. Keep its snapshot GET-only.
         scriptPresence: false,
@@ -290,8 +336,15 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => { void stop(); });
   process.on("SIGINT", () => { void stop(); });
   process.stdin.on("end", () => { void stop(); });
-  if (fixtureClock) {
+  if (fixtureClock || pageCapture) {
     createInterface({ input: process.stdin }).on("line", (line) => {
+      const capture = /^PAGE_CAPTURE_COMPLETE ([0-9a-f-]{36})$/u.exec(line.trim());
+      if (pageCapture && capture) {
+        void pageCapture.complete(capture[1]!).then(() => process.stdout.write(`PAGE_CAPTURE_OK ${capture[1]}\n`),
+          () => process.stdout.write(`PAGE_CAPTURE_FAILED ${capture[1]}\n`));
+        return;
+      }
+      if (!fixtureClock) return;
       const match = /^CLOCK (now|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{3})?)?Z)$/u.exec(line.trim());
       if (!match) return;
       void (async () => {
@@ -314,6 +367,7 @@ async function main(): Promise<void> {
     launchCode: host.authoringLaunchCode,
     ...(clipBreakerFixtures ? { clipBreakerFixtures } : {}),
     ...(presentationSeed ? { presentationDocument: presentationSeed.document } : {}),
+    ...(presentationMode === "highlights" ? { presentationHighlights: presentationSeedHighlights() } : {}),
   })}\n`);
 }
 

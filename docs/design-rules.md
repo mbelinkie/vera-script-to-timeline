@@ -25,8 +25,8 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 | Red | Something is missing, broken or about to be removed | Settled (S17, [log][log]) |
 | Amber | Be careful: estimated, incomplete or not checked | Settled (S17, [log][log]) |
 | Blue, teal | Footage, still images | Settled ([R8-1][log]) |
-| Cream, purple | On Camera, graphics | Current practice |
-| Violet, berry | Audio, lower thirds | Settled (S17, [log][log]) |
+| Cream, purple | On Camera, S03 r36’s Graphic cards | Current practice |
+| Violet, berry | Audio; graphics anchored to words, lower thirds included | Settled (S17, [log][log]) |
 
 <img src="design-rules/pictures/a-cards.webp" width="320" alt="Cream On Camera card and blue Footage card">
 
@@ -79,7 +79,7 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 
 **10. Control heights:** main button 34 px, toolbar 32, header 30, inline 28 or 26, smallest 24. Everything you can click is at least 24 × 24 px, even if it looks smaller.
 <br><img src="design-rules/pictures/a-buttons.webp" width="445" alt="Row of equal-height header buttons">
-<br>*Why:* controls in one row line up and are easy to hit. **Settled** (#21; 30 px in [shell r3][shell]; 24 × 24 was decided for the recording marker in [#1531](https://github.com/mbelinkie/vera-script-to-timeline/issues/1531#issuecomment-7939761832), and is **current practice** elsewhere).
+<br>*Why:* controls in one row line up and are easy to hit. **Settled** (#21; 30 px in [shell r3][shell]; 24 × 24 was decided for the recording marker in [#1531](https://github.com/mbelinkie/vera-script-to-timeline/issues/1531#issuecomment-7939761832), and is **current practice** elsewhere). The shared style file also has a 42 px height (`--control-h-42`).
 
 ## Chosen and focused
 
@@ -89,9 +89,9 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 
 **12. The chosen tab or switch is filled.** On dark: gold tint, gold text and a gold line below. On light: dark fill, white text.
 <br><img src="design-rules/pictures/a-tabs.webp" width="245" alt="Comments tab chosen, on dark"> <img src="design-rules/pictures/a-seg.webp" width="175" alt="All chosen, on light">
-<br>*Why:* joined buttons share edges, so an outline around one would look broken. Dark is **settled** ([4a][shell]). Light is **current practice**.
+<br>*Why:* joined buttons share edges, so an outline around one would look broken. Dark is **settled** ([4a][shell]). Light is **current practice**. The Research | Authoring switch is the exception: it has its own two colors ([rule 30](#logo)).
 
-**13. Keyboard focus is a 2 px gold outline**, 2 px away from the control, or 1 px for a field. On a gold button the outline is dark. Whatever hover shows, focus shows too.
+**13. Keyboard focus is a 2 px gold outline**, 2 px away from the control, or 1 px for a field. On a gold button the outline is dark. Whatever hover shows, focus shows too. Home’s project rows get the gold outline on hover as well ([shell][shell]).
 <br><img src="design-rules/pictures/r-focus.webp" width="560" alt="Project row with a gold focus outline">
 <br>*Why:* someone using the keyboard must always see where they are. **Settled** (#21). The dark outline on gold is **current practice**.
 
@@ -109,7 +109,7 @@ The approved values are in [the shared style file](prototypes/issue-140/issue32-
 <br><img src="design-rules/pictures/a-vismenu.webp" width="350" alt="Visual menu: Change type, Comment, Delete">
 <br>*Why:* a short menu is quicker to scan. **Settled** for visuals and selected words ([120, 123][s03]). **Current practice** elsewhere.
 
-**17. If something isn’t built yet, show it disabled, with “Not available yet”.** If a person’s role doesn’t allow it, leave it out. Project settings is different: everyone sees all of it, with “Only a Producer can change project settings.”
+**17. If something isn’t built yet, show it disabled, with “Not available yet”.** If a person’s role doesn’t allow it, leave it out. Project settings is different: everyone sees all of it, with “Only a Producer can change project settings.” Something planned for later there is a row with a gray “Later” chip and disabled controls ([#1106](prototypes/issue-1106/README.md), r7).
 <br><img src="design-rules/pictures/a-view.webp" width="340" alt="Not available yet tip in Authoring">
 <br>*Why:* a dead button with no reason looks like a bug. **Settled** ([shell][shell], [#1106](prototypes/issue-1106/README.md), P59 in the [log][log]).
 
@@ -157,9 +157,9 @@ The word “stash” depends on where it is:
 <br><img src="design-rules/pictures/a-empty.webp" width="325" alt="No items yet. Drag items here, or use + Note.">
 <br>*Why:* Matthew has cut extra help text again and again. **Settled** ([27][s03], R11-6, #1531). “Couldn’t” is **current practice** in the approved designs; the code still says “could not” more often.
 
-**26. Shorten long text with “…”, and show all of it on hover and focus.** A shortened passage keeps its first and last words. Roles, dates and times are never shortened. People’s names wrap.
+**26. Shorten long text with “…”, and show all of it on hover and focus.** A shortened passage keeps its first and last words. The exception is a changed recorded passage in the Recording panel: it keeps the changed words in view, so it ends in “…”, and starts with “…” too if those words would be cut off ([#1531 r6.3](prototypes/issue-1531/r6.3/rules.md), “Long quotes”). Roles, dates and times are never shortened. People’s names wrap in Members and its popup. In tighter places a name does shorten: in Home’s “Last update”, a long name shortens first and the date and time never do; in the header at 1024 px, the account name shortens after the title ([shell][shell]).
 <br><img src="design-rules/pictures/a-cardsel.webp" width="325" alt="Words in “When the harbor… a decision still bein…”">
-<br>*Why:* the ends of a passage tell you which one it is. **Settled** ([167][s03], [shell][shell], #1531).
+<br>*Why:* the ends of a passage tell you which one it is. For a changed recording, the changed words tell you what to record again. **Settled** ([167][s03], [shell][shell], #1531).
 
 **27. Point to a row by its words, never its number.**
 <br><img src="design-rules/pictures/a-place.webp" width="360" alt="Place in script list: After “Across the channel, the keeper…”">
@@ -173,12 +173,36 @@ The word “stash” depends on where it is:
 <br><img src="design-rules/pictures/a-mode.webp" width="175" alt="Research and Authoring switch">
 <br>*Why:* two names for one thing look like two things. **Settled** ([shell][shell]; Extras P59-10, New CD-027, Approved #1278).
 
+## Logo
+
+**30. VERA’s logo has a gold side for Research and a blue side for Authoring.** The mode switch uses the same two colors: Research is always gold and Authoring always blue, whichever is open. The open side also has a tint, a line below and bold text.
+<br><img src="design-rules/pictures/logo-login.webp" width="420" alt="The logo, VERA and Video Essay Research and Authoring on the login page">
+<br><img src="design-rules/pictures/logo-header.webp" width="440" alt="The logo at the left of the header, and the switch with Research open">
+
+| | On dark | On light |
+| --- | --- | --- |
+| Logo, Research side | `#c49b50` | `#a87c2e` |
+| Logo, Authoring side | `#76a5dc` | `#2f6db0` |
+| Word “Research” | `#d1ad67` | not used |
+| Word “Authoring” | `#8db6e6` | not used |
+| Open side of the switch, tint and line | Research `#3a3016`, `#c49b50`. Authoring `#1c2f47`, `#76a5dc` | not used |
+
+- **Where:** the left of the header (26 px, the link home), the login page (84 px), the browser tab, the extension icon, and beside “Loading…” while a page opens (36 px).
+- **Full name:** “Video Essay Research and Authoring” appears on the login page only.
+- **Smallest size:** 16 px on its dark tile (`#171a20`), where the logo itself is 12 px. Without the tile, 26 px.
+- **Clear space:** at least a quarter of the logo’s width on every side. In the header it is 12 px, or 8 px in a narrow window.
+- **Loading:** the two sides fade in turn. They stay still when the computer asks for less motion.
+- **Don’t** redraw, tilt or recolor it. The files are in [`design/logo`](https://github.com/mbelinkie/vera-research-video-clips/tree/main/design/logo) in the Research repository.
+
+*Why:* two sides make one V. White made Research look like the only word that mattered, so Authoring has the blue of an editor’s pencil. **Settled** ([Research #848](https://github.com/mbelinkie/vera-research-video-clips/issues/848), 2026-12-25). The sizes and clear space are **current practice**.
+
 ## Exceptions
 
 An exception needs a reason about the situation, not about taste. If the same one turns up twice, propose a rule. Add a picture with each new one.
 
 | Where | Rule | What’s different here | From |
 | --- | --- | --- | --- |
+| The logo and the Research \| Authoring switch | 1, 2, 12 | Gold here means Research and blue means Authoring, not “chosen” or Footage. Nothing else uses this blue ([rule 30](#logo)) | Research #848 |
 | Link hover `#e0bd76`, selected text on dark `#5a4724` | 1, 2 | Used in one place each | #21 |
 | Page font falls back to the system font | 7 | The two approved font lists differ. Left alone until someone reviews it | #21 |
 | Column widths of the Sources and Clips tables | 8 | Columns fold away at 1024 px, so the widths change as a set | #21 |
@@ -192,6 +216,9 @@ An exception needs a reason about the situation, not about taste. If the same on
 | Black behind video and pictures | 4 | Anything lighter changes how the picture looks | Both |
 | Controls 17 to 22 px high inside a visual card | 10 | The card is one line high. Keep a 24 px click area | S03 r36 |
 | “Delete row” asks, although Undo works | 19 | The menu says “Asks first” in the approved design | S03 r36 |
+| Archiving a project asks first, although it has Undo and Bring back | 19 | It makes every section of the project read-only. [Picture: “Archive ‘Tidal Survey Shorts’?”](https://github.com/mbelinkie/vera-script-to-timeline/blob/a3e3ae5e7d53230d2e4cb69ce0c63dd00329dce8/docs/prototypes/issue-2000/r2/pictures/archive-1280.png), from the #2000 mockup | [#1106](prototypes/issue-1106/README.md) r7, [#2000](https://github.com/mbelinkie/vera-script-to-timeline/blob/a3e3ae5e7d53230d2e4cb69ce0c63dd00329dce8/docs/prototypes/issue-2000/r7-approved/rules.md#archive-and-delete) |
+| The Editor’s request bar (“Dana asked you for a finished video”) is blue | 2 | It is a bar across every page, not a footage card. Blue sets the Editor’s request apart from the Producer’s green “ready to watch” bar. No picture yet: it is still to be taken in the Editor request-bar work (#2048) | [#2048](prototypes/issue-2048/r1/rules.md) |
+| “You have no open projects”, in place of the approved “You haven’t been added to a project yet” <br><img src="design-rules/pictures/r-noopen.webp" width="300" alt="You have no open projects. New project"> | 22 | Only when all of someone’s projects are archived. The approved words would be untrue. The Archived link is under it | [Research #286](https://github.com/mbelinkie/vera-research-video-clips/issues/286) |
 
 **About #21’s 15 exceptions.** The numbered table stayed in the Claude Design audit and isn’t in either repository. The #21 rows above come from the records that were kept: [the style file’s manifest](prototypes/issue-122/source/issue32-shared-system-v1.0.0.manifest.json) and [the #32 checkpoint](https://github.com/mbelinkie/vera-script-to-timeline/blob/fd83066/docs/issue-32-checkpoint.md). They can’t be matched to the original 15 one by one.
 
@@ -203,7 +230,7 @@ The later one wins.
 | --- | --- |
 | White Project settings and header menus (S03 r36) | Dark (5b, 2026-12-07) |
 | Cream notices (S03 r36) | Dark amber for problems, plain dark for good news (2026-12-07) |
-| Lower thirds in teal | Berry `#9a3f7c` (2026-12-03) |
+| Lower thirds and other graphics anchored to words in teal | Berry `#9a3f7c` (2026-12-03). S03 r36’s other Graphic cards stay purple |
 | Dark red `#2a1c1b` with `#f6d9d4` (2026-12-03) | `#2a1a1c` with `#f6d4d4` (2026-12-07) |
 | Gold edge on the chosen Project settings section (2026-12-07) and recording entry | Full gold outline (2026-12-22) |
 | Border `#2f3540` on dark panels (#21) | `#2a2f38` on menus and panels (2026-12-07). Fields keep `#2f3540` |

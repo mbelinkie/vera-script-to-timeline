@@ -1,16 +1,26 @@
+import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
+import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
+import { introOutroRoute } from "./intro-outro-authoring.js";
+import { presenterImageRoute } from "./presenter-image-authoring.js";
 import { isCountdownBrowserRoute } from "./countdown-authoring.js";
+import { isPresenterImportRoute } from "./presenter-import.js";
+import { isNativePresenterVideo, isPresenterMediaRoute } from "./presenter-media.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+import type { StashWordPlacementV2 } from "@vera/contracts/authoring-v2";
 import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
-import type { FootageReplacementSave, ProjectDocumentService } from "@vera/project-documents";
+import type { ProjectBuildRequestService } from "@vera/project-builds";
+import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocumentService, PrompterExportStore } from "@vera/project-documents";
 import type { BrowserCollaborationUpgrade } from "@vera/project-collaboration";
 import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
-import { PROJECT_COMMENTS_PATH } from "@vera/project-documents";
-import { createAuthoringHandler, isHistoryBrowserRoute, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
+import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
+import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, isSettingsBrowserRead, isPresenterTakesRead, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
+import type { ScriptSpeech } from "./preview-authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
+import { FRONT_DOOR_HEADER } from "./front-door.js";
 import { PROBLEM_REPORT_API_PATH, PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
 
 /** Host-owned trusted login integration. Never construct this from browser JSON/headers.
@@ -30,6 +40,8 @@ export interface AccountMode {
   sessions?: BrowserAccountPort;
   /** Isolated snapshot gateways have no shared Script room. */
   scriptPresence?: boolean;
+  /** #793: the host's contribution routes are on. The page asks for nothing until its account says so. */
+  contributions?: boolean;
 }
 function reply(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: {
@@ -115,6 +127,7 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   };
   const upgrade: BrowserCollaborationUpgrade = {
     origin,
+    sessionHeader: FRONT_DOOR_HEADER,
     async redeem(request, projectId, proof) {
       const ticket = tickets.get(proof);
       if (!ticket || ticket.projectId !== projectId || ticket.expiresAt <= Date.now()) {
@@ -165,9 +178,14 @@ export interface AccountAuthoring {
   /** This person's own Research reads. Absent, every Research route refuses as before. */
   research?: AuthoringResearchAccess;
   researchMedia?: ResearchMediaConfig;
+  researchMediaFor?: (projectId: string) => ResearchMediaConfig;
   youtubePresentation?: YouTubePresentationHostPort;
   /** #84: put back the script from before this person's own changed-range choice. */
+  readReplacementReceipt?: (request: FootageReplacementRequest) => ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>;
+  prepareStashWordPlacements?: (projectId: string, writeSessionId: string | undefined,
+    placements: StashWordPlacementV2[]) => Promise<void>;
   saveRangeUndo?: (projectId: string, input: FootageReplacementSave) => ReturnType<ProjectDocumentService["saveFootageReplacement"]>;
+  prompterExports?: PrompterExportStore;
 }
 
 /** Separate opt-in boundary; never enrolls a browser into the shared local identity. */
@@ -175,12 +193,16 @@ export function createAccountAuthoringHandler(
   origin: string, mode: AccountMode, auth: ProjectAuthorizationService,
   projects: (request: Request) => Promise<Response>,
   transitionEvidence?: TransitionEvidenceConfig,
-  authoringFor?: (principal: PrincipalRef) => AccountAuthoring,
+  authoringFor?: (principal: PrincipalRef) => AccountAuthoring | Promise<AccountAuthoring>,
   /** Only for the page's own headers: verified footage plays from the browser's memory. */
-  playsMedia?: ResearchMediaConfig,
+  playsMedia?: boolean,
+  speech?: ScriptSpeech,
+  readSavedHead?: (request: Request) => Promise<Response>,
+  unreadBuildRequests?: ProjectBuildRequestService["listUnread"],
 ) {
   const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
-  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined, playsMedia);
+  const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined,
+    undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, playsMedia);
   const collaboration = mode.sessions && (!auth.sharedCatalog || mode.scriptPresence !== false) ?
     createBrowserCollaboration(origin, mode, auth) : undefined;
   let collaborationBundle: Promise<string> | undefined;
@@ -206,6 +228,7 @@ export function createAccountAuthoringHandler(
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const account = url.pathname === "/authoring/account";
+    const buildMessages = account && url.search === "?build-requests=unread";
     const signIn = url.pathname === "/authoring/account/sign-in";
     const signOut = url.pathname === "/authoring/account/sign-out";
     const ticket = TICKET_PATH.exec(url.pathname);
@@ -238,10 +261,17 @@ export function createAccountAuthoringHandler(
     if (!reportsProblem && !url.pathname.startsWith("/authoring/")) return await assets.handle(request);
     const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
-    const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+    const contributions = mode.contributions === true && PROJECT_CONTRIBUTIONS_PATH.test(apiPath);
+    const authoringPath = url.pathname.slice("/authoring".length);
+    const history = isHistoryBrowserRoute(authoringPath, request.method);
+    const settingsRead = isSettingsBrowserRead(authoringPath, request.method);
+    const presenterMedia = isPresenterMediaRoute(authoringPath, request.method);
+    const presenterVideo = isNativePresenterVideo(request, authoringPath, origin);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
-    if ((url.search && !comments && !history && !researchRead) || !sameOriginBrowser(request)) {
+    const presenterTakes = isPresenterTakesRead(authoringPath, request.method);
+    if ((url.search && !buildMessages && !comments && !contributions && !history && !researchRead && !settingsRead && !presenterTakes && !presenterMedia) ||
+        (!presenterVideo && !sameOriginBrowser(request))) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -253,10 +283,14 @@ export function createAccountAuthoringHandler(
       // Sign-in is unauthenticated but still requires exact origin and a custom header.
       if (signIn) return auth.sharedCatalog ? reply(403, { error: "action_not_allowed" }) : await mode.sessions.signIn(request);
       const { session, principal } = await verifiedSession(request, origin, mode, auth);
+      if (buildMessages) return unreadBuildRequests
+        ? reply(200, { requests: await unreadBuildRequests(principal), sharedCatalog: auth.sharedCatalog })
+        : reply(404, { error: "not_found" });
       if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken,
         ...(mode.scriptPresence === false && { scriptPresence: false }),
+        ...(mode.contributions === true && { contributions: true }),
         ...(auth.sharedCatalog && { membershipManagedByCatalog: true }) });
-      if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
+      if (!presenterVideo && !matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
       if (signOut) {
@@ -269,40 +303,74 @@ export function createAccountAuthoringHandler(
       }
       // Any member may report a problem, so like discussion it needs no write lease.
       const buildRoute = auth.sharedCatalog &&
-        /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath);
-      if (comments || history || reportsProblem || buildRoute) {
+        /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath) ||
+        /^\/v1\/projects\/[^/]+\/build-requests(?:\/|$)/u.test(apiPath) ||
+        request.method === "POST" && /^\/v1\/projects\/[^/]+\/builds(?:\/[^/]+\/resume)?$/u.test(apiPath);
+      // The lock is a Producer's setting, not an edit: its own transaction checks the role.
+      const scriptLock = PROJECT_SCRIPT_LOCK_PATH.test(apiPath) && request.method === "PUT";
+      if (comments || contributions || history || reportsProblem || buildRoute || scriptLock) {
         // The comments service checks the operation's current role and lease in
         // the transaction, including on replay. Viewer discussion needs no lease.
         // Checkpoint creation/approval also have their own transactional role checks;
         // unlike Restore they never mutate the live document or require a write lease.
+        // Contributions read, or move one person's own reviewed position (#793).
         const headers = new Headers({ authorization: session.authorization });
-        for (const key of ["content-type", "x-vera-write-session"]) {
+        for (const key of ["content-type", "x-vera-write-session", ...(history ? [HISTORY_FIRST_NAMES] : [])]) {
           const value = request.headers.get(key);
           if (value) headers.set(key, value);
         }
-        return await projects(new Request(origin + apiPath + url.search, {
+        const response = await projects(new Request(origin + apiPath + url.search, {
           method: request.method, headers, body: request.body ? await request.arrayBuffer() : null,
         }));
+        const commentRead = /^\/v1\/projects\/[^/]+\/comments$/u.test(apiPath);
+        if (commentRead && request.method === "GET" && response.ok && request.headers.get("x-vera-include-build-request") === "1") {
+          // Authorize the build read independently, even though it travels with the comments.
+          const build = await projects(new Request(origin + apiPath.replace(/\/comments$/u, "/build-requests"), { headers }))
+            .catch(() => new Response(null, { status: 503 }));
+          return reply(200, { ...await response.json() as Record<string, unknown>,
+            buildHandoff: build.ok ? await build.json() as unknown : { status: build.status } });
+        }
+        return response;
       }
       if (ticket) return collaboration ? await collaboration.issue(request, session.sessionId, principal, ticket[1]!) :
         reply(503, { error: "collaboration_unavailable" });
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
       let authorizedRequest = request;
+      let projectId = /^\/authoring\/(?:projects|research)\/([^/]+)/u.exec(url.pathname)?.[1]?.toLowerCase();
       // A per-setting PATCH, or a new project name, is not a script edit. The downstream transaction
       // checks manage_settings (including replays); never grant a document lease here.
       const settingsPatch = request.method === "PATCH" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\/settings)?$/u.test(url.pathname);
+      // The first open edits no script and any member may do it, so it needs no document lease.
+      const firstOpen = request.method === "POST" &&
+        /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/open$/u.test(url.pathname);
+      const imageRoute = presenterImageRoute(url.pathname.slice("/authoring".length), request.method) ??
+        introOutroRoute(url.pathname.slice("/authoring".length), request.method);
       const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !countdownRoute && url.pathname !== "/authoring/projects" &&
+      // The dictionary service checks the current role in its own transaction;
+      // it does not acquire or require a script write session.
+      const dictionaryRoute = isDictionaryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+      const resolveCheckRoute = isResolveCheckBrowserRoute(authoringPath, request.method);
+      // Import edits the recording catalogue under its own role checks, without editing the script.
+      const presenterImportRoute = isPresenterImportRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && !resolveCheckRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
-          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown;
+          document?: { projectId?: string }; timelineProjectId?: string; liveHead?: unknown; action?: unknown;
         } | null;
-        const projectId = /\/projects\/([^/]+)/u.exec(url.pathname)?.[1] ?? body?.document?.projectId ?? body?.timelineProjectId;
+        projectId ??= body?.document?.projectId ?? body?.timelineProjectId;
         const writeSessionId = request.headers.get("x-vera-write-session");
-        if (!projectId || !writeSessionId) return reply(403, { error: "write_session_required" });
-        await auth.authorizeRequest(projectId, principal, "edit_document", writeSessionId);
+        const readWithoutLease = !writeSessionId && request.method === "POST" &&
+          (url.pathname === "/authoring/research-media" && body?.action === "frame" ||
+            // #793: the Library's clip player only ever reads, so watching a clip needs no turn at editing.
+            url.pathname === "/authoring/research-library-media");
+        if (!projectId || (!writeSessionId && !readWithoutLease)) return reply(403, { error: "write_session_required" });
+        // Pictures, playback and timings are POSTs too. They are reading, which a lock allows.
+        const reads = /\/research-(?:library-media|footage-overlap|clip-prior-use|trim-timing)$/u.test(url.pathname) ||
+          url.pathname.endsWith("/research-media") && body?.action !== "bind";
+        const action = readWithoutLease ? "view_document" : reads ? "work_beside_script" : "edit_document";
+        await auth.authorizeRequest(projectId, principal, action, writeSessionId || undefined);
         if (/\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(url.pathname)) {
           if (!body?.liveHead) return reply(409, { error: "live_head_required" });
           // The committing transaction must use the lease that passed this
@@ -316,16 +384,20 @@ export function createAccountAuthoringHandler(
       }
       let cached = handlers.get(session.sessionId);
       // Asked on every request, so Research given or taken away counts at once.
-      const own = authoringFor?.(principal);
+      const own = await authoringFor?.(principal);
       if (!cached || cached.authorization !== session.authorization || cached.catalog !== own?.research?.catalog) {
         // Bound transient per-session editor state; an eviction only loses Undo/split proof.
         if (handlers.size >= 1000) handlers.delete(handlers.keys().next().value!);
         cached = { authorization: session.authorization, catalog: own?.research?.catalog,
           handler: createAuthoringHandler(origin, session.authorization, projects, own?.research, true,
-            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, undefined, own?.youtubePresentation) };
+            own?.authorizeTimelineProject, own?.researchMedia, own?.saveRangeUndo, transitionEvidence, readSavedHead, own?.youtubePresentation,
+            undefined, undefined, speech, undefined, own?.readReplacementReceipt, undefined,
+            own?.prepareStashWordPlacements, own?.prompterExports) };
         handlers.set(session.sessionId, cached);
       }
-      return await cached.handler.handle(authorizedRequest);
+      const media = projectId && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(projectId)
+        ? own?.researchMediaFor?.(projectId) : undefined;
+      return await cached.handler.handle(authorizedRequest, media);
     } catch (error) {
       if (error instanceof ProjectAuthError) return reply(error.status, { error: error.code });
       return reply(503, { error: "account_provider_unavailable" });
@@ -339,5 +411,7 @@ export function createAccountAuthoringHandler(
     }
     return response;
   };
-  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody };
+  /** The front door ended this session: forget its editor state, tickets and connections now. */
+  const endSession = (sessionId: string) => { handlers.delete(sessionId); collaboration?.endSession(sessionId); };
+  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody, endSession };
 }

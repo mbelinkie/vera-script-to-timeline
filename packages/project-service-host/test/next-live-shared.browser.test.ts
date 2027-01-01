@@ -38,20 +38,23 @@ describe.skipIf(!hasPostgres)("live edits for people from the VERA catalog", () 
     for (const who of ["researcher", "viewer"] as const) {
       expect(await pages[who].locator("#z20-script [contenteditable], [data-undo]").count(), who).toBe(0);
     }
-    const restoreButton = async (page: Page) => {
+    const checkpointCard = async (page: Page) => {
       const history = page.locator('[data-z62-history="available"]');
       if (!await history.count()) await page.locator("[data-r32hist-btn]").click();
-      const button = history.locator(`[data-r32cp="${checkpointId}"] [data-r32cp-restore]`);
-      await button.waitFor();
-      return button;
+      const card = history.locator(`[data-r32cp="${checkpointId}"]`);
+      await card.locator("[data-r32cp-compare]").waitFor();
+      return card;
     };
-    for (const who of ["researcher", "viewer"] as const) expect(await (await restoreButton(pages[who])).isDisabled(), who).toBe(true);
+    // #896: the approved design gives read-only roles Compare only, not a disabled Restore.
+    for (const who of ["researcher", "viewer"] as const) {
+      expect(await (await checkpointCard(pages[who])).getByRole("button").allTextContents(), who).toEqual(["Compare with now"]);
+    }
     for (const who of ["editor", "administrator"] as const) {
       if ((await saved())[0] === before[0]) {
         await type(pages.owner, row.id, " again");
         await expect.poll(async () => (await saved())[0]).toBe(before[0] + " again");
       }
-      const button = await restoreButton(pages[who]);
+      const button = (await checkpointCard(pages[who])).locator("[data-r32cp-restore]");
       await expect.poll(() => button.isEnabled()).toBe(true);
       await button.click();
       await pages[who].locator("[data-z62-restore-confirm]").click();
@@ -83,6 +86,41 @@ describe.skipIf(!hasPostgres)("live edits for people from the VERA catalog", () 
     await expect.poll(async () => (await saved())[0]).toContain(" one two");
     expect(await status(editor)).toBe("");
     await Promise.all([owner, editor].map(page => page.context().close()));
+    expect(h.errors).toEqual([]);
+  }, 90_000);
+
+  it("goes on keeping unsent words while the project is archived, and saves them once it is back (#1184)", async () => {
+    const page = await h.open("editor");
+    page.on("dialog", dialog => { void dialog.accept(); });
+    const { document } = await h.documents.getDocument(h.projectId, h.as("owner"));
+    const row = document.activeDraft.blocks.find(block => block.type === "narration")!;
+    const address = page.url();
+    await page.route("**/collaboration-ticket", route => route.abort());
+    await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })); });
+    await type(page, row.id, " kept through it");
+    await page.waitForTimeout(1_000);
+    await page.goto("about:blank");
+    await page.unroute("**/collaboration-ticket");
+    const archive = async (state: string) => {
+      await h.admin.query("UPDATE public.projects SET state=$2,version=version+1 WHERE id=$1", [h.projectId, state]);
+    };
+    const load = async () => {
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+    };
+    await archive("archived");
+    await load();
+    await page.waitForTimeout(1_000);
+    // Everyone only reads an archived project. Nobody changed this person's role.
+    expect(await page.locator('[data-pop="notice"]').count()).toBe(0);
+    expect(await page.locator("[data-rowmenu]:not([data-z20-unwired]), .row-music-picker").count()).toBe(0);
+    expect((await h.documents.getDocument(h.projectId, h.as("owner"))).document.rowAudioSpans).toEqual(document.rowAudioSpans);
+    await archive("active");
+    await load();
+    await page.locator('[data-notice="saved"]').waitFor();
+    expect(await page.locator("#tl-nb").innerText()).toContain("signed in as Synthetic editor and can still edit");
+    await expect.poll(async () => (await saved())[0]).toContain(" kept through it");
+    await page.context().close();
     expect(h.errors).toEqual([]);
   }, 90_000);
 });

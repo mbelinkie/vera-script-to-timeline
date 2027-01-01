@@ -78,8 +78,11 @@ async function assertCards(next, viewport, expected) {
     variant: node.getAttribute("data-df-variant"), picture: node.getAttribute("data-z42-picture"),
     owner: node.parentElement.getAttribute("aria-label"),
     controls: [...node.querySelectorAll("button")].every(b => !b.disabled && !b.draggable &&
-      (b.hasAttribute("data-q30place") ? b.getAttribute("aria-disabled") === null && !b.hasAttribute("data-z42-unwired") :
+      (b.hasAttribute("data-q30place") || b.hasAttribute("data-z44-capture-quote") || (b.hasAttribute("data-q30used") && Number(node.getAttribute("data-z42-use-count")) > 0) ?
+        b.getAttribute("aria-disabled") === null && !b.hasAttribute("data-z42-unwired") :
         b.getAttribute("aria-disabled") === "true" && b.hasAttribute("data-z42-unwired"))),
+    // #2518: a quote goes to Stash from its own card, without selecting words.
+    stash: [...node.querySelectorAll("[data-z44-capture-quote]")].map(b => b.textContent),
     pictureDecoded: await (async () => {
       const span = node.querySelector("[data-q30cardpic]");
       const background = span.style.backgroundImage;
@@ -101,7 +104,8 @@ async function assertCards(next, viewport, expected) {
     unsafe: !!node.querySelector("video, audio, iframe, a[href], [draggable=true]"),
   }))));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport,
-    pictureDecoded: card.picture === "available", extraImage: false, owner: "Quotes", controls: true, unsafe: false })));
+    pictureDecoded: card.picture === "available", extraImage: false, owner: "Quotes", controls: true,
+    stash: ["Add quote to Stash"], unsafe: false })));
 }
 export default {
   id: "z42-quotes",
@@ -203,12 +207,20 @@ export default {
     await allFilter.click();
     assert.equal(await allFilter.getAttribute("aria-checked"), "true");
     const before = requests.length, url = next.url();
-    await next.locator(selector + " button:not([data-q30place])").evaluateAll(nodes => nodes.forEach(node => {
+    await next.locator(selector + " button:not([data-q30place]):not([data-q30used]):not([data-z44-capture-quote])").evaluateAll(nodes => nodes.forEach(node => {
       node.click();
       const win = node.ownerDocument.defaultView;
       for (const key of ["Enter", " "]) node.dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true }));
       node.dispatchEvent(new win.Event("dragstart", { bubbles: true, cancelable: true }));
     }));
+    // A seeded single-use quote has an actual read-only navigation affordance.
+    for (const card of state.expected.filter(card => card.uses === 1)) {
+      const pill = next.locator(`${selector}[data-z42-card="${card.id}"] [data-q30used]`);
+      assert.equal(await pill.getAttribute("aria-label"), "Used once. Go to it in the script");
+      await pill.click();
+      assert.equal(await next.locator("[data-q30uselist]").count(), 0);
+      assert.equal(await next.locator("[data-z42-use-status]").count(), 0);
+    }
     // The Place affordance is now intentionally wired; exercise cancellation,
     // not an actual write, in Z42's card-only check.
     await next.locator(selector + " [data-q30place]").first().click();

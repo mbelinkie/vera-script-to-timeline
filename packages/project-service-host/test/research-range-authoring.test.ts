@@ -4,17 +4,41 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import type { OccurrenceMediaResolutionV2 } from "@vera/contracts/v2";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
-import { handleResearchRange, isResearchRangeRoute } from "../src/research-range-authoring.js";
+import { handleResearchRange, isResearchRangeRoute, savedResearchUse, soundStartsTooEarlyForBuild } from "../src/research-range-authoring.js";
 import { accountFixture } from "./account-fixture.js";
 import { makeResearchBindingProofMedia } from "./research-binding-proof-media.js";
-import { changedRange, loggedRange, researchRangeFixture } from "./research-range-fixture.js";
+import { changedRange, loggedRange, researchRangeFixture, timedRange } from "./research-range-fixture.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 type Fixture = Awaited<ReturnType<typeof researchRangeFixture>>;
 interface Compare { revision: number; digest: string; kind: string }
+
+it("matches the build's signed one-source-frame early sound limit exactly", () => {
+  type Map = OccurrenceMediaResolutionV2["sourceFrameMap"];
+  const rational = (numerator: number, denominator = 1) => ({ numerator, denominator });
+  const refuses = (rate: ReturnType<typeof rational>, video: ReturnType<typeof rational>,
+    ...audio: ReturnType<typeof rational>[]) => soundStartsTooEarlyForBuild({
+      sourceFrameMap: { decodedPackageFrameRate: rate, loggedTimeAtPackageFrameZero: video,
+        sourceAudioStreamMappings: audio.map(loggedTimeAtPackageOrigin => ({ loggedTimeAtPackageOrigin })) } as Map,
+    });
+  const fps25 = rational(25), zero = rational(0);
+  expect(refuses(fps25, zero, rational(-1, 25))).toBe(false);
+  expect(refuses(fps25, zero, rational(-1921, 48000))).toBe(true);
+  expect(refuses(fps25, zero, rational(-1919, 48000))).toBe(false);
+  expect(refuses(fps25, zero, zero)).toBe(false);
+  expect(refuses(fps25, zero)).toBe(false);
+  expect(refuses(fps25, rational(7), rational(6))).toBe(false);
+  expect(refuses(fps25, rational(1, 50), rational(-1, 50))).toBe(false);
+  expect(refuses(fps25, rational(1, 50), rational(-961, 48000))).toBe(true);
+  const ntsc = rational(24000, 1001);
+  expect(refuses(ntsc, zero, rational(-1001, 24000))).toBe(false);
+  expect(refuses(ntsc, zero, rational(-2003, 48000))).toBe(true);
+  expect(refuses(fps25, zero, zero, rational(-1921, 48000))).toBe(true);
+});
 
 describe("changed Research range routes", () => {
   let f: Fixture;
@@ -74,6 +98,151 @@ describe("changed Research range routes", () => {
     await json(await f.browser(`${f.path}/undo`, { ...undo, expectedRevision: 3, clientMutationId: randomUUID() }), 409);
   });
 
+  it("moves a trimmed use to a version that only timed its words, with its new footage, in one save", async () => {
+    const own = await researchRangeFixture();
+    try {
+      const before = await own.head(), path = `${own.path}/${own.occurrenceId}`;
+      const listed = async () => (await json<{ occurrences: object[] }>(await own.browser(own.path))).occurrences[0];
+      const save = (head: typeof before) => ({ savedVersion: 3, latestVersion: 4, expectedRevision: head.revision,
+        expectedDigest: head.digest, clientMutationId: randomUUID() });
+      // Another range, or moved edges under a trim, stays the person's choice.
+      for (const other of [changedRange, timedRange(24_100, 31_900)]) {
+        own.change(other);
+        expect(await listed()).not.toHaveProperty("timed");
+      }
+      await json(await own.browser(`${path}/timed`, save(before)), 422);
+      own.change(changedRange);
+      await json(await own.browser(`${path}/timed`, save(before)), 409);
+
+      own.change(timedRange());
+      expect(await listed()).toMatchObject({ state: "update_available", timed: true, latestVersion: 4 });
+      await own.media("missing");
+      await json(await own.browser(`${path}/prepare`, { clipVersion: 4 }), 404);
+      await json(await own.browser(`${path}/timed`, save(before)), 404);
+      expect(await own.head()).toEqual(before);
+      // Footage a build would refuse never replaces footage that works.
+      await own.media("sound-too-early");
+      await json(await own.browser(`${path}/timed`, save(before)), 422);
+      await own.media("ok");
+      await json(await own.browser(`${path}/prepare`, { clipVersion: 4 }));
+      expect(await own.head()).toEqual(before);
+      const saved = await json(await own.browser(`${path}/timed`, save(before)));
+      const after = await own.head();
+      expect(saved).toMatchObject({ revision: before.revision + 1, digest: after.digest });
+      const old = savedResearchUse(before.document, own.occurrenceId)!, now = savedResearchUse(after.document, own.occurrenceId)!;
+      expect(now.range).toEqual(old.range);
+      expect(now.binding).toMatchObject({ clipVersion: 4, loggedStartFrame: 0, loggedEndFrame: 192 });
+      expect(now.binding!.mediaReferenceId).not.toBe(old.binding!.mediaReferenceId);
+      expect(savedResearchUse(after.document, own.otherId)).toEqual(savedResearchUse(before.document, own.otherId));
+      // A repeated delivery answers with the same save.
+      expect(await json(await own.browser(`${path}/timed`, save(before)))).toEqual(saved);
+      expect((await own.head()).revision).toBe(after.revision);
+    } finally { await own.stop(); }
+  });
+
+  it("only an editor’s explicit confirmation can acquire and adopt the exact missing timed cut", async () => {
+    const own = await researchRangeFixture({ confirmFootage: true, singleUse: true });
+    try {
+      const before = await own.head(), path = `${own.path}/${own.occurrenceId}`;
+      const timed = (confirm: boolean, clipId = loggedRange.id) => own.browser(path + "/timed", {
+        savedVersion: 3, latestVersion: 4, expectedRevision: before.revision, expectedDigest: before.digest,
+        clientMutationId: randomUUID(), ...(confirm && { authorizationConfirmed: true, researchProjectId: loggedRange.projectId, clipId }),
+      });
+      const prepare = () => own.browser(path + "/prepare", { clipVersion: 4 });
+      own.change(timedRange());
+      await own.media("missing");
+      await json(await prepare(), 404);
+      expect(await json(await own.browser(path))).not.toHaveProperty("footageConfirmation");
+
+      own.change(timedRange(), "rights_basis_changed");
+      expect(await json(await prepare(), 409)).toEqual({ error: "fresh_confirmation_required", reason: "rights_basis_changed" });
+      await json(await timed(false), 404);
+      await json(await timed(true, randomUUID()), 409);
+      expect(own.cutRequests).toEqual([]);
+      await own.setRole("viewer");
+      await json(await prepare(), 403);
+      await json(await timed(true), 403);
+      expect(own.cutRequests).toEqual([]);
+      expect(await own.head()).toEqual(before);
+      await own.setRole("editor");
+
+      own.replyToCut(503);
+      await json(await timed(true), 503);
+      expect(await own.head()).toEqual(before);
+      own.replyToCut(200);
+      await json(await timed(true));
+      expect(own.cutRequests).toEqual(Array.from({ length: 2 }, () => ({
+        path: `/api/projects/${loggedRange.projectId}/clips/cut`, authorization: "Bearer test-editor",
+        body: { clipIds: [loggedRange.id], expectedClipVersion: 4, authorizationConfirmed: true },
+      })));
+      const after = await own.head();
+      const use = savedResearchUse(after.document, own.occurrenceId)!;
+      expect(after.revision).toBe(before.revision + 1);
+      expect(await json(await own.browser(path))).toMatchObject({ kind: "current", saved: { clipVersion: 4 } });
+      expect(use.binding?.clipVersion).toBe(4);
+      expect(use.range).toEqual(savedResearchUse(before.document, own.occurrenceId)?.range);
+    } finally { await own.stop(); }
+  });
+
+  it("moves a clip placed without footage to its timed version when no cut of it exists", async () => {
+    const own = await researchRangeFixture({ noFootage: true });
+    try {
+      const before = await own.head();
+      own.change(timedRange(24_100, 31_900));
+      await own.media("missing");
+      const { occurrences } = await json<{ occurrences: { occurrenceId: string; timed?: true }[] }>(await own.browser(own.path));
+      expect(occurrences.find(item => item.occurrenceId === own.otherId)).toMatchObject({ timed: true });
+      await json(await own.browser(`${own.path}/${own.otherId}/timed`, { savedVersion: 3, latestVersion: 4,
+        expectedRevision: before.revision, expectedDigest: before.digest, clientMutationId: randomUUID() }));
+      const after = await own.head(), row = after.document.activeDraft.blocks.at(-1)!;
+      expect(row).toMatchObject({ id: own.otherId, researchClip: { clipVersion: 4 } });
+      expect(row).not.toHaveProperty("frameBinding");
+      expect(savedResearchUse(after.document, own.occurrenceId)).toEqual(savedResearchUse(before.document, own.occurrenceId));
+    } finally { await own.stop(); }
+  });
+
+  it("signs a choice saved with its next move separately, and undoes it around a later save", async () => {
+    f.change();
+    const start = await f.head(), owner = f.host.actors.owner!, other = `${f.path}/${f.otherId}`;
+    const put = async (document: typeof start.document) => await f.host.documents.putDocument(f.host.projectId, owner,
+      { expectedRevision: (await f.head()).revision, clientMutationId: randomUUID(), document });
+    const parked = structuredClone(start.document), clip = parked.activeDraft.blocks.pop()!;
+    if (clip.type === "section") throw new Error("Expected the clip row");
+    parked.stash = [{ id: randomUUID(), rows: [clip], supportingItems: [] }];
+    await put(parked);
+    const before = await f.head();
+    const followUp = { choices: [], operations: [{ kind: "command", command: { kind: "place_stash_rows", rowIds: [clip.id],
+      destination: { sectionId: null, afterRowId: parked.activeDraft.blocks.at(-1)!.id, beforeRowId: null } } }] };
+    const used = await json<{ revision: number; digest: string; undoProof: string }>(
+      await f.browser(other, { ...choice("update", before.revision), followUp }));
+    const typed = structuredClone((await f.head()).document);
+    Object.assign(typed.activeDraft.blocks[0]!, { notes: ["Someone else's note"] });
+    await put(typed);
+    const head = await f.head();
+    const undo = { expectedRevision: head.revision, expectedDigest: head.digest, originalRevision: before.revision,
+      undoProof: used.undoProof, clientMutationId: randomUUID() };
+    // Its proof is for that saved digest only, and never works as a plain range Undo.
+    await json(await f.browser(`${f.path}/undo`, undo), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, expectedDigest: used.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: head.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: "x" }), 400);
+    expect(await f.head()).toEqual(head);
+    await json(await f.browser(`${f.path}/undo`, { ...undo, savedDigest: used.digest }));
+    const undone = (await f.head()).document;
+    expect(undone.stash).toEqual(before.document.stash);
+    expect(undone.activeDraft.blocks[0]).toEqual(typed.activeDraft.blocks[0]);
+    expect(undone.activeDraft.blocks).toHaveLength(before.document.activeDraft.blocks.length);
+
+    // A plain choice's proof (#84) cannot be passed off as one saved with a move.
+    await put(start.document);
+    const { revision } = await f.head();
+    const plain = await json<typeof used>(await f.browser(other, choice("update", revision)));
+    const plainUndo = { expectedRevision: plain.revision, expectedDigest: plain.digest, originalRevision: revision,
+      undoProof: plain.undoProof, clientMutationId: randomUUID() };
+    await json(await f.browser(`${f.path}/undo`, { ...plainUndo, savedDigest: plain.digest }), 409);
+    await json(await f.browser(`${f.path}/undo`, plainUndo));
+  });
+
   it("prepares only the chosen version, without a revision, and names a cut a build refuses", async () => {
     f.change();
     const { revision } = await f.head();
@@ -82,6 +251,8 @@ describe("changed Research range routes", () => {
     await f.media("missing");
     await json(await f.browser(at("/prepare"), { clipVersion: 4 }), 404);
     await f.media("sound-first");
+    expect(await json(await f.browser(at("/prepare"), { clipVersion: 4 }))).toEqual({ clipVersion: 4, buildable: true });
+    await f.media("sound-too-early");
     expect(await json(await f.browser(at("/prepare"), { clipVersion: 4 }))).toEqual({ clipVersion: 4, buildable: false });
     await f.media("ok");
     expect(await json(await f.browser(at("/prepare"), { clipVersion: 4 }))).toEqual({ clipVersion: 4, buildable: true });
@@ -253,4 +424,19 @@ it("previews both versions and prepares the new one through the real media worke
     const prepared = await send("prepare", { clipVersion: 4 });
     expect([prepared.status, await prepared.json()]).toEqual([200, { clipVersion: 4, buildable: true }]);
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+it("finds a stashed Research use's exact saved frame binding and trim", async () => {
+  const row = researchOccurrence(865000);
+  const seed = JSON.parse(await readFile(new URL(
+    "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as {
+      document: import("@vera/contracts/v2").ScriptDocumentV2;
+    };
+  const document = seed.document;
+  document.activeDraft.blocks = [];
+  document.stash = [{ id: randomUUID(), rows: [row], supportingItems: [] }];
+  expect(savedResearchUse(document, row.id)).toEqual({
+    binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange,
+  });
+  expect(savedResearchUse(document, randomUUID())).toBeNull();
 });

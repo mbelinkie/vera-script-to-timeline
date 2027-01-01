@@ -63,7 +63,7 @@ export function bounds(previous, current, next, count) {
 
 // The caller maps the returned positions to actual word IDs. Null means no
 // edit (including a stale selected ID); nothing is mutated or persisted here.
-export function snap(frames, id, edge, position, count) {
+export function snap(frames, id, edge, position, count, options) {
   validateCount(count);
   if ((edge !== "start" && edge !== "end") || !Number.isSafeInteger(position)) {
     throw new RangeError("Invalid camera hold edge proposal");
@@ -72,6 +72,11 @@ export function snap(frames, id, edge, position, count) {
   const index = ordered.findIndex(frame => frame.id === id);
   if (index < 0) return null;
   const current = ordered[index];
+  // Explicit last-start edits can advance the saved end minimally.
+  if (options?.extendLastStart === true && edge === "start" && index > 0 && index === ordered.length - 1) {
+    const start = Math.max(ordered[index - 1].end + 1, Math.min(count - 1, position));
+    return start === current.start ? null : { ...current, start, end: Math.max(current.end, start) };
+  }
   const [min, max] = edgeBounds(ordered[index - 1], current, ordered[index + 1], count)[edge];
   const snapped = Math.max(min, Math.min(max, position));
   if (snapped === current[edge]) return null;

@@ -28,8 +28,10 @@ function expectedCards(saved) {
         : kind === "primary" ? block.primaryVisualSequence.slots.find(s => s.id === placementId).payload
         : kind === "overlay" ? block.overlayEvents.find(e => e.id === placementId).payload
         : block.unattachedVisuals.find(v => v.slotId === placementId).payload;
-      const title = payload.displayName?.trim() || o.snapshot.video.title?.trim() || payload.source.description?.trim() || "Footage";
-      const transcript = o.snapshot.englishText?.trim() || o.snapshot.loggedSelection.text?.trim() || title;
+      const displayName = payload.displayName?.trim() || null;
+      const sourceTitle = o.snapshot.video.title?.trim() || payload.source.description?.trim() || "Footage";
+      const title = displayName || sourceTitle;
+      const transcript = o.snapshot.englishText?.trim() || o.snapshot.loggedSelection.text?.trim() || sourceTitle;
       if (kind === "primary" && row?.renderable && !slot) throw Error("Missing canonical primary card");
       return { rowId, placementId, kind, payloadId: o.payloadId, clipId: o.snapshot.clipId,
         clipVersion: String(o.snapshot.clipVersion), startFrame: String(o.selectedSourceRange.startFrame),
@@ -40,7 +42,7 @@ function expectedCards(saved) {
           c.snapshot.researchProjectId === o.snapshot.researchProjectId).length),
         cue: kind === "primary" ? String(slot.startTokenIndex) : null,
         ordinal: kind === "primary" ? String(slot.humanOrdinal) : null,
-        title, transcript,
+        title, transcript, displayName,
         // r36 durationLine: a narrated card's words at 2.6 a second, else the selected seconds
         // at the receipt's own logged frames per logged milliseconds.
         duration: (b => kind !== "visual_only" && slot ? "~" + ((slot.endTokenIndexExclusive - slot.startTokenIndex) / 2.6).toFixed(1) + "s needed"
@@ -78,7 +80,7 @@ async function assertCards(next, saved, viewport, expected) {
     thumbnail: el.querySelector('[role="img"]').getAttribute("aria-label"),
     template: el.getAttribute("data-df-lift"),
     label: el.getAttribute("aria-label"),
-    buttons: el.querySelectorAll("button").length,
+    buttons: el.querySelectorAll("button:not([data-reselect])").length,
     box: { width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height },
     slot: el.getAttribute("data-slot"), right: el.parentElement.getAttribute("data-rowid"),
     mount: el.parentElement.getAttribute("data-z20-mount"), variant: el.getAttribute("data-df-variant"),
@@ -88,7 +90,7 @@ async function assertCards(next, saved, viewport, expected) {
     inert: el.hasAttribute("data-z31-unwired"),
     chromeIntact: !el.hasAttribute("aria-disabled") &&
       // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
-      [...el.querySelectorAll("button")].every(b => b.type === "button" && (b.hasAttribute("data-vmore") || b.hasAttribute("data-z31-unwired")) &&
+      [...el.querySelectorAll("button")].every(b => b.type === "button" && (b.hasAttribute("data-vmore") || b.hasAttribute("data-reselect") || b.hasAttribute("data-z31-unwired")) &&
         !b.hasAttribute("aria-disabled")),
     more: el.querySelector("[data-vmore]")?.getAttribute("aria-label") ?? null,
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
@@ -99,7 +101,7 @@ async function assertCards(next, saved, viewport, expected) {
   assert.deepEqual(actual.map(card => without(card, ["slot", "right", "mount", "variant", "media", "inert",
     "chromeIntact", "remote", "strip", "more", "body", "rangeLabel", "sound", "thumbnail", "template", "label",
     "buttons", "box", "paint"])),
-  expected.map(card => without(card, ["title", "transcript", "duration", "audio"])));
+  expected.map(card => without(card, ["title", "transcript", "displayName", "duration", "audio"])));
   for (const [index, card] of actual.entries()) {
     const oracle = expected[index];
     const standalone = oracle.kind === "visual_only";
@@ -108,8 +110,22 @@ async function assertCards(next, saved, viewport, expected) {
     assert.equal(card.rangeLabel, oracle.duration);
     assert.equal(card.sound, standalone ? null : oracle.audio);
     assert.equal(card.thumbnail, hasFrame(oracle) ? "“" + oracle.transcript + "”" : headline, "r36 thumbAria");
-    assert.ok(card.label.includes("Footage, " + headline + ". ") && card.label.endsWith(" — activate for details"), card.label);
-    assert.equal(card.more, "Visual actions: Trim, Change type, Stash, Comment, Delete");
+    // A saved alias is the accessible card name, while the wordless body and
+    // frame description retain the source transcript.
+    const accessibleHeadline = standalone && oracle.displayName ? oracle.displayName : headline;
+    assert.ok(card.label.includes("Footage, " + accessibleHeadline + ". ") && card.label.endsWith(" — activate for details"), card.label);
+    // The seed is a local enrollment with pinned Research footage. The menu
+    // names exactly its admitted actions, not all actions in the r36 mockup.
+    // A primary clip can be reselected, replaced or deleted. A standalone row can
+    // be stashed whole when it contains that one picture and no cleared text.
+    assert.ok(oracle.kind === "primary" || standalone, "seed has primary or standalone footage");
+    const row = saved.document.activeDraft.blocks.find(block => block.id === oracle.rowId);
+    assert.ok(row);
+    const actions = ["Rename", ...(standalone ? [] : ["Reselect range"]), "Trim"];
+    if (!standalone) actions.push("Change type");
+    if (!standalone || (!row.additionalVisuals?.length && !row.clearedNarration)) actions.push("Stash");
+    if (!standalone) actions.push("Delete");
+    assert.equal(card.more, "Visual actions: " + actions.join(", "));
     assert.equal(card.template, "z31-footage-" + (standalone ? "wordless" : "narrated"));
     assert.equal(card.buttons, 1, "producer overflow, no fabricated comment count");
     assert.ok(card.box.width > 0 && card.box.height > 0, "whole card occupies real layout");
@@ -193,6 +209,33 @@ export default {
     await next.keyboard.press("Shift+Tab");
     assert.equal(await note(first), hasFrame(expected[0]) ? null : '"Not available yet"');
     await next.evaluate(() => document.activeElement?.blur());
+    const primary = expected.find(c => c.kind === "primary");
+    assert.ok(primary, "seeded narrated Footage occurrence");
+    const anchored = next.locator(`[data-z31-placement="${primary.placementId}"]`);
+    const more = anchored.locator("[data-vmore]");
+    await anchored.scrollIntoViewIfNeeded();
+    const header = await more.boundingBox();
+    await anchored.focus();
+    const reselect = anchored.locator("[data-reselect]");
+    await reselect.waitFor({ state: "visible" });
+    assert.equal(await reselect.getAttribute("data-reselect"), primary.placementId);
+    assert.deepEqual(await more.boundingBox(), header, "Footage Reselect leaves header in place");
+    await reselect.hover();
+    assert.equal(await note(anchored), null, "no unavailable note over working Reselect");
+    await reselect.press("Enter");
+    const review = next.locator("[data-z51-reselect-panel]");
+    await next.waitForFunction(() => document.activeElement?.hasAttribute("data-prose") &&
+      !!document.querySelector('[data-reselect][aria-pressed="true"]'));
+    assert.equal(await reselect.getAttribute("aria-pressed"), "true");
+    assert.equal(await reselect.innerText(), "Select new words · Enter to review · Esc keeps the current range");
+    assert.equal(await review.count(), 1, "review owner is mounted");
+    assert.equal(await review.isVisible(), false, "no confirmation before selecting a range");
+    await next.keyboard.press("Escape");
+    await review.waitFor({ state: "detached" });
+    assert.equal(await reselect.getAttribute("aria-pressed"), "false");
+    assert.equal(await reselect.evaluate(el => document.activeElement === el), true);
+    await next.evaluate(() => document.activeElement?.blur());
+    await next.mouse.move(0, 0);
     for (const [index, oracle] of expected.entries()) {
       const card = cards.nth(index);
       const isK2 = oracle.rowId === allRows.k2;
@@ -202,7 +245,14 @@ export default {
         await next.evaluate(() => document.activeElement?.blur());
         resting = await cardAppearance(card);
       }
-      await card.click({ force: true });
+      // The hover Reselect control is inserted between the header and body.
+      // A forced centre click on the pre-hover card can land on that distinct
+      // control after layout moves. Exercise the actual Footage details target
+      // after hover, with normal pointer actionability (not a forced click).
+      await card.hover();
+      await card.getByRole("img").click();
+      assert.equal(await next.locator("[data-z51-reselect-active]").count(), 0,
+        `Footage body click must not enter Reselect (${oracle.kind}, ${index})`);
       if (hasFrame(oracle)) {
         const panel = next.locator("[data-next-occurrence-footage]");
         await panel.waitFor({ state: "visible" });
@@ -224,6 +274,7 @@ export default {
     }
     // Interactions on distant cards must not change the shared frame crop.
     await next.evaluate(() => document.activeElement?.blur());
+    await next.mouse.move(0, 0);
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
     await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
     assert.equal(next.url(), url);
@@ -249,7 +300,9 @@ export default {
       assert.equal(landed.flashing, 1);
     }
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
-    assert.equal(requests.length, beforeJump, "the jump performs no requests");
+    const jumpRequests = requests.slice(beforeJump).map(({ method, url: address }) =>
+      ({ method, path: new globalThis.URL(address).pathname }));
+    assert.deepEqual(jumpRequests, [], "the jump performs no requests");
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
   },
   async beforeResize({ next }) {
@@ -331,7 +384,7 @@ export default {
           // The classic app must actually paint the same saved occurrence's count.
           const classic = await browser.newPage({ storageState: account.storageState, viewport: size });
           try {
-            await classic.goto(account.origin + "/?project=" + saved.projectId);
+            await classic.goto(account.origin + "/classic?project=" + saved.projectId);
             const sameClip = classic.locator('[data-row-id="' + oracle.rowId + '"] .visual-card[data-payload-id="' +
               oracle.payloadId + '"][data-footage-placement="' + oracle.placementId + '"]');
             const classicMarker = sameClip.locator("[data-comment-marker]");

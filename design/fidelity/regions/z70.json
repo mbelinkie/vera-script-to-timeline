@@ -25,7 +25,7 @@
             "action": "click",
             "target": {
               "role": "button",
-              "name": "1280 \u00d7 800"
+              "name": "1280 × 800"
             },
             "viewport": "1280x800"
           },
@@ -33,7 +33,7 @@
             "action": "click",
             "target": {
               "role": "button",
-              "name": "1024 \u00d7 768"
+              "name": "1024 × 768"
             },
             "viewport": "1024x768"
           },
@@ -57,7 +57,212 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-z72-panel]"
       },
-      "note": "Full S17 1b floating dialog, setup replayed to reveal the below-fold panel. The lift recipe union also matches the initial sidebar so the design can settle before setup; after 1b exactly one float remains. App captures the shared floating shell with the real seeded lower-third fields body (read-only). S17 3a side shell is reusable but not mounted over the existing Library column."
+      "note": "Whole S17 1b dialog in the read-only preview: the shared neutral shell with the real seeded lower-third body (Otis, the full pinned country list), against S17's Eurovision sample. Pending, cause proven (#1175): #1176 compares the panel an author opens, with the design's own values, as s17.dfz-z72-fields. The shell's title is locked separately."
+    },
+    {
+      "id": "s17.dfz-z70-floating-base.audio-trim",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2a",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel]"
+      },
+      "note": "Whole S17 2a panel: the shared violet trim shell with the real seeded music body. Pending, cause proven (#1175): the title, file name, length, waveform, words and playhead are S17's Scoreboard tension sample against the saved Harbor Tide Bed, and #1124 owns the body and its live values. The shell's step and Play buttons are locked separately."
+    },
+    {
+      "id": "s17.dfz-z70-side-base.audio-role",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.3a",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"panel\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-df-lift=\"z70-side-shell\"]",
+        "unreachable": "The shared side-shell factory has no mounted role-chooser consumer yet; the existing Library column belongs to Z12 and must not be replaced by a synthetic panel."
+      },
+      "note": "S17 3a: reusable side shell and header. Director decision on #1175 (2026-12-25): #1124 owns placement and must verify and lock this region once the real role chooser is mounted. Do not capture the unrelated Library column."
+    },
+    {
+      "id": "s17.dfz-z70-floating-base.fields-title",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] > :first-child > :first-child",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 × 800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1b Fields, lookup, Otis"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-f=\"float\"] h3"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z72-panel] > :first-child > :first-child"
+      },
+      "note": "The shared shell's title block on its neutral surface."
+    },
+    {
+      "id": "s17.dfz-z70-floating-base.trim-step-back",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2a",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] [data-f=\"step-back\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] [data-f=\"step-back\"]"
+      },
+      "note": "The trim shell's back one frame button on its violet surface; not wired yet."
+    },
+    {
+      "id": "s17.dfz-z70-floating-base.trim-play",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2a",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] [data-f=\"play\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] [data-f=\"play\"]"
+      },
+      "note": "The trim shell's Play button on its violet surface; not wired yet. The design's review page puts its frame at a fractional page height, so both sides are drawn at the same vertical phase; the comparison is still exact.",
+      "alignPageY": true
+    },
+    {
+      "id": "s17.dfz-z70-floating-base.trim-step-fwd",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2a",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] [data-f=\"step-fwd\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] [data-f=\"step-fwd\"]"
+      },
+      "note": "The trim shell's forward one frame button on its violet surface; not wired yet."
+    },
+    {
+      "id": "s17.dfz-z70-floating-base.trim-secondary",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2a",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"] [data-f=\"transport\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] [data-z70-transport-row=\"secondary\"]"
+      },
+      "note": "Play range, Loop, Set In and Set Out. Structure is exact and 1024x768 is 0 px, but at 1280x800 nine corner pixels of Set In and Set Out round one colour level differently. Pending rather than excepted.",
+      "alignPageY": true
     }
   ]
 }

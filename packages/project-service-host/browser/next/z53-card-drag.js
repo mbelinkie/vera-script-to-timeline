@@ -1,8 +1,8 @@
 import { captureMoveRow, captureNarratedCard, captureWordlessCard, captureLibraryCard,
-  captureWordDrop, resolveUnattachedDrop, planCardMove } from "./z53-card-drag-model.js";
+  captureWordDrop, resolveUnattachedDrop, planCardMove, captureReplacement } from "./z53-card-drag-model.js";
 
 const cardSelector = "[data-next-card-slot][data-next-card-payload]";
-const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag]";
+const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag],[data-flabpop],[data-flabs],[data-z33-quote-editor]";
 const within = (r, x, y, margin = 0) =>
   x >= r.left - margin && x <= r.right + margin && y >= r.top - margin && y <= r.bottom + margin;
 const rect = node => node.getBoundingClientRect();
@@ -123,6 +123,20 @@ export function mountCardDrag(frame, saved, edits) {
       if (over) return { kind: "library-selected", source: drag.source, target: drag.selection.target };
     }
     const hit = document.elementFromPoint(x, y);
+    const card = hit?.closest?.(cardSelector);
+    // Replacing needs a verified cut, which these clips do not have.
+    if (drag.library && !drag.source.form && edits.live && card && root.contains(card)) {
+      const target = captureReplacement(doc, card.closest("[data-rowid]")?.dataset.rowid,
+        card.dataset.nextCardSlot, card.dataset.nextCardPayload);
+      if (target) {
+        if (paint) {
+          const cue = decoration(document, "data-z53-replace", rect(card));
+          cue.textContent = "Replace footage";
+          drag.cues.push(cue);
+        }
+        return { kind: "library-replace", source: drag.source, target };
+      }
+    }
     const band = hit?.closest?.("[data-rowband]");
     if (!band || !root.contains(band)) return null;
     const right = band.querySelector("[data-rowid]");
@@ -157,6 +171,10 @@ export function mountCardDrag(frame, saved, edits) {
     event.preventDefault();
     if (!drag.ghost) {
       const ghost = drag.card.cloneNode(true);
+      // At 0% the card shows only words, and so does its picture under the pointer (#2228).
+      if (drag.card.closest('[data-view-thumbnails="zero"]')) {
+        for (const node of ghost.querySelectorAll("[data-view-thumbnail]")) node.remove();
+      }
       for (const node of [ghost, ...ghost.querySelectorAll("*")]) {
         for (const attr of [...node.attributes]) {
           if (attr.name === "id" || /^(data-(?!df-)|aria-|role$|contenteditable|tabindex)/u.test(attr.name)) node.removeAttribute(attr.name);

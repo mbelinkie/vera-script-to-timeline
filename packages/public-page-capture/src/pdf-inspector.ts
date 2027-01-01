@@ -24,7 +24,11 @@ const CLIPPED_CHARACTERS = 4;
 const TILE = 16;
 const BLOCK = 4;
 export const TILE_TOLERANCE = 20;
-/** Stricter on the player's outline, where a one-pixel shift must show. */
+/** Stricter on the player's outline, where a one-pixel shift must show. An
+ * ordinary page has no player: its outline is the page's own edge, where text may
+ * sit. Chromium hints screen glyphs but not PDF glyphs, so a faithful word there
+ * measured up to 70. Those tiles alone are averaged like the rest of the page
+ * (at most 15 measured); every other tile on the edge stays strict. */
 const EDGE_TILE = 4;
 export const EDGE_TOLERANCE = 20;
 
@@ -158,11 +162,13 @@ function averaged(image: Pixels, scale: number): Uint8Array {
   return result;
 }
 
-function largestTileDifference(a: Uint8Array, b: Uint8Array, pageWidth: number, area: PageRect, tile: number): number {
+function largestTileDifference(a: Uint8Array, b: Uint8Array, pageWidth: number, area: PageRect, tile: number,
+  skip: (tile: PageRect) => boolean = () => false): number {
   let largest = 0;
   for (let top = area.y; top < area.y + area.height; top += tile) {
     for (let left = area.x; left < area.x + area.width; left += tile) {
       const right = Math.min(left + tile, area.x + area.width), bottom = Math.min(top + tile, area.y + area.height);
+      if (skip({ x: left, y: top, width: right - left, height: bottom - top })) continue;
       const sums = [0, 0, 0];
       for (let y = top; y < bottom; y += 1) for (let x = left; x < right; x += 1) for (let c = 0; c < 3; c += 1) {
         const index = (y * pageWidth + x) * 3 + c;
@@ -174,8 +180,10 @@ function largestTileDifference(a: Uint8Array, b: Uint8Array, pageWidth: number, 
   return largest;
 }
 
-/** The worst local difference on the whole page, and along the player's outline. */
-export function compareRasters(printed: Pixels, raster: Pixels, scale: number, player: PageRect) {
+/** The worst local difference on the whole page, and along the player's outline
+ * (or the page's edge, when the registered rectangle is the whole page). */
+export function compareRasters(printed: Pixels, raster: Pixels, scale: number, player: PageRect,
+  words: readonly PageRect[] = []) {
   if (!Number.isInteger(scale) || printed.width !== raster.width || printed.height !== raster.height ||
       raster.width % scale !== 0 || raster.height % scale !== 0) return { page: Infinity, player: Infinity };
   const width = raster.width / scale, height = raster.height / scale;
@@ -194,10 +202,21 @@ export function compareRasters(printed: Pixels, raster: Pixels, scale: number, p
   // to the text and outline checks.
   const blocks = (pixels: Uint8Array) => averaged({ width, height, channels: 3, data: Buffer.from(pixels) }, BLOCK);
   const blockArea = { x: 0, y: 0, width: Math.floor(width / BLOCK), height: Math.floor(height / BLOCK) };
-  return {
-    page: largestTileDifference(blocks(a), blocks(b), blockArea.width, blockArea, TILE / BLOCK),
-    player: Math.max(...outline.map(edge => largestTileDifference(a, b, width, edge, EDGE_TILE))),
-  };
+  const blocksA = blocks(a), blocksB = blocks(b);
+  const page = largestTileDifference(blocksA, blocksB, blockArea.width, blockArea, TILE / BLOCK);
+  const strict = (skip?: (tile: PageRect) => boolean) =>
+    Math.max(...outline.map(edge => largestTileDifference(a, b, width, edge, EDGE_TILE, skip)));
+  if (player.x !== 0 || player.y !== 0 || player.width !== width || player.height !== height ||
+      width % BLOCK !== 0 || height % BLOCK !== 0) return { page, player: strict() };
+  // A glyph's ink may reach a little past its measured box.
+  const onWord = (tile: PageRect) => words.some(word =>
+    tile.x < word.x + word.width + 2 && word.x - 2 < tile.x + tile.width &&
+    tile.y < word.y + word.height + 2 && word.y - 2 < tile.y + tile.height);
+  const edgeBlocks = [
+    { ...blockArea, height: 1 }, { ...blockArea, y: blockArea.height - 1, height: 1 },
+    { ...blockArea, width: 1 }, { ...blockArea, x: blockArea.width - 1, width: 1 },
+  ].map(edge => largestTileDifference(blocksA, blocksB, blockArea.width, edge, TILE / BLOCK));
+  return { page, player: Math.max(strict(onWord), ...edgeBlocks) };
 }
 
 export const popplerPdfInspector: PdfObservationQualification["inspect"] = async (input) => {
@@ -215,7 +234,7 @@ export const popplerPdfInspector: PdfObservationQualification["inspect"] = async
   const text = compareWords(words, pdfWords(layer.toString("utf8")), input.viewport);
   const paired = PNG.sync.read(raster);
   const pixels = compareRasters(readPpm(rendered),
-    { width: paired.width, height: paired.height, channels: 4, data: paired.data }, deviceScaleFactor, playerRect);
+    { width: paired.width, height: paired.height, channels: 4, data: paired.data }, deviceScaleFactor, playerRect, words);
   return {
     ...structure, ...text,
     registrationVerified: text.registrationVerified &&

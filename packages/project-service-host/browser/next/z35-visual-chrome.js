@@ -1,5 +1,9 @@
+import { scriptPageRole } from "./authoring-role.js";
+import { showPresenterOnCards } from "./presenter-image.js";
+import { condition, markUnavailable } from "./unavailable-control.js";
 import { cardOwner, insertCard, insertRightChrome, z32Kind } from "./z20-card-order.js";
-import { PRESENTER } from "./z30-on-camera.js";
+import { PRESENTER, wireFraming } from "./z30-on-camera.js";
+import { cameraAppearances } from "./z30-on-camera-data.js";
 import * as returnDefault from "./z35-return-default.generated.js";
 import * as returnViewer from "./z35-return-viewer.generated.js";
 import * as addDefault from "./z35-addzone-default.generated.js";
@@ -9,7 +13,7 @@ import { z20Blocks } from "./z20-model.js";
 
 // Editing chrome follows only the authoritative role; no query changes it.
 export function z35Templates(receipt) {
-  const editable = ["producer", "editor"].includes(receipt.headerContext?.role);
+  const editable = ["producer", "editor"].includes(scriptPageRole(receipt));
   return {
     returned: editable ? returnDefault : returnViewer,
     add: editable ? addDefault : addViewer,
@@ -39,7 +43,7 @@ function r36Kind(item) {
 
 // Not wired yet: the control keeps r36's semantics and look, and says
 // "Not available yet" only on hover or keyboard focus (z35-visual-chrome.css).
-const unwired = button => button.setAttribute("data-z35-unwired", "");
+
 
 export function createReturn(document, viewport, item, templates, rowName) {
   const kind = r36Kind(item);
@@ -82,11 +86,13 @@ export function createReturn(document, viewport, item, templates, rowName) {
     root.setAttribute("data-z35-framing", item.framing);
     // r36's own drawing of the presenter at this framing (presenterPic), not sample media.
     thumb.style.backgroundImage = 'url("' + PRESENTER[item.framing === "tight" ? "tight" : "wide"] + '")';
+    // A compact return is a chip, not a full preview card in r36.
+    thumb.setAttribute("data-view-thumbnail", "design");
     for (const button of chip.querySelectorAll("button")) {
       const on = button.getAttribute("data-frame") === frame(item.framing);
       button.setAttribute("aria-pressed", String(on));
       button.setAttribute("tabindex", on ? "0" : "-1");
-      unwired(button);
+      markUnavailable(button, "data-z35-unwired", condition("script.card.camera.not-editing"));
     }
   } else {
     // r36 draws a non-camera return in its parent's colours, with no framing
@@ -114,7 +120,7 @@ export function createAddzone(document, viewport, row, templates, rowName) {
     "0.0.0:text": "+ Visual",
   });
   root.setAttribute("data-z35-addzone", row.id);
-  for (const button of root.querySelectorAll("button")) unwired(button);
+  for (const button of root.querySelectorAll("button")) markUnavailable(button, "data-z35-unwired", condition("script.row.add-visual.not-editing"));
   return root;
 }
 
@@ -132,7 +138,7 @@ function cardGaps(right) {
 
 // Validate the whole row join before publishing any owned element. Other
 // regions own the row frame, strip, full cards and their insertion gaps.
-export function mountZ35(root, savedDocument, viewport, templates) {
+export function mountZ35(root, savedDocument, viewport, templates, edits, presenter) {
   if (root.id !== "z20-script" || root.querySelector("[data-z35-return]") ||
       root.querySelector("[data-z35-addzone]") || root.querySelector("[data-z35-card-gap]")) throw Error("Invalid or already populated Z35 root");
   const blocks = savedDocument.activeDraft.blocks;
@@ -163,11 +169,26 @@ export function mountZ35(root, savedDocument, viewport, templates) {
     nodes: [
       ...compactReturns(row, projectReturnCards(row, blocks)).map(item =>
         createReturn(root.ownerDocument, viewport, item, templates, expected.get(row.id).name)),
-      createAddzone(root.ownerDocument, viewport, row, templates, expected.get(row.id).name),
+      ...(row.payload?.pictureKind === "wall_of_text" ? [] :
+        [createAddzone(root.ownerDocument, viewport, row, templates, expected.get(row.id).name)]),
     ],
   }));
+  let disposed = false;
+  if (templates.editable && edits?.writable) for (const { nodes } of mounts) for (const element of nodes) {
+    if (!element.hasAttribute("data-z35-framing")) continue;
+    const rowId = element.getAttribute("data-z35-row"), start = Number(element.getAttribute("data-z35-start"));
+    const card = cameraAppearances(rows.get(rowId)).find(item => item.compact && item.startTokenIndex === start &&
+      item.slotId === element.getAttribute("data-z35-slot"));
+    if (card) wireFraming({ element, edits, savedDocument, rowId, card, stopped: () => disposed,
+      within: '[data-z35-return=' + JSON.stringify(element.getAttribute("data-z35-return")) + ']' });
+  }
+  const frames = mounts.flatMap(({ nodes }) => nodes.filter(node => node.hasAttribute("data-z35-framing"))
+    .map(node => ({ frame: node.children[1].children[1], framing: node.getAttribute("data-z35-framing") })));
+  const stopPictures = showPresenterOnCards(presenter, frames);
   const gaps = [];
   const dispose = () => {
+    disposed = true;
+    stopPictures();
     for (const { nodes } of mounts) for (const node of nodes) node.remove();
     for (const { gap } of gaps.splice(0)) gap.remove();
   };

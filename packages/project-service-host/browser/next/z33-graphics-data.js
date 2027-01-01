@@ -28,7 +28,7 @@ function rowOccurrences(row) {
     }));
   const overlays = (row.overlayEvents ?? []).map(event => ({
     id: event.id, payload: event.payload, kind: "overlay", timing: event.timing,
-    lowerThird: event.lowerThird, start: startIndex(row, event.timing?.start),
+    lowerThird: event.lowerThird, quoteBox: event.quoteBox, table: event.table, start: startIndex(row, event.timing?.start),
   }));
   // At equal starts, primary cards precede overlays. Unresolved anchors remain
   // visible after resolved cards, in stable stored order, without invented timing.
@@ -50,8 +50,29 @@ const NOTES = {
 export function cardLabel(graphic) {
   const note = NOTES[graphic.kind];
   return (graphic.rowWords && graphic.number !== null ? "“" + graphic.rowName + "”, visual " + graphic.number + ", " : "") +
-    "Graphic, " + graphic.title + (note ? ". " + note : "") + " — activate for details.";
+    "Graphic, " + graphic.title + (graphic.sourceRemoved ? ". Removed from Research" : "") + (note ? ". " + note : "") + " — activate for details.";
 }
+
+// A graphic's name is its own saved text. A graphic made elsewhere is saved only as ids, so it stays "Graphic".
+const saved = value => typeof value === "string" ? value.replace(/\s+/gu, " ").trim() : "";
+const titled = id => saved(id).split("-").map(word => word === "and" ? word : word.slice(0, 1).toUpperCase() + word.slice(1)).join(" ");
+const shorten = text => text.length > 60 ? text.slice(0, 60).replace(/\s+\S*$/u, "") + "…" : text;
+export function graphicTitle(payload, { lowerThird, quoteBox, table } = {}) {
+  if (saved(payload?.displayName)) return payload.displayName;
+  const named = (type, text) => text ? type + " · " + text : type;
+  if (lowerThird) {
+    const { topLineOverride, bottomLineOverride, country, year } = lowerThird.values ?? {};
+    // Lines nobody typed are filled in by the template from the saved country and year.
+    return named("Lower third", [topLineOverride, bottomLineOverride].map(saved).filter(Boolean).join(" · ") ||
+      [titled(country), year].filter(Boolean).join(" "));
+  }
+  if (quoteBox) return named("Quote", saved(quoteBox.displayText) ? "“" + shorten(saved(quoteBox.displayText)) + "”" : saved(quoteBox.speakerName));
+  if (table) return named("Table", saved(table.values?.title));
+  return "Graphic";
+}
+// The small picture has room for the text only, not its type. A quote is already short.
+const pictureText = title => title.startsWith("Quote · “") ? title.slice("Quote · ".length)
+  : shorten(title.replace(/^(?:Lower third|Quote|Table) · /u, ""));
 
 export function savedGraphics(document) {
   const rows = new Set(), identities = new Set(), result = [];
@@ -63,19 +84,19 @@ export function savedGraphics(document) {
     // visual-only row keeps its stored position.
     const ordinals = row.type === "narration" ? visualOrdinals(row, document) : null;
     for (const [index, occurrence] of rowOccurrences(row).entries()) {
-      const { id, payload, lowerThird, kind, timing, cutaway = false } = occurrence;
+      const { id, payload, lowerThird, quoteBox, table, kind, timing, cutaway = false } = occurrence;
       if (!isGraphic(payload)) continue;
       if (!validId(id) || identities.has(id) || !validId(payload.payloadId)) {
         throw Error("Invalid or duplicate saved graphic occurrence identity");
       }
       identities.add(id);
       const source = payload.source;
-      const title = typeof payload.displayName === "string" && payload.displayName.trim()
-        ? payload.displayName : lowerThird ? "Lower third" : "Graphic";
+      const title = graphicTitle(payload, occurrence);
       result.push({
+        pictureText: saved(payload.displayName) ? title : pictureText(title),
         id, rowId: row.id, rowType: row.type, rowText: typeof row.text === "string" ? row.text : "",
         rowWords: row.type === "narration" && /\S/u.test(row.text ?? ""),
-        payloadId: payload.payloadId, kind, cutaway, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird,
+        payloadId: payload.payloadId, kind, cutaway, number: ordinals ? ordinals.get(id) ?? null : index + 1, title, source, timing, lowerThird, ...(quoteBox ? { quoteBox } : {}), ...(quoteBox?.sourceRemoved ? { sourceRemoved: true } : {}), ...(table ? { table } : {}),
       });
     }
   }

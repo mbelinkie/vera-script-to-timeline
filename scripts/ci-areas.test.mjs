@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { affectsLift, areasForPath, areasForPaths, classifyAreas, classifyLift } from "./ci-areas.mjs";
+import { affectsFidelity, affectsLift, areasForPath, areasForPaths, classifyAreas, classifyFidelity, classifyLift } from "./ci-areas.mjs";
 import { FIDELITY_REFERENCES_PATH, RUNTIME_MARKDOWN_PATHS } from "./ci-docs-only.mjs";
 
 const ALL = { python: true, service_host: true, design: true };
@@ -62,7 +63,7 @@ test("design tooling alone runs only the design jobs", () => {
 });
 
 test("Python code, Python tests and the word-timing workspace run the Python tests", () => {
-  for (const file of ["tests/test_inbound_review.py", "fixtures/fixture-kit.json", "integrations/resolve/x.py", "packages/word-timing/src/vera_word_timing/cli.py", "scripts/check_timeline_speed.py", "tools/mac-bridge/x.py"]) {
+  for (const file of ["tests/test_inbound_review.py", "fixtures/fixture-kit.json", "integrations/resolve/x.py", "packages/word-timing/src/vera_word_timing/cli.py", "packages/public-page-capture/src/ordinary-pdf-build.ts", "packages/public-page-capture/test/support/ordinary-pdf-build-host.ts", "packages/spotlight-matte/src/spotlight-matte.ts", "scripts/check_timeline_speed.py", "tools/mac-bridge/x.py"]) {
     assert.deepEqual(areasForPaths([file]), only("python"), file);
   }
 });
@@ -81,7 +82,8 @@ test("service-host workspace dependencies run service-host and design jobs", () 
 
 test("service-host tests run only the service-host jobs, except the design jobs' app host", () => {
   assert.deepEqual(areasForPaths(["packages/project-service-host/test/comments-panel.test.ts"]), only("service_host"));
-  for (const file of ["packages/project-service-host/test/fidelity-app-host.ts", "packages/project-service-host/test/loopback-port.ts"]) {
+  for (const file of ["packages/project-service-host/test/fidelity-app-host.ts", "packages/project-service-host/test/loopback-port.ts",
+    "packages/project-service-host/test/clip-breaker-fidelity-fixture.ts", "packages/project-service-host/test/youtube-presentation-seed-fixture.ts"]) {
     assert.deepEqual(areasForPaths([file]), only("service_host", "design"), file);
   }
 });
@@ -122,7 +124,7 @@ test("unknown paths run everything", () => {
 });
 
 test("TypeScript-only workspaces, repository scripts and prose run no gated jobs", () => {
-  for (const file of ["packages/spotlight-matte/src/a.ts", "packages/public-page-capture/test/a.test.ts", "scripts/roadmap.mjs", "docs/notes.md", "AGENTS.md"]) {
+  for (const file of ["packages/spotlight-evidence/src/a.ts", "packages/spotlight-matte/test/a.test.ts", "packages/public-page-capture/test/a.test.ts", "scripts/roadmap.mjs", "docs/notes.md", "AGENTS.md"]) {
     assert.deepEqual(areasForPaths([file]), only(), file);
   }
 });
@@ -174,7 +176,7 @@ test("the CLI writes one flag per area to the Actions output", (t) => {
     env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", VERA_BASE_SHA: baseSha, VERA_HEAD_SHA: headSha, GITHUB_OUTPUT: output },
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(readFileSync(output, "utf8"), "python=true\nservice_host=false\ndesign=false\nlift=false\n");
+  assert.equal(readFileSync(output, "utf8"), "python=true\nservice_host=false\ndesign=false\nlift=false\nfidelity=false\n");
 });
 
 test("the lift drift check runs only for paths that can change a recipe's output", () => {
@@ -196,4 +198,69 @@ test("lift is classified from the pull request diff and always runs on a push", 
   const headSha = commit(root);
   assert.equal(classifyLift({ eventName: "pull_request", baseSha, headSha, cwd: root }), false);
   assert.equal(classifyLift({ eventName: "push" }), true);
+});
+
+// Paths that run the design seed on a pull request but are compared with the designs only on main.
+const MAIN_ONLY = [
+  "packages/project-service-host/browser/next/z56-sorting.js", "packages/project-service-host/src/serve.ts",
+  "packages/project-documents/src/service.ts", "packages/project-documents/migrations/001_stt_projects_documents.sql",
+  "packages/contracts/src/authoring-v2.ts", "packages/contracts/test/compiler-v2.test.ts", "contracts/script-document-v2.schema.json",
+  "python/vera_timeline_agent/presenter_pairing.py", "python/vera_timeline_agent/something_new.py", "tests/data/changed_rows/sample.json",
+  "scripts/df-lift/40-z11-row2.seed-check.mjs", "scripts/df-lift/z41-accepted.test.mjs", "scripts/long-script.mjs", "docs/presenter-takes.md",
+];
+const NEVER_DESIGN = ["tests/test_x.py", "packages/project-service-host/test/comments-panel.test.ts", "AGENTS.md", "docs/notes.md"];
+const COMPARED = [
+  // Designs, recipes and generated page files.
+  "design/fidelity/regions.json", "scripts/df-lift/regions/z56.lift.json", "scripts/df-lift/measure-seed.mjs",
+  "scripts/df-lift/z57-stash-actions.measure-state.mjs", "scripts/df-lift/99-z42-quotes.seed-check.mjs", "packages/project-service-host/browser/next/z56-sort-bar.generated.js",
+  "packages/project-service-host/browser/next/z56-sort-bar.generated.css",
+  // The comparison itself and what it draws from.
+  "scripts/visual-fidelity.mjs", "scripts/visual-fidelity-capture.mjs", "scripts/seed-design-script.mjs", "scripts/design-seed-extract.mjs",
+  "packages/project-service-host/test/fidelity-app-host.ts", "packages/contracts/test/issue-367-fixture.ts",
+  "packages/project-service-host/test/page-capture-seed-fixture.ts", "tests/data/authoring_v2/x.json",
+  "tests/data/issue_39_public_page_capture/provenance-revision-observation.json",
+  // Shared config, CI and unknown paths.
+  "packages/contracts/package.json", "packages/project-service-host/vitest.config.ts", "package-lock.json",
+  ".github/workflows/validate.yml", "scripts/ci-areas.mjs", "packages/new-workspace/src/a.ts", "something-new.txt",
+];
+
+test("a pull request compares pictures only for designs, generated files, the comparison itself, config and unknown paths", (t) => {
+  const { root, baseSha } = fixture(t);
+  const classify = (...files) => {
+    git(root, "checkout", "-q", "--detach", baseSha);
+    for (const file of files) write(root, file, "changed\n");
+    const headSha = commit(root);
+    return classifyFidelity({ eventName: "pull_request", baseSha, headSha, cwd: root });
+  };
+  for (const file of [...MAIN_ONLY, ...NEVER_DESIGN]) {
+    assert.equal(classify(file), false, file);
+    assert.equal(classify(file, "design/fidelity/regions.json"), true, `${file} with a design`);
+  }
+  assert.equal(classify(...MAIN_ONLY, ...NEVER_DESIGN), false);
+  for (const file of COMPARED) assert.equal(classify(file), true, file);
+  assert.equal(classify("docs/locked.md"), true, "a locked design source");
+  assert.equal(classify(MAIN_ONLY[0], "scripts/clip-breaker-fidelity-state.mjs"), true, "a compared state");
+  for (const eventName of ["push", "workflow_dispatch"]) assert.equal(classifyFidelity({ eventName }), true);
+});
+
+test("the design seed still runs for changes that skip design fidelity", () => {
+  for (const file of MAIN_ONLY) assert.ok(areasForPath(file).includes("design"), file);
+});
+
+// The comparison's own scripts and fixtures must run it. Follow every import from
+// the app host and the capture scripts, and check the ones that are test files.
+test("every script and fixture the comparison loads runs it on a pull request", async () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const { build } = createRequire(path.join(root, "packages/project-service-host/package.json"))("esbuild");
+  const states = readdirSync(path.join(root, "scripts/df-lift")).filter((file) => file.endsWith(".measure-state.mjs"));
+  const { metafile } = await build({
+    entryPoints: ["packages/project-service-host/test/fidelity-app-host.ts", "scripts/visual-fidelity.mjs", ...states.map((file) => `scripts/df-lift/${file}`)],
+    absWorkingDir: root, bundle: true, write: false, metafile: true, platform: "node", format: "esm", outdir: "unwritten", logLevel: "silent",
+    plugins: [{ name: "packages", setup: (builder) => {
+      builder.onResolve({ filter: /^[^.]/ }, ({ kind }) => (kind === "entry-point" ? undefined : { external: true }));
+    } }],
+  });
+  const own = Object.keys(metafile.inputs).filter((file) => /^scripts\/|\/test\//.test(file));
+  for (const file of ["scripts/visual-fidelity-capture.mjs", "packages/project-service-host/test/fidelity-app-host.ts"]) assert.ok(own.includes(file), file);
+  assert.deepEqual(own.filter((file) => !affectsFidelity(file)), []);
 });

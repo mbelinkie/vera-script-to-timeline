@@ -2,10 +2,14 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import test from "node:test";
 import { PNG } from "pngjs";
-import { assertApprovedRevisionFrame, assertMountedClipBreaker, clipBreakerMeasurementFailures, isFixtureBuildRead, makeSyntheticDisplay, readSavedClipBreakerDocument } from "./clip-breaker-fidelity-state.mjs";
-import { captureRegionApp, compareCaptures, settle } from "./visual-fidelity-capture.mjs";
+import { assertApprovedRevisionFrame, assertMountedClipBreaker, clipBreakerMeasurementFailures, isFixtureBuildRead, makeSyntheticDisplay, playClipBreakerSample, readSavedClipBreakerDocument } from "./clip-breaker-fidelity-state.mjs";
+import { captureRegionApp, compareCaptures, screenshotRegion, settle } from "./visual-fidelity-capture.mjs";
 import { loadFidelityInputs, validateRegionMap } from "./visual-fidelity.mjs";
-import { matchingBuild, advanceOffer, stageDisplay } from "../packages/project-service-host/browser/clip-breaker-model.js";
+import { matchingBuild, advanceOffer, stageDisplay, makeWall } from "../packages/project-service-host/browser/clip-breaker-model.js";
+
+import { buildClipBreakerDocument } from "../packages/project-service-host/test/clip-breaker-fidelity-fixture.ts";
+import { scriptSegments } from "../packages/project-service-host/browser/clip-breaker-segments.js";
+import { runtimeParts } from "../packages/project-service-host/browser/next/footer.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const expected = { projectId, revision: 0, digest: "fixture-digest" };
@@ -73,11 +77,19 @@ test("display fixture binds both running and verified observations to the exact 
   assert.equal(advanceOffer(first, running, expected, 3000).offered, true);
   assert.equal(advanceOffer(first, { ...running, leaseEpoch: 2 }, expected, 3000).offered, false);
   assert.equal(stageDisplay(running).percent, 28);
+  assert.equal(running.buildElapsedMs, null);
+  for (const [stage, percent] of [["resolving_media", 14], ["building_resolve_timeline", 71]]) {
+    const sample = makeSyntheticDisplay(expected, saved, false, stage);
+    assert.equal(stageDisplay(sample).percent, percent);
+    assert.equal(matchingBuild(sample, expected), true);
+  }
+  assert.throws(() => makeSyntheticDisplay(expected, saved, false, "placing footage"), /invalid studio stage/);
   const ready = makeSyntheticDisplay(expected, saved, true);
   assert.equal(ready.jobId, running.jobId);
   assert.equal(ready.leaseEpoch, running.leaseEpoch);
   assert.equal(matchingBuild(ready, expected), true);
   assert.equal(stageDisplay(ready).percent, 100);
+  assert.equal(ready.buildElapsedMs, 134_000);
   const origin = "http://127.0.0.1:12345";
   const url = origin + "/authoring/projects/" + projectId + "/builds/latest-display";
   const req = (method, target) => ({ method: () => method, url: () => target });
@@ -91,16 +103,18 @@ test("display fixture binds both running and verified observations to the exact 
 
 const playing = { expectedProjectId: projectId, projectId, authoring: true, offer: false,
   open: true, dialog: true, ready: false, offerProgress: "28", label: "Level 1 · Passage 1",
-  rows: 6, inert: false, progress: "28", heading: "", actionEnabled: true };
+  rows: 6, cleared: 1, score: 20, inert: false, progress: "71", heading: "", actionEnabled: true };
 const verified = { ...playing, ready: true, heading: "Timeline ready", inert: true, progress: "100" };
 const offer = { ...playing, open: false, dialog: false, offer: true };
 
 test("wrong mounted states cannot be reported as a measured capture", async () => {
   assertMountedClipBreaker("clip-breaker-offer", offer);
   assertMountedClipBreaker("clip-breaker-long", playing);
-  assertMountedClipBreaker("clip-breaker-short", { ...playing, label: "Level 1 · Repeating script" });
-  assertMountedClipBreaker("clip-breaker-empty", { ...playing, label: "Level 1 · Warm-up", rows: 3 });
+  assertMountedClipBreaker("clip-breaker-short", { ...playing, label: "Level 1 · Repeating script", progress: "28" });
+  assertMountedClipBreaker("clip-breaker-empty", { ...playing, label: "Level 1 · Warm-up", rows: 3, cleared: 0, score: 0, progress: "14" });
   assertMountedClipBreaker("clip-breaker-ready", verified);
+  assertMountedClipBreaker("clip-breaker-long", { ...offer, offerProgress: "71" }, true);
+  assert.throws(() => assertMountedClipBreaker("clip-breaker-long", offer, true), /offer not mounted/);
   for (const [state, mounted] of [
     ["unknown", playing],
     ["clip-breaker-offer", { ...offer, offer: false }],
@@ -117,6 +131,8 @@ test("wrong mounted states cannot be reported as a measured capture", async () =
     ["clip-breaker-long", { ...playing, ready: true }],
     ["clip-breaker-long", { ...playing, inert: true }],
     ["clip-breaker-long", { ...playing, progress: "100" }],
+    ["clip-breaker-long", { ...playing, cleared: 0 }],
+    ["clip-breaker-long", { ...playing, score: 0 }],
     ["clip-breaker-ready", playing],
     ["clip-breaker-ready", { ...verified, ready: false }],
     ["clip-breaker-ready", { ...verified, heading: "Verified package ready" }],
@@ -208,4 +224,50 @@ test("settle moves the clock only through a page's own advance when it has one",
   };
   assert.deepEqual(await run(), [["clock", 20_000]]);
   assert.deepEqual(await run(moved => ({ advance: async ms => { moved.push(["advance", ms]); } })), [["advance", 20_000]]);
+});
+
+test("viewport-only modal capture uses the visible clip, never a full-page resize or a truncated crop", async () => {
+  const box = { x: 21, y: 53.5, width: 982, height: 640 };
+  const calls = [];
+  const page = {
+    locator: () => ({ first: () => ({ evaluate: async () => ({ box, width: 1024, height: 768 }) }) }),
+    screenshot: async options => { calls.push(options); return Buffer.from("capture"); },
+  };
+  await screenshotRegion(page, "#clip-breaker[open]", { viewportOnly: true });
+  assert.deepEqual(calls, [{ animations: "disabled", caret: "hide", scale: "css",
+    clip: { x: 21, y: 54, width: 982, height: 640 } }]);
+  box.width = 1004;
+  await assert.rejects(screenshotRegion(page, "#clip-breaker[open]", { viewportOnly: true }), /does not fit the viewport/);
+  assert.equal(calls.length, 1);
+});
+
+test("sample play uses real steps, stops after a collision and refuses a no-hit capture", async () => {
+  let steps = 0;
+  const step = async () => { steps++; };
+  await playClipBreakerSample(step, async () => Number(steps >= 4));
+  assert.equal(steps, 4);
+  steps = 0;
+  await playClipBreakerSample(step, async () => { throw Error("warm-up should not require a hit"); }, true);
+  assert.equal(steps, 1);
+  steps = 0;
+  await assert.rejects(playClipBreakerSample(step, async () => 0), /did not clear a brick/);
+  assert.equal(steps, 16);
+});
+
+test("long fidelity script projects saved narration, quote and graphic rows into the first passage", () => {
+  const document = buildClipBreakerDocument("long");
+  assert.equal(document.activeDraft.blocks.length, 6);
+  assert.deepEqual(runtimeParts(document), { words: 118, seconds: 6, untimed: 0 });
+  const segments = scriptSegments(document);
+  assert.deepEqual(segments.map(segment => segment.kind), ["gfx", "vo", "quote", "gfx", "vo", "quote", "gfx", "vo", "quote"]);
+  const wall = makeWall(segments);
+  assert.equal(wall.kind, "long");
+  assert.equal(wall.rows.length, 6);
+  assert.ok(wall.levels > 1);
+  assert.deepEqual(new Set(wall.rows.flat().map(brick => brick.kind)), new Set(["gfx", "vo", "quote"]));
+  for (const [variant, rows] of [["short", 6], ["empty", 3]]) {
+    const sample = makeWall(scriptSegments(buildClipBreakerDocument(variant)));
+    assert.equal(sample.kind, variant);
+    assert.equal(sample.rows.length, rows);
+  }
 });

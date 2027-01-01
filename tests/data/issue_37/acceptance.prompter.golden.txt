@@ -1,17 +1,14 @@
-(OC)
 [SECTION: Harbor test]
 [BEAT 1]
-Watch the
+[OC] Watch the
 [PRONUNCIATION: beacon = BEE-kən]
-beacon
-(VO)
-as the fog rolls in.
-(OC)
+beacon [VO] as the fog rolls in.
 [BEAT 2]
 [PERFORMANCE: Pause, then soften the last word.]
-Keep your eyes here.
+[OC] Keep your eyes here.
+
+[Do not place this direction in the prompter.]
 
 [SECTION: Closing]
-(VO)
 [BEAT 3]
-The lights fade.
+[VO] The lights fade.

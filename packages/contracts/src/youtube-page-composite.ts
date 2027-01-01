@@ -1,5 +1,5 @@
 import type {
-  PixelSizeV1, YouTubePageCompositeV1, YouTubePageInputV1, YouTubePresentationCropV2, YouTubePresentationV2,
+  PixelSizeV1, YouTubePresentationCommentRectV2, YouTubePageCompositeV1, YouTubePageInputV1, YouTubePresentationCropV2, YouTubePresentationV2,
 } from "./generated/contracts-v2.js";
 import {
   evaluateYouTubePresentation, PAGE_HEIGHT, PAGE_WIDTH, type EvaluationInput,
@@ -30,6 +30,17 @@ export function youTubePlayerFromLogical(rect: PageUnitRect | null,
   const scale = PAGE_WIDTH / viewport.width;
   const player = { x: rect.x * scale, y: rect.y * scale, width: rect.width * scale, height: rect.height * scale };
   return pageRectInside(player) ? player : null;
+}
+
+/** Convert the first comment, measured in capture pixels; null when it cannot describe this page. */
+export function youTubeCommentFromRaster(rect: PageUnitRect, textRight: number | null, raster: PixelSizeV1):
+  Omit<YouTubePresentationCommentRectV2, "revisionId"> | null {
+  if (!samePageShape(raster)) return null;
+  const unit = PAGE_WIDTH / raster.width;
+  const comment = { x: rect.x * unit, y: rect.y * unit, width: rect.width * unit, height: rect.height * unit };
+  if (!pageRectInside(comment)) return null;
+  const right = textRight === null ? NaN : textRight * unit;
+  return { ...comment, ...(right > comment.x && right <= PAGE_WIDTH ? { textRight: right } : {}) };
 }
 
 /**
@@ -99,7 +110,7 @@ const sameCrop = (a: YouTubePresentationCropV2, b: YouTubePresentationCropV2): b
 
 /** Compose one frozen use, or say in the writer's terms why it cannot be built. */
 export function youTubePageComposite(state: YouTubePresentationV2,
-  page: YouTubePageInputV1 | undefined): YouTubePageCompositeV1 | string {
+  page: YouTubePageInputV1 | undefined, measuredNarrationFraming: YouTubePresentationCropV2 | null = null): YouTubePageCompositeV1 | string {
   if (!page) return "The YouTube page picture for this clip is not ready. Prepare the page or turn the page off for this clip.";
   const { capture } = state;
   if (page.capture.captureId !== capture.captureId || page.capture.revisionId !== capture.revisionId ||
@@ -107,9 +118,14 @@ export function youTubePageComposite(state: YouTubePresentationV2,
     return "The prepared YouTube page picture is not the version saved with this clip. Prepare the page again.";
   }
   if (!samePageShape(page.raster)) return "The YouTube page picture has the wrong shape. Capture the page again.";
-  const { framing } = page;
+  const narrated = !!(state.narration?.frames.length || state.narration?.groups.length);
+  // A raster-preparation receipt cannot attest to a narration clock. Only the
+  // compiler's own measured plan may authorize a still framing in this mode.
+  const framing = narrated ? measuredNarrationFraming : page.framing;
+  if (narrated && framing && page.framing && !sameCrop(framing, page.framing))
+    return "The prepared YouTube framing differs from the measured narration. Prepare the page again.";
   if (!framing) return "This YouTube page has camera moves or highlights that can't be built yet, or its words need review.";
-  const saved = state.frames.map(frame => frame.crop);
+  const saved = (narrated ? state.narration!.frames : state.frames).map(frame => frame.crop);
   if (![{ x: 0, y: 0, width: PAGE_WIDTH }, ...saved].some(crop => sameCrop(crop, framing))) {
     return "The prepared YouTube framing is not one saved with this clip. Prepare the page again.";
   }
@@ -122,6 +138,7 @@ export function youTubePageComposite(state: YouTubePresentationV2,
     player,
     clip: fitClipInPlayer(player, page.clip),
     fill: "#000000",
+    ...(pageRectInside({ ...framing, height: framing.width * 9 / 16 }) ? {} : { beyondPage: "#FFFFFF" as const }),
     framing: { ...framing },
   };
 }
