@@ -12,6 +12,30 @@ const positive = value => Number.isSafeInteger(value) && value > 0;
 const clipKey = pin => identity(pin?.researchProjectId) && identity(pin?.clipId)
   ? JSON.stringify([pin.researchProjectId, pin.clipId]) : null;
 
+export function soundOwner(script, rowId, payloadId) {
+  const matches = script?.activeDraft.blocks.filter(row => row.id === rowId) ?? [];
+  const row = matches[0];
+  if (matches.length !== 1 || row?.type !== "visual_only" || row.additionalVisuals?.length ||
+      row.clearedNarration || row.researchGapAudioDefaultPending || row.payload?.payloadId !== payloadId ||
+      row.payload.kind !== "visual" || row.payload.pictureKind !== "clip" || row.payload.source?.kind !== "media_reference" ||
+      !row.visualOnlyTiming?.selectedSourceRange || row.visualOnlyTiming.matchAudioDuration || row.visualOnlyTiming.placementDuration) return null;
+  if (row.researchClip && (!row.frameBinding || row.frameBinding.mediaReferenceId !== row.payload.source.mediaReferenceId ||
+      row.frameBinding.clipId !== row.researchClip.clipId || row.frameBinding.clipVersion !== row.researchClip.clipVersion)) return null;
+  return row;
+}
+// A card menu must name the sole bound Draft occurrence, not a pin shared by many uses.
+export function standaloneSoundModel(document, rowId, slotId, payloadId) {
+  if (rowId !== slotId) return null;
+  const row = soundOwner(document, rowId, payloadId);
+  if (!row || !positive(row.version) || !Number.isSafeInteger(row.version + 1) ||
+      !["mute", "quiet", "full"].includes(row.payload.audioPolicy) ||
+      (document.stashGroups ?? []).some(group => group.rowIds.includes(rowId)) ||
+      !selectedRange(row.payload, row.researchClip, row.frameBinding, row.visualOnlyTiming.selectedSourceRange)) return null;
+  const transition = (document.rowTransitions ?? []).some(intent => intent.fromRowId === rowId || intent.toRowId === rowId);
+  return { row, policy: row.payload.audioPolicy, fullRefusal: transition ? "Remove the transition first." :
+    "Verified clip audio is unavailable.", canCheck: !transition && !!row.researchClip && row.researchClip.transcriptEvidence !== "none" };
+}
+
 export function localVideoId({ payload, researchClip, frameBinding }) {
   return !researchClip && !frameBinding && payload?.pictureKind === "clip" &&
     payload.source?.kind === "media_reference" ? payload.source.mediaReferenceId : null;

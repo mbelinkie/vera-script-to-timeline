@@ -1,3 +1,4 @@
+import { captureStillCredit } from "./z32-still-credit.js";
 import { quoteBackgroundPicture } from "./quote-passage.js";
 import { captureStashCard } from "./z51-card-action-model.js";
 import { visualOrdinals, z32Kind } from "./z20-card-order.js";
@@ -43,6 +44,9 @@ export function z32CardData(payload, pin) {
     kind, pending, selected, detail, ...(kind === "still" && text(payload.displayName) && text(payload.researchStill?.title) ? {displayName: text(payload.displayName), sourceTitle: text(payload.researchStill.title)} : {}), payloadId: payload.payloadId,
     ...(kind === "wall-of-text" ? { detail: "Wall of Text", copy: source.text } : {}),
     credit: kind === "still" && !pending ? text(payload.researchStill?.credit) : null,
+    ...(kind === "still" && !pending && payload.researchStill ? {
+      stillCredit: { show: payload.showResearchStillCredit === true },
+    } : {}),
     url: selected && source.kind === "url" ? source.url : null,
   };
 }
@@ -94,6 +98,8 @@ export function z32Rows(document) {
           timing?.kind === "visual_only" && !timing.matchAudioDuration && !timing.selectedSourceRange,
         canReselect: model.kind === "still" && placement === "content" && spokenTokens,
         canStash: !!captureStashCard(document, block.id, id, model.payloadId),
+        ...(model.stillCredit ? { stillCredit: { ...model.stillCredit,
+          basis: captureStillCredit(document, block.id, id, model.payloadId) } } : {}),
       });
     }
     // r36 canSwap: two level-0 visuals, neither On Camera nor a placeholder, and neither

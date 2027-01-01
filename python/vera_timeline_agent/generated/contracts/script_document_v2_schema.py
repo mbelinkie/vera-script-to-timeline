@@ -1422,6 +1422,7 @@ class VisualOnlyBlockV2(TypedDict):
     orderKey: str
     payload: StandaloneVisualPayloadV2
     visualOnlyTiming: VisualOnlyTimingV2
+    researchGapAudioDefaultPending: NotRequired[Literal[True]]
     additionalVisuals: NotRequired[list[VisualOnlyAdditionalV2]]
     clearedNarration: NotRequired[ClearedNarration]
     stashChecklist: NotRequired[StashChecklistV2]

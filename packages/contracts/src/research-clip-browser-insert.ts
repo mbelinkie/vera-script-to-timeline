@@ -102,6 +102,7 @@ export function insertResearchClipBrowserV2(
   try {
     const occurrence = createResearchClipOccurrenceV2({
       rowId: nextId(), payloadId: nextId(), orderKey: `research-${nextId()}`, candidate,
+      ...(placement.kind === "gap" ? { defaultAudioOnVerifiedGapBind: true as const } : {}),
       // Only the host can supply frame authority, never the browser.
       ...(trim && verifiedBinding ? { frameBinding: verifiedBinding,
         selectedRange: { startFrame: trim.startFrame, endFrame: trim.endFrame } } : {}),

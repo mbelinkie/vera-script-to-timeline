@@ -475,9 +475,47 @@ def inspect_verified_cut(
 ) -> tuple[Path, MediaInspection]:
     """Read the pinned package and qualify its exact decoded source clock."""
     video, digest = verify_cut(folder, snapshot, require_revision=require_revision)
-    # Research's renderer writes one video and one audio stream, in that order.
+    # Research writes video first, followed by audio when present. Probe the
+    # exact cut separately so the qualified media inspector remains unchanged.
+    # Only a well-formed stream inventory with no audio permits silent footage.
+    probe = json.loads(
+        tools.run(
+            [
+                tools.ffprobe,
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=index,codec_type",
+                "-of",
+                "json",
+                str(video),
+            ]
+        )
+    )
+    streams = probe["streams"]
+    if (
+        not isinstance(streams, list)
+        or not streams
+        or any(
+            not isinstance(stream, dict)
+            or type(stream.get("index")) is not int
+            or not isinstance(stream.get("codec_type"), str)
+            for stream in streams
+        )
+    ):
+        raise ValueError("Invalid Research stream inventory")
+    if not any(
+        stream["index"] == 0 and stream["codec_type"] == "video" for stream in streams
+    ):
+        raise ValueError("Research cut has no primary video stream")
+    audio = [stream["index"] for stream in streams if stream["codec_type"] == "audio"]
+    if audio not in ([], [1]):
+        raise ValueError("Unexpected Research audio stream inventory")
     media = inspect_media(
-        video, video_stream_index=0, audio_stream_index=1, tools=tools
+        video,
+        video_stream_index=0,
+        audio_stream_index=1 if audio else None,
+        tools=tools,
     )
     if media.content_hash != digest:
         raise ValueError("Research cut changed during inspection")
@@ -523,7 +561,21 @@ def bind_research_cut(
         timing.pop("durationOverrideMs", None)
     timing["selectedSourceRange"] = selected
     audio = media.audio
-    assert audio is not None and media.audio_origin is not None
+    audio_mappings = []
+    if audio is not None:
+        assert media.audio_origin is not None
+        audio_mappings.append(
+            {
+                "streamIndex": audio["index"],
+                "sampleRate": int(audio["sample_rate"]),
+                "audioHash": media.audio_hash,
+                "probeHash": media.probe_hash,
+                "packagePtsOrigin": wire(media.audio_origin),
+                "loggedTimeAtPackageOrigin": wire(
+                    media.audio_origin - media.pts_origin
+                ),
+            }
+        )
     # The logical clock is the cut file, not the original YouTube video.
     descriptor = {
         "payloadId": row["payload"]["payloadId"],
@@ -549,18 +601,7 @@ def bind_research_cut(
             "decodedPackageFrameRate": wire(media.rate),
             "decodedPackageFrameCount": frame_count,
             "packageVideoTimeBase": wire(media.time_base),
-            "sourceAudioStreamMappings": [
-                {
-                    "streamIndex": audio["index"],
-                    "sampleRate": int(audio["sample_rate"]),
-                    "audioHash": media.audio_hash,
-                    "probeHash": media.probe_hash,
-                    "packagePtsOrigin": wire(media.audio_origin),
-                    "loggedTimeAtPackageOrigin": wire(
-                        media.audio_origin - media.pts_origin
-                    ),
-                }
-            ],
+            "sourceAudioStreamMappings": audio_mappings,
             "descriptorHash": media.probe_hash,
             "probeHash": media.probe_hash,
         },
@@ -580,8 +621,8 @@ class CutGeometry:
     frame_count: int
     rate: Fraction
     pts_origin: Fraction
-    audio_origin: Fraction
-    sample_rate: int
+    audio_origin: Fraction | None
+    sample_rate: int | None
     # Every decoded audio timestamp is an exact sample number.
     seekable: bool
 
@@ -594,9 +635,7 @@ def cut_manifest_hash(folder: Path, snapshot: Json) -> str:
 
 
 def cut_geometry(media: MediaInspection, manifest_hash: str) -> CutGeometry:
-    if media.audio_origin is None or media.audio is None:
-        raise ValueError("Cut has no verified audio clock")
-    sample_rate = int(media.audio["sample_rate"])
+    sample_rate = int(media.audio["sample_rate"]) if media.audio is not None else None
     return CutGeometry(
         media.content_hash,
         manifest_hash,
@@ -605,7 +644,7 @@ def cut_geometry(media: MediaInspection, manifest_hash: str) -> CutGeometry:
         media.pts_origin,
         media.audio_origin,
         sample_rate,
-        media.audio.get("time_base") == f"1/{sample_rate}",
+        media.audio is not None and media.audio.get("time_base") == f"1/{sample_rate}",
     )
 
 
@@ -616,7 +655,9 @@ def geometry_receipt(geometry: CutGeometry) -> Json:
         "frameCount": geometry.frame_count,
         "rate": wire(geometry.rate),
         "ptsOrigin": wire(geometry.pts_origin),
-        "audioOrigin": wire(geometry.audio_origin),
+        "audioOrigin": wire(geometry.audio_origin)
+        if geometry.audio_origin is not None
+        else None,
         "sampleRate": geometry.sample_rate,
         "seekable": geometry.seekable,
     }
@@ -646,7 +687,7 @@ def reuse_geometry(
         receipt["frameCount"],
         rational("rate"),
         rational("ptsOrigin"),
-        rational("audioOrigin"),
+        rational("audioOrigin") if receipt["audioOrigin"] is not None else None,
         receipt["sampleRate"],
         receipt["seekable"] is True,
     )

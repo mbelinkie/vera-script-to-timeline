@@ -353,7 +353,11 @@ export function createAccountAuthoringHandler(
       const resolveCheckRoute = isResolveCheckBrowserRoute(authoringPath, request.method);
       // Import edits the recording catalogue under its own role checks, without editing the script.
       const presenterImportRoute = isPresenterImportRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && !resolveCheckRoute && url.pathname !== "/authoring/projects" &&
+      // The exact saved article raster is a read; the downstream service rechecks view access,
+      // capture authorization and the pinned document before and after the read.
+      const articleRasterRead = request.method === "POST" &&
+        /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/page-authoring\/article-raster$/u.test(url.pathname);
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && !resolveCheckRoute && !articleRasterRead && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {

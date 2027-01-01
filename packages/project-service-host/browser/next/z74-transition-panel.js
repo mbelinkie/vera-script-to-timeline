@@ -133,10 +133,10 @@ export function transitionPanel(root, edits, openMenu) {
         const preferred = projection.transitionPrefill?.id === entry.id ? "Project default · " : "";
         const sub = mine ? "On this cut now" : saved ? "Choose Cut first, then add " + nameOf(entry) + "." :
           choice ? preferred + settingsLabel(choice.legacy ? projection.legacyTransitionDefault : choice.settings) :
-            byTiming(entry) && refusal(entry) ? refusal(entry) :
+            projection.transitionFullSoundReason ?? (byTiming(entry) && refusal(entry) ? refusal(entry) :
             entry.availability?.available === false && projection.transitionMenuEditable !== true ? entry.availability.reason :
               byTiming(entry) ? "Prepare current project timing and source evidence before choosing a transition." :
-                entry.availability?.reason ?? "Not available at this divider.";
+                entry.availability?.reason ?? "Not available at this divider.");
         return item(String(index + 1), nameOf(entry), sub, mine, !mine && !choice,
           () => mine ? settings() : submit("add_row_transition", { menuId: entry.id }), { "data-z74-choice": entry.id });
       });

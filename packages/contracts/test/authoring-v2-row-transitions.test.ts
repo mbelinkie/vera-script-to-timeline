@@ -4,7 +4,7 @@ import type {
   NoteDraftBlock, RowTransitionIntentV2, SectionBlock, VisualOnlyBlockV2,
 } from "@vera/contracts/v2";
 import {
-  qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2,
+  hasSavedRowTransitionV2, fullSoundTransitionReasonV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2,
 } from "../src/authoring-v2-row-transitions.js";
 import { anchor, clipRow, docOf, id, rowOf } from "./support/helper-examples-v2.js";
 
@@ -200,4 +200,24 @@ describe("direct row transition conflicts", () => {
     expect(rowTransitionConflictsV2(saved, d, c)).toBe(false);
     expect(saved).toEqual(before);
   });
+});
+
+it("protects both endpoints of saved transitions from a fresh audio default", () => {
+  const a = wordless(10), b = wordless(20), c = wordless(30);
+  const document = docOf(a, b, c);
+  expect(hasSavedRowTransitionV2(document, a.id)).toBe(false);
+  document.rowTransitions = [intent(99, a.id, b.id)];
+  expect(hasSavedRowTransitionV2(document, a.id)).toBe(true);
+  expect(hasSavedRowTransitionV2(document, b.id)).toBe(true);
+  expect(hasSavedRowTransitionV2(document, c.id)).toBe(false);
+});
+
+it("explains Full standalone audio without weakening the muted transition rule", () => {
+  const from = wordless(301), to = wordless(302);
+  to.payload.audioPolicy = "full";
+  expect(qualifiedTransitionRowShapeV2(to)).toBe(false);
+  expect(fullSoundTransitionReasonV2({ from, to })).toBe("Switch this clip to No sound to add a transition.");
+  to.payload.audioPolicy = "mute";
+  expect(qualifiedTransitionRowShapeV2(to)).toBe(true);
+  expect(fullSoundTransitionReasonV2({ from, to })).toBeUndefined();
 });

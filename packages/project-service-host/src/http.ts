@@ -49,9 +49,10 @@ export function presenterAnalysisProject(method: string | undefined, target: str
     undefined;
 }
 
-/** Only exact authoring save and upload targets can exceed the default. */
+/** Only exact authoring document and upload targets can exceed the default. */
 function requestBodyLimit(method: string | undefined, target: string): number {
-  if ((method === "POST" && target === "/authoring/command") ||
+  // Clip placement sends the same full script document as other editor commands.
+  if ((method === "POST" && (target === "/authoring/command" || target === "/authoring/research-insert")) ||
       (method === "PUT" && /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document$/u.test(target))) {
     return MAX_SCRIPT_SAVE_BODY_BYTES;
   }

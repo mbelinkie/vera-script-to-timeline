@@ -100,3 +100,25 @@ it("never closes a file the player holds, however many copies it makes ahead", a
   expect(asked.some(body => body.action === "cancel" && body.handle === "h1")).toBe(false);
   held!.release!();
 });
+
+it("reads an article's pinned raster even for the still fallback and refuses a substituted pin", async () => {
+  const hash = "sha256:" + "a".repeat(64);
+  const source = { kind: "research_page_revision" as const, researchProjectId: "research", sourceId: "source",
+    pageId: "page", revision: 1, revisionHash: hash, captureId: "capture", rasterDigest: hash, width: 1280, height: 4800 };
+  const picture = { ...clip, kind: "capture" as const, source, articleNotice: "Cue word was removed" };
+  const answer = { pin: { captureId: source.captureId, captureVersion: hash, rasterDigest: hash },
+    width: source.width, height: source.height, mimeType: "image/png", base64: "cGljdHVyZQ==" };
+  const request = vi.fn(() => Promise.resolve(Response.json(answer)));
+  const media = createPreviewMedia({ projectId: "project", headers: () => ({}),
+    head: () => ({ revision: 1, digest: hash, rowEditRevision: 0 }), request });
+  const file = await media.picture({ picture, signal });
+  expect(file?.url).toMatch(/^blob:/);
+  expect(request).toHaveBeenCalledWith("/authoring/projects/project/document/page-authoring/article-raster",
+    expect.objectContaining({ body: JSON.stringify({ occurrenceId: picture.payloadId, expectedRevision: 1, expectedDigest: hash }) }));
+  expect(await (await fetch(file!.url)).text()).toBe("picture");
+  file!.release!();
+  await expect(fetch(file!.url)).rejects.toThrow();
+  answer.pin.captureId = "other";
+  expect(await media.picture({ picture, signal })).toBeNull();
+  media.close();
+});

@@ -406,7 +406,9 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     const { sessionProof } = await enrollment.json() as { sessionProof: string };
     handler.mockClear();
     const oversized = Buffer.alloc(MAX_PROJECT_API_BODY_BYTES + 1);
-    for (const [method, path] of [["POST", "/authoring/command"], ["PUT", documentPath]] as const) {
+    for (const [method, path] of [
+      ["POST", "/authoring/command"], ["POST", "/authoring/research-insert"], ["PUT", documentPath],
+    ] as const) {
       for (const headers of [sameOrigin, { ...sameOrigin, "x-vera-session": "0".repeat(64) },
         { ...sameOrigin, "x-vera-session": sessionProof, origin: "http://127.0.0.1:1" }]) {
         expect(await rawRequest(port, path, [oversized], { ...headers, "Transfer-Encoding": "chunked" }, method))
@@ -421,8 +423,8 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     expect(handler).toHaveBeenCalledOnce();
   }, 120_000);
 
-  it.each([["POST", "/authoring/command"], ["PUT", documentPath]])(
-    "enforces the inclusive script save ceiling on %s %s before handler access", async (method, path) => {
+  it.each([["POST", "/authoring/command"], ["POST", "/authoring/research-insert"], ["PUT", documentPath]])(
+    "enforces the inclusive script document ceiling on %s %s before handler access", async (method, path) => {
       const handler = vi.fn(async (request: Request) =>
         Response.json({ bytes: (await request.arrayBuffer()).byteLength }));
       const { port } = await listener(handler, () => true);
@@ -463,6 +465,8 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       for (const headers of [declared, chunked]) {
         expect(await rawRequest(port, "/authoring/command", [payload], headers))
           .toMatchObject({ status: 503, text: '{"error":"service_unavailable"}' });
+        expect(await rawRequest(port, "/authoring/research-insert", [payload], headers))
+          .toMatchObject({ status: 503, text: '{"error":"service_unavailable"}' });
       }
       expect(handler).toHaveBeenCalledTimes(2);
       expect((await rawRequest(port, "/authoring/command", [Buffer.from("{}")],
@@ -476,6 +480,7 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       { ...declared, "x-test-fail": "1" })).status).toBe(503);
     expect((await rawRequest(port, documentPath, [payload], declared, "PUT")).status).toBe(200);
     expect((await rawRequest(port, "/authoring/command", [payload], chunked)).status).toBe(200);
+    expect((await rawRequest(port, "/authoring/research-insert", [payload], chunked)).status).toBe(200);
   }, 120_000);
 
   it("retains the default ceiling for all non-exact script save methods and targets", async () => {
@@ -489,6 +494,9 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       ["POST", "/authoring/command/"], ["POST", "/authoring/command?x=1"], ["POST", "/authoring/command?"],
       ["POST", "/authoring/command-extra"], ["POST", "/authoring/%63ommand"], ["POST", "/authoring/Command"],
       ["PUT", "/authoring/command"], ["POST", documentPath], ["PATCH", documentPath],
+      ["PUT", "/authoring/research-insert"], ["POST", "/authoring/research-insert?x=1"],
+      ["POST", "/authoring/research-insert/"], ["POST", "/authoring/research-insert-extra"],
+      ["POST", "/authoring/research-still-insert"],
       ["PUT", documentPath + "/extras"], ["PUT", documentPath + "?x=1"], ["PUT", documentPath + "/"],
       ["PUT", "/authoring/projects/not-a-uuid/document"],
       ...["", "/analyses/", "/analyses?x=1", "/analyses/" + projectId, "/readings"].map((end) =>

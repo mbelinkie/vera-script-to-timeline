@@ -80,7 +80,11 @@ def supports(
 
 
 def select(
-    view: Mapping[str, Any], identity: tuple[object, object], route: str | None
+    view: Mapping[str, Any],
+    identity: tuple[object, object],
+    route: str | None,
+    *,
+    accept_segments: Callable[[Sequence[Segment]], bool] | None = None,
 ) -> tuple[Placement | None, int]:
     graphics = enabled_graphics(view)
     if not graphics:
@@ -88,7 +92,7 @@ def select(
     if not supports(view["timeline"], identity, route):
         return None, len(graphics)
     try:
-        placement = plan(view)
+        placement = plan(view, accept_segments=accept_segments)
     except GraphicBackgroundError:
         return None, len(graphics)
     delivered = (
@@ -99,7 +103,11 @@ def select(
     return placement, len(graphics) - len(delivered)
 
 
-def plan(view: Mapping[str, Any]) -> Placement | None:
+def plan(
+    view: Mapping[str, Any],
+    *,
+    accept_segments: Callable[[Sequence[Segment]], bool] | None = None,
+) -> Placement | None:
     graphics = enabled_graphics(view)
     if not graphics:
         return None
@@ -134,7 +142,7 @@ def plan(view: Mapping[str, Any]) -> Placement | None:
         segments = _picture_segments(graphic, pictures, lanes)
         if any(not _uses_timeline_clock(segment.picture, view) for segment in segments):
             continue
-        if segments:
+        if segments and (accept_segments is None or accept_segments(segments)):
             eligible.append((graphic, segments))
 
     groups: list[list[Segment]] = []
@@ -157,6 +165,36 @@ def plan(view: Mapping[str, Any]) -> Placement | None:
             for segment in group
         ),
     )
+
+
+def direct_music_background_filter(
+    view: Mapping[str, Any],
+    transitions: Sequence[Mapping[str, Any]],
+    bookend_rows: set[str],
+) -> Callable[[Sequence[Segment]], bool]:
+    """Admit a full quote over one untreated video, clear of native effects."""
+    video_sources = {
+        source["id"] for source in view["sources"] if source["kind"] == "video"
+    }
+    transition_ranges = [(plan["startFrame"], plan["endFrame"]) for plan in transitions]
+
+    def accepts(segments: Sequence[Segment]) -> bool:
+        if len(segments) != 1:
+            return False
+        (segment,) = segments
+        interval = _bounds(segment.graphic)
+        provenance = segment.picture["v2Event"]["provenance"]
+        return (
+            (segment.start, segment.end) == interval
+            and segment.picture["kind"] == "primary_visual"
+            and segment.picture["sourceId"] in video_sources
+            and not segment.picture.get("pictureTreatment")
+            and provenance.get("sequenceId") is not None
+            and provenance["blockId"] not in bookend_rows
+            and not any(_overlap(interval, effect) for effect in transition_ranges)
+        )
+
+    return accepts
 
 
 def _uses_timeline_clock(picture: Mapping[str, Any], view: Mapping[str, Any]) -> bool:

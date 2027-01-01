@@ -170,6 +170,67 @@ it("shows the same zoom and blur at a frame whether it is played to or scrubbed 
   expect(errors).toEqual([]);
 }, 60_000);
 
+it("plays and scrubs the same article camera and highlights under the quote backdrop", async () => {
+  await open();
+  const photo = plan.pictures.find(picture => picture.name === "Photo 0")!;
+  const start = photo.startFrame, end = photo.endFrame, duration = seconds(end - start);
+  const article: NonNullable<PreviewPlanV2["pictures"][number]["article"]> = {
+    pin: { captureId: "article", captureVersion: "1", rasterDigest: "sha256:" + "a".repeat(64) },
+    raster: { width: 1920, height: 1080 }, recordRange: { startFrame: start, endFrame: end }, frameRate: plan.frameRate,
+    input: { page: { width: 1280, height: 720 }, use: { startSeconds: 0, endSeconds: duration },
+      frames: [{ id: "wide", hold: { startSeconds: 0, endSeconds: .4 }, crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease" },
+        { id: "tight", hold: { startSeconds: 2.5, endSeconds: duration }, crop: { x: 160, y: 100, width: 640 }, outgoing: "cut" }],
+      groups: [{ id: "highlight", onSeconds: .6, offSeconds: 1.8, fadeInSeconds: .2, fadeOutSeconds: .2,
+        boxes: [{ id: "line", x: 240, y: 160, width: 250, height: 80 }] }] },
+  };
+  const quote: PreviewPlanV2["graphics"][number] = { id: "article-backdrop", rowId: photo.rowId, timing: "measured",
+    startFrame: start + 24, endFrame: start + 60, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
+    speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
+  await load({ ...plan, graphics: [quote], pictures: plan.pictures.map(picture => picture === photo ? { ...picture, article } : picture) });
+  const canvas = page.locator("canvas.script-preview-article");
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), start + 1);
+  await expect.poll(() => canvas.isVisible()).toBe(true);
+  const wide = await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL());
+  expect(await play({ from: start + 2 })).toBe("playing");
+  const played = await page.evaluate(async ({ start, end }) => {
+    const { preview } = window as unknown as Page_;
+    const canvas = document.querySelector<HTMLCanvasElement>("canvas.script-preview-article")!;
+    const seen: { frame: number; pixels: number[]; filter: string }[] = [];
+    while (preview.player.state().status === "playing" && preview.log.frame! < end - 2) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const frame = preview.log.frame!;
+      if (frame < start || frame >= end || canvas.style.display === "none" || seen.some(sample => sample.frame === frame)) continue;
+      const ctx = canvas.getContext("2d")!;
+      const pixels = [100, 300, 500, 700].flatMap(x => Array.from(ctx.getImageData(x, 180, 1, 1).data));
+      seen.push({ frame, pixels, filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter });
+    }
+    preview.player.pause();
+    return seen;
+  }, { start, end });
+  // The quote envelope starts two frames after its range begins, then eases in over
+  // twelve frames. Sample the fully held effect, not its intentionally clear lead-in.
+  const selected = [played.find(sample => sample.frame < start + 10), played.find(sample => sample.frame >= start + 38 && sample.frame < start + 50), played.find(sample => sample.frame >= start + 64)];
+  for (const sample of selected) {
+    expect(sample).toBeDefined();
+    await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), sample!.frame);
+    await expect.poll(() => canvas.evaluate(node => {
+      const ctx = (node as HTMLCanvasElement).getContext("2d")!;
+      return [100, 300, 500, 700].flatMap(x => Array.from(ctx.getImageData(x, 180, 1, 1).data));
+    })).toEqual(sample!.pixels);
+    expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toBe(sample!.filter);
+  }
+  expect(selected[1]!.filter).toContain("blur(");
+  expect(selected[2]!.filter).toBe("none");
+  expect(await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL())).not.toBe(wide);
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), quote.startFrame + 1);
+  expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toBe("none");
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), quote.startFrame + 14);
+  expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toContain("blur(");
+  await load(plan);
+  await expect.poll(() => canvas.isVisible()).toBe(false);
+  expect(errors).toEqual([]);
+}, 60_000);
+
 it("clears the picture backdrop when a replacement plan removes the effect", async () => {
   await open();
   const filters = () => page.locator(".script-preview-backdrop").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backdropFilter));
@@ -211,6 +272,60 @@ it("pauses on the frame it reports, and keeps to it when a cutaway is removed", 
     blocks: blocks.map(block => block === target ? { ...target, primaryVisualSequence: { ...sequence, slots: sequence.slots.slice(0, 1) } } : block) } } }));
   await expect.poll(visibleName).toBe(clipFile(2));
   await expect.poll(frame).toBe(sourceOf(at));
+}, 60_000);
+
+it("#2569 plays a nonzero standalone clip exactly once on the audio clock between narration rows", async () => {
+  type Started = { when: number; offset: number; duration: number; peak: number };
+  type MeasuredPage = Window & { standaloneStarts: Started[] };
+  await open(async target => target.addInitScript(() => {
+    const starts: Started[] = [];
+    (window as unknown as MeasuredPage).standaloneStarts = starts;
+    const start = Reflect.get(AudioBufferSourceNode.prototype, "start");
+    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0, duration?: number) {
+      const buffer = this.buffer!;
+      const samples = buffer.getChannelData(0);
+      let peak = 0;
+      for (let index = 0; index < samples.length; index += 1) peak = Math.max(peak, Math.abs(samples[index]!));
+      starts.push({ when, offset, duration: duration ?? buffer.duration - offset, peak });
+      start.call(this, when, offset, duration);
+    };
+  }));
+  const clip = row(4), before = row(3), after = row(5);
+  expect(clip.startFrame).toBe(before.endFrame);
+  expect(clip.endFrame).toBe(after.startFrame);
+  const from = clip.startFrame - 48;
+  expect(await play({ from })).toBe("playing");
+  await expect.poll(async () => (await state()).frame, { timeout: 20_000 }).toBeGreaterThan(after.startFrame + 24);
+  await page.evaluate(() => (window as unknown as Page_).preview.player.pause());
+  const starts = await page.evaluate(() => (window as unknown as MeasuredPage).standaloneStarts);
+  // The fixture's standalone WAV is a 0.10–0.14 tone; narration pieces
+  // carry 0.50 word pulses. Real samples, not just plan metadata.
+  const pieces = starts.filter(item => item.peak > 0.09 && item.peak < 0.16).sort((a, b) => a.when - b.when);
+  expect(pieces.length).toBeGreaterThan(1);
+  const first = pieces[0]!, last = pieces.at(-1)!;
+  expect(first.offset).toBeCloseTo(seconds(48), 3);
+  expect(last.when + last.duration - first.when).toBeCloseTo(seconds(clip.endFrame - clip.startFrame), 3);
+  for (let index = 1; index < pieces.length; index += 1)
+    expect(pieces[index]!.when).toBeCloseTo(pieces[index - 1]!.when + pieces[index - 1]!.duration, 3);
+  const zero = first.when - seconds(clip.startFrame);
+  const heard = words((await sound()).events).map(time => time - zero);
+  const heardBefore = heard.filter(time => time < seconds(clip.startFrame));
+  const heardAfter = heard.filter(time => time >= seconds(after.startFrame));
+  expect(heardBefore.length).toBeGreaterThan(0);
+  expect(heardAfter.length).toBeGreaterThan(0);
+  expect(heard.filter(time => seconds(clip.startFrame) <= time && time < seconds(clip.endFrame))).toEqual([]);
+  // Starting in an already sounding word can emit one partial word.
+  for (const time of heard.filter(time => time > seconds(from) + 0.25))
+    expect(Math.min(...expected.words.map(word => Math.abs(word - time)))).toBeLessThan(0.01);
+  expect(await page.locator("#stage video").evaluateAll(videos => videos.every(video => (video as HTMLVideoElement).muted))).toBe(true);
+  expect(errors).toEqual([]);
+  // Isolate the same row to measure the actual signal at the worklet output.
+  await page.close();
+  await open();
+  expect(await play({ from: clip.startFrame, rowOnly: true })).toBe("playing");
+  await expect.poll(async () => (await sound()).peak, { timeout: 10_000 }).toBeGreaterThan(0.09);
+  expect((await sound()).peak).toBeLessThan(0.16);
+  expect(errors).toEqual([]);
 }, 60_000);
 
 it("stops at the end of the row, stays on its last picture, and plays it again from the start", async () => {

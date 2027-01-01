@@ -33,7 +33,7 @@ export default {
     const rowNode = id => id && document.querySelector(`#z20-script [data-z20-block="${view.CSS.escape(id)}"]`);
     const script = () => {
       const state = ctx.edits?.state();
-      return state ? { document: state.document, revision: state.revision, digest: state.digest, saved: state.save === "saved" && state.settled !== false }
+      return state ? { document: state.document, revision: state.revision, digest: state.digest, gapPreparation: state.gapPreparation, saved: state.save === "saved" && state.settled !== false }
         : { ...saved.head, saved: true };
     };
 

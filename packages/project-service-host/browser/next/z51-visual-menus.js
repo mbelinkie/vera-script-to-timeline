@@ -1,3 +1,5 @@
+import { standaloneSoundModel } from "./z31-footage-model.js";
+import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 import { quotePassageFor } from "./quote-passage.js";
 import { captureCameraFraming, fullCameraCards, liveCameraCard } from "./z30-on-camera-data.js";
 import { captureMoveRow } from "./z53-card-drag-model.js";
@@ -100,8 +102,10 @@ export function visualOf(savedDocument, rowId, slotId) {
   const stashBasis = STASHABLE.includes(kind) && captureStashCard(savedDocument, rowId, slotId, payloadId);
   const stashRefused = placement !== "standalone" && kind === "capture" && payload.pageCues?.length;
   const passage = placement === "placed" ? quotePassageFor(row, payload) : null;
+  const sound = kind === "clip" && placement === "standalone" ? standaloneSoundModel(savedDocument, rowId, slotId, payloadId) : null;
   return { rowId, slotId, kind, words, cutaway, pinned: !!(pin || payload?.researchStill), placement,
     ...(passage ? { passage } : {}),
+    ...(sound ? { sound } : {}),
     ...(replacePinned ? { replacePinned } : {}),
     ...(payloadId ? { payloadId } : {}), ...(renameBasis ? { renameBasis } : {}),
     ...(stashBasis ? { stashBasis } : {}), ...(stashRefused ? { stashRefused: true } : {}) };
@@ -131,8 +135,18 @@ export function introOutroMenu({ name, intro, outro }) {
     entry("‹ All visual types", "io:back")] };
 }
 
+/** The stored policy stays checked even if Full is currently unavailable. */
+export function standaloneSoundItems(sound) {
+  if (!sound) return [];
+  return [
+    { ...entry("Full sound", sound.fullRefusal ? null : "sound:full", sound.fullRefusal),
+      radio: true, checked: sound.policy === "full", separatorBefore: true },
+    { ...entry("No sound", "sound:mute"), radio: true, checked: sound.policy === "mute" },
+  ];
+}
+
 /** r36 "vmore": the card's ⋯. Pinned clips use a new occurrence when their type changes. */
-export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete, quoteStashBasis, quote, passage }) {
+export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placement, reselect = false, trim = false, standalone = false, renameBasis, stashBasis, stashRefused, commentAnchor, camera, overlayBasis, overlayDelete, quoteStashBasis, quote, passage, sound }) {
   if (placement === "overlay") return { label: quote ? "Quote actions" : "Graphic actions", items: [
     ...(quoteStashBasis ? [entry("Stash", "stash")] : []),
     ...(commentAnchor ? [entry("Comment", "comment")] : []),
@@ -145,13 +159,20 @@ export function cardMenu({ kind, words, cutaway, pinned, replacePinned, placemen
   if (named && words) items.push(entry("Reselect range", reselect ? "reselect" : null, "select new words; the current range stays until you confirm"));
   if (passage) items.push({ ...entry("Highlight the passage", "passage:" + !passage.enabled), checked: passage.enabled });
   if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
+  const soundItems = kind === "clip" && placement === "standalone" ? standaloneSoundItems(sound) : [];
+  items.push(...soundItems);
   items.push(entry("Change type…", (kind === "oc" ? camera : visual && (!pinned || replacePinned)) ? "type" : null));
   if (stashBasis) items.push(entry("Stash", "stash"));
   else if (stashRefused) items.push(entry("Stash", null, "Stash the whole row to keep this page picture’s saved pin, cues and framing."));
   if (commentAnchor !== null) items.push(entry("Comment", commentAnchor ? "comment" : null));
   items.push(entry("Delete", visual && !standalone ? "delete" : null));
-  return { label: (KIND_NAME[kind] || "Visual") + " actions",
-    items: items.filter(item => item.action || item.label === "Stash") };
+  const visible = items.filter(item => item.action || item.label === "Stash" || item.radio && item.meta);
+  if (soundItems.length) {
+    const afterSound = visible.findIndex(item => item.action === "sound:mute") + 1;
+    if (visible[afterSound]) visible[afterSound] = { ...visible[afterSound], separatorBefore: true };
+  }
+  return { label: (KIND_NAME[kind] || "Visual") + " actions", items: visible,
+    ...(soundItems.length ? { sound } : {}) };
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
@@ -184,6 +205,15 @@ export function selectionMenu(words, shortcut, graphics = false, picker = false)
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
 export function menuAction(action, { visual, rowId, wallAllowed }, newId) {
+  if (action === "sound:full" || action === "sound:mute") {
+    const sound = visual?.sound;
+    const policy = action.slice(6);
+    if (visual?.kind !== "clip" || visual.placement !== "standalone" || !sound ||
+        sound.policy === policy || policy === "full" && sound.fullRefusal) return null;
+    return { command: { kind: "set_visual_only_clip_audio_policy", rowId: sound.row.id,
+      payloadId: sound.row.payload.payloadId, expectedRowVersion: sound.row.version,
+      expectedPolicy: sound.policy, policy }, label: policy === "full" ? "Full sound" : "No sound" };
+  }
   if (visual?.placement === "overlay" && action === "stash" && visual.quoteStashBasis)
     return { command: { kind: "stash_quote_intent", basis: visual.quoteStashBasis }, label: "Stash Quote" };
   if (visual?.placement === "overlay") return action === "delete" && visual.overlayBasis && visual.overlayDelete
@@ -246,10 +276,25 @@ export function renderMenu(document, viewport, menu) {
   root.append(heading.instantiate(document, viewport, { "0.0.0:text": menu.label }));
   // A menu offers what works here, or says why an item cannot. Nothing is drawn dead without a reason.
   for (const choice of menu.items.filter(item => item.action || item.meta)) {
+    if (choice.separatorBefore) {
+      const separator = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+      separator.setAttribute("role", "separator");
+      separator.setAttribute("data-z51-sound-separator", "");
+      root.append(separator);
+    }
     const node = choice.meta
       ? itemMeta.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label, "0.0.1.0.0:text": choice.meta })
       : item.instantiate(document, viewport, { "0.0.0.0.0:text": choice.label });
-    if (typeof choice.checked === "boolean") {
+    if (choice.radio) {
+      node.setAttribute("role", "menuitemradio");
+      node.setAttribute("aria-checked", String(choice.checked));
+      node.setAttribute("data-z51-sound-choice", choice.label === "Full sound" ? "full" : "mute");
+      const mark = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+      mark.setAttribute("aria-hidden", "true");
+      mark.setAttribute("data-z51-radio-mark", "");
+      mark.append(document.createTextNode(choice.checked ? "✓" : ""));
+      node.append(mark);
+    } else if (typeof choice.checked === "boolean") {
       node.setAttribute("role", "menuitemcheckbox");
       node.setAttribute("aria-checked", String(choice.checked));
       if (choice.checked) node.querySelector("[data-df-node='0.0.0.0']").prepend("✓ ");
@@ -448,6 +493,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const { node, trigger, submenu } = open;
     // Navigation is not a committed action; dismissal cancels it immediately.
     if (pendingPick?.navigation && pendingPick.selected === open) releasePick(pendingPick);
+    open.soundController?.abort();
     open = null;
     submenu?.remove();
     node.remove();
@@ -529,7 +575,12 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     frame.append(node);
     input.focus({ preventScroll: true });
   };
-  const show = (trigger, menu, keyboard) => {
+  const show = (trigger, menu, keyboard, evidence = null, checkedAudio = false) => {
+    // The protected read runs only on opening this specific menu. No sound is
+    // always selectable; Full stays disabled until the saved evidence returns.
+    const probing = !checkedAudio && menu.sound?.canCheck && !!edits.standaloneSoundEvidence;
+    if (probing) menu = cardMenu({ ...liveTrigger(trigger)?.visual,
+      sound: { ...menu.sound, fullRefusal: "Checking clip audio…" } });
     closeRename(false);
     close(false, true, false);
     claimOverlay(document, close);
@@ -555,7 +606,31 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     node.style.visibility = "visible";
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "true");
     const at = trigger.rect ?? trigger.button.getBoundingClientRect();
-    open = { trigger, node, at: { left: at.left, top: at.top } };
+    open = { trigger, node, at: { left: at.left, top: at.top }, sound: menu.sound, soundEvidence: evidence };
+    if (probing) {
+      const selected = open, controller = new AbortController();
+      selected.soundController = controller;
+      void Promise.resolve().then(() => edits.standaloneSoundEvidence(menu.sound.row, controller.signal)).catch(() => null).then(receipt => {
+        if (disposed || controller.signal.aborted || open !== selected || pendingPick) return;
+        const live = liveTrigger(trigger), sound = live?.visual?.sound, state = edits.state();
+        if (!sound || !same(sound.row, selected.sound.row)) { close(true); return; }
+        const valid = receipt && receipt.revision === state.revision && receipt.digest === state.digest &&
+          state.save === "saved";
+        const audio = valid ? receipt.audio : null;
+        const active = document.activeElement;
+        const focusedRadio = active?.getAttribute?.("data-z51-sound-choice");
+        const focusedAction = active?.getAttribute?.("data-z51-action");
+        const resolved = { ...sound, fullRefusal: sound.canCheck && audio === "audible" ? null :
+          sound.canCheck && audio === "silent" ? "This clip has no audio." : sound.fullRefusal };
+        show(trigger, cardMenu({ ...live.visual, sound: resolved }), false, valid ? receipt : null, true);
+        if (focusedRadio || focusedAction) {
+          const next = [...open.node.querySelectorAll("[role=menuitem], [role=menuitemcheckbox], [role=menuitemradio]")]
+            .find(item => focusedRadio ? item.getAttribute("data-z51-sound-choice") === focusedRadio :
+              item.getAttribute("data-z51-action") === focusedAction);
+          next?.focus({ preventScroll: true });
+        }
+      });
+    }
     if (keyboard) node.querySelector("[data-z51-action]")?.focus({ preventScroll: true });
     // A mouse-picked "Change type…" removed the focused item; keep focus inside so arrows still work.
     else if (trigger.snapshot || !trigger.button?.contains(document.activeElement)) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
@@ -606,6 +681,24 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       }
       if (action.startsWith("passage:") &&
           live.visual?.passage?.overlayId !== trigger.visual?.passage?.overlayId) { if (stillOpen) close(false); return; }
+      if (action.startsWith("sound:")) {
+        const sound = live.visual?.sound, receipt = selected.soundEvidence, state = edits.state();
+        if (!sound || !selected.sound || !same(sound.row, selected.sound.row)) {
+          if (stillOpen) close(true);
+          return;
+        }
+        if (action === "sound:" + sound.policy) {
+          if (stillOpen) close(true);
+          return;
+        }
+        if (action === "sound:full") {
+          if (!sound.canCheck || receipt?.audio !== "audible" || receipt.revision !== state.revision || receipt.digest !== state.digest) {
+            if (stillOpen) close(true);
+            return;
+          }
+          live.visual.sound = { ...sound, fullRefusal: null };
+        }
+      }
       const choices = action === "type" ? cardMenu(live.visual) : live.visual
         ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
       if (action.startsWith("io:")) {
@@ -669,7 +762,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
           // Changed, On Camera is a new visual under a new name, so its own ⋯ is gone too.
           : focusFor(trigger, replacement || action === "delete" || live.visual?.kind === "oc")) : undefined);
       if (action === "stash") void result.then(saved => { if (saved?.ok) onStashed?.(live.visual?.quote === true); });
-      if (stillOpen) close(false);
+      if (stillOpen) close(action.startsWith("sound:"));
     } finally {
       releasePick(intent);
     }
@@ -699,7 +792,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       close(false);
     } else {
       const choice = open && (event.target.closest?.("[data-menu-pop] [role=menuitem]") ??
-        event.target.closest?.("[data-menu-pop] [role=menuitemcheckbox]"));
+        event.target.closest?.("[data-menu-pop] [role=menuitemcheckbox]") ??
+        event.target.closest?.("[data-menu-pop] [role=menuitemradio]"));
       if (choice && inside(choice)) void pick(choice, keyboard);
     }
     endPointer();
@@ -744,7 +838,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       return;
     }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
-    const items = [...(open.submenu?.contains(event.target) ? open.submenu : open.node).querySelectorAll("[role=menuitem], [role=menuitemcheckbox]")];
+    const items = [...(open.submenu?.contains(event.target) ? open.submenu : open.node).querySelectorAll("[role=menuitem], [role=menuitemcheckbox], [role=menuitemradio]")];
     event.preventDefault();
     const index = items.indexOf(document.activeElement);
     const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1

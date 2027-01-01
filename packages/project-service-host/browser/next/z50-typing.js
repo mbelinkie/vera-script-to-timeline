@@ -463,6 +463,14 @@ export function createEdits({ document, status, remount }) {
     void mine.then(() => { if (tail === mine) tail = null; });
     return result;
   };
+  function followGapBinding(owner, result) {
+    if (!result.preparation || owner.live) return;
+    void result.preparation.then(async prepared => {
+      if (!prepared.ok || owner !== writer) return;
+      if (editableProse(document.activeElement) || writing || composing) typedSinceMount = true;
+      else await redraw(null, { preventScroll: true }, owner);
+    }).catch(() => {});
+  }
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
     // #1979: a collaborator's change (live-script.js). The words are painted into
@@ -496,7 +504,7 @@ export function createEdits({ document, status, remount }) {
     onRefused(keep) { keepRefused = keep; },
     /** Redraw every region; `restore` puts the caret back. Keys pressed meanwhile are kept and applied. */
     async refresh(restore) {
-      if (!writer || writing || composing || redraws) return;
+      if (!writer || writing || composing || redraws || edits.holdingStillCredit) return;
       // Nothing typed into a script that takes no edits is kept for later, as before the redraw.
       const rowId = edits.writable ? activeRow() : null;
       await runWriting(rowId ?? null, async () => {
@@ -559,6 +567,9 @@ export function createEdits({ document, status, remount }) {
     get sessionIdentity() { return sessionIdentity; },
     get writable() { return !!writer && writer.read().writable; },
     get redrawing() { return redraws > 0; },
+    // A credit label must survive its native activation and exact saved-head wait,
+    // including a collaboration refresh independent of the typing-blur refresh.
+    get holdingStillCredit() { return [...blurHolds].some(token => token.stillCredit); },
     state: () => writer?.read(),
     async retrySave(kind = "write") {
       const owner = writer;
@@ -573,6 +584,12 @@ export function createEdits({ document, status, remount }) {
     },
     resetCardTypeTyping: () => writer?.resetCardTypeTyping(),
     cardTypeBasis: (...args) => writer?.cardTypeBasis(...args) ?? null,
+    async stillCreditBasis(mounted, basis, show) {
+      const owner = writer;
+      if (!edits.writable || composing || writing) return null;
+      const current = await owner.stillCreditBasis(mounted, basis, show);
+      return owner === writer && edits.writable ? current : null;
+    },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     captureReselect: (rowId, slotId) => writer?.captureReselect(rowId, slotId) ?? null,
     previewReselect: (basis, snapshot, signal) => writer?.previewReselect(basis, snapshot, signal) ??
@@ -826,8 +843,8 @@ export function createEdits({ document, status, remount }) {
     boundary() { writer?.boundary(); },
     settled: () => writer?.settled(),
     /** A mount-owned gesture token; releasing an obsolete token is harmless. */
-    holdBlurRefresh() {
-      const token = {};
+    holdBlurRefresh({ stillCredit = false } = {}) {
+      const token = { stillCredit };
       blurHolds.add(token);
       return async (focus) => {
         if (!blurHolds.delete(token)) return;
@@ -957,6 +974,7 @@ export function createEdits({ document, status, remount }) {
     stageStash: (...args) => writer?.stageStash(...args),
     stashProjection: current => writer?.stashProjection(current),
     stashClip: pin => writer?.stashClip(pin),
+    standaloneSoundEvidence: (...args) => writer?.standaloneSoundEvidence(...args),
     stashSourcePreview: (...args) => writer?.stashSourcePreview(...args),
     stashTrimBinding: (...args) => writer?.stashTrimBinding(...args),
     stashCatalog: (...args) => writer?.stashCatalog(...args),
@@ -1075,6 +1093,7 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.drag(choice.trim ? { ...intent, trim: choice.trim } : intent, undoFocus, { current: () => writer === owner && current() });
       if (writer !== owner) return result;
       if (result.ok || result.committed) await redraw(after);
+      followGapBinding(owner, result);
       if (writer === owner && result.ok && result.use) document.dispatchEvent(new document.defaultView.CustomEvent("vera:footage-jump", { detail: { use: result.use } }));
       await actionReceipt(owner, sequence, result, "Footage added to script.");
       return result;
@@ -1101,6 +1120,7 @@ export function createEdits({ document, status, remount }) {
       const result = await owner.drag(choice.trim ? { ...intent, trim: choice.trim } : intent, undoFocus, { current: () => writer === owner && current() });
       if (owner !== writer) return result;
       await redraw(result.ok || result.committed ? after : null);
+      followGapBinding(owner, result);
       if (picker) await actionReceipt(owner, sequence, result, "Visual added.");
       return result;
     },
@@ -1375,7 +1395,7 @@ export function mountTyping(root, edits, footer, { spelling = false } = {}) {
 
 // Page-owned: a native press can move focus out of prose before the browser
 // delivers its click. Hold gestures into or out of History and Wall of Text,
-// and presses on the view and framing controls, side panel and page capture, whose
+// and presses on the view and framing controls, side panel, page capture and still credit, whose
 // rows, labels, threads and buttons are drawn again too. Let blur
 // reconciliation run when the gesture finishes and focus has moved away.
 export function mountHistoryBlur(document, edits) {
@@ -1401,11 +1421,12 @@ export function mountHistoryBlur(document, edits) {
     // awaits the blur redraw before opening its player on the new mount. A
     // second page hold would defer that redraw until after the player opens.
     if (edits.writable && event.target?.closest?.('[data-cmt-stash] button:is([data-clipopen], [data-footthumb], [data-foottitle])[data-z44-preview-row][data-z44-preview-identity]:not(:disabled):not([data-z44-unwired]):not([data-z44-readonly-content])')) return;
+    const stillCredit = !!event.target?.closest?.(".z32-still-credit");
     if (!historyControl(event.target) && !historyControl(document.activeElement) &&
         !wallControl(event.target) && !wallControl(document.activeElement) &&
         !event.target?.closest?.("[data-r32hist-btn]") && !event.target?.closest?.(viewControls) && !event.target?.closest?.("#next-side-panel") &&
-        !event.target?.closest?.(".z32-page-capture")) return;
-    gesture = { id: event.pointerId, release: edits.holdBlurRefresh() };
+        !event.target?.closest?.(".z32-page-capture") && !stillCredit) return;
+    gesture = { id: event.pointerId, release: edits.holdBlurRefresh({ stillCredit }) };
   };
   const pointerup = event => {
     if (gesture?.id === event.pointerId) afterGesture(gesture);

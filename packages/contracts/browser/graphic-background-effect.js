@@ -6,6 +6,21 @@ const clamp = n => Math.max(0, Math.min(1, n));
 /** @param {number} n */
 const easeOut = n => 1 - (1 - clamp(n)) ** 3;
 
+/** Frame-only part envelope. The last visible frame is endFrame - 1.
+ * @param {number} t frames since first frame
+ * @param {number} u frames until last frame
+ * @param {number} start
+ * @param {number} length
+ * @param {number} outStart
+ * @param {number} outLength
+ */
+export function graphicPartProgress(t, u, start, length, outStart, outLength) {
+  return Math.min(easeOut((t - start) / length), easeOut((u - outStart) / outLength));
+}
+
+/** @param {number} t @param {number} u */
+export function quotePanelProgress(t, u) { return graphicPartProgress(t, u, 2, 12, 0, 9); }
+
 /** @typedef {import("./graphic-background-effect.d.ts").GraphicBackgroundRange} GraphicBackgroundRange */
 /** @typedef {GraphicBackgroundRange & { backgroundEffect: import("./graphic-background-effect.d.ts").GraphicBackgroundEffect }} EnabledRange */
 
@@ -28,7 +43,7 @@ export function graphicBackgroundAt(frame, graphics, rate) {
   let group = [];
   function sample() {
     if (frame < start || frame >= end) return null;
-    const strength = Math.min(easeOut((frame - start - 2) / 12), easeOut((end - 1 - frame) / 9));
+    const strength = quotePanelProgress(frame - start, end - 1 - frame);
     const active = group.filter(g => g.startFrame <= frame && frame < g.endFrame);
     return {
       blur: strength * Math.max(0, ...active.map(g => g.backgroundEffect.blur)),

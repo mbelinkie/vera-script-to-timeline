@@ -120,6 +120,51 @@ function wireHold(input, root, card, edits) {
   });
 }
 
+// Native label/input, outside the generated template's captured control loop.
+function appendStillCredit(document, root, card, role, edits, mounted) {
+  const { show, basis } = card.stillCredit;
+  const label = document.createElement("label"), input = document.createElement("input");
+  label.className = "z32-still-credit";
+  input.type = "checkbox";
+  input.setAttribute("data-still-credit", "");
+  input.checked = show;
+  const writable = () => canEdit(role) && !!edits?.writable && !!basis?.credit;
+  input.disabled = !writable();
+  label.append(input, document.createTextNode("Show credit on screen"));
+  // A label click must neither activate the card nor initiate its drag.
+  for (const type of ["pointerdown", "mousedown", "click", "keydown", "keyup"])
+    label.addEventListener(type, event => event.stopPropagation());
+  let pending = false, saved = show;
+  input.addEventListener("change", async () => {
+    if (pending || !root.isConnected || !writable()) { input.checked = saved; return; }
+    const choice = input.checked;
+    if (choice === saved) return;
+    pending = input.disabled = true;
+    // The page owns the pointer gesture up to native change. Keep its blur
+    // redraw deferred while we wait for the typing receipt and exact basis.
+    const release = edits.holdBlurRefresh({ stillCredit: true });
+    try {
+      const current = await edits.stillCreditBasis(mounted, basis, choice);
+      if (!root.isConnected || !writable()) return;
+      if (!current) {
+        edits.refuseAction("This card changed or its text is not saved. Choose it again.");
+        return;
+      }
+      const result = await edits.visual(card.rowId, { kind: "still_credit_intent", basis: current, show: choice },
+        "Show still credit");
+      if (result.ok || result.committed) saved = choice;
+    } finally {
+      pending = false;
+      input.checked = saved;
+      // An acknowledged edit changes the sequence version; the replacement
+      // card owns the next intent. Do not reuse this now-stale opening basis.
+      input.disabled = !writable() || saved !== basis.show;
+      await release();
+    }
+  });
+  root.append(label);
+}
+
 export function z32Bindings(card, template, viewport) {
   const label = labels.get(card.kind);
   if (!label || !template.variants[viewport]) throw Error("Unknown Z32 template or viewport");
@@ -193,7 +238,7 @@ function removeEditControls(document, root, card) {
   }
 }
 
-export function createZ32Card(document, card, viewport, role, edits) {
+export function createZ32Card(document, card, viewport, role, edits, mounted) {
   if (card.kind === "wall-of-text") return createWallOfTextCard(document, card, edits);
   const template = z32Template(card, role);
   const root = template.instantiate(document, viewport, z32Bindings(card, template, viewport));
@@ -254,5 +299,6 @@ export function createZ32Card(document, card, viewport, role, edits) {
     markThumbnail(root, root.querySelector('[data-df-node="' + (template === standalone ? "0.2" : "0.1") + '"]'), node,
       "design");
   }
+  if (card.stillCredit && canEdit(role)) appendStillCredit(document, root, card, role, edits, mounted);
   return root;
 }

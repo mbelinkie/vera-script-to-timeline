@@ -404,11 +404,15 @@ class PublicResolveAdapter(AcceptedResolveAdapter):
                 raise ValueError("reopened new timeline identity differs")
             if not self.project.SetCurrentTimeline(target):
                 raise ValueError("cannot select reopened new timeline")
-        elif self.project.GetTimelineCount() != 1:
+        elif self.project.GetTimelineCount() != 1 + self._support_timelines():
             raise ValueError("reopened project must contain exactly one timeline")
         self.pool = self.project.GetMediaPool()
         self.timeline = self.project.GetCurrentTimeline()
         self.assert_current_target()
+
+    def _support_timelines(self) -> int:
+        """Timelines this Build made besides its own, such as the Intro's bubble."""
+        return 0
 
     def _still_end_frame_compensation(self) -> int:
         # 21.1.1/10 is a calibration candidate; reopened ranges must prove this.

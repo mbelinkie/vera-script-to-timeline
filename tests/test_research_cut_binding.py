@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
+from test_research_authoring_media import _synthetic_stream_inventory
 from vera_timeline_agent.media_preparation import MediaInspection, MediaTools
 from vera_timeline_agent.prep_media import failed_fetch_slate
 from vera_timeline_agent.research_cut_binding import (
@@ -249,6 +250,7 @@ def test_exact_cached_cut_clock_evidence(
         video_frames=[None] * 8,
         rate=Fraction(24000, 1001),
     )
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: media)
     if case in {
         "wrong-project",
@@ -315,6 +317,7 @@ def test_exact_cached_cut_clock_rejects_media_changed_during_probe(
             rate=Fraction(24000, 1001),
         )
 
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", probe)
     with pytest.raises(ValueError, match="changed during inspection"):
         read_cached_cut_clock(root, IDENTITY, MediaTools())
@@ -652,6 +655,7 @@ def test_bound_research_use_range_survives_rebinding_without_changing_source(
         pts_origin=Fraction(0),
         time_base=Fraction(1, 24),
     )
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_args, **_kwargs: media)
     snapshot = {**SNAPSHOT, "clipVersion": 7}
     first: Json = {
@@ -727,6 +731,7 @@ def test_narrated_occurrence_uses_actual_slot_and_independent_ranges(
     probe = "sha256:" + "b" * 64
     video = tmp_path / "fixture.mp4"
     monkeypatch.setattr(binder, "verify_cut", lambda *_, **_kwargs: (video, digest))
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(
         binder,
         "inspect_media",

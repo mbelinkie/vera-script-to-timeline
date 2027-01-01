@@ -1,3 +1,4 @@
+import { assertStandaloneClipSoundWrite, enablesStandaloneClipSound } from "./standalone-clip-sound.js";
 import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
@@ -1263,6 +1264,9 @@ export class ProjectDocumentService {
   /** Live ingress is already authorized and serialized by collaboration.
    * For a pending deletion the locked saved head itself is the proof. */
   async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<boolean> {
+    // Live updates cannot bypass the verified saved-head command/CAS path.
+    if (enablesStandaloneClipSound(previous as ScriptDocumentV2, next as ScriptDocumentV2))
+      throw new ProjectDocumentError("invalid_request", 400, { operationCode: "CLIP_SOUND_COMMAND_REQUIRED" });
     const check = pageWriteRestorations(previous, next);
     if (!check.restorations.size) return check.cueChange;
     const basis = await this.readLiveBasis(db, projectId);
@@ -1287,6 +1291,7 @@ export class ProjectDocumentService {
     serverGeneratedCopyIds?: ReadonlySet<string>,
   ): Promise<MutationReceipt> {
     if (!restore) {
+      assertStandaloneClipSoundWrite(expected, previousDocument, next.document);
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
       if (!verifiedPageCommand) await this.verifyPageRestorations(db, projectId, previousDocument, expected,
         pageWriteRestorations(previousDocument, next.document));
