@@ -6,7 +6,6 @@ export { CollaborationClient, captureLiveCommentAnchor, connectBrowserCollaborat
   CLOSE_ACCESS_REMOVED, CLOSE_ACCOUNT_SESSION_ENDED, CLOSE_MEMBERSHIP_CHANGED } from "@vera/project-collaboration/client";
 export { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 export { sameNarrationSpokenWordsV2 } from "@vera/contracts/presenter-sentences";
-export { retainRecordedSentenceRemovalsV2 } from "@vera/contracts/authoring-v2";
 
 interface StoredRestoreDraft {
   actorId: string;
