@@ -16,7 +16,7 @@ import { planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioOverlapProvenance
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
-import { TABLE_REVISION, singleTable } from "./table-fixtures.js";
+import { TABLE_REVISION, singleTable, tableDocument } from "./table-fixtures.js";
 import type { CompilerDependenciesV2, LowerThirdValuesV2, MusicCueTimingV2, NarrationBlockV2, RowAudioSpanIntentV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 import { validateGraphicContentsV2 } from "../src/graphic-provenance-compiler.js";
 
@@ -272,32 +272,152 @@ describe("EV24 Lower Third", () => {
   });
 });
 
-describe("EV24 Table build guard", () => {
+describe("EV24 Table compilation", () => {
   function tableFixture() {
     const { doc, deps } = quoteBoxFixture();
     const overlay = (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
     delete overlay.quoteBox;
     overlay.table = { templateRevision: TABLE_REVISION, values: singleTable() };
     delete deps.quoteBoxTemplateRevision;
+    deps.tableTemplateRevision = TABLE_REVISION;
+    deps.narrationTimingMaps[0]!.tokens[0].startTime = { numerator: 1, denominator: 4 };
+    deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = { numerator: 13, denominator: 4 };
     return { doc, deps, overlay };
   }
 
-  it("reports TABLE_BUILD_UNAVAILABLE naming the Resolve work and places nothing on the graphics track", () => {
+  it("compiles an exact, deterministic source-free V4 Table and preserves the saved values", () => {
     const { doc, deps, overlay } = tableFixture();
+    overlay.table!.values.tableData[1] = ['Café "A"', "", ""];
+    overlay.table!.values.columnWidths = [2, 1, 3];
     expect(validateScriptDocumentV2(doc).valid).toBe(true);
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
-    expect(compiled.report.status).toBe("blocked");
-    const blocker = compiled.report.diagnostics.find((item) => item.code === "TABLE_BUILD_UNAVAILABLE");
-    expect(blocker).toMatchObject({ severity: "blocking", entity: { kind: "overlay_event", id: overlay.id, path: "table" } });
-    expect(blocker!.message).toBe("The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.");
-    // The Table is the only blocker: it is not mistaken for a picture needing an occurrence binding.
-    expect(compiled.report.diagnostics.map((item) => item.code)).toEqual(["TABLE_BUILD_UNAVAILABLE"]);
-    expect(compiled.manifest.events.some((event) => String(event.kind) === "table")).toBe(false);
-    expect(compiled.manifest.events.some((event) => event.provenance?.payloadId === overlay.payload.payloadId)).toBe(false);
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.report.diagnostics).toEqual([]);
+    const titles = compiled.manifest.events.filter((event) => event.kind === "table");
+    expect(titles).toHaveLength(1);
+    expect(titles[0]).toMatchObject({
+      trackId: "quote-graphics", trackRole: "overlay", recordRange: { startFrame: 6, endFrame: 78 },
+      table: overlay.table, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null,
+      audio: null, pictureTreatment: null,
+      provenance: { overlayEventId: overlay.id, payloadId: null, sourceId: null, originalSourceHash: null, deliveredSourceHash: null },
+    });
+    expect(compiled.report.eventResults).toContainEqual(expect.objectContaining({
+      eventId: titles[0]!.eventId, kind: "table", disposition: "placed", sourceId: null,
+      trackId: "quote-graphics", recordRange: { startFrame: 6, endFrame: 78 },
+    }));
+    expect(compiled.manifest.events.filter((event) => event.kind === "primary_visual").map(event => event.recordRange)).toEqual([{ startFrame: 0, endFrame: 96 }]);
+    expect(compiled.manifest.events.some((event) => event.provenance.payloadId === overlay.payload.payloadId)).toBe(false);
+    expect(compileTimelineV2(doc, deps)).toEqual(compiled);
   });
 
-  it("still reports the Table when transition planning would stop the build first", () => {
+  it.each([undefined, null, digest("wrong Table setting")])("refuses a missing or wrong installed pin (%s)", (pin) => {
+    const { doc, deps, overlay } = tableFixture();
+    if (pin === undefined) delete deps.tableTemplateRevision;
+    else deps.tableTemplateRevision = pin;
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    expect(compiled.report.diagnostics).toEqual([expect.objectContaining({
+      code: pin == null ? "TABLE_TEMPLATE_MISSING" : "TABLE_TEMPLATE_MISMATCH",
+      severity: "blocking", entity: { kind: "overlay_event", id: overlay.id, path: "table/templateRevision" },
+    })]);
+    expect(compiled.manifest.events.some((event) => event.kind === "table")).toBe(false);
+  });
+
+  it("refuses a wrong saved pin at document validation", () => {
+    const { doc, deps, overlay } = tableFixture();
+    (overlay.table as { templateRevision: string }).templateRevision = digest("wrong saved Table");
+    const compiled = compileTimelineV2(doc, deps);
+    expect(compiled.ok).toBe(false);
+    expect(validateScriptDocumentV2(doc).valid).toBe(false);
+  });
+
+  it.each([47, 48])("enforces the shortest qualified Table duration (%i frames)", (frames) => {
+    const { doc, deps } = tableFixture();
+    deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = frames === 48 ? { numerator: 9, denominator: 4 } : { numerator: 53, denominator: 24 };
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe(frames === 48 ? "ready" : "blocked");
+    expect(compiled.manifest.events.filter((event) => event.kind === "table")).toHaveLength(frames === 48 ? 1 : 0);
+    if (frames === 47) expect(compiled.report.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_TOO_SHORT", severity: "blocking" }));
+    else expect(compiled.manifest.events.find(event => event.kind === "table")?.recordRange).toEqual({ startFrame: 6, endFrame: 54 });
+  });
+
+  it("warns about an unapplied highlight word without blocking or changing the snapshot or range", () => {
+    const { doc, deps, overlay } = tableFixture();
+    const start = overlay.timing.start!;
+    if (start.kind !== "word") throw new Error("Expected a word anchor");
+    overlay.table!.values.highlightWord = structuredClone(start.anchor);
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.report.diagnostics).toEqual([expect.objectContaining({
+      code: "TABLE_HIGHLIGHT_WORD_UNAPPLIED", severity: "warning",
+      entity: { kind: "overlay_event", id: overlay.id, path: "table/values/highlightWord" },
+    })]);
+    expect(compiled.report.diagnostics[0]!.message).toContain("not applied yet");
+    expect(compiled.manifest.events.filter(event => event.trackId === "quote-graphics")).toEqual([
+      expect.objectContaining({ kind: "table", table: overlay.table, recordRange: { startFrame: 6, endFrame: 78 } }),
+    ]);
+  });
+
+  it.each(["quote_box", "lower_third"] as const)("blocks mixed %s/Table overlaps in both authored orders", (kind) => {
+    for (const reverse of [false, true]) {
+      const { doc, deps } = tableFixture();
+      const other = kind === "quote_box" ? quoteBoxFixture() : lowerThirdFixture({
+        country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+      });
+      const title = (other.doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
+      title.id = id(300);
+      title.payload.payloadId = id(301);
+      if (other.deps.quoteBoxTemplateRevision !== undefined) deps.quoteBoxTemplateRevision = other.deps.quoteBoxTemplateRevision;
+      if (other.deps.lowerThirdTemplateRevision !== undefined) deps.lowerThirdTemplateRevision = other.deps.lowerThirdTemplateRevision;
+      const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+      row.overlayEvents.push(title);
+      if (reverse) row.overlayEvents.reverse();
+      const compiled = compileTimelineV2(doc, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+      expect(compiled.report.status).toBe("blocked");
+      expect(compiled.report.diagnostics.find(item => item.code === "SOURCE_MAPPING_MISMATCH")?.message).toContain("overlaps another graphic on V4");
+      // A blocking row diagnostic removes the entire row's picture events, not just the second title.
+      expect(compiled.manifest.events.filter(event => event.trackId === "quote-graphics")).toHaveLength(0);
+    }
+  });
+
+  it("allows two Tables meeting at an exact half-open boundary", () => {
+    const { doc, deps, overlay } = tableFixture();
+    const map = deps.narrationTimingMaps[0]!;
+    map.tokens[0].startTime = { numerator: 0, denominator: 1 };
+    map.tokens[0].audibleEnd = { numerator: 4, denominator: 1 };
+    const second = structuredClone(overlay);
+    second.id = id(300); second.payload.payloadId = id(301);
+    overlay.timing = { kind: "timed", start: overlay.timing.start!, durationMs: 2000 };
+    second.timing = { kind: "timed", end: second.timing.end!, durationMs: 2000 };
+    (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents.push(second);
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.manifest.events.filter(event => event.kind === "table").map(event => event.recordRange)).toEqual([
+      { startFrame: 0, endFrame: 48 }, { startFrame: 48, endFrame: 96 },
+    ]);
+  });
+
+  it("blocks a picture on V4 even when the picture is authored after the Table", () => {
+    const { doc, deps } = tableFixture();
+    const other = sharedPreparationFixture();
+    (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents.push((other.doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!);
+    deps.occurrenceResolutions.push(other.deps.occurrenceResolutions[1]!);
+    // The 4-second picture starts at the word; keep its exact interval inside the row.
+    deps.narrationTimingMaps[0]!.tokens[0].startTime = { numerator: 0, denominator: 1 };
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    expect(compiled.report.diagnostics.find(item => item.code === "SOURCE_MAPPING_MISMATCH")?.message).toContain("overlaps another graphic on V4");
+    expect(compiled.manifest.events.some(event => event.kind === "table")).toBe(false);
+  });
+
+  it("preserves the transition planning refusal for a row with a Table", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     const first = doc.activeDraft.blocks[0] as NarrationBlockV2;
     const token = first.tokens[0]!;
@@ -316,28 +436,28 @@ describe("EV24 Table build guard", () => {
     });
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
-    if (!compiled.ok) expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: id(330) }));
+    if (!compiled.ok) expect(compiled.diagnostics.find(item => item.code === "COMPILATION_PRECONDITION_FAILED")?.message).toContain("has overlays");
   });
 
-  it("still reports the Table beside a missing narration audio binding", () => {
-    const { doc, deps, overlay } = tableFixture();
+  it("preserves a missing narration audio binding refusal", () => {
+    const { doc, deps } = tableFixture();
     deps.narrationTimingMaps[0]!.audio = undefined as never;
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
     if (compiled.ok) return;
-    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["NARRATION_DURATION_UNKNOWN", "TABLE_BUILD_UNAVAILABLE"]));
-    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["NARRATION_DURATION_UNKNOWN"]));
+    expect(compiled.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
   });
 
-  it("returns the Table beside a track-role failure", () => {
-    const { doc, deps, overlay } = tableFixture();
+  it("preserves a track-role failure", () => {
+    const { doc, deps } = tableFixture();
     const narration = deps.tracks.find((track) => track.id === deps.roles.narrationTrackId)!;
     (narration as { kind: string }).kind = "video";
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
     if (compiled.ok) return;
-    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["TRACK_ROLE_COLLISION", "TABLE_BUILD_UNAVAILABLE"]));
-    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["TRACK_ROLE_COLLISION"]));
+    expect(compiled.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
   });
 
   it.each([
@@ -348,15 +468,15 @@ describe("EV24 Table build guard", () => {
     ["a section title too long for the report", "REPORT_SCHEMA_INVALID", (doc: ScriptDocumentV2) => {
       doc.activeDraft.blocks.unshift({ type: "section", id: id(9932), orderKey: "a", title: "t".repeat(4097), version: 1 });
     }],
-  ] as const)("returns the Table beside %s", (_name, code, change) => {
-    const { doc, deps, overlay } = tableFixture();
+  ] as const)("preserves %s", (_name, code, change) => {
+    const { doc, deps } = tableFixture();
     change(doc);
     expect(validateScriptDocumentV2(doc).valid, JSON.stringify(validateScriptDocumentV2(doc).diagnostics)).toBe(true);
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
     if (compiled.ok) return;
-    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining([code, "TABLE_BUILD_UNAVAILABLE"]));
-    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining([code]));
+    expect(compiled.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
   });
 
   it("does not treat a Table payload as a graphic revision for provenance", () => {
@@ -367,11 +487,28 @@ describe("EV24 Table build guard", () => {
     expect(found.map((item) => item.code)).not.toContain("GRAPHIC_PROVENANCE_INCOMPLETE");
   });
 
+  it("does not require a pin or place a title for a Table on an excluded row", () => {
+    const doc = document();
+    const deps = dependencies();
+    const excluded = tableDocument().activeDraft.blocks[0] as NarrationBlockV2;
+    excluded.state = "excluded";
+    excluded.orderKey = "z0";
+    doc.activeDraft.blocks.push(excluded);
+    deps.document.textHash = digest("hello\n" + excluded.text);
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.report.diagnostics.filter(item => item.code.startsWith("TABLE_"))).toEqual([]);
+    expect(compiled.manifest.events.some(event => event.kind === "table")).toBe(false);
+  });
+
   it("leaves a document without a Table unchanged", () => {
     const { doc, deps } = quoteBoxFixture();
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
-    expect(compiled.report.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
+    expect(compiled.report.status).toBe("ready");
+    expect(compiled.report.diagnostics.map((item) => item.code).filter((code) => code.startsWith("TABLE_"))).toEqual([]);
+    expect(compiled.manifest.events.some((event) => event.kind === "table")).toBe(false);
   });
 });
 

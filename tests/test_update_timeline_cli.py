@@ -963,6 +963,27 @@ def test_update_says_when_an_accepted_narration_trim_was_left_out(
     assert "Narration trim not used: row row-2: It plays in full." in case.said
 
 
+def test_update_says_when_a_table_highlight_word_is_not_applied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    message = "The Table highlight word is not applied yet."
+    prepare = case.prepare
+
+    def prepare_with_report(options: cli.UpdateOptions, timings: Any) -> Any:
+        current = prepare(options, timings)
+        # Two Tables give the same report message; it is said once.
+        diagnostic = {"code": "TABLE_HIGHLIGHT_WORD_UNAPPLIED", "message": message}
+        (options.output / "build-report.json").write_text(
+            json.dumps({"diagnostics": [diagnostic, diagnostic]})
+        )
+        return current
+
+    monkeypatch.setattr(case, "prepare", prepare_with_report)
+    case.run(None)
+    assert case.said.count(message) == 1
+
+
 def test_same_length_swap_updates_one_row_and_keeps_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
