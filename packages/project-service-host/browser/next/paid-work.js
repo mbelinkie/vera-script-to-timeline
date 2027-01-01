@@ -500,7 +500,11 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       const run = recovered ? durable : !openRequest && batch && !memory.over.has(batch) ? runs.get(batch) ?? { phase: "reading" } : null;
       const runAt = run && (recovered ? durable.at : startedByRequest ? request.updatedAt : own.at);
       const closed = request && ["declined", "revoked", "released", "expired", "estimate_rose"].includes(request.state) && !allowed && thisMonth(request.updatedAt);
-      const running = blocksStart || recovered || run && !run.nothing && (run.phase !== "stopped" || thisMonth(runAt)) && (run.phase !== "done" || thisMonth(runAt));
+      // A new request's answer must not be hidden by an eligible stopped job.
+      // A blocking receipt still wins, and an older answer cannot hide newer work.
+      const newerAnswer = closed && !blocksStart && run?.phase === "stopped" &&
+        Date.parse(request.createdAt) >= Date.parse(runAt);
+      const running = !newerAnswer && (blocksStart || recovered || run && !run.nothing && (run.phase !== "stopped" || thisMonth(runAt)) && (run.phase !== "done" || thisMonth(runAt)));
       const rose = request?.state === "approved" && priced && estimate.estimateMicros > request.maximumMicros;
       const changedTerms = request?.state === "approved" && priced && estimate.disclosureVersion !== request.disclosureVersion;
       const most = request && money(request.maximumMicros), decider = nameOf(request?.decidedBy);

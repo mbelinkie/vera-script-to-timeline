@@ -154,7 +154,7 @@ export function paidCatalog() {
       const service = body.service as PaidService, current = estimate(body.sourceId, service);
       if (!["allowed", "approval_required"].includes(forYou(who, service))) return refuse(route, 403, "paid_service_not_allowed");
       if (current.estimateMicros! > Number(body.estimateMicros)) return refuse(route, 409, "paid_estimate_changed");
-      const row = request(who, service, videos.findIndex(({ id }) => id === body.sourceId), { message: (body.message as string | undefined) ?? null });
+      const row = request(who, service, videos.findIndex(({ id }) => id === body.sourceId), { message: (body.message as string | undefined) ?? null, createdAt: now.toISOString(), updatedAt: now.toISOString() });
       keys.set(String(body.idempotencyKey), row);
       return done(row, 201);
     }

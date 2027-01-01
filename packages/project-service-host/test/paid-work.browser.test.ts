@@ -120,6 +120,57 @@ describe("asking for one paid job", () => {
     });
   }, 30_000);
 
+  it("shows the new Producer response after an eligible stopped job", async () => {
+    const fake = paidCatalog();
+    fake.request("wren", "transcription", 0, fake.approval());
+    await using(await fake.open(browser, "wren"), async page => {
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "approved");
+      await expect.poll(() => job(page).innerText()).toContain("Choosing Start accepts this.");
+      await act(page, "start").click();
+      await mode(page, "running");
+      const first = fake.state.started[0]!;
+      fake.batches.set(first, { state: "canceled", blocksStart: false });
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "stopped");
+      await act(page, "ask").click();
+      await page.getByRole("dialog", { name: "Ask again for online transcription" }).getByRole("button", { name: "Send request" }).click();
+      await mode(page, "waiting");
+      await using(await fake.open(browser, "mira"), async producer => {
+        await openPaid(producer);
+        await producer.getByRole("button", { name: "Decline Wren Okafor’s request" }).click();
+        await requests(producer).locator("textarea").fill("Use the original instead.");
+        await requests(producer).locator("[data-req-decline-go]").click();
+        await expect.poll(() => said(producer).textContent()).toContain("Declined Wren’s request");
+      });
+      await page.evaluate(() => (window as unknown as { settings: { paidRequests: { refresh(): Promise<void> } } }).settings.paidRequests.refresh());
+      await mode(page, "declined");
+      expect(await job(page).innerText()).toContain("Use the original instead.");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(await act(page, "ask").textContent()).toBe("Ask again…");
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "declined");
+      expect(await job(page).innerText()).toContain("Use the original instead.");
+      expect(fake.state.started).toEqual([first]);
+      expect(fake.state.charges).toHaveLength(1);
+
+      // An existing blocking receipt still wins, even over this newer answer.
+      fake.batches.set(first, { state: "failed", blocksStart: true });
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "stopped");
+      expect(await job(page).innerText()).toContain("Recover the existing paid work in Research");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(fake.state.charges).toHaveLength(1);
+    });
+  }, 30_000);
+
   it("never starts a revoked approval, and asks again when the estimate rises", async () => {
     const fake = paidCatalog();
     const request = fake.request("wren", "transcription", 0, fake.approval());
