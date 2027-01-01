@@ -74,9 +74,33 @@ export function createPreviewMedia({ projectId, headers, head, distance = () => 
     return () => { if (held) { held = false; file.users -= 1; } };
   };
 
+  async function articleRaster(picture, signal) {
+    const { revision, digest } = head(), source = picture.source;
+    const local = source?.kind === "capture_revision" ? source.identity : null;
+    const research = source?.kind === "research_page_revision" ? source : null;
+    const raster = local ?? research;
+    if (!raster) return null;
+    const pin = { captureId: source.captureId, captureVersion: local ? source.revisionId : source.revisionHash, rasterDigest: raster.rasterDigest };
+    const response = await request(`/authoring/projects/${projectId}/document/page-authoring/article-raster`, {
+      method: "POST", headers: { ...headers(), "Content-Type": "application/json" },
+      body: JSON.stringify({ occurrenceId: picture.payloadId, expectedRevision: revision, expectedDigest: digest }),
+      credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, closing.signal]),
+    });
+    if (!response.ok) return null;
+    const answer = await response.json();
+    if (signal.aborted || closing.signal.aborted || head().revision !== revision || head().digest !== digest) throw stopped();
+    if (answer.pin?.captureId !== pin.captureId || answer.pin.captureVersion !== pin.captureVersion ||
+        answer.pin.rasterDigest !== pin.rasterDigest || answer.width !== raster.width || answer.height !== raster.height ||
+        answer.mimeType !== "image/png" || typeof answer.base64 !== "string" || !answer.base64) return null;
+    const bytes = Uint8Array.from(atob(answer.base64), c => c.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], { type: answer.mimeType }));
+    return { url, release: () => URL.revokeObjectURL(url) };
+  }
+
   return {
     async picture({ picture, attempt = 0, signal }) {
       if (!picture.payloadId) return null;
+      if (picture.article || picture.articleNotice) return articleRaster(picture, signal);
       const url = answer => picture.kind === "clip" ? answer.videoUrl : answer.photoUrl;
       if (attempt) await reopen(picture);
       const file = open(picture);

@@ -28,6 +28,7 @@ import {
 } from "./row-audio-music.js";
 import { youtubeNarrationCoverageV2, youtubePresentationModeV2 } from "./authoring-v2-youtube-presentation.js";
 import { planYouTubeNarrationTiming, youtubeVisibleRanges, type YouTubeNarrationPlan } from "./youtube-narration-timing.js";
+import { planPreviewArticleShot, type ArticleShotPlan } from "./article-presentation-timing.js";
 import { countdownPlacementV2 } from "./wall-countdown-v2.js";
 
 /** The project default pace (packages/project-documents/src/model.ts), used only when no valid pace is supplied. */
@@ -115,6 +116,10 @@ export interface PreviewPictureV2 extends Entry {
   framingPolicy?: "contain" | "cover" | "native";
   /** Stills only: the slow zoom the build gives this picture, from its first frame to its last. */
   zoom?: { start: PreviewZoomV2; end: PreviewZoomV2 };
+  /** Saved article moves on the preview clock, never Build evidence. */
+  article?: ArticleShotPlan;
+  /** A saved article whose moves could not be resolved remains a still. */
+  articleNotice?: string;
   onCamera?: { framing: "wide" | "tight"; takeId: string | null };
   /** Clips only. Frames count at `frameRate`, which is null when the clip's own rate is unknown. */
   clip?: { sourceInFrame: number; sourceOutFrame: number | null; frameRate: RationalRate | null };
@@ -385,6 +390,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   const media = new Map((input.media ?? []).map((item) => [item.mediaReferenceId, item.status]));
   const descriptors = new Map((input.sourceDescriptors ?? []).map((item) => [item.payloadId, item]));
   const pictures: PreviewPictureV2[] = [];
+  const articlePayloads = new Map<string, Payload>();
   const graphics: PreviewGraphicV2[] = [];
   const sounds: PreviewSoundV2[] = [];
   const unplaced: PreviewUnplacedV2[] = [];
@@ -420,6 +426,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         card: status === "offline" ? `Media offline: ${name}` : null });
     }
     pictures.push(picture);
+    if (payload.articlePresentation) articlePayloads.set(picture.id, payload);
     const credit = "showResearchStillCredit" in payload && payload.showResearchStillCredit === true
       ? (payload as NarratedVisualPayloadV2).researchStill?.credit?.trim() : undefined;
     if (credit) credits.set(entry.id, credit);
@@ -758,6 +765,26 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   }
 
   const shots = flattenShots(pictures, planned.map(({ row }) => row), frameRate);
+  for (const picture of pictures) {
+    const payload = articlePayloads.get(picture.id);
+    if (!payload) continue;
+    const owner = byRow.get(picture.rowId);
+    const visible = shots.filter(shot => shot.pictureId === picture.id);
+    const article = planPreviewArticleShot({
+      payload, row: owner?.block.type === "narration" ? owner.block : undefined,
+      words: owner?.row.words ?? [], picture: { startFrame: picture.startFrame, endFrame: picture.endFrame },
+      rowRange: owner?.row ?? picture, frameRate,
+      interrupted: visible.length !== 1 || visible[0]?.startFrame !== picture.startFrame || visible[0]?.endFrame !== picture.endFrame,
+    });
+    if (typeof article === "string") {
+      picture.articleNotice = article;
+      owner?.row.notices.push(article);
+    } else picture.article = article;
+  }
+  // Adjacent occurrences can share source pixels but not the article clock or raster request.
+  for (const [index, shot] of shots.entries()) {
+    if (articlePayloads.has(shot.pictureId ?? "") || articlePayloads.has(shots[index - 1]?.pictureId ?? "")) shot.continuesPrevious = false;
+  }
   for (const shot of shots) {
     const text = shot.pictureId ? credits.get(shot.pictureId) : undefined;
     if (text) graphics.push({ id: `credit:${shot.pictureId}:${shot.pictureOffsetFrames}`, rowId: shot.rowId, startFrame: shot.startFrame, endFrame: shot.endFrame,
