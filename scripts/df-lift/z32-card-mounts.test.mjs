@@ -10,8 +10,13 @@ import { z32Rows } from "../../packages/project-service-host/browser/next/z32-ca
 import { z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
 
 class Element {
-  constructor(document, tag) { this.ownerDocument = document; this.tag = tag; this.localName = tag; this.attrs = {}; this.nodes = []; }
+  constructor(document, tag) { this.ownerDocument = document; this.tag = tag; this.localName = tag; this.attrs = {}; this.nodes = []; this.style = { setProperty() {} }; }
   get children() { return this.nodes.filter(n => n instanceof Element); }
+  get nextElementSibling() {
+    if (!this.parent) return null;
+    const siblings = this.parent.children;
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
   setAttribute(key, value) { this.attrs[key] = value; }
   getAttribute(key) { return this.attrs[key] ?? null; }
   removeAttribute(key) { delete this.attrs[key]; }
@@ -219,8 +224,9 @@ test("Reselect does not shift a pressed Research still credit label, but normal 
   const mounted = mountZ32Cards(root, saved, "1280x800", "producer", true, { writable: true });
   try {
     const [first, second] = cards(band.children[1]);
-    const label = first.querySelector(".z32-still-credit");
-    assert.ok(label);
+    const label = first.nextElementSibling;
+    assert.ok(label?.matches(".z32-still-credit"));
+    assert.equal(first.querySelector(".z32-still-credit"), null);
     const input = label.querySelector("[data-still-credit]");
     assert.ok(input);
     assert.equal(input.disabled, false);
@@ -237,7 +243,8 @@ test("Reselect does not shift a pressed Research still credit label, but normal 
     fire("focusin", first);
     assert.equal(shown()[0]?.getAttribute("data-reselect"), parent.id, "ordinary card focus still inserts the button");
     const [button] = shown();
-    fire("pointerover", second.querySelector(".z32-still-credit"));
+    assert.ok(second.nextElementSibling?.matches(".z32-still-credit"));
+    fire("pointerover", second.nextElementSibling);
     fire("focusin", second);
     assert.deepEqual(shown(), [button], "credit gesture must not move an existing button between cards");
     fire("pointerover", second.children[0]);
