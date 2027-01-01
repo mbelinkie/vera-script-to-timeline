@@ -8,6 +8,8 @@ export interface PreviewMediaFile {
    * clock; the player then uses the plan's in point, and keeps the file when an edit makes the clip longer. Give 0 for a copy already trimmed to the in point.
    */
   startSeconds?: number;
+  /** The actual source clock verified by the media service, not the rounded Research log duration. */
+  sourceFrameRate?: { numerator: number; denominator: number };
   /** Called once the player no longer needs the file, for example to revoke a blob address. */
   release?: () => void;
 }
@@ -45,7 +47,7 @@ export interface PreviewPlayerState {
 /** A project frame, or the start of a row. */
 export type PreviewPlace = number | { rowId: string };
 /** `replaced`: another play, pause or seek arrived first. */
-export type PreviewPlayResult = "playing" | "blocked" | "replaced" | "nothing_to_play";
+export type PreviewPlayResult = "playing" | "blocked" | "replaced" | "nothing_to_play" | "media_unavailable";
 
 export interface PreviewPlayer {
   /** Replaces the plan at any time. The position is kept by row and playback carries on. */
@@ -99,6 +101,8 @@ export interface PreviewSegment {
   inPoint?: number;
 }
 export function previewSegments(plan: PreviewPlanV2): PreviewSegment[];
+export function previewSoundEnd(sound: PreviewSoundV2, picture: PreviewPictureV2 | null, projectRate: number,
+  sourceRate?: { numerator: number; denominator: number } | null): number;
 export function previewSounds(plan: PreviewPlanV2, quietGainDb?: number): {
   start: number; end: number; inPoint: number; gain: number; key: string; sound: PreviewSoundV2; picture: PreviewPictureV2 | null;
 }[];

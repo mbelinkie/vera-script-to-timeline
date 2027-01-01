@@ -18,6 +18,7 @@ const messages = {
   failed: "Couldn’t get the preview ready. Press Play to try again.",
   access: "You no longer have access to this script’s preview.",
   blocked: "The browser stopped the sound. Press Play again.",
+  soundFailed: "Couldn’t get the clip’s sound ready. Press Play to try again.",
   emptyRow: "This row has nothing to play yet.",
   noMedia: "Clips and photos aren’t set up for preview on this computer.",
 };
@@ -108,7 +109,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     const silent = state.soundProblem && plan.sounds.some(sound => sound.kind === "clip" && media.silent(sound.pictureId) &&
       sound.startFrame <= state.frame && state.frame < sound.endFrame);
     const preparing = preparation(), relevant = preparing.find(item => item.rowId === currentRow());
-    const text = problem ?? (pendingGap() || heldPlay ? gettingClipReady :
+    const text = problem ?? (pendingGap() || heldPlay || state.status === "loading" ? gettingClipReady :
       relevant?.status === "failed" ? clipNeedsFootage : null) ?? (!plan ? messages.loading : empty ? messages.empty : (silent ? null : state.soundProblem) ?? mediaProblem ?? "");
     const notice = [text, shownArticleNotice].filter(Boolean).join(" ");
     if (note.textContent !== notice) note.textContent = notice;
@@ -272,6 +273,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     const result = await player.play({ ...(from ? { from } : {}), rowOnly });
     if (closed) return;
     if (result === "nothing_to_play" && rowOnly) problem = messages.emptyRow;
+    if (result === "media_unavailable" && mine === presses) { problem = messages.soundFailed; resume = true; }
     draw();
   }
   /** Move the start to this row; what is playing carries on from there. */
