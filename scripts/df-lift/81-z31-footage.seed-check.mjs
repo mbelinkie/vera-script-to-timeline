@@ -76,7 +76,7 @@ async function assertCards(next, saved, viewport, expected) {
     ordinal: el.getAttribute("data-z31-kind") === "primary" ? el.querySelector('[data-df-node="0.0.0.0"]').textContent.trim() : null,
     body: el.querySelector('[data-df-node="0.1.1.0.0"]').textContent.trim(),
     rangeLabel: el.querySelector('[data-df-node="0.1.1.1.0"]').textContent.trim(),
-    sound: el.querySelector('[data-df-node="0.1.1.2.0"]')?.textContent.trim() ?? null,
+    sound: (el.querySelector("[data-z31-sound]") ?? el.querySelector('[data-df-node="0.1.1.2.0"]'))?.textContent.trim() ?? null,
     thumbnail: el.querySelector('[role="img"]').getAttribute("aria-label"),
     template: el.getAttribute("data-df-lift"),
     label: el.getAttribute("aria-label"),
@@ -108,7 +108,8 @@ async function assertCards(next, saved, viewport, expected) {
     const headline = standalone ? "“" + oracle.transcript + "”" : oracle.title;
     assert.equal(card.body, headline);
     assert.equal(card.rangeLabel, oracle.duration);
-    assert.equal(card.sound, standalone ? null : oracle.audio);
+    const savedRow = saved.document.activeDraft.blocks.find(block => block.id === oracle.rowId);
+    assert.equal(card.sound, standalone ? { mute: "No sound", quiet: "Quiet sound", full: "Full sound" }[savedRow.payload.audioPolicy] : oracle.audio);
     assert.equal(card.thumbnail, hasFrame(oracle) ? "“" + oracle.transcript + "”" : headline, "r36 thumbAria");
     // A saved alias is the accessible card name, while the wordless body and
     // frame description retain the source transcript.
@@ -122,6 +123,7 @@ async function assertCards(next, saved, viewport, expected) {
     const row = saved.document.activeDraft.blocks.find(block => block.id === oracle.rowId);
     assert.ok(row);
     const actions = ["Rename", ...(standalone ? [] : ["Reselect range"]), "Trim"];
+    if (standalone && row.frameBinding && row.payload.pictureKind === "clip" && !row.clearedNarration) actions.push("Full sound", "No sound");
     if (!standalone) actions.push("Change type");
     if (!standalone || (!row.additionalVisuals?.length && !row.clearedNarration)) actions.push("Stash");
     if (!standalone) actions.push("Delete");

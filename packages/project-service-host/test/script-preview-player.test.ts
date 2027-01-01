@@ -100,6 +100,16 @@ it("reads PCM WAV files and declines the rest", () => {
   expect(readWavHead(new ArrayBuffer(100))).toBeNull();
 });
 
+it("schedules one full-gain standalone source sound between narration rows, without duplication", () => {
+  const block = script.document.activeDraft.blocks.find(row => row.type === "visual_only")!;
+  const row = plan.rows.find(item => item.rowId === block.id)!;
+  const sounds = previewSounds(plan).filter(item => item.sound.kind === "clip" && item.sound.rowId === row.rowId);
+  expect(sounds).toHaveLength(1);
+  expect(sounds[0]).toMatchObject({ gain: 1, start: row.startFrame / rate, end: row.endFrame / rate });
+  expect(sounds[0]!.inPoint).toBeCloseTo(48 / rate, 6);
+  expect(previewSegments(plan).filter(item => item.picture?.rowId === row.rowId && item.kind === "video")).toHaveLength(1);
+});
+
 it("paints a saved article on the displayed programme frame, with the same easing and fades on every seek", () => {
   const still = plan.pictures.find(picture => picture.name === "Photo 0")!;
   const picture: PreviewPlanV2["pictures"][number] = { ...still, startFrame: 100, endFrame: 200,

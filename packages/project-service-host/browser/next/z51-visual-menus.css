@@ -202,3 +202,31 @@ body:has([data-r20ren], [data-z51-library-picker], [data-menu-pop][data-df-lift=
   font: 400 11.5px/1.35 Inter, sans-serif;
 }
 [data-menu-pop][data-df-lift] [role="menuitem"][aria-disabled="true"]:not([data-z51-unwired]) { color: #6b727c; }
+
+/* #2570: a radio group within the existing Footage menu, not another popover. */
+[data-menu-pop][data-df-lift] [data-z51-sound-separator] {
+  flex: 0 0 1px;
+  height: 1px;
+  margin: 3px 8px;
+  background: #e2e5e8;
+}
+[data-menu-pop][data-df-lift] [data-z51-sound-choice] {
+  position: relative;
+}
+[data-menu-pop][data-df-lift] [data-z51-sound-choice] > [data-df-node="0.0"] {
+  padding-left: 16px;
+}
+[data-menu-pop][data-df-lift] [data-z51-radio-mark] {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  font: 600 12px/1 Inter, sans-serif;
+  pointer-events: none;
+}
+[data-menu-pop][data-df-lift] [role="menuitemradio"]:focus-visible {
+  outline: -webkit-focus-ring-color auto 1px;
+}
+[data-menu-pop][data-df-lift] [role="menuitemradio"][aria-disabled="true"] {
+  color: #6b727c;
+  cursor: default;
+}

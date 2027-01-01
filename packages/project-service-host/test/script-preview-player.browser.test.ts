@@ -274,6 +274,60 @@ it("pauses on the frame it reports, and keeps to it when a cutaway is removed", 
   await expect.poll(frame).toBe(sourceOf(at));
 }, 60_000);
 
+it("#2569 plays a nonzero standalone clip exactly once on the audio clock between narration rows", async () => {
+  type Started = { when: number; offset: number; duration: number; peak: number };
+  type MeasuredPage = Window & { standaloneStarts: Started[] };
+  await open(async target => target.addInitScript(() => {
+    const starts: Started[] = [];
+    (window as unknown as MeasuredPage).standaloneStarts = starts;
+    const start = Reflect.get(AudioBufferSourceNode.prototype, "start");
+    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0, duration?: number) {
+      const buffer = this.buffer!;
+      const samples = buffer.getChannelData(0);
+      let peak = 0;
+      for (let index = 0; index < samples.length; index += 1) peak = Math.max(peak, Math.abs(samples[index]!));
+      starts.push({ when, offset, duration: duration ?? buffer.duration - offset, peak });
+      start.call(this, when, offset, duration);
+    };
+  }));
+  const clip = row(4), before = row(3), after = row(5);
+  expect(clip.startFrame).toBe(before.endFrame);
+  expect(clip.endFrame).toBe(after.startFrame);
+  const from = clip.startFrame - 48;
+  expect(await play({ from })).toBe("playing");
+  await expect.poll(async () => (await state()).frame, { timeout: 20_000 }).toBeGreaterThan(after.startFrame + 24);
+  await page.evaluate(() => (window as unknown as Page_).preview.player.pause());
+  const starts = await page.evaluate(() => (window as unknown as MeasuredPage).standaloneStarts);
+  // The fixture's standalone WAV is a 0.10–0.14 tone; narration pieces
+  // carry 0.50 word pulses. Real samples, not just plan metadata.
+  const pieces = starts.filter(item => item.peak > 0.09 && item.peak < 0.16).sort((a, b) => a.when - b.when);
+  expect(pieces.length).toBeGreaterThan(1);
+  const first = pieces[0]!, last = pieces.at(-1)!;
+  expect(first.offset).toBeCloseTo(seconds(48), 3);
+  expect(last.when + last.duration - first.when).toBeCloseTo(seconds(clip.endFrame - clip.startFrame), 3);
+  for (let index = 1; index < pieces.length; index += 1)
+    expect(pieces[index]!.when).toBeCloseTo(pieces[index - 1]!.when + pieces[index - 1]!.duration, 3);
+  const zero = first.when - seconds(clip.startFrame);
+  const heard = words((await sound()).events).map(time => time - zero);
+  const heardBefore = heard.filter(time => time < seconds(clip.startFrame));
+  const heardAfter = heard.filter(time => time >= seconds(after.startFrame));
+  expect(heardBefore.length).toBeGreaterThan(0);
+  expect(heardAfter.length).toBeGreaterThan(0);
+  expect(heard.filter(time => seconds(clip.startFrame) <= time && time < seconds(clip.endFrame))).toEqual([]);
+  // Starting in an already sounding word can emit one partial word.
+  for (const time of heard.filter(time => time > seconds(from) + 0.25))
+    expect(Math.min(...expected.words.map(word => Math.abs(word - time)))).toBeLessThan(0.01);
+  expect(await page.locator("#stage video").evaluateAll(videos => videos.every(video => (video as HTMLVideoElement).muted))).toBe(true);
+  expect(errors).toEqual([]);
+  // Isolate the same row to measure the actual signal at the worklet output.
+  await page.close();
+  await open();
+  expect(await play({ from: clip.startFrame, rowOnly: true })).toBe("playing");
+  await expect.poll(async () => (await sound()).peak, { timeout: 10_000 }).toBeGreaterThan(0.09);
+  expect((await sound()).peak).toBeLessThan(0.16);
+  expect(errors).toEqual([]);
+}, 60_000);
+
 it("stops at the end of the row, stays on its last picture, and plays it again from the start", async () => {
   await open();
   const end = row(0).endFrame;

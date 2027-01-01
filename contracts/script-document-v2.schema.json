@@ -4288,6 +4288,10 @@
         "visualOnlyTiming": {
           "$ref": "#/$defs/VisualOnlyTimingV2"
         },
+        "researchGapAudioDefaultPending": {
+          "description": "One-shot default for a newly inserted, still-unbound logged Research clip in its own Draft row.",
+          "const": true
+        },
         "additionalVisuals": {
           "type": "array",
           "minItems": 1,

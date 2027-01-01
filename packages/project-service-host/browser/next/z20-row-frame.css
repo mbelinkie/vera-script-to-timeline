@@ -84,6 +84,17 @@
   pointer-events: none;
 }
 #z20-script .z20-gap[hidden] { display: none; }
+#z20-script .z20-gap-reason {
+  background: #101318;
+  color: #e7e4dd;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  opacity: 0;
+  pointer-events: auto;
+}
+#z20-script .z20-gap:hover > .z20-gap-reason,
+#z20-script .z20-gap:focus-within > .z20-gap-reason { opacity: 1; }
 #z20-script .z20-gap button,
 #z20-script .z20-gap-chip {
   background: #101318;

@@ -259,7 +259,7 @@ function movableVisual(row, payload, timing) {
   if (row?.type !== "visual_only" || row.clearedNarration ||
       row.additionalVisuals?.length || !payload?.payloadId || !timing ||
       payload.pictureKind === "wall_of_text" || payload.source?.kind === "wall_of_text" ||
-      payload.audioPolicy === "full" || timing.matchAudioDuration || timing.placementDuration ||
+      (payload.audioPolicy === "full" && payload.pictureKind !== "clip") || timing.matchAudioDuration || timing.placementDuration ||
       (timing.durationOverrideMs !== undefined && timing.durationOverrideMs !== 4000 &&
         timing.systemPreservedDefaultHold !== true)) return false;
   const range = timing.selectedSourceRange;

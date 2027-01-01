@@ -33,10 +33,12 @@ function footageText(card) {
     standalone || card.needSeconds === null
     ? (card.selectedSeconds === null ? "Selected range unavailable" : seconds(card.selectedSeconds) + " selected")
     : "~" + seconds(card.needSeconds) + " needed";
+  const soundDescription = { mute: "No program sound plays.", quiet: "Program sound plays quietly.",
+    full: "Program sound plays at full level." }[card.audioPolicy] ?? "Program sound is unavailable.";
   const note = card.plain ? duration : card.localVideoId
     ? "Local video in a visual-only row." + (card.audioPolicy === "mute" ? " No sound." : "")
     : standalone
-    ? "Visual-only footage row timed by its media. Program sound plays at full level; there are no narration anchors."
+    ? "Visual-only footage row timed by its media. " + soundDescription + " There are no narration anchors."
     : card.waiting ? "Waiting for words."
       : card.cutaway ? "Full-frame footage cutaway. Narration is VO until On Camera resumes."
         : "Full-frame footage. Narration is VO over this range.";
@@ -107,6 +109,15 @@ export function createFootageCard(document, card, viewport, role) {
   // The media slot starts empty; paintFootageFrame may later fill it with a
   // verified frame. No src or player.
   const element = template.instantiate(document, viewport, values);
+  if (standalone) {
+    const body = [...element.children].find(node => node.getAttribute("data-df-node") === "0.1");
+    const lines = [...(body?.children ?? [])].find(node => node.getAttribute("data-df-node") === "0.1.1");
+    if (!lines) throw new Error("Missing footage text lines");
+    const sound = document.createElementNS("http://www.w3.org/1999/xhtml", "div");
+    sound.setAttribute("data-z31-sound", "");
+    sound.append(document.createTextNode(text.sound));
+    lines.append(sound);
+  }
   if (!standalone && footageCommentAnchorId(card) && card.commentCount > 0) {
     insertNarratedCommentMarker(document, element, card);
   }

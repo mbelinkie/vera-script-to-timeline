@@ -503,6 +503,10 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       if (!block.resolveCut) addPicture(entry, "main", payload, payload.pictureKind !== "clip" ? null : {
         inFrame: selected?.startFrame ?? descriptor?.occurrenceSourceInFrame ?? 0,
         outFrame: selected ? selected.startFrame + selected.durationFrames : descriptor?.logicalSourceBounds.endFrame ?? null, rate });
+      if (!block.resolveCut && block.researchGapAudioDefaultPending && payload.payloadId === block.payload.payloadId &&
+          pictures.at(-1)?.status === "missing") {
+        pictures.at(-1)!.card = "Couldn’t get this clip ready. Open Footage to try again.";
+      }
       cursor += frames;
       row.endFrame = cursor;
     }

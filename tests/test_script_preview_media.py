@@ -28,7 +28,11 @@ from vera_timeline_agent.media_preparation import (
     MediaTools,
 )
 from vera_timeline_agent.prep_media_research_still import materialize_research_still
-from vera_timeline_agent.research_cut_binding import _frame_binding
+from vera_timeline_agent.research_cut_binding import (
+    Json,
+    _frame_binding,
+    bind_research_cut,
+)
 from vera_timeline_agent.script_preview_media import (
     PreviewClock,
     PreviewSource,
@@ -225,6 +229,64 @@ def test_research_cut_exact_binding_and_preview(tmp_path: Path) -> None:
             root, None, SNAPSHOT, {**binding, "loggedEndFrame": 7}, MediaTools()
         )
     assert _sha(source.path) == source.content_hash
+
+
+@pytest.mark.slow
+def test_verified_video_only_research_cut_binds_and_previews_without_sound(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "Media"
+    parent = root / "Research Clips" / CLIP_ID / "3"
+    folder = parent / "placeholder"
+    _real_cut(folder, manifest_clock=None, committed_clock=None)
+    video = folder / f"{CLIP_ID}.mp4"
+    silent = folder / "silent.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            str(video),
+            "-map",
+            "0:v:0",
+            "-c",
+            "copy",
+            "-an",
+            str(silent),
+        ],
+        check=True,
+    )
+    silent.replace(video)
+    manifest = folder / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    digest = _sha(video).removeprefix("sha256:")
+    artifact = next(a for a in record["artifacts"] if a["name"] == video.name)
+    artifact.update(byteSize=video.stat().st_size, sha256=digest)
+    manifest.write_text(json.dumps(record))
+    target = parent / digest
+    folder.rename(target)
+    row: Json = {
+        "id": _uuid(21),
+        "payload": {"payloadId": _uuid(22), "audioPolicy": "mute"},
+        "researchClip": SNAPSHOT,
+        "visualOnlyTiming": {"kind": "visual_only"},
+    }
+    _, inspected, descriptor = bind_research_cut(
+        row, target, MediaTools(), require_revision=True
+    )
+    assert inspected.audio is None
+    assert descriptor["sourceFrameMap"]["sourceAudioStreamMappings"] == []
+    assert row["payload"]["audioPolicy"] == "mute"
+    assert row["frameBinding"] == _frame_binding(SNAPSHOT, "sha256:" + digest, 8)
+    source = resolve_research_source(
+        root, None, SNAPSHOT, row["frameBinding"], MediaTools()
+    )
+    assert source.clock is not None and source.clock.audio_index is None
+    (picture,) = prepare_preview(source, tmp_path / "preview", MediaTools())
+    assert picture.stat().st_size > 0
+    assert not picture.with_name("sound.wav").exists()
 
 
 @pytest.mark.slow

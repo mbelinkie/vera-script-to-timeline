@@ -355,12 +355,18 @@ def _verify_still_output(
 
 
 def _sound_stream(descriptor: Json) -> int | None:
-    """Keep stream 1 for legacy cuts; a verified empty mapping means no sound."""
-    return (
-        None
-        if descriptor["sourceFrameMap"].get("sourceAudioStreamMappings") == []
-        else 1
-    )
+    """Legacy descriptors used stream 1; only a verified empty map is silent."""
+    frame_map = descriptor["sourceFrameMap"]
+    if "sourceAudioStreamMappings" not in frame_map:
+        return 1
+    mappings = frame_map["sourceAudioStreamMappings"]
+    if not isinstance(mappings, list):
+        raise ValueError("Unexpected Research audio stream mapping")
+    if not mappings:
+        return None
+    if len(mappings) != 1 or mappings[0]["streamIndex"] != 1:
+        raise ValueError("Unexpected Research audio stream mapping")
+    return 1
 
 
 def _reuse_cut(
