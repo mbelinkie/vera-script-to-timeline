@@ -1,6 +1,7 @@
 /* Keep the Wide placeholder's SVG on the row's own paint surface so layout
-   changes in preceding rows do not change its rasterization. */
-#z20-script [data-rowband]:has(> [data-z20-mount="right"] >
+   changes in preceding rows do not change its rasterization. Floating panels
+   share a stacking context with row controls, which must remain clickable above them. */
+#next-frame:not(:has(> [data-df-lift="z70-floating-shell"])) #z20-script [data-rowband]:has(> [data-z20-mount="right"] >
   [data-z30-framing="wide"][data-df-variant="1280x800"] [data-view-thumbnail="design"]:empty) {
   transform: translateZ(0);
 }
