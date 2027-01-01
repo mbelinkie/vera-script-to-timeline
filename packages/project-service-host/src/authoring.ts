@@ -3295,7 +3295,10 @@ export function createAuthoringHandler(
               if (!saved.ok) return saved;
               const head = await saved.json() as DocumentView;
               const content = (script: ScriptDocumentV2) => {
-                const { liveHeadSequence: _sequence, liveStateVector: _vector, liveContentHash: _hash, ...rest } = script;
+                const rest = { ...script };
+                delete rest.liveHeadSequence;
+                delete rest.liveStateVector;
+                delete rest.liveContentHash;
                 return rest;
               };
               if (!isDeepStrictEqual(head.document, document) &&

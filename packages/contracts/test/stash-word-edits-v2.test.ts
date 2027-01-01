@@ -525,9 +525,9 @@ describe("#584 phase 3: inline note speech and independent first-word footage", 
     expect(muted.ok, JSON.stringify(muted.diagnostics)).toBe(true);
     expect(saved(fullAudio, source.id).attachedFootage!.clip.payload.audioPolicy).toBe("full");
     const placed = muted.document.activeDraft.blocks[0] as NarrationBlockV2;
-    expect(placed.primaryVisualSequence!.slots).toEqual(expect.arrayContaining([
-      expect.objectContaining({ payload: expect.objectContaining({ audioPolicy: "mute", pictureKind: "clip" }) }),
-    ]));
+    expect(placed.primaryVisualSequence!.slots.some((slot) =>
+      slot.kind === "content" && slot.payload.kind === "visual" &&
+      slot.payload.audioPolicy === "mute" && slot.payload.pictureKind === "clip")).toBe(true);
 
     const brokenOffset = structuredClone(doc);
     (brokenOffset.activeDraft.blocks[0] as NarrationBlockV2).tokens[0]!.endOffset = 1;

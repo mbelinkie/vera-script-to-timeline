@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { researchCandidate, researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import { docOf } from "../../contracts/test/support/helper-examples-v2.js";
+import type { RowEditResultV2 } from "@vera/contracts/authoring-v2-rows";
 import { createAuthoringHandler } from "../src/authoring.js";
 
 it.each([
@@ -30,18 +31,18 @@ it.each([
     const worker = join(root, "worker");
     await writeFile(worker, '#!' + process.execPath + '\nprocess.stdin.resume(); process.stdin.on("end", () => process.stdout.write(' +
       JSON.stringify(JSON.stringify({ binding: row.frameBinding, descriptor, sourceFrameMap: map })) + '));\n', { mode: 0o700 });
-    const catalog = { projects: vi.fn(async () => [{ id: candidate.projectId, name: "Fixture" }]),
-      clips: vi.fn(async () => [candidate]), clip: vi.fn(async () => candidate) };
-    const authorizeTimelineProject = vi.fn(async () => {});
+    const catalog = { projects: vi.fn(() => Promise.resolve([{ id: candidate.projectId, name: "Fixture" }])),
+      clips: vi.fn(() => Promise.resolve([candidate])), clip: vi.fn(() => Promise.resolve(candidate)) };
+    const authorizeTimelineProject = vi.fn(() => Promise.resolve());
     const origin = "http://127.0.0.1:38429";
     let reads = 0;
-    const projects = vi.fn(async (request: Request) => {
+    const projects = vi.fn((request: Request) => {
       expect(request.method).toBe("GET");
       const path = new URL(request.url).pathname;
-      if (path.endsWith("/access")) return Response.json({ role: mode === "viewer" ? "viewer" : "editor" });
-      if (path.endsWith("/history/3")) return Response.json({ document: history, revision: 3, digest: hash });
+      if (path.endsWith("/access")) return Promise.resolve(Response.json({ role: mode === "viewer" ? "viewer" : "editor" }));
+      if (path.endsWith("/history/3")) return Promise.resolve(Response.json({ document: history, revision: 3, digest: hash }));
       reads++;
-      return Response.json({ document, revision: mode === "stale head" && reads > 1 ? 5 : 4, digest: hash });
+      return Promise.resolve(Response.json({ document, revision: mode === "stale head" && reads > 1 ? 5 : 4, digest: hash }));
     });
     const host = createAuthoringHandler(origin, "Bearer synthetic", projects, { catalog, authorizeTimelineProject }, true,
       authorizeTimelineProject, { cwd: root, mediaRoot: root, exportRoot: root, projectId: document.projectId, python: worker });
@@ -53,12 +54,17 @@ it.each([
         "Sec-Fetch-Site": "same-origin", Origin: origin },
       body: JSON.stringify({ document, command, expectedRowEditRevision: 0 }),
     })) as Response;
-    const value = await result.json();
+    const value = await result.json() as RowEditResultV2;
     if (mode === "viewer") expect(result.status).toBe(403);
     else {
       expect(result.status, JSON.stringify(value)).toBe(200);
       expect(value.ok, JSON.stringify(value)).toBe(ok);
-      if (ok) expect(value.document.activeDraft.blocks[0].payload.audioPolicy).toBe(policy);
+      if (ok) {
+        const placed = value.document.activeDraft.blocks[0];
+        expect(placed?.type).toBe("visual_only");
+        if (placed?.type !== "visual_only") throw Error("Expected visual-only clip");
+        expect(placed.payload.audioPolicy).toBe(policy);
+      }
       else expect(value.document).toEqual(document);
     }
     if (["no-op", "mute", "viewer", "forged history"].includes(mode)) expect(catalog.clip).not.toHaveBeenCalled();
