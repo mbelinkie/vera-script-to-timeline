@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { buildPreviewPlanV2, type PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
-import { previewSegments, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
+import { pictureZoomAt, previewSegments, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
 import { generateScript } from "./preview-player-fixture.js";
 
 const script = generateScript(75), { plan } = script;
@@ -19,6 +19,16 @@ it("turns every moment of the plan into one picture, with a named card for anyth
   const main = plan.pictures.find(picture => picture.name === "Clip 2")!;
   const [before, after] = segments.filter(segment => segment.picture === main);
   expect(after!.inPoint! + after!.offset!).toBeCloseTo(36 / rate + after!.start - before!.start, 6);
+});
+
+it("zooms a still evenly in Resolve's own scale from its first frame to its last, and holds one without a zoom", () => {
+  const still = plan.pictures.find(picture => picture.name === "Photo 0")!;
+  const picture = { ...still, startFrame: 100, endFrame: 201, zoom: { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .6, focusY: .4, scale: 1.2 } } };
+  expect(pictureZoomAt(picture, 100)!.scale).toBeCloseTo(1.05, 9);
+  expect(pictureZoomAt(picture, 200)).toEqual({ focusX: expect.closeTo(.6, 9) as number, focusY: expect.closeTo(.4, 9) as number, scale: expect.closeTo(1.2, 9) as number });
+  expect(1 / pictureZoomAt(picture, 150)!.scale).toBeCloseTo((1 / 1.05 + 1 / 1.2) / 2, 9);
+  expect(pictureZoomAt(picture, 90)!.scale).toBeCloseTo(1.05, 9);
+  expect(pictureZoomAt(still, 100)).toBeNull();
 });
 
 it("keeps one picture up across a row boundary, and names a clip that has run out", () => {
