@@ -85,6 +85,7 @@ export interface PreviewPlayerOptions {
 export function createPreviewPlayer(options: PreviewPlayerOptions): PreviewPlayer;
 
 /** A still's slow zoom at a project frame, or null when it holds still. */
+export function paintPreviewArticleAt(ctx: CanvasRenderingContext2D | null, image: HTMLImageElement, picture: PreviewPictureV2 | null | undefined, frame: number): boolean;
 export function pictureZoomAt(picture: PreviewPictureV2 | null | undefined, frame: number): { focusX: number; focusY: number; scale: number } | null;
 
 export interface PreviewSegment {

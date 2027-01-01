@@ -7,7 +7,7 @@ import { articlePin, articleWordAnchors } from "@vera/contracts/article-presenta
 import { pageSource } from "@vera/contracts/research-clip-client";
 import { pinNewPlacement } from "@vera/contracts/page-revision";
 import { buildBaseHistory } from "../../contracts/test/page-revision-scenario.js";
-import { assertPageWrites, editPage, pageOccurrence, PageAuthoringService, type PageOperation, type PageAuthoringPort } from "../src/page-authoring.js";
+import { assertPageWrites, editPage, pageOccurrence, PageAuthoringService, parseArticleRasterRead, type PageOperation, type PageAuthoringPort } from "../src/page-authoring.js";
 import { projectArticlePresentation } from "../src/article-presentation.js";
 import type { DocumentView, ProjectDocumentService } from "../src/service.js";
 
@@ -186,4 +186,50 @@ it("a newer capture keeps the article's camera and highlights, unless one falls 
   assert.deepEqual(pageOccurrence(use(newer), f.payloadId).payload.articlePresentation,
     { ...payload.articlePresentation, captureId: newer.captureId, captureVersion: newer.revisionId });
   assert.throws(() => use(local(2900)), { metadata: { operationCode: "ARTICLE_PRESENTATION_OUTSIDE_CAPTURE" } });
+});
+
+it("preview reads the exact saved article even when its cues are stale, without edit authorization", async () => {
+  const f = fixture();
+  const document = editPage(f.document, f.operation, { current: f.revision });
+  const payload = pageOccurrence(document, f.payloadId).payload;
+  payload.articlePresentation!.frames[0]!.first.tokenId = randomUUID();
+  const head: DocumentView = { projectId: f.projectId, document, revision: 1, digest: f.digest };
+  const principal = { principalKind: "user" as const, principalId: randomUUID() };
+  let after: DocumentView | Error = head, reads = 0, rasterReads = 0;
+  const documents = {
+    getVerifiedSecondaryTimingBasis: async (projectId: string, actor: typeof principal) => {
+      assert.equal(projectId, f.projectId);
+      assert.deepEqual(actor, principal);
+      const result = reads++ % 2 === 0 ? head : after;
+      if (result instanceof Error) throw result;
+      return result;
+    },
+  } as unknown as ProjectDocumentService;
+  const port: PageAuthoringPort = {
+    readResearch: () => Promise.resolve(f.revision), latestResearch: () => Promise.resolve(f.revision),
+    stageLocal: () => Promise.reject(new Error("Unexpected local write")),
+    readResearchPicture: (actor, source) => {
+      rasterReads++;
+      assert.deepEqual(actor, principal);
+      assert.deepEqual(source, payload.source);
+      return Promise.resolve({ revision: f.revision, rasterBase64: "cGljdHVyZQ==" });
+    },
+  };
+  const service = new PageAuthoringService(documents, port);
+  const basis = parseArticleRasterRead({ occurrenceId: f.payloadId, expectedRevision: 1, expectedDigest: f.digest });
+  const read = () => service.articleRaster(f.projectId, principal, basis);
+  assert.deepEqual(await read(), { pin: articlePin(payload), width: f.revision.capture.width,
+    height: f.revision.capture.height, mimeType: "image/png", base64: "cGljdHVyZQ==" });
+  after = { ...head, revision: 2 };
+  await assert.rejects(read, { status: 409 });
+  after = new Error("Access revoked");
+  await assert.rejects(read, /Access revoked/);
+  const changed = structuredClone(head);
+  pageOccurrence(changed.document, f.payloadId).payload.articlePresentation!.frames[0]!.crop.x++;
+  after = changed;
+  await assert.rejects(read, { status: 409 });
+  assert.equal(rasterReads, 4);
+  await assert.rejects(() => service.articleRaster(f.projectId, principal, { ...basis, expectedRevision: 2 }), { status: 409 });
+  assert.equal(rasterReads, 4);
+  assert.throws(() => parseArticleRasterRead({ ...basis, captureId: randomUUID() }));
 });

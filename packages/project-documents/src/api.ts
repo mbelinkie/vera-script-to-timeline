@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { parsePageCompare, parseArticlePresentationRead, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
+import { parsePageCompare, parseArticlePresentationRead, parseArticleRasterRead, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
 import type { ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { PrincipalRef } from "@vera/contracts";
 import {
@@ -268,13 +268,14 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page|article-presentation)$/u.exec(path);
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page|article-presentation|article-raster)$/u.exec(path);
       if (page) {
         if (request.method !== "POST") return response(404, { error: "not_found" });
         queryFields(url, []);
         if (!deps.pageAuthoring) throw new ProjectDocumentError("service_unavailable", 503);
         const projectId = requireUuid(page[1]);
         const body = await jsonBody(request);
+        if (page[2] === "article-raster") return response(200, await deps.pageAuthoring.articleRaster(projectId, principal, parseArticleRasterRead(body)));
         const lease = request.headers.get("x-vera-write-session");
         if (lease) body.writeSessionId = requireUuid(lease);
         if (page[2] === "article-presentation") return response(200, await deps.pageAuthoring.presentation(projectId, principal, parseArticlePresentationRead(body)));

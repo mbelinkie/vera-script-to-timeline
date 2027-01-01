@@ -1,7 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { buildPreviewPlanV2, type PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { effectiveSettings } from "@vera/project-documents";
-import { pictureZoomAt, previewSegments, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
+import { paintPreviewArticleAt, pictureZoomAt, previewSegments, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
 import { presentationPreviewPlan } from "../src/preview-authoring.js";
 import { generateScript } from "./preview-player-fixture.js";
 
@@ -98,4 +98,32 @@ it("reads PCM WAV files and declines the rest", () => {
   }
   expect(readWavHead(file(8, 1, [0]))).toBeNull();
   expect(readWavHead(new ArrayBuffer(100))).toBeNull();
+});
+
+it("paints a saved article on the displayed programme frame, with the same easing and fades on every seek", () => {
+  const still = plan.pictures.find(picture => picture.name === "Photo 0")!;
+  const picture: PreviewPlanV2["pictures"][number] = { ...still, startFrame: 100, endFrame: 200,
+    article: { pin: { captureId: "capture", captureVersion: "revision", rasterDigest: "sha256:" + "a".repeat(64) },
+      raster: { width: 1280, height: 4800 }, recordRange: { startFrame: 100, endFrame: 200 }, frameRate: { numerator: 25, denominator: 1 },
+      input: { page: { width: 1280, height: 4800 }, use: { startSeconds: 0, endSeconds: 4 },
+        frames: [{ id: "wide", crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease", hold: { startSeconds: 0, endSeconds: 1 } },
+          { id: "tight", crop: { x: 100, y: 400, width: 640 }, outgoing: "ease", hold: { startSeconds: 3, endSeconds: 4 } }],
+        groups: [{ id: "highlight", boxes: [{ id: "box", x: 100, y: 400, width: 120, height: 30 }], onSeconds: 1, offSeconds: 3, fadeInSeconds: .3, fadeOutSeconds: .3 }] } } };
+  const drawImage = vi.fn(), fillRect = vi.fn(), rect = vi.fn();
+  const ctx = { canvas: { width: 960, height: 540 }, drawImage, fillRect, rect, save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), clip: vi.fn() } as unknown as CanvasRenderingContext2D;
+  const image = { naturalWidth: 1280, naturalHeight: 4800 } as HTMLImageElement;
+  expect(paintPreviewArticleAt(ctx, image, picture, 100)).toBe(true);
+  expect(drawImage).toHaveBeenLastCalledWith(image, -0, -0, 960, 3600);
+  expect(rect).not.toHaveBeenCalled();
+  expect(paintPreviewArticleAt(ctx, image, picture, 150)).toBe(true);
+  expect(drawImage).toHaveBeenLastCalledWith(image, -50, -200, 1280, 4800);
+  expect(rect).toHaveBeenCalledTimes(1);
+  const midpoint = drawImage.mock.lastCall;
+  expect(paintPreviewArticleAt(ctx, image, picture, 190)).toBe(true);
+  expect(drawImage).toHaveBeenLastCalledWith(image, -150, -600, 1920, 7200);
+  expect(rect).toHaveBeenCalledTimes(1);
+  expect(paintPreviewArticleAt(ctx, image, picture, 150)).toBe(true);
+  expect(drawImage.mock.lastCall).toEqual(midpoint);
+  expect(paintPreviewArticleAt(ctx, image, picture, 200)).toBe(false);
+  expect(paintPreviewArticleAt(ctx, { naturalWidth: 640, naturalHeight: 2400 } as HTMLImageElement, picture, 150)).toBe(false);
 });
