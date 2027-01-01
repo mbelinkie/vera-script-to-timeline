@@ -46,8 +46,8 @@ export function approximateTimesMark(document) {
     if (mark.isConnected) { event.preventDefault(); event.stopPropagation(); }
     hide();
   };
-  // Fixed to the window, so neither the card nor a scrolling panel cuts it off. Focus
-  // can scroll the mark into view after it opens, so the tip follows it.
+  // The top layer keeps the tip fixed to the window even inside a composited row.
+  // Focus can scroll the mark into view after it opens, so the tip follows it.
   function place() {
     if (!tip || !mark.isConnected) { hide(); return; }
     const at = mark.getBoundingClientRect(), size = tip.getBoundingClientRect(), view = document.defaultView;
@@ -61,12 +61,14 @@ export function approximateTimesMark(document) {
     tip.style.visibility = seen && mark.contains(seen) ? "visible" : "hidden";
   }
   const show = () => {
-    if (tip) return;
+    if (tip || !mark.isConnected) return;
     tip = element("span");
     tip.setAttribute("role", "tooltip");
     tip.setAttribute("data-approximate-times-tip", "");
+    tip.setAttribute("popover", "manual");
     tip.append(document.createTextNode(APPROXIMATE_TIMES));
     mark.append(tip);
+    tip.showPopover();
     place();
     document.addEventListener("keydown", escape, true);
     document.addEventListener("scroll", place, true);
