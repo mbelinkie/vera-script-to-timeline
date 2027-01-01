@@ -4,7 +4,7 @@ import { createScriptWriter } from "../../packages/project-service-host/browser/
 
 const projectId = "11111111-2222-4333-8444-555555555555";
 const digest = revision => "sha256:" + revision.toString(16).padStart(64, "0");
-function fixture({ policy = "mute", shared = false, conflict = false, deny = false } = {}) {
+function fixture({ policy = "mute", shared = false, conflict = false, deny = false, pendingHead = false } = {}) {
   const row = { id: "clip", type: "visual_only", version: 1,
     payload: { kind: "visual", payloadId: "payload", pictureKind: "clip", audioPolicy: policy,
       source: { kind: "media_reference", mediaReferenceId: "media" } },
@@ -20,10 +20,14 @@ function fixture({ policy = "mute", shared = false, conflict = false, deny = fal
     next.rowEditRevision++;
     advance(next);
   };
+  let shown = !pendingHead;
   const live = shared ? {
-    state: () => ({ ...head, settled: true, save: "saved", writable: true }), document: () => head.document,
+    state: () => ({ ...head, settled: shown, save: "saved", writable: true }), document: () => head.document,
     labels: direction => (direction === "undo" ? history : redos).map(entry => ({ label: entry.label })),
-    settledHead: async () => head, shownHead: () => head, acknowledged: async () => true,
+    settledHead: async () => head, shownHead: async () => {
+      if (!shown) { editWords(); shown = true; }
+      return head;
+    }, acknowledged: async () => true,
     arrived: async revision => head.revision >= revision,
     recordSaved: (label, entry) => { history.push({ label, ...entry }); redos.length = 0; },
     step: async direction => {
@@ -41,6 +45,12 @@ function fixture({ policy = "mute", shared = false, conflict = false, deny = fal
       const body = init.body ? JSON.parse(init.body) : null;
       calls.push({ path, method: init.method, body });
       if (init.method === "GET") return Response.json(head);
+      if (path === "/authoring/research-media") {
+        assert.equal(body.expectedRevision, head.revision);
+        assert.equal(body.expectedDigest, head.digest);
+        assert.equal(body.expectedRowEditRevision, head.document.rowEditRevision);
+        return Response.json({ audio: "audible", revision: head.revision, digest: head.digest });
+      }
       if (path === "/authoring/command") {
         if (conflict) {
           conflict = false;
@@ -111,4 +121,19 @@ test("shared sound rebase and history preserve unrelated words", async () => {
   assert.equal((await f.writer.redo()).ok, true);
   assert.equal(f.head().document.activeDraft.blocks[0].payload.audioPolicy, "full");
   assert.equal(f.head().document.activeDraft.blocks[1].text, "Other editor's words");
+});
+
+test("standalone sound evidence waits for the shown saved head without accepting a stale owner", async () => {
+  const f = fixture({ shared: true, pendingHead: true });
+  const row = structuredClone(f.head().document.activeDraft.blocks[0]);
+  assert.equal(f.writer.read().settled, false);
+  assert.deepEqual(await f.writer.standaloneSoundEvidence(row), { audio: "audible", revision: 5, digest: digest(5) });
+  assert.equal(f.head().document.activeDraft.blocks[1].text, "Other editor's words");
+  assert.equal(f.calls.length, 1);
+  assert.equal(await f.writer.standaloneSoundEvidence({ ...row, version: 99 }), null);
+  assert.equal(f.calls.length, 1);
+  const controller = new AbortController();
+  controller.abort();
+  assert.equal(await f.writer.standaloneSoundEvidence(row, controller.signal), null);
+  assert.equal(f.calls.length, 1);
 });

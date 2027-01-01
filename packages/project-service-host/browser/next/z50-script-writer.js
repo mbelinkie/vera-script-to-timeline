@@ -2739,10 +2739,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return clip?.id === pin.clipId && clip.projectId === pin.researchProjectId && clip.version === pin.clipVersion ? clip : null;
     },
     async standaloneSoundEvidence(row, signal) {
+      // "Saved" can precede the shared head being shown. Verify only once that head settles.
+      if (signal?.aborted) return null;
+      await settleAudioHead();
       const at = read();
       const current = () => {
         const now = read();
-        return now.writable && now.settled && now.revision === at.revision && now.digest === at.digest &&
+        return !signal?.aborted && now.writable && now.settled && now.revision === at.revision && now.digest === at.digest &&
           same(soundOwner(now.document, row.id, row.payload.payloadId), row);
       };
       if (!current() || !savedDigest.test(at.digest)) return null;
