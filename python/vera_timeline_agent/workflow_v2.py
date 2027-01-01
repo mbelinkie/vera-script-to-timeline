@@ -5548,9 +5548,15 @@ def run_workflow_delivery_v2(
         connected_identity = (version, build)
         show_items = package.intro_outro.get("items", [])
         show_bookends = {item["kind"] for item in show_items}
+        bookend_rows = {
+            row_id
+            for item in show_items
+            if isinstance(row_id := item.get("rowId"), str) and row_id
+        }
         # Measured with the Intro's two Swishes, and separately with Outro alone.
         combined_background_qualified = (
-            (
+            len(bookend_rows) == len(show_items)
+            and (
                 show_bookends == {"intro", "outro"}
                 or (show_bookends == {"outro"} and not direct_transitions)
             )
@@ -5571,7 +5577,7 @@ def run_workflow_delivery_v2(
                 external_scripting,
                 accept_segments=(
                     graphic_background_native.direct_music_background_filter(
-                        view, direct_transitions, {item["rowId"] for item in show_items}
+                        view, direct_transitions, bookend_rows
                     )
                     if direct_music
                     else None
