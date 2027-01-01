@@ -117,9 +117,17 @@ def _plain_music_path(raw: str) -> Path:
 
 
 def inspect_music(
-    path: Path, expected_hash: str, *, research_cue: str | None = None
+    path: Path,
+    expected_hash: str,
+    *,
+    research_cue: str | None = None,
+    stereo: bool = False,
 ) -> int:
-    """Verify bytes and exact 48-kHz, mono, 16-bit PCM frame count."""
+    """Verify bytes and exact 48-kHz, mono, 16-bit PCM frame count.
+
+    ``stereo`` is for the show's own Intro and Outro music, which is delivered as
+    the file is: stereo, 16 or 24 bits (#2559).
+    """
 
     def failure(reason: str) -> BuildJobError:
         if research_cue is not None:
@@ -157,20 +165,25 @@ def inspect_music(
             try:
                 with wave.open(stream, "rb") as wav:
                     if (
-                        wav.getnchannels() != 1
+                        wav.getnchannels() != (2 if stereo else 1)
                         or wav.getframerate() != 48000
                         or wav.getcomptype() != "NONE"
-                        or wav.getsampwidth() != 2
+                        or wav.getsampwidth() not in ((2, 3) if stereo else (2,))
                         or wav.getnframes() < 1
                     ):
-                        raise failure("music file requires 48kHz mono PCM16 WAV")
+                        raise failure(
+                            "Intro and Outro music requires a 48kHz stereo PCM WAV"
+                            if stereo
+                            else "music file requires 48kHz mono PCM16 WAV"
+                        )
+                    width = wav.getsampwidth() * wav.getnchannels()
                     sample_count = wav.getnframes()
                     total = 0
                     while total < sample_count:
                         chunk = wav.readframes(min(65536, sample_count - total))
-                        if not chunk or len(chunk) % wav.getsampwidth():
+                        if not chunk or len(chunk) % width:
                             raise failure("music WAV data is truncated")
-                        total += len(chunk) // wav.getsampwidth()
+                        total += len(chunk) // width
                     if total != sample_count:
                         raise failure("music WAV data is truncated")
             except (EOFError, wave.Error, OSError) as error:
@@ -206,6 +219,7 @@ class MusicResolution:
     pins: tuple[tuple[Path, str, int], ...]
     missing_paths: tuple[Path, ...]
     research_cues: tuple[str | None, ...]
+    stereo: frozenset[Path] = frozenset()
 
 
 def resolve_music_bindings(
@@ -232,6 +246,8 @@ def resolve_music_bindings(
     missing: list[Path] = []
     research_cues: list[str | None] = []
     used: set[str] = set()
+    show_music = set(effective.get("introOutro", {}).get("musicSpanIds", []))
+    stereo_paths: set[Path] = set()
     ready_roles: set[str] = set()
     for ordinal, span in enumerate(spans, 1):
         if not isinstance(span, dict) or not isinstance(span.get("source"), dict):
@@ -294,7 +310,12 @@ def resolve_music_bindings(
                 "status": "missing",
             }
         else:
-            samples = inspect_music(path, source["contentHash"], research_cue=cue)
+            stereo = span_id in show_music
+            if stereo:
+                stereo_paths.add(path)
+            samples = inspect_music(
+                path, source["contentHash"], research_cue=cue, stereo=stereo
+            )
             if (
                 cue is not None
                 and samples != (selection["endMs"] - selection["startMs"]) * 48
@@ -317,7 +338,7 @@ def resolve_music_bindings(
                 "displayFilename": filename,
                 "status": "ready",
                 "sampleRate": 48000,
-                "channels": 1,
+                "channels": 2 if stereo else 1,
                 "durationSamples": samples,
             }
             pins.append((path, source["contentHash"], samples))
@@ -375,7 +396,12 @@ def resolve_music_bindings(
             )
         roles[key] = track_id
     return MusicResolution(
-        effective, paths, tuple(pins), tuple(missing), tuple(research_cues)
+        effective,
+        paths,
+        tuple(pins),
+        tuple(missing),
+        tuple(research_cues),
+        frozenset(stereo_paths),
     )
 
 
@@ -385,7 +411,10 @@ def verify_music_pins(resolution: MusicResolution) -> None:
     ):
         if cue is not None and not path.exists():
             raise research_music_error(cue, "Prepared Research Music is missing")
-        if inspect_music(path, expected_hash, research_cue=cue) != expected_samples:
+        samples = inspect_music(
+            path, expected_hash, research_cue=cue, stereo=path in resolution.stereo
+        )
+        if samples != expected_samples:
             if cue is not None:
                 raise research_music_error(
                     cue, "Prepared Research Music duration changed"

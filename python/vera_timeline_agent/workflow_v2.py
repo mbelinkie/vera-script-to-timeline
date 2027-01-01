@@ -33,6 +33,14 @@ from . import (
     table_native,
 )
 from .build_problems import BuildProblemCode
+from .intro_bubble_native import (
+    BubbleShot,
+    IntroBubbleError,
+    bubble_problem,
+    create_bubble_timeline,
+    require_fonts,
+    require_installed_title,
+)
 from .music_input import SOUND_LANES, highest_sound_lane
 from .ordinary_pdf_package import (
     NATIVE_REFUSAL,
@@ -61,6 +69,7 @@ from .resolve_studio_versions import (
     EDGE_WIPE_IDENTITIES,
     EXPANDED_STILL_OTIO_IDENTITIES,
     IMAGE_MOTION_IDENTITIES,
+    INTRO_OUTRO_IDENTITIES,
     OPENING_FADE_IDENTITIES,
     RESTRICTED_TRANSITION_IDENTITIES,
     ROW_AUDIO_IDENTITIES,
@@ -220,6 +229,8 @@ class VerifiedPackageV2:
     lower_third_badges: dict[str, BadgeBuildCopy] = field(default_factory=dict)
     # The script asked for a Swish that was built as a named Cut, so no plan names it.
     swish_cut: bool = False
+    # What Prep Media froze for the Intro and Outro, or empty (#2559).
+    intro_outro: dict[str, Any] = field(default_factory=dict)
 
 
 def _digest(payload: bytes) -> str:
@@ -746,6 +757,7 @@ def load_verified_package_v2(
             and diagnostic["message"].startswith("Swish ")
             for diagnostic in report.get("diagnostics", [])
         ),
+        intro_outro=dependencies.get("introOutro") or {},
     )
 
 
@@ -1593,14 +1605,18 @@ def _native_treatment_supported(
     return False
 
 
+def _has_image_motion(view: Mapping[str, Any]) -> bool:
+    return any(
+        isinstance(event.get("pictureTreatment"), Mapping)
+        and "imageMotion" in event["pictureTreatment"]
+        for event in cast(list[Mapping[str, Any]], view["events"])
+    )
+
+
 def _requires_native_otio(view: Mapping[str, Any]) -> bool:
     # Quote graphics can use direct placement when picture and audio allow it.
-    return any(
+    return _has_image_motion(view) or any(
         event.get("kind") in _SOUND_KINDS
-        or (
-            isinstance(event.get("pictureTreatment"), Mapping)
-            and "imageMotion" in event["pictureTreatment"]
-        )
         for event in cast(list[Mapping[str, Any]], view["events"])
     )
 
@@ -2723,6 +2739,11 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
 
     _require_existing_timeline = False
     _v2_transition_plans: tuple[Mapping[str, Any], ...] = ()
+    _v2_view_events: tuple[Mapping[str, Any], ...] = ()
+    _bubble: BubbleShot | None = None
+    _bubble_media_id: str | None = None
+    # The Intro's own timeline, and the same timeline as a clip.
+    _bubble_timeline_ids: tuple[str, str] | None = None
 
     def __init__(self, resolve: Any) -> None:
         super().__init__(resolve)
@@ -3357,8 +3378,15 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             raise WorkflowV2Error("delivery event source was not imported")
         source_range = event.get("sourceRange")
         record_range = cast(Mapping[str, int], event["recordRange"])
+        bubble = self._bubble if self._is_bubble(event) else None
         if source_range is None:
             source_start, source_duration = 0, record_range["durationFrames"]
+        elif bubble is not None:
+            # The Intro's own timeline counts in the animation's frames.
+            source_start = 0
+            source_duration = bubble.source_frames(
+                record_range["durationFrames"], self._timeline_fps()
+            )
         else:
             source_start, source_duration = _frame_range(
                 source_range, "delivery source range"
@@ -3451,7 +3479,11 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             self._read_or_configure_lower_third(event, item, configure=True)
         elif event["kind"] == "table":
             self._read_or_configure_table(event, item, configure=True)
-        expected_properties: dict[str, Any] = {}
+        elif event["kind"] in _SOUND_KINDS:
+            self._configure_native_music(event)
+        expected_properties: dict[str, Any] = self.expected_properties.get(
+            cast(str, event["id"]), {}
+        )
         bar_properties: dict[str, Any] = {}
         if event["kind"] == "source_audio":
             gain = cast(float, event["gainDb"])
@@ -3581,7 +3613,101 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         super().configure_tracks(tracks)
 
     def import_media(self, sources: Sequence[tuple[str, Path]]) -> None:
-        super().import_media(sources)
+        """Import the package, with the Intro's animation at its own rate."""
+        bubble = self._bubble
+        super().import_media(
+            sources
+            if bubble is None
+            else [
+                (key, bubble.animation if key == bubble.source_id else path)
+                for key, path in sources
+            ]
+        )
+
+    def _timeline_fps(self) -> Fraction:
+        return Fraction(*_frame_rate(self._v2_timeline))
+
+    def _is_bubble(self, event: Mapping[str, Any]) -> bool:
+        return self._bubble is not None and event.get("id") == self._bubble.event_id
+
+    def _bubble_needs(self) -> int:
+        """Animation frames under the first shot and the Swish that follows it."""
+        assert self._bubble is not None
+        event = next(
+            event
+            for event in self._v2_view_events
+            if event["id"] == self._bubble.event_id
+        )
+        spare = max(
+            (
+                plan["endFrame"] - plan["boundaryFrame"]
+                for plan in self._v2_transition_plans
+                if plan["disposition"] == "apply"
+                and plan.get("outgoingEventId") == self._bubble.event_id
+            ),
+            default=0,
+        )
+        return self._bubble.source_frames(
+            event["recordRange"]["durationFrames"] + spare, self._timeline_fps()
+        )
+
+    def create_bubble(self) -> None:
+        """Put the title over the animation, then use that timeline as the clip."""
+        bubble = self._bubble
+        assert bubble is not None
+        self.assert_current_target()
+        media = self.media_by_source[bubble.source_id]
+        try:
+            timeline = create_bubble_timeline(
+                self.resolve,
+                self.project,
+                self.pool,
+                media,
+                bubble,
+                self._bubble_needs(),
+            )
+        except IntroBubbleError as error:
+            raise WorkflowV2Error(str(error)) from error
+        clip = timeline.GetMediaPoolItem()
+        clip_id = clip.GetMediaId() if clip is not None else None
+        uid = timeline.GetUniqueId()
+        if not isinstance(clip_id, str) or not clip_id or not isinstance(uid, str):
+            raise WorkflowV2Error("the Intro's own timeline has no identity")
+        self._bubble_media_id = media.GetMediaId()
+        self._bubble_timeline_ids = (uid, clip_id)
+        self.media_by_source[bubble.source_id] = clip
+        self.media_id_by_source[bubble.source_id] = clip_id
+
+    def _support_timelines(self) -> int:
+        return 0 if self._bubble_timeline_ids is None else 1
+
+    def _bubble_discrepancies(self, item: Any) -> list[str]:
+        """Read the Intro's first shot back, inside and out."""
+        bubble = self._bubble
+        assert bubble is not None and self._bubble_timeline_ids is not None
+        found = [
+            timeline
+            for timeline in (
+                self.project.GetTimelineByIndex(index)
+                for index in range(1, self.project.GetTimelineCount() + 1)
+            )
+            if timeline.GetUniqueId() == self._bubble_timeline_ids[0]
+        ]
+        if len(found) != 1 or self._bubble_media_id is None:
+            return ["intro-timeline"]
+        try:
+            problem = bubble_problem(
+                found[0], self._bubble_media_id, bubble, self._bubble_needs()
+            )
+        except IntroBubbleError:
+            problem = "intro-title"
+        end = bubble.source_frames(item.GetDuration(False), self._timeline_fps())
+        if item.GetSourceStartFrame() != 0 or item.GetSourceEndFrame() not in (
+            end - 1,
+            end,
+        ):
+            return [*([problem] if problem else []), "event-source-range"]
+        return [problem] if problem else []
 
     def verify(self, view: Mapping[str, Any]) -> tuple[str, ...]:
         discrepancies: list[str] = []
@@ -3634,6 +3760,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 _native_otio_transport_tracks(view)
                 if background is not None
                 or getattr(self, "_native_otio_imported", False)
+                or any(event["kind"] in _SOUND_KINDS for event in view["events"])
                 else view["tracks"]
             )
             actual_track_counts: dict[str, int] = {}
@@ -3718,7 +3845,10 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         except WorkflowV2Error:
                             source_clock_rate = None
                         is_24fps_source_clock = source_clock_rate == (24, 1)
-                        qualified_source_clock = (
+                        bubble_item = self._is_bubble(event)
+                        if bubble_item:
+                            discrepancies.extend(self._bubble_discrepancies(item))
+                        qualified_source_clock = not bubble_item and (
                             (
                                 source_clock_rate == _QUALIFIED_FRACTIONAL_RATE
                                 or is_24fps_source_clock
@@ -3814,7 +3944,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                         event, item, transition_source_handles
                                     )
                         else:
-                            if source_range is not None:
+                            if source_range is not None and not bubble_item:
                                 expected_source_range = self.expected_source_ranges.get(
                                     event_id,
                                     (
@@ -4120,10 +4250,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 return
         timeline_item = self.timeline.GetMediaPoolItem()
         timeline_media_id = timeline_item.GetMediaId() if timeline_item else None
+        own_timelines = {timeline_media_id}
+        if self._bubble_timeline_ids is not None:
+            own_timelines.add(self._bubble_timeline_ids[1])
         media = [
             item
             for item in folder.GetClipList()
-            if item.GetMediaId() != timeline_media_id
+            if item.GetMediaId() not in own_timelines
         ]
         sources = cast(list[Mapping[str, Any]], view["sources"])
         if len(media) != len(sources):
@@ -4133,8 +4266,11 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         }
         for source in sources:
             media_id = self.media_id_by_source.get(cast(str, source["id"]))
-            actual_path = actual_by_id.get(media_id)
             expected_path = (self._v2_root / cast(str, source["path"])).resolve()
+            if self._bubble is not None and source["id"] == self._bubble.source_id:
+                media_id = self._bubble_media_id
+                expected_path = self._bubble.animation.resolve()
+            actual_path = actual_by_id.get(media_id)
             if (
                 not isinstance(actual_path, str)
                 or Path(actual_path).resolve() != expected_path
@@ -4813,6 +4949,41 @@ _MEASURED_212_TRANSITION_FRAMES = 24
 QUALIFIED_CLI_ROUTE = object()
 
 
+INTRO_OUTRO_REFUSAL = (
+    "The Intro and Outro can be built only in a new 24 fps project, with Studio "
+    "21.2.1 build 7 and Local scripting, through the supported CLI route."
+)
+
+
+def _bubble_shot(package: VerifiedPackageV2) -> BubbleShot | None:
+    """The Intro's first shot, from the package's own checked files."""
+    values = package.intro_outro.get("bubble")
+    if values is None:
+        return None
+    event = next(e for e in package.manifest["events"] if "introBubble" in e)
+    if event["sourceRange"]["startFrame"] != 0:
+        raise IntroBubbleError("The Intro's first shot must start at its first frame.")
+    stem = native_image_motion.native_still_stem(event["eventId"])
+    files = {
+        "sha256:" + _hash_regular(path, "Intro file")[0]: path
+        for path in (package.root / "Media/Intro").glob(f"{stem}.*")
+    }
+    animation = files.get(values["animationHash"])
+    picture = files.get(values["pictureHash"])
+    if animation is None or picture is None:
+        raise IntroBubbleError("The Intro's packaged files are incomplete.")
+    rate = values["animationRate"]
+    return BubbleShot(
+        event_id=event["eventId"],
+        source_id=event["provenance"]["sourceId"],
+        values=values,
+        animation=animation,
+        picture=picture,
+        rate=Fraction(rate["numerator"], rate["denominator"]),
+        frames=values["animationFrames"],
+    )
+
+
 def _plain_video_timeline(
     view: Mapping[str, Any], *, allow_row_audio: bool = False
 ) -> bool:
@@ -5239,7 +5410,15 @@ def run_workflow_delivery_v2(
         has_source_audio = any(
             event.get("kind") == "source_audio" for event in view["events"]
         )
+        direct_music = bool(package.intro_outro) or any(
+            is_swish(plan) and plan["disposition"] == "apply"
+            for plan in manifest.get("transitions", [])
+        )
         native_otio = _requires_native_otio(view)
+        if direct_music and not _has_image_motion(view):
+            # A Swish can't follow a whole-timeline import, so with one, or with an
+            # Intro or Outro, music is placed the way narration is (#2559).
+            native_otio = False
         source_audio_profile_qualified = _native_source_audio_profile_qualified(
             timeline,
             view,
@@ -5367,9 +5546,43 @@ def run_workflow_delivery_v2(
         version = getattr(connected, "version", None)
         build = getattr(connected, "build", None)
         connected_identity = (version, build)
-        graphic_background, skipped_backgrounds = graphic_background_native.select(
-            view, connected_identity, external_scripting
+        show_items = package.intro_outro.get("items", [])
+        show_bookends = {item["kind"] for item in show_items}
+        bookend_rows = {
+            row_id
+            for item in show_items
+            if isinstance(row_id := item.get("rowId"), str) and row_id
+        }
+        # Measured with the Intro's two Swishes, and separately with Outro alone.
+        combined_background_qualified = (
+            len(bookend_rows) == len(show_items)
+            and (
+                show_bookends == {"intro", "outro"}
+                or (show_bookends == {"outro"} and not direct_transitions)
+            )
+            and not native_otio
+            and existing_project is None
+            and qualified_route is QUALIFIED_CLI_ROUTE
+            and rate == (24, 1)
+            and (timeline["width"], timeline["height"]) == (1920, 1080)
+            and all(is_swish(plan) for plan in direct_transitions)
         )
+        if direct_music and not combined_background_qualified:
+            graphic_background = None
+            skipped_backgrounds = len(graphic_background_native.enabled_graphics(view))
+        else:
+            graphic_background, skipped_backgrounds = graphic_background_native.select(
+                view,
+                connected_identity,
+                external_scripting,
+                accept_segments=(
+                    graphic_background_native.direct_music_background_filter(
+                        view, direct_transitions, bookend_rows
+                    )
+                    if direct_music
+                    else None
+                ),
+            )
         if skipped_backgrounds:
             result["graphicBackgroundWarning"] = {
                 "code": "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
@@ -5394,14 +5607,17 @@ def run_workflow_delivery_v2(
             is_2997 and existing_project is not None
         ):
             settings.pop("timelineFrameRate", None)
+        accepted_identities = (
+            INTRO_OUTRO_IDENTITIES if package.intro_outro else BUILD_IDENTITIES
+        )
         if (
             edition != "studio"
             or not getattr(connected, "scripting_available", False)
             or getattr(connected, "suffix", "")
-            or connected_identity not in BUILD_IDENTITIES
+            or connected_identity not in accepted_identities
         ):
             result["refusal"] = unsupported_resolve_message(
-                edition, version, build, BUILD_IDENTITIES
+                edition, version, build, accepted_identities
             )
             if edition == "free" or (
                 edition == "studio"
@@ -5409,7 +5625,7 @@ def run_workflow_delivery_v2(
                 and build is not None
                 and (
                     getattr(connected, "suffix", "")
-                    or connected_identity not in BUILD_IDENTITIES
+                    or connected_identity not in accepted_identities
                 )
             ):
                 result["reasonCode"] = BuildProblemCode.UNSUPPORTED_RESOLVE
@@ -5420,6 +5636,7 @@ def run_workflow_delivery_v2(
             (package.swish_cut or any(is_swish(plan) for plan in transition_plans))
             and not native_otio
             and all(is_swish(plan) for plan in direct_transitions)
+            and not any(event["kind"] == "row_audio" for event in view["events"])
         )
         if (
             graphic_background is None
@@ -5565,6 +5782,36 @@ def run_workflow_delivery_v2(
                 raise WorkflowV2Error(
                     "native OTIO treatment lacks qualification on this Studio build"
                 )
+        if package.intro_outro and (
+            _frame_rate(timeline) != (24, 1)
+            or existing_project is not None
+            or external_scripting != "Local"
+            or qualified_route is not QUALIFIED_CLI_ROUTE
+        ):
+            result["refusal"] = INTRO_OUTRO_REFUSAL
+            raise WorkflowV2Error(INTRO_OUTRO_REFUSAL)
+        if package.intro_outro and (
+            native_otio
+            or has_bar_removal_candidate
+            or any(not is_swish(plan) for plan in direct_transitions)
+            or any(event["kind"] == "row_audio" for event in view["events"])
+        ):
+            result["refusal"] = (
+                "An Intro or Outro needs direct delivery with Swish or Cut and "
+                "cannot be combined with native OTIO, black-bar removal or row audio."
+            )
+            raise WorkflowV2Error(result["refusal"])
+        try:
+            bubble = _bubble_shot(package)
+            if bubble is not None:
+                require_fonts(
+                    resolve,
+                    bubble.values["title"],
+                    require_installed_title(bubble.values["title"]),
+                )
+        except IntroBubbleError as error:
+            result["refusal"] = str(error)
+            raise WorkflowV2Error(str(error)) from error
         if direct_transitions:
             try:
                 _require_native_transition_build(
@@ -5580,7 +5827,7 @@ def run_workflow_delivery_v2(
                 result["refusal"] = str(error)
                 raise
         # Keep the effect-specific recovery instructions above the version gate.
-        if connected_identity == STUDIO_21_2_1:
+        if connected_identity == STUDIO_21_2_1 and not package.intro_outro:
             try:
                 _require_studio_2121_build(
                     package,
@@ -5679,6 +5926,8 @@ def run_workflow_delivery_v2(
             cast(Any, adapter).lower_third_badges = package.lower_third_badges
         cast(Any, adapter)._v2_graphic_background = graphic_background
         cast(Any, adapter)._v2_transition_plans = transition_plans
+        cast(Any, adapter)._bubble = bubble
+        cast(Any, adapter)._v2_view_events = tuple(view["events"])
         cast(Any, adapter)._exclusive_narration_end = (
             connected_identity in SWISH_IDENTITIES
         )
@@ -5818,6 +6067,8 @@ def run_workflow_delivery_v2(
                 for source in view["sources"]
             ]
             mutate(adapter.import_media, sources, label="import package media")
+            if bubble is not None:
+                mutate(adapter.create_bubble, label="create the Intro bubble")
             mutate(
                 adapter.create_timeline,
                 attestation["timelineName"],
@@ -5825,8 +6076,9 @@ def run_workflow_delivery_v2(
             )
             mutate(
                 adapter.configure_tracks,
+                # Direct music and blur copies both need the gap tracks.
                 _native_otio_transport_tracks(view)
-                if graphic_background is not None
+                if has_music or graphic_background is not None
                 else view["tracks"],
                 label="configure tracks",
             )

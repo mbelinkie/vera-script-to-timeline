@@ -108,6 +108,7 @@ export interface MediaRequirementsInputV2 {
   compilerVersion?: CompilerDependenciesV2["compiler"]["version"];
   missingResolveTransitions?: CompilerDependenciesV2["missingResolveTransitions"];
   quietGapEvidence?: NonNullable<CompilerDependenciesV2["narrationQuietGapEvidence"]>;
+  introOutro?: NonNullable<CompilerDependenciesV2["introOutro"]>;
   defaults: AuthoringDefaultsV2;
   sourceDescriptors: readonly OccurrenceMediaResolutionV2[];
   frameRate: RationalRate;
@@ -1105,18 +1106,19 @@ function tableTemplateDiagnostics(document: ScriptDocumentV2, dependencies: Comp
   return diagnostics;
 }
 
-function introOutroBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+function introOutroBuildDiagnostics(document: ScriptDocumentV2, prepared?: CompilerDependenciesV2["introOutro"]): BuildDiagnosticV2[] {
   const diagnostics: BuildDiagnosticV2[] = [];
-  // #2559 replaces this with the Resolve build of the version each script records.
+  // Prep Media turns each saved item into clips, Swishes and music.
   for (const kind of ["intro", "outro"] as const) {
     const item = introOutroItemV2(document, kind);
-    if (item) diagnostics.push(diagnostic("INTRO_OUTRO_BUILD_UNAVAILABLE", `The Resolve build for the ${kind === "intro" ? "Intro" : "Outro"} is not available yet. Remove it to build this script, or build again once its Resolve build has landed.`, entity("block", item.rowId, "introOutro"), undefined, ["repair_document"]));
+    if (item && !prepared?.items.some((ready) => ready.kind === kind && ready.rowId === item.rowId && sameJson(ready.version, item.version)))
+      diagnostics.push(diagnostic("INTRO_OUTRO_BUILD_UNAVAILABLE", `The show's files for the ${kind === "intro" ? "Intro" : "Outro"} (${item.version.name}) are not in this Build. Run Prep Media with the show's files, or remove it to build this script.`, entity("block", item.rowId, "introOutro"), undefined, ["repair_document"]));
   }
   return diagnostics;
 }
 
-function introOutroCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
-  return introOutroBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: "/introOutro", ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
+function introOutroCompileDiagnostics(document: ScriptDocumentV2, prepared?: CompilerDependenciesV2["introOutro"]): CompileDiagnosticV2[] {
+  return introOutroBuildDiagnostics(document, prepared).map((item) => ({ code: item.code, message: item.message, jsonPath: "/introOutro", ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
 }
 
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
@@ -1218,6 +1220,11 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
   }
   let cursor = 0;
   const rows: ProgramRow[] = [];
+  const outro = introOutroItemV2(document, "outro");
+  const preparedOutro = outro && dependencies.introOutro?.items.find((item) => item.kind === "outro" && item.rowId === outro.rowId && sameJson(item.version, outro.version));
+  const minimumFrames = preparedOutro ? dependencies.introOutro?.outroMinimumFrames ?? 0 : 0;
+  const rowDuration = (block: NarrationBlockV2, audioFrames: number) =>
+    block.id === preparedOutro?.rowId && audioFrames > 0 ? Math.max(audioFrames, minimumFrames) : audioFrames;
   const preserveKnownSpine = (block: NarrationBlockV2, map: NarrationTokenTimingMapV2 | NarrationBoundaryEvidenceV1): void => {
     if (!map.audio) return;
     const durationFrames = durationFramesForSamples(map.audio.durationSamples, map.audio.sampleRate, dependencies.timeline.frameRate);
@@ -1296,7 +1303,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         if (start) tokenFrames.set(mark.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
       }
       const trim = narrationTrimV2(block, audio.audioHash);
-      const durationFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
+      const audioFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
+      const durationFrames = rowDuration(block, audioFrames);
       rows.push({ kind: "narration", block, map, startFrame: cursor, durationFrames, tokenFrames, tokenTimes });
       cursor = safe(BigInt(cursor) + BigInt(durationFrames), "timeline duration");
       continue;
@@ -1337,7 +1345,8 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         prior = start;
       });
       const trim = narrationTrimV2(block, audio.audioHash);
-      const durationFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
+      const audioFrames = trim.frames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (trim.startFrame ?? 0);
+      const durationFrames = rowDuration(block, audioFrames);
       if (durationFrames <= 0) throw new RangeError("narration audio collapses to zero frames");
       const audioDuration = frac(BigInt(audio.durationSamples), BigInt(audio.sampleRate));
       if (map.tokens.some((item) => {
@@ -1549,6 +1558,8 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
   const rows = buildTimedRows(document, dependencies, requireVerifiedMusicBinding).rows;
   const pairs: FrozenTransitionPair[] = [];
   const handles = new Map<string, TransitionHandles>();
+  /** Where the Swish into a clip ends and the one out of it starts. One clip can have both (#2559). */
+  const swishIn = new Map<string, number>(), swishOut = new Map<string, number>();
   const claimedBoundaries = new Set<number>();
   const usedIds = new Set<string>();
   const rate = dependencies.timeline.frameRate;
@@ -1620,9 +1631,16 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
       ...(decision.kind === "cut_insufficient_handles" ? { reason: `${edgeWipe || swish ? pair.effect : "Transition"} ${pair.id} (${pair.fromRowId} -> ${pair.toRowId}) at frame ${boundaryFrame}: ${decision.reason}` } : {}) };
     if (!spareOnly) pairs.push(frozen);
     if (decision.kind === "apply") {
-      if (handles.has(outgoing.payloadId) || handles.has(incoming.payloadId) || outgoing.payloadId === incoming.payloadId) throw new RangeError(`Transition ${pair.id} overlaps another occurrence handle reservation`);
-      if (outgoing.descriptor) handles.set(outgoing.payloadId, { pre: frac(0n, 1n), post: right ? recordDurationInSeconds(right, rate) : frac(0n, 1n) });
-      if (incoming.descriptor) handles.set(incoming.payloadId, { pre: left ? recordDurationInSeconds(left, rate) : frac(0n, 1n), post: frac(0n, 1n) });
+      const out = handles.get(outgoing.payloadId), into = handles.get(incoming.payloadId);
+      const clear = !out || swish && (swishIn.get(outgoing.payloadId) ?? Infinity) <= boundaryFrame - left;
+      const clearAfter = !into || swish && (swishOut.get(incoming.payloadId) ?? -1) >= boundaryFrame + right;
+      if (!clear || !clearAfter || outgoing.payloadId === incoming.payloadId) throw new RangeError(`Transition ${pair.id} overlaps another occurrence handle reservation`);
+      if (outgoing.descriptor) handles.set(outgoing.payloadId, { pre: out?.pre ?? frac(0n, 1n), post: right ? recordDurationInSeconds(right, rate) : frac(0n, 1n) });
+      if (incoming.descriptor) handles.set(incoming.payloadId, { pre: left ? recordDurationInSeconds(left, rate) : frac(0n, 1n), post: into?.post ?? frac(0n, 1n) });
+      if (swish) {
+        swishOut.set(outgoing.payloadId, boundaryFrame - left);
+        swishIn.set(incoming.payloadId, boundaryFrame + right);
+      }
     }
   }
   const opening = pairs.find((item) => item.fromPayloadId === undefined);
@@ -3676,14 +3694,18 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
   const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableTemplateDiagnostics(document, dependencies).map(item => ({
     code: item.code, message: item.message, jsonPath: `/overlayEvents/${item.entity.id ?? ""}/table/templateRevision`,
     ...(item.entity.id ? { entityId: item.entity.id } : {}),
-  })), ...introOutroCompileDiagnostics(document));
+  })), ...introOutroCompileDiagnostics(document, dependencies.introOutro));
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     const walls = document.activeDraft.blocks.filter(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
     const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
-    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableTemplateDiagnostics(document, dependencies), ...introOutroBuildDiagnostics(document), ...graphicBackgroundWarnings(document));
+    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableTemplateDiagnostics(document, dependencies), ...introOutroBuildDiagnostics(document, dependencies.introOutro), ...graphicBackgroundWarnings(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
+    const bubble = dependencies.introOutro?.bubble;
+    const opening = bubble && resolved.events.find((event) => event.kind === "primary_visual" && event.provenance.blockId === bubble.blockId);
+    if (bubble && !opening) return refuse({ code: "SOURCE_MAPPING_MISMATCH", message: "The Intro's first shot is not in this Build.", entityId: bubble.blockId });
+    if (opening) opening.introBubble = bubble;
     attachYouTubePages(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
     // Resolve authored anchors against the same recorded clock that owns the
@@ -3739,11 +3761,13 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     for (const row of resolved.timedRows) {
       if (row.kind !== "narration") continue;
       const provenanceEvidence = "verification" in row.map ? boundaryEvidenceOutputFieldsV2(row.map, sha256CanonicalJson(row.map)) : {};
-      const start = row.startFrame; const end = start + row.durationFrames;
-      // An accepted Resolve head trim starts the narration audio later in its source.
-      const { startFrame: head, ignored } = narrationTrimV2(row.block, row.map.audio!.audioHash);
+      const audio = row.map.audio!;
+      // The Outro picture may outlast its narration. The audio stays at its measured length.
+      const { startFrame: head, frames: trimFrames, ignored } = narrationTrimV2(row.block, audio.audioHash);
+      const audioFrames = trimFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate) - (head ?? 0);
+      const start = row.startFrame; const end = start + audioFrames;
       if (ignored) resolved.diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", ignored, entity("block", row.block.id, "resolveCut"), undefined, ["none"], "warning"));
-      const narrationSource = head === undefined ? null : { startFrame: head, endFrame: head + row.durationFrames };
+      const narrationSource = head === undefined ? null : { startFrame: head, endFrame: head + audioFrames };
       const eventId = stableId(`narration:${document.id}:${row.block.id}:${row.map.audio!.narrationAssetId}`);
       resolved.events.push({ eventId, kind: "narration", trackId: dependencies.roles.narrationTrackId, trackRole: "narration", recordRange: { startFrame: start, endFrame: end }, provenance: { documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: row.map.audio!.narrationAssetId, originalSourceHash: row.map.audio!.audioHash, deliveredSourceHash: row.map.audio!.audioHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version }, sourceRange: narrationSource, sourceTimeMapping: null, preparationBindingHash: null, audio: null });
     }
@@ -4158,6 +4182,7 @@ export function resolveMediaRequirementsV2(documentInput: unknown, input: MediaR
     const synthetic: CompilerDependenciesV2 = {
       schemaVersion: "compiler-dependencies/v2", build: { buildId: document.id, manifestId: document.id, reportId: document.id, buildClass: "preview" },
       document: { documentId: document.id, projectId: document.projectId, revision: 1, liveHeadSequence: document.liveHeadSequence, contentHash: document.liveContentHash, textHash: shaText(document.activeDraft.blocks.filter((item): item is NarrationBlockV2 => item.type === "narration").map((item) => item.text).join("\n")), settingsHash: input.defaults.settingsHash },
+      ...(input.introOutro ? { introOutro: input.introOutro } : {}),
       compiler: { version: input.compilerVersion ?? "compiler/v2", sourceHash: `sha256:${"0".repeat(64)}`, profileHash: `sha256:${"0".repeat(64)}` }, authoringDefaults: input.defaults,
       timeline: { frameRate: input.frameRate, width: 1, height: 1, audioSampleRate: 48000, startFrame: 0, durationFrames: 1 }, tracks: [{ id: "video", kind: "video", index: 1, name: "video" }],
       roles: { primaryRootTrackId: "video", childTrackIds: [], overlayTrackIds: [], presenterTrackId: "video", placeholderTrackId: "video", narrationTrackId: "video", sourceAudioTrackIds: [], markerTrackId: "video" }, narrationTimingMaps: [...input.timing], ...(input.boundaryEvidence ? { narrationBoundaryEvidence: [...input.boundaryEvidence] } : {}), ...(input.quietGapEvidence ? { narrationQuietGapEvidence: input.quietGapEvidence } : {}), occurrenceResolutions: [...input.sourceDescriptors], preparedMedia: [], presenterAlignmentResolutions: [],

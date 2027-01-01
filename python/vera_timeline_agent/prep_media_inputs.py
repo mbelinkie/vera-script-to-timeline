@@ -354,6 +354,15 @@ def _verify_still_output(
     return output_hash, probe
 
 
+def _sound_stream(descriptor: Json) -> int | None:
+    """Keep stream 1 for legacy cuts; a verified empty mapping means no sound."""
+    return (
+        None
+        if descriptor["sourceFrameMap"].get("sourceAudioStreamMappings") == []
+        else 1
+    )
+
+
 def _reuse_cut(
     source: Path,
     descriptor: Json,
@@ -368,7 +377,7 @@ def _reuse_cut(
         "sourceSnapshot": descriptor["sourceSnapshot"],
         "sourceFrameMap": descriptor["sourceFrameMap"],
         "videoStreamIndex": 0,
-        "audioStreamIndex": 1,
+        "audioStreamIndex": _sound_stream(descriptor),
         "requestedRange": requested_range,
         "targetRate": target_rate,
     }
@@ -852,7 +861,7 @@ def prepare_cut_inputs(
                 target,
                 authorization=authorization,
                 video_stream_index=0,
-                audio_stream_index=1,
+                audio_stream_index=_sound_stream(descriptor),
                 tools=tools,
             )
         binding = result.binding
