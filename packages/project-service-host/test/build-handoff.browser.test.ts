@@ -302,7 +302,7 @@ it("opens an unread request from the same project after collaboration reconnects
   }, h);
 }, 60_000);
 
-it.each(["quote", "table"] as const)("shows the unavailable background message for Tables only (%s)", async kind => {
+it.each(["quote", "table", "table with the effect off"] as const)("shows the unavailable background message for Tables only (%s)", async kind => {
   const h = await buildFixture();
   await studio(["The harbor bell rings twice at noon."], async ({ open }) => {
     await settings(h);
@@ -318,7 +318,7 @@ it.each(["quote", "table"] as const)("shows the unavailable background message f
         table: { templateRevision: EV24_TABLE_SETTING_HASH, values: { title: "Harbor schedule", tableData: [["Time"], ["Noon"]],
           layout: "auto", highlightRows: [], tableTextSize: 60, shrinkToFit: false } } satisfies NonNullable<OverlayEventV2["table"]>,
       }),
-      backgroundEffect: { enabled: true, blur: .015, darken: .4 } });
+      backgroundEffect: { enabled: kind !== "table with the effect off", blur: .015, darken: .4 } });
     await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
     const words = "The blurred and darkened background behind 1 graphic isn’t available in Resolve yet. The build leaves the background as it is.";
     const shown = async (page: Page) => {

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from collections.abc import Mapping
 from fractions import Fraction
 from typing import Any
@@ -7,10 +9,13 @@ from vera_timeline_agent.graphic_background_native import (
     GraphicBackgroundError,
     composition,
     envelope,
+    is_copy,
+    observed_plan,
     plan,
     select,
     source_trim,
     supports,
+    verify,
     zoom_inputs,
 )
 from vera_timeline_agent.native_image_motion import DEFAULT_IMAGE_MOTION
@@ -194,3 +199,122 @@ def test_only_deliverable_boxes_are_counted_as_placed() -> None:
     assert segment.graphic is good
     assert source_trim(segment, 2, Fraction(30), Fraction(24)) == (67, 102)
     assert select(blocked, ("21.2.0", "6"), "Local") == (None, 6)
+
+
+class NativeClip:
+    """The Resolve clip reads that identify and verify a background copy."""
+
+    def __init__(
+        self, uid: str, start: int, end: int, media: str, *, source: int = 0
+    ) -> None:
+        self.uid, self.start, self.end, self.media = uid, start, end, media
+        self.source = source
+        self.tools: set[str] = set()
+        self.links: list[NativeClip] = []
+
+    def GetUniqueId(self) -> str:
+        return self.uid
+
+    def GetType(self) -> str:
+        return "clip"
+
+    def GetStart(self, _subframe: bool) -> int:
+        return self.start
+
+    def GetDuration(self, _subframe: bool) -> int:
+        return self.end - self.start
+
+    def GetSourceStartFrame(self) -> int:
+        return self.source
+
+    def GetMediaPoolItem(self) -> NativeClip:
+        return self
+
+    def GetMediaId(self) -> str:
+        return self.media
+
+    def GetClipProperty(self, name: str) -> str:
+        assert name == "FPS"
+        return "24"
+
+    def GetFusionCompCount(self) -> int:
+        return 1 if self.tools else 0
+
+    def GetFusionCompByIndex(self, _index: int) -> NativeClip:
+        return self
+
+    def FindTool(self, name: str) -> str | None:
+        return name if name in self.tools else None
+
+    def GetLinkedItems(self) -> list[NativeClip]:
+        return self.links
+
+
+class NativeTimeline:
+    def __init__(self, lanes: dict[int, list[NativeClip]]) -> None:
+        self.lanes = lanes
+
+    def GetTrackCount(self, _kind: str) -> int:
+        return 4
+
+    def GetItemListInTrack(self, _kind: str, index: int) -> list[NativeClip]:
+        return self.lanes.get(index, [])
+
+
+def delivered() -> tuple[dict[str, Any], NativeTimeline, NativeClip, NativeClip]:
+    picture = {**event("clip", "picture", 0, 100), "sourceId": "video"}
+    authored = view(picture, event("quote", "graphic", 30, 70, graphic=True))
+    authored["sources"] = [{"id": "video", "kind": "video"}]
+    authored["timeline"] = {"frameRate": {"numerator": 24, "denominator": 1}}
+    quote = NativeClip("quote", 30, 70, "title")
+    copy = NativeClip("copy", 30, 70, "video", source=42)
+    copy.tools = {"VERABackgroundDarken"}
+    quote.links, copy.links = [copy], [quote]
+    lanes = {1: [NativeClip("clip", 0, 100, "video", source=12)], 3: [copy], 4: [quote]}
+    return authored, NativeTimeline(lanes), quote, copy
+
+
+def test_readback_identifies_the_linked_copy() -> None:
+    authored, timeline, quote, copy = delivered()
+    assert is_copy(copy)
+    assert not is_copy(quote)
+    placement = observed_plan(authored, timeline)
+    assert placement is not None
+    assert verify(placement, authored, timeline) == {"copy"}
+    copy.tools = {"SomeoneElsesEffect"}
+    assert not is_copy(copy)
+    assert observed_plan(authored, timeline) is None
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("missing", "inventory differs"),
+        ("duplicate", "inventory differs"),
+        ("trimmed", "source, range or comp differs"),
+        ("other media", "source, range or comp differs"),
+        ("other source frame", "source, range or comp differs"),
+        ("no effect", "source, range or comp differs"),
+        ("unlinked", "links differ"),
+    ],
+)
+def test_verification_refuses_a_changed_copy(change: str, message: str) -> None:
+    authored, timeline, quote, copy = delivered()
+    placement = observed_plan(authored, timeline)
+    assert placement is not None
+    if change == "missing":
+        timeline.lanes[3] = []
+    elif change == "duplicate":
+        timeline.lanes[3] = [copy, copy]
+    elif change == "trimmed":
+        copy.end -= 1
+    elif change == "other media":
+        copy.media = "another video"
+    elif change == "other source frame":
+        copy.source += 1
+    elif change == "no effect":
+        copy.tools = set()
+    else:
+        quote.links = copy.links = []
+    with pytest.raises(GraphicBackgroundError, match=message):
+        verify(placement, authored, timeline)

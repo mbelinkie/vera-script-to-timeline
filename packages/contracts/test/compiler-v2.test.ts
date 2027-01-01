@@ -311,15 +311,15 @@ describe("EV24 Table compilation", () => {
     expect(compileTimelineV2(doc, deps)).toEqual(compiled);
   });
 
-  it("reports the background effect for tables as unavailable in Resolve", () => {
+  it.each([true, false])("reports a Table background as unavailable in Resolve only when it is on (%s)", (enabled) => {
     const { doc, deps, overlay } = tableFixture();
-    overlay.backgroundEffect = { enabled: true, blur: .015, darken: .4 };
+    overlay.backgroundEffect = { enabled, blur: .015, darken: .4 };
     const compiled = compileTimelineV2(doc, deps);
     if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
-    expect(compiled.report.diagnostics).toContainEqual(expect.objectContaining({
+    expect(compiled.report.diagnostics).toEqual(enabled ? [expect.objectContaining({
       code: "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
       severity: "warning",
-    }));
+    })] : []);
   });
 
   it.each([undefined, null, digest("wrong Table setting")])("refuses a missing or wrong installed pin (%s)", (pin) => {

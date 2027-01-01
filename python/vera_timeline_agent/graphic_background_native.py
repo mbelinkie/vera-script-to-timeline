@@ -189,6 +189,14 @@ def _rate(rate: Mapping[str, int]) -> Fraction:
     return Fraction(rate["numerator"], rate["denominator"])
 
 
+def is_copy(item: Any) -> bool:
+    """Recognize a VERA copy by its comp, wherever an editor moved or trimmed it."""
+    if item.GetType() == "transition" or item.GetFusionCompCount() != 1:
+        return False
+    comp = item.GetFusionCompByIndex(1)
+    return comp is not None and comp.FindTool("VERABackgroundDarken") is not None
+
+
 def observed_plan(view: Mapping[str, Any], timeline: Any) -> Placement | None:
     """Find delivered groups by copy comps; verify every segment and link."""
     try:
@@ -201,10 +209,7 @@ def observed_plan(view: Mapping[str, Any], timeline: Any) -> Placement | None:
     starts = set()
     for item in timeline.GetItemListInTrack("video", placement.lane):
         start = item.GetStart(False)
-        if start not in candidate_starts or item.GetType() == "transition":
-            continue
-        comp = item.GetFusionCompByIndex(1) if item.GetFusionCompCount() == 1 else None
-        if comp is not None and comp.FindTool("VERABackgroundDarken") is not None:
+        if start in candidate_starts and is_copy(item):
             starts.add(start)
     delivered = {
         segment.graphic["id"]
@@ -509,14 +514,12 @@ def verify(placement: Placement, view: Mapping[str, Any], timeline: Any) -> set[
         picture = _item(view, timeline, segment.picture)
         media = item.GetMediaPoolItem()
         start, _, still = _copy_trim(segment, picture, view)
-        comp = item.GetFusionCompByIndex(1) if item.GetFusionCompCount() == 1 else None
         if (
             item.GetDuration(False) != segment.end - segment.start
             or media is None
             or media.GetMediaId() != picture.GetMediaPoolItem().GetMediaId()
             or (not still and item.GetSourceStartFrame() != start)
-            or comp is None
-            or comp.FindTool("VERABackgroundDarken") is None
+            or not is_copy(item)
         ):
             raise GraphicBackgroundError(
                 "Graphic background source, range or comp differs"
