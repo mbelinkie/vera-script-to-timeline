@@ -861,6 +861,20 @@ test("unrelated presses do not delay typing reconciliation", async () => {
   }
 });
 
+test("#2519 a native credit label press keeps the mounted card until its click", async () => {
+  const s = setup(), e = historyEvents(s);
+  const credit = { closest: selector => selector === ".z32-still-credit" ? {} : null };
+  await s.type();
+  e.emit("pointerdown", { target: credit });
+  await s.blur();
+  assert.deepEqual(s.draws, [], "typing blur must not detach the pressed label before click");
+  e.emit("pointerup");
+  e.emit("click");
+  await e.tick();
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  e.dispose();
+});
+
 test("no dirty typing means no redraw; later focus change suppresses old Escape restoration", async () => {
   const s = setup();
   await s.edits.holdBlurRefresh()();

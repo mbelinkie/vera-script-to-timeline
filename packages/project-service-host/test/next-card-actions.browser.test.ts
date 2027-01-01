@@ -457,6 +457,49 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
   });
 }, 120_000);
 
+it("#2519 the first credit label click after typing saves the same still and Undo keeps the words", async () => {
+  await withClip(async ({ h, rows, open }) => {
+    const rowId = rows[0]!, before = await saved(h);
+    const document = structuredClone(before.document), row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Missing row");
+    const slot = row.primaryVisualSequence!.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing still slot");
+    slot.payload = creditStill(slot.payload.payloadId);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document,
+    });
+    const page = await openCard(open, "editor");
+    const card = page.locator(`[data-z32-row="${rowId}"][data-z32-occurrence="${slot.id}"]`);
+    const label = card.locator(".z32-still-credit");
+    const checkbox = label.getByRole("checkbox");
+    await label.waitFor();
+    expect(await checkbox.isChecked()).toBe(false);
+    const currentRow = async () => {
+      const found = (await saved(h)).document.activeDraft.blocks.find(item => item.id === rowId);
+      if (found?.type !== "narration") throw new Error("Missing saved narration");
+      return found;
+    };
+    await caret(page, rowId, row.text.length);
+    await page.keyboard.type(" today");
+    await expect.poll(async () => (await currentRow()).text, poll).toBe(row.text + " today");
+    const typed = await saved(h), typedRow = await currentRow();
+    expect(await page.locator(`[data-prose="${rowId}"]`).evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+    // A real label click, with time for blur reconciliation between down and up.
+    // Do not retry the gesture or click a replacement checkbox.
+    await label.click({ delay: 150 });
+    await expect.poll(async () => (await currentRow()).primaryVisualSequence?.slots[0], poll)
+      .toMatchObject({ id: slot.id, payload: { ...slot.payload, showResearchStillCredit: true } });
+    await expect.poll(async () => (await saved(h)).revision, poll).toBe(typed.revision + 1);
+    expect((await currentRow()).tokens).toEqual(typedRow.tokens);
+    await expect.poll(() => checkbox.isChecked(), poll).toBe(true);
+    await undo(page);
+    await expect.poll(async () => (await currentRow()).primaryVisualSequence?.slots, poll)
+      .toEqual(typedRow.primaryVisualSequence?.slots);
+    expect((await currentRow()).text).toBe(typedRow.text);
+    expect((await saved(h)).revision).toBe(typed.revision + 2);
+  });
+}, 120_000);
+
 it("#2519 a Research still credit saves, reloads, turns off and undoes once", async () => {
   await withClip(async ({ h, rows, open }) => {
     const rowId = rows[0]!, before = await saved(h);
