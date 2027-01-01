@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { captureLibraryWords, refreshLibraryWords, selectedInRange, selectedPointRange, setLibraryTrimOwner, libraryTrimMemory, libraryTrimForIntent, warnLibraryPlacement, clearLibraryPlacementWarning, refreshLibraryButtons } from "../../packages/project-service-host/browser/next/z41-library-selection.js";
+import { trackLibraryWords, captureLibraryWords, refreshLibraryWords, selectedInRange, selectedPointRange, setLibraryTrimOwner, libraryTrimMemory, libraryTrimForIntent, warnLibraryPlacement, clearLibraryPlacementWarning, refreshLibraryButtons } from "../../packages/project-service-host/browser/next/z41-library-selection.js";
 import { trimKey } from "../../packages/project-service-host/browser/next/z55-library-trim-model.js";
 const id = n => "aaaaaaaa-bbbb-4ccc-8ddd-" + String(n).padStart(12, "0");
 const fixture = () => ({ id: id(20), projectId: id(21), activeDraft: { blocks: [{
@@ -85,4 +85,43 @@ test("an unopened Library card proposes its actor-scoped saved trim after reload
     { ok: true, trim: { mediaReferenceId: id(40), startFrame: 4, endFrame: 80 } });
   setLibraryTrimOwner(document, id(31), model);
   assert.deepEqual(await libraryTrimForIntent(document, model, { kind: "library-gap", source }), { ok: true });
+});
+
+// Model the native event order: pointerdown clears, mouseup still reports the
+// old Range, selectionchange finally reports the collapsed caret.
+test("explicit clear rejects stale native reads but permits a fresh selection and redraw retention", () => {
+  const model = fixture();
+  const fragment = textContent => ({ textContent, querySelectorAll: () => [] });
+  const document = {
+    createRange: () => ({ selectNodeContents() {}, setEnd(_node, offset) { this.offset = offset; },
+      cloneContents() { return fragment("same same".slice(0, this.offset)); } }),
+    getSelection: () => selection,
+  };
+  const prose = { nodeType: 1, ownerDocument: document, getAttribute: () => id(1),
+    closest: selector => selector === "[data-prose]" ? prose : null, cloneNode: () => fragment("same same") };
+  const node = { parentElement: prose };
+  const range = () => ({ startContainer: node, endContainer: node, startOffset: 5, endOffset: 9, getBoundingClientRect: () => ({}) });
+  let live = range();
+  const selection = { rangeCount: 1, get isCollapsed() { return live.startOffset === live.endOffset; }, getRangeAt: () => live };
+  const root = { contains: element => element === prose };
+  document.activeElement = prose;
+  setLibraryTrimOwner(document, id(30), model);
+  const read = options => trackLibraryWords(document, root, model, options);
+  assert.equal(read().target.range.startTokenId, id(4));
+  assert.equal(read({ clear: true }), null);
+  assert.equal(read(), null, "mouseup must not resurrect the old native range");
+  live.endOffset = 5;
+  assert.equal(read(), null, "native collapse stays cleared");
+  live = range();
+  assert.equal(read().target.range.startTokenId, id(4), "same words may be selected again");
+  document.activeElement = {};
+  live.endOffset = 5;
+  assert.equal(read().target.range.startTokenId, id(4), "Library focus retains the exact words");
+  document.activeElement = prose;
+  live = range();
+  assert.ok(read());
+  assert.equal(read({ clear: true }), null);
+  live.startOffset = 0;
+  live.endOffset = 4;
+  assert.equal(read().target.range.startTokenId, id(3), "a mutated live range is a new selection");
 });

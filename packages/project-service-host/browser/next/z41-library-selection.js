@@ -5,6 +5,7 @@ import { proseRange, readSelection } from "./z51-selection-toolbar.js";
 import { storedTrimChoice, trimKey } from "./z55-library-trim-model.js";
 
 const kept = new WeakMap();
+const clearedNative = new WeakMap();
 const trimOwners = new WeakMap();
 const refusals = new WeakMap();
 const trimIdentity = (source, model) => JSON.stringify([model.projectId, model.id, source.projectId, source.clipId, source.clipVersion]);
@@ -15,6 +16,7 @@ export function setLibraryTrimOwner(document, actorId, model) {
   const previous = trimOwners.get(document);
   if (previous?.key !== key) {
     if (previous) kept.delete(document);
+    clearedNative.delete(document);
     refusals.delete(document);
     trimOwners.set(document, { key, actorId, clips: new Map() });
   }
@@ -118,14 +120,31 @@ export function libraryWordsStale(document, model) {
   return !!held && model?.projectId === held.target.row.projectId && model?.id === held.target.row.documentId && !libraryWords(document, model);
 }
 
+// Pointer/key handlers clear before the browser applies its default selection
+// change. Mouseup/focus observers may still see the old range in that interval.
+// Do not recapture that exact live range; a changed range or collapsed caret
+// ends suppression. Ordinary redraws and Library focus still retain words.
+function nativeRangeBasis(selection) {
+  if (!selection?.rangeCount || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0);
+  return [range, range.startContainer, range.startOffset, range.endContainer, range.endOffset];
+}
+
 export function trackLibraryWords(document, root, model, { clear = false, readNative = true } = {}) {
   if (clear) {
+    const basis = nativeRangeBasis(document.getSelection());
+    if (basis) clearedNative.set(document, basis);
+    else clearedNative.delete(document);
     kept.delete(document);
     refusals.delete(document);
     for (const entry of trimOwners.get(document)?.clips.values() ?? []) delete entry.selected;
   }
   else if (readNative && root && model && root.contains(document.activeElement)) {
-    const hit = readSelection(root, document.getSelection(), { caret: true });
+    const selection = document.getSelection();
+    const before = clearedNative.get(document), now = nativeRangeBasis(selection);
+    const unchanged = before && now && before.every((value, index) => value === now[index]);
+    if (!unchanged) clearedNative.delete(document);
+    const hit = unchanged ? null : readSelection(root, selection, { caret: true });
     if (hit) {
       const held = hit.target && captureLibraryWords(model, hit.target);
       if (held) {

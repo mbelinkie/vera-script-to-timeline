@@ -235,10 +235,26 @@ async function assertPlacementSelection(next, saved) {
   const geometry = cards => cards.map(({ text: _text, ...card }) => card);
   assert.deepEqual(geometry(selected), geometry(before), "selecting narration does not move any Library control");
   // A native caret gesture clears the retained selection without writing.
+  const assertCleared = async () => {
+    await next.waitForFunction(rowId => {
+      const selection = document.getSelection();
+      return selection?.rangeCount === 1 && selection.isCollapsed &&
+        document.activeElement?.closest("[data-prose]")?.getAttribute("data-prose") === rowId &&
+        [...document.querySelectorAll("[data-z41-card] [data-fplace]")].every(button =>
+          button.textContent === "Place in script…" && !button.hasAttribute("data-library-selected"));
+    }, row.id);
+    assert.deepEqual(await placementGeometry(next), before, "clearing selection restores labels only");
+  };
   await selectText(next, prose, words[1].startOffset, words[1].startOffset);
+  await assertCleared();
+  // The same words can be selected anew, and an unmodified navigation key
+  // also clears them without shifting any control.
+  await selectText(next, prose, words[1].startOffset, words[2].endOffset);
   await next.waitForFunction(() => [...document.querySelectorAll("[data-z41-card] [data-fplace]")]
-    .every(button => button.textContent === "Place in script…"));
-  assert.deepEqual(await placementGeometry(next), before, "clearing selection restores labels only");
+    .every(button => button.getAttribute("data-library-selected") === "true"));
+  assert.deepEqual(await placementGeometry(next), selected, "native reselection restores the same labels and geometry");
+  await next.keyboard.press("ArrowRight");
+  await assertCleared();
 }
 async function assertKeyboard(control) {
   const style = await controlStyle(control);
