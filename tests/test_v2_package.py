@@ -23,6 +23,7 @@ from issue177_package_fixture import (
     set_editor_note,
 )
 from vera_timeline_agent import native_image_motion, v2_package, workflow_v2
+from vera_timeline_agent.build_compiler_bridge import invoke_bridge
 from vera_timeline_agent.build_timeline_once import (
     CompileResult,
     PreparedInputs,
@@ -72,9 +73,12 @@ def _music_package_case(
     pin_mode: str | None = None,
     fade_out: tuple[int, int] | None = None,
     scenario: str = "default",
+    recompile_ready: bool = False,
 ) -> tuple[Any, str, str]:
     """A real 48 kHz mono PCM bed under a synthetic program row."""
-    case = make_package_case(tmp_path, scenario=scenario)
+    case = make_package_case(
+        tmp_path, scenario=scenario, recompile_ready=recompile_ready
+    )
     document = json.loads(case.document_path.read_text())
     dependencies = json.loads(case.dependencies_path.read_text())
     manifest = json.loads(case.manifest_path.read_text())
@@ -420,10 +424,10 @@ def _speech_overlap_warning(span_id: str) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("role", "settings", "fades", "mutation", "error"),
     [
-        ("music", {}, (12, 12), None, None),
+        ("music", {}, (12, 11), None, None),
         ("music", {"fadeInMs": 0}, (0, 12), None, None),
         ("music", {"fadeInFrames": 6}, (6, 12), None, None),
-        ("music", {"fadeOutMs": 1000}, (0, 24), None, None),
+        ("music", {"fadeOutMs": 1000}, (0, 23), None, None),
         ("ambience", {}, (10, 10), None, None),
         ("effects", {}, (0, 0), None, None),
         ("dialogue", {}, (0, 0), None, None),
@@ -515,6 +519,126 @@ def test_signed_treatment_checks_default_fades_and_speech_warning(
     else:
         with pytest.raises(V2PackageError, match=error):
             case.build()
+
+
+@pytest.mark.parametrize("variant", ["valid", "altered", "missing", "without_opt_in"])
+def test_signed_ducking_curve_and_resolve_refusal(tmp_path: Path, variant: str) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", pin_mode="word"
+    )
+    paths = (
+        case.document_path,
+        case.dependencies_path,
+        case.manifest_path,
+        case.report_path,
+    )
+    document, dependencies, manifest, report = [
+        json.loads(path.read_text()) for path in paths
+    ]
+    if variant != "without_opt_in":
+        dependencies["rowAudioDucking"] = "speech-v1"
+    event = next(event for event in manifest["events"] if event["eventId"] == event_id)
+    points = [
+        {"frameOffset": 0, "gainMilliDb": -18_000},
+        {"frameOffset": 24, "gainMilliDb": -18_000},
+    ]
+    if variant != "missing":
+        event["music"]["levelPoints"] = points
+    if variant == "altered":
+        points[1]["gainMilliDb"] += 1
+    _refresh_document_closure(document, dependencies, manifest, report)
+    for path, value in zip(
+        paths, (document, dependencies, manifest, report), strict=True
+    ):
+        path.write_bytes(canonical_json_bytes(value))
+
+    if variant != "valid":
+        with pytest.raises(
+            V2PackageError, match="level points differ from frozen ducking"
+        ):
+            case.build()
+        return
+
+    built = case.build()
+    verify_v2_package(built.project_root)
+    receipt = (
+        built.project_root / BUILD_DIRECTORY / built.build_id / VERIFICATION_FILENAME
+    )
+    assert json.loads(receipt.read_bytes())["status"] == "awaiting_resolve_check"
+    attestation = tmp_path / "ducking-delivery.json"
+    with pytest.raises(
+        workflow_v2.WorkflowV2Error,
+        match="Resolve delivery does not yet support audio ducking",
+    ):
+        attest_package_v2(built.project_root, attestation)
+    assert not attestation.exists()
+
+
+def test_compiled_ducking_curve_packages_when_cue_ends_during_return(
+    tmp_path: Path,
+) -> None:
+    case, event_id, _ = _music_package_case(
+        tmp_path, scenario="root-child-overlay-return", recompile_ready=True
+    )
+    document = json.loads(case.document_path.read_bytes())
+    dependencies = json.loads(case.dependencies_path.read_bytes())
+    # Extend the program past the 96-frame narration so the cue can end mid-ramp.
+    document["activeDraft"]["blocks"].append(
+        {
+            "type": "visual_only",
+            "id": _stable_id("ducking-tail-row"),
+            "orderKey": "z0",
+            "version": 1,
+            "payload": {
+                "kind": "visual",
+                "payloadId": _stable_id("ducking-tail-payload"),
+                "pictureKind": "intentional_placeholder",
+                "source": {
+                    "kind": "intentional_placeholder",
+                    "text": "Visual-only tail",
+                },
+                "audioPolicy": "mute",
+                "framingPolicy": "contain",
+            },
+            "visualOnlyTiming": {"kind": "visual_only", "durationOverrideMs": 1000},
+        }
+    )
+    document["rowAudioSpans"][0]["timing"] = {
+        "sourceInFrame": 0,
+        "timelineIn": {"kind": "frame", "frame": 48},
+        "timelineOut": {"kind": "frame", "frame": 105},
+    }
+    timeline = dependencies["timeline"]
+    timeline["durationFrames"] = 120
+    dependencies["rowAudioDucking"] = "speech-v1"
+    manifest = json.loads(case.manifest_path.read_bytes())
+    report = json.loads(case.report_path.read_bytes())
+    _refresh_document_closure(document, dependencies, manifest, report)
+    case.document_path.write_bytes(canonical_json_bytes(document))
+    case.dependencies_path.write_bytes(canonical_json_bytes(dependencies))
+
+    compiled = invoke_bridge(
+        "compile", case.document_path, case.dependencies_path
+    ).result
+    assert compiled["report"]["status"] == "ready", compiled["report"]["diagnostics"]
+    case.manifest_path.write_text(compiled["manifestJson"])
+    case.report_path.write_text(compiled["reportJson"])
+    events = compiled["manifest"]["events"]
+    music = next(event["music"] for event in events if event["eventId"] == event_id)
+    assert music["levelPoints"] == [
+        {"frameOffset": 0, "gainMilliDb": -18_000},
+        {"frameOffset": 48, "gainMilliDb": -18_000},
+        {"frameOffset": 57, "gainMilliDb": -13_500},
+    ]
+    slate = next(event for event in events if event["kind"] == "placeholder")
+    slate_path = tmp_path / "tail.png"
+    slate_path.write_bytes(
+        _render_slate("Visual-only tail", timeline["width"], timeline["height"])
+    )
+    case.media_paths[f"event:{slate['eventId']}"] = slate_path
+
+    built = case.build()
+    verify_v2_package(built.project_root)
 
 
 @pytest.mark.parametrize("gain", [-12, -24])
@@ -864,7 +988,9 @@ def test_dialogue_signed_word_range_and_native_refusal(
     [
         ("root-child-overlay-return", "word", (500, 12), (24, 24), (10, 24)),
         ("root-child-overlay-return", "row", (3000, 72), (0, 96), (0, 96)),
-        ("intentional-slate", "row", (3000, 75), (0, 75), (0, 75)),
+        # A fade over the whole cue: Resolve holds length - 1 frames of fades,
+        # so the 6-frame fade-in leaves 68 of 75 (#1194).
+        ("intentional-slate", "row", (3000, 68), (0, 75), (0, 75)),
     ],
 )
 def test_music_package_delivers_exact_pins_and_explicit_fades(
@@ -980,6 +1106,143 @@ def test_matched_music_package_checks_visual_range(
         path.write_bytes(canonical_json_bytes(value))
     with pytest.raises(V2PackageError, match="signed visual match"):
         case.build()
+
+
+@pytest.mark.slow
+def test_short_spoken_outro_packages_music_through_the_picture_tail(
+    tmp_path: Path,
+) -> None:
+    case, event_id, source_id = _music_package_case(
+        tmp_path, scenario="editor-note-marker", recompile_ready=True
+    )
+    document = json.loads(case.document_path.read_bytes())
+    dependencies = json.loads(case.dependencies_path.read_bytes())
+    opening = document["activeDraft"]["blocks"][0]
+    ending = copy.deepcopy(opening)
+    ending.update(id=_stable_id("short-outro-row"), orderKey="z0")
+    ending["tokens"][0]["id"] = _stable_id("short-outro-word")
+    sequence = ending["primaryVisualSequence"]
+    sequence["id"] = _stable_id("short-outro-sequence")
+    slot = sequence["slots"][0]
+    slot["id"] = _stable_id("short-outro-slot")
+    slot["payload"]["payloadId"] = _stable_id("short-outro-picture")
+    document["activeDraft"]["blocks"].append(ending)
+    picture = copy.deepcopy(dependencies["occurrenceResolutions"][0])
+    picture.update(
+        payloadId=slot["payload"]["payloadId"],
+        owner={
+            "kind": "primary_slot",
+            "sequenceId": sequence["id"],
+            "slotId": slot["id"],
+        },
+    )
+    dependencies["occurrenceResolutions"].append(picture)
+
+    timing = copy.deepcopy(dependencies["narrationTimingMaps"][0])
+    timing.update(
+        blockId=ending["id"], narrationAssetId=_stable_id("short-outro-audio")
+    )
+    timing["tokens"][0]["tokenId"] = ending["tokens"][0]["id"]
+    narration = tmp_path / "outro-narration.wav"
+    with wave.open(str(narration), "wb") as writer:
+        writer.setparams((1, 2, 48_000, 0, "NONE", "not compressed"))
+        writer.writeframes(bytes(48_000 * 2))
+    timing["audioHash"] = "sha256:" + sha256(narration)
+    timing["audio"].update(
+        narrationAssetId=timing["narrationAssetId"],
+        audioHash=timing["audioHash"],
+        durationSamples=48_000,
+    )
+    dependencies["narrationTimingMaps"].append(timing)
+    case.media_paths[f"source:{timing['narrationAssetId']}"] = narration
+
+    # The real compiler gets the same frozen minimum as an Outro prepared for 96
+    # frames. Its narration is 24 frames and the first row is 96 frames.
+    version = {"id": "test-show", "name": "Test show"}
+    word = opening["tokens"][0]
+    span = document["rowAudioSpans"][0]
+    document["introOutro"] = [
+        {
+            "id": _stable_id("short-outro"),
+            "kind": "outro",
+            "rowId": ending["id"],
+            "version": version,
+            "musicStart": {
+                "blockId": opening["id"],
+                "tokenId": word["id"],
+                "quotedWord": word["value"],
+                "wordsBefore": 0,
+                "followingTokenIds": [],
+                "nextBlockId": ending["id"],
+            },
+        }
+    ]
+    dependencies["introOutro"] = {
+        "items": [{"kind": "outro", "rowId": ending["id"], "version": version}],
+        "musicSpanIds": [span["id"]],
+        "outroMinimumFrames": 96,
+    }
+    dependencies["timeline"]["durationFrames"] = 192
+    bed = case.media_paths[f"source:{source_id}"]
+    with wave.open(str(bed), "wb") as writer:
+        writer.setparams((2, 3, 48_000, 0, "NONE", "not compressed"))
+        writer.writeframes(bytes(10 * 48_000 * 6))
+    span["source"]["contentHash"] = "sha256:" + sha256(bed)
+    binding = dependencies["musicBindings"][0]
+    binding.update(source=span["source"], channels=2, durationSamples=10 * 48_000)
+    span["settings"] = {"gainDb": 0}
+    span["timing"] = {
+        "sourceOutFrame": 192,
+        "timelineIn": {
+            "kind": "word",
+            "anchor": {
+                "blockId": opening["id"],
+                "tokenId": word["id"],
+                "quotedWord": word["value"],
+                "affinity": "before",
+                "anchorVersion": opening["version"],
+            },
+        },
+        "timelineOut": {"kind": "frame", "frame": 192},
+    }
+
+    manifest = json.loads(case.manifest_path.read_bytes())
+    report = json.loads(case.report_path.read_bytes())
+    _refresh_document_closure(document, dependencies, manifest, report)
+    case.document_path.write_bytes(canonical_json_bytes(document))
+    case.dependencies_path.write_bytes(canonical_json_bytes(dependencies))
+    compiled = invoke_bridge(
+        "compile", case.document_path, case.dependencies_path
+    ).result
+    assert compiled["report"]["status"] == "ready", compiled["report"]["diagnostics"]
+    case.manifest_path.write_text(compiled["manifestJson"])
+    case.report_path.write_text(compiled["reportJson"])
+
+    built = case.build()
+    verified = verify_v2_package(built.project_root)
+    view = json.loads(
+        (
+            built.project_root
+            / BUILD_DIRECTORY
+            / verified.build_id
+            / "delivery-view.json"
+        ).read_bytes()
+    )
+    music = next(event for event in view["events"] if event["id"] == event_id)
+    outro_event_ids = {
+        event["eventId"]
+        for event in compiled["manifest"]["events"]
+        if event["provenance"].get("blockId") == ending["id"]
+    }
+    outro = {
+        event["kind"]: event["recordRange"]
+        for event in view["events"]
+        if event["id"] in outro_event_ids
+    }
+    assert outro["primary_visual"] == {"startFrame": 96, "durationFrames": 96}
+    assert outro["narration"] == {"startFrame": 96, "durationFrames": 24}
+    assert music["recordRange"] == {"startFrame": 0, "durationFrames": 192}
+    assert music["gainDb"] == 0
 
 
 @pytest.mark.parametrize("anchored", [False, True])
@@ -1178,7 +1441,7 @@ def test_music_package_rejects_mutated_data(tmp_path: Path, mutation: str) -> No
 def test_music_otio_verifier_rejects_rehashed_tampering(
     tmp_path: Path, mutation: str
 ) -> None:
-    case, _, _ = _music_package_case(tmp_path, fade_out=(3000, 75))
+    case, _, _ = _music_package_case(tmp_path, fade_out=(3000, 68))
     built = case.build()
     root = built.project_root / BUILD_DIRECTORY / built.build_id
     otio_path = root / OTIO_FILENAME

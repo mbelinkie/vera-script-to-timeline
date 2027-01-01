@@ -2,7 +2,7 @@
 // preview and the prepared files. Never reuse a response for a different head.
 const digestPattern = /^sha256:[a-f0-9]{64}$/u;
 export const defaultPrompterOptions = () => ({
-  includeSectionNavigation: false, includeNonSpokenAnnotations: true,
+  includeSectionNavigation: false, includeNonSpokenAnnotations: true, simplifyCameraChanges: false, includeContext: true,
 });
 
 export function savedPrompterHead(saved, edits) {
@@ -24,6 +24,7 @@ export function prompterRequest(head, options) {
     includeSectionNavigation: options.includeSectionNavigation,
     includeBeatNumbers: false,
     includeNonSpokenAnnotations: options.includeNonSpokenAnnotations,
+    ...(options.simplifyCameraChanges ? { simplifyCameraChanges: true } : {}),
   } };
 }
 
@@ -93,3 +94,5 @@ export function createdAt(date) {
   const hours = date.getHours();
   return date.getDate() + " " + month + ", " + (hours % 12 || 12) + ":" + String(date.getMinutes()).padStart(2, "0") + (hours < 12 ? " am" : " pm");
 }
+
+export const prompterChanges = count => count === 1 ? "1 line has changed" : count + " lines have changed";

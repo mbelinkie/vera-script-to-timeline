@@ -1,0 +1,13 @@
+[data-ostashdrop] {
+  margin: 8px 10px 0; padding: 14px 10px; border: 1px dashed #8b929e; border-radius: 8px;
+  color: #3f4650; text-align: center; font: 600 12px/1.3 Inter, sans-serif;
+}
+[data-ostashdrop][data-z56-drop-active] { border-color: #c49b50; background: #fbf3e2; color: #6d5316; }
+[data-z56-pending-stash] { margin: 6px 10px; display: grid; gap: 6px; }
+[data-z56-pending-out] { position: relative; padding: 8px 32px 8px 10px; border: 1px dashed #c49b50; border-radius: 5px; }
+[data-z56-pending-label], [data-z56-pending-why] { font-size: 11px; color: #6d5316; }
+[data-z56-pending-text] { color: #16181c; margin: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+[data-z56-pending-more] { position: absolute; top: 5px; right: 5px; cursor: pointer; }
+[data-z56-pending-menu] { margin-top: 6px; }
+[data-z56-pending-menu] button { cursor: pointer; }
+[data-z56-pending-out] :is(button, [role="menuitem"]):focus-visible { outline: 2px solid #c49b50; outline-offset: 1px; }

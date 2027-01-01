@@ -212,11 +212,24 @@ postgres("independent PostgreSQL connections", () => {
         hideEncodedBars: mixed[0]?.status === "fulfilled" });
       expect(head.settingsRevision).toBe(mixed[0]?.status === "fulfilled" ? 6 : 5);
       if (mixed[0]?.status === "rejected") expect(mixed[0].reason).toMatchObject({ code: "version_conflict" });
+      const preset = { id: "resolve/render-preset/review", name: "My Review MP4", fingerprint: "sha256:" + "b".repeat(64) };
+      const withPresets = new ProjectDocumentService(pool, auth, undefined, undefined, undefined, undefined, undefined,
+        () => Promise.resolve({ computerId: randomUUID(), candidates: [{ ...preset, reason: null }],
+          absentReason: { code: "missing", message: "Missing from Resolve." } }));
+      const renderPresets = { entries: [preset], defaultId: preset.id };
+      const disjoint = await Promise.all([
+        withPresets.patchSetting(id, owner, { baseSettingsRevision: head.settingsRevision, clientMutationId: randomUUID(),
+          setting: "renderPresets", value: renderPresets }),
+        service.patchSetting(id, other, { ...pace, baseSettingsRevision: head.settingsRevision, clientMutationId: randomUUID() }),
+      ]);
+      expect(disjoint.map(result => result.settingsRevision).sort()).toEqual([head.settingsRevision + 1, head.settingsRevision + 2]);
+      const latestHead = await service.getSettings(id, owner);
+      expect(latestHead.settings).toMatchObject({ narrationPace: pace.value, renderPresets });
       const c = await pool.connect();
       try {
         const rows = await c.query<{ n: number }>(
           "SELECT count(*)::integer AS n FROM stt_settings_revisions WHERE project_id=$1", [id]);
-        expect(rows.rows[0]?.n).toBe(head.settingsRevision);
+        expect(rows.rows[0]?.n).toBe(latestHead.settingsRevision);
       } finally { c.release?.(); }
     } finally { await server.end(); }
   });

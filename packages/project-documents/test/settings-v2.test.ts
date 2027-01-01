@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 import { CROSS_DISSOLVE_MENU_ID } from "@vera/contracts/transition-menu-v2";
+import type { PresenterAnalysisSubmissionV1, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -9,14 +11,16 @@ import {
   type ProjectSettingKey,
 } from "../src/model.js";
 import { ProjectDocumentService, type PatchSettingInput } from "../src/service.js";
+import { applyProjectPresenterRecordingsMigration } from "../src/migration.js";
+import { PresenterRecordingsService } from "../src/presenter-recordings.js";
 import { harness, initialProject, settingsFor } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 90_000 });
 const cleanups: Array<() => Promise<void>> = [];
-async function setup() {
+async function setup(document?: ScriptDocumentV2) {
   const h = await harness();
   cleanups.push(async () => { await h.db.close(); });
-  const project = initialProject();
+  const project = { ...initialProject(), ...(document && { projectId: document.projectId, document }) };
   await h.service.createProject(h.owner, project);
   return { ...h, projectId: project.projectId };
 }
@@ -35,14 +39,20 @@ function still() {
 
 describe("authorized per-setting storage", () => {
   it("persists and resets every setting, preserving immutable IDs, hashes and revision receipts", async () => {
-    const { service, db, projectId, owner } = await setup();
+    const { script, submissions } = JSON.parse(readFileSync(new URL(
+      "../../../tests/data/presenter_recordings/example.v1.json", import.meta.url), "utf8")) as {
+      script: ScriptDocumentV2; submissions: [PresenterAnalysisSubmissionV1];
+    };
+    const { service, db, auth, projectId, owner } = await setup(script);
+    await applyProjectPresenterRecordingsMigration(db);
+    const { analysis } = await new PresenterRecordingsService(auth).publish(projectId, owner, submissions[0]);
     expect(await service.getSettings(projectId, owner)).toEqual({
       projectId, settingsRevision: 0, digest: null, settings: null, effective: effectiveSettings(null),
     });
     const presenterStill = still();
     const values: Array<[ProjectSettingKey, unknown]> = [
       ["narrationPace", { source: "measured", manualWordsPerMinute: 150,
-        measured: { sampleMediaReferenceId: randomUUID(), spokenWords: 90, durationMs: 30000, wordsPerMinute: 180 } }],
+        measured: { sampleMediaReferenceId: analysis.takes[0]!.takeId, spokenWords: 13, durationMs: 6256, wordsPerMinute: 125 } }],
       ["narratorVoice", PROJECT_SETTINGS_DEFAULTS.narratorVoice],
       ["videoFormat", PROJECT_SETTINGS_DEFAULTS.videoFormat],
       ["imageBackground", { mode: "solid", color: "#123abc" }],
@@ -73,6 +83,11 @@ describe("authorized per-setting storage", () => {
       expect(view.digest).toBe(sha256(JSON.stringify(doc)));
       expect(await service.patchSetting(projectId, owner, input)).toEqual({ ...receipt, duplicateDelivery: true });
     }
+    // The selected value was set at revision 9, before the head reached 11.
+    await expect(service.patchSetting(projectId, owner, patch(8, "highlightAppearance", null)))
+      .rejects.toMatchObject({ code: "setting_conflict", status: 409, metadata: {
+        currentValue: { dimPercent: 0, featherPageUnits: 40 }, currentSettingsRevision: 11,
+      } });
     for (const [setting] of values) {
       expect((await service.patchSetting(projectId, owner, patch(revision++, setting, null))).value).toBeNull();
       expect(settingValue((await service.getSettings(projectId, owner)).settings, setting)).toBeNull();

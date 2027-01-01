@@ -21,11 +21,16 @@ function createPanel(doc, settings) {
   const h = builder(doc);
   const drafts = {};
   let wrap, gear, unsubscribe, held, project = {}, opener;
+  const dot = h("span", "ps-gear-count", { "data-gear-dot": "1", "aria-hidden": "true" });
+  const badge = h("span", "ps-count ps-nav-count", { "data-nav-badge": "1", role: "img" });
+  // Only the shared catalog has requests to count.
+  const paid = settings.paidRequests;
+  let paidEntry, gearLabel = null, stopWaiting, watched = false;
   let scrim, dialog, body, nav, tip, title, about, role, last, moving, release, shown, drawn, tipFor, stopTitle, readOnly, archived, question;
   function drawTitle() {
     const text = "Project settings · " + (project.title ?? "");
     title.textContent = text; title.setAttribute("title", project.title ?? ""); dialog.setAttribute("aria-label", text);
-    role.textContent = "You: " + (roleNames[project.role] ?? "Read only");
+    role.textContent = "You: " + (roleNames[settings.role] ?? "Read only");
   }
   function drawAccess() {
     readOnly = !settings.writable;
@@ -33,7 +38,7 @@ function createPanel(doc, settings) {
     about.textContent = (readOnly ?
       "Decisions for this project. Only a Producer can change project settings." :
       "Decisions for this project. Only Producers change them and manage members.") +
-      " Your own preferences and this computer are in Your settings, under your name.";
+      " Spell check here affects only you. Other personal preferences and this computer are in Your settings, under your name.";
   }
   function build() {
     title = h("span", "ps-dialog-title"); about = h("span", "ps-about"); role = h("span", "ps-role");
@@ -42,6 +47,7 @@ function createPanel(doc, settings) {
     nav = h("nav", "ps-nav", { "aria-label": "Settings" }, sections.map(section => {
       const go = h("button", "ps-nav-section", { type: "button", "data-set-nav": section.id },
         h("span", "ps-nav-label", null, section.label), h("span", "ps-nav-access", null, section.access));
+      if (section.id === "paid") paidEntry = go;
       go.addEventListener("click", () => settings.show(section.id));
       return h("div", "ps-nav-group", null, go, section.subs && h("div", "ps-nav-subs", null, section.subs.map(([id, label, later]) => {
         const sub = h("button", "ps-nav-sub", { type: "button", "data-set-sub": id }, h("span", "", null, label),
@@ -67,14 +73,17 @@ function createPanel(doc, settings) {
     dialog.addEventListener("focusout", () => point(null));
     dialog.addEventListener("scroll", () => { if (tipFor) placeTip(); }, true);
     stopTitle = settings.title?.subscribe(({ current }) => { if (current) project = { ...project, title: current.value }; drawTitle(); });
-    drawTitle(); drawAccess();
+    drawTitle(); drawAccess(); drawWaiting();
   }
   function mount(section) {
-    release = mountSection(section, { h, settings, drafts, parent: body, add: node => { body.append(node); return node; }, askClosure,
+    release = mountSection(section, { h, settings, drafts, parent: body, add: node => { body.append(node); return node; }, askClosure, ask,
       readOnly, actorId: project.actorId });
   }
-  // "Archive this project?" and "Delete this project?" hold the panel until they are answered.
-  function askClosure(kind, from) {
+  // "Archive this project?" and asking a Producer for a paid job hold the panel until they are answered.
+  const askClosure = (kind, from) => ask((onCancel, finish) => createClosureQuestion(h, { kind, closure: settings.closure, onCancel,
+    canSubmit: () => settings.writable && !settings.archived,
+    onDone: left => { finish(); settings.close(); settings.onClosed(left); } }), from);
+  function ask(create, from) {
     if (question || !dialog) return;
     const behind = [...dialog.children];
     const done = back => {
@@ -83,8 +92,7 @@ function createPanel(doc, settings) {
       for (const part of behind) part.inert = false;
       if (back) (from.isConnected ? from : dialog).focus();
     };
-    question = createClosureQuestion(h, { kind, closure: settings.closure, onCancel: () => done(true),
-      onDone: left => { done(false); settings.close(); settings.onClosed(left); } });
+    question = create(() => done(true), () => done(false));
     question.done = done;
     for (const part of behind) part.inert = true;
     dialog.append(question.scrim);
@@ -92,9 +100,12 @@ function createPanel(doc, settings) {
   }
   // The role changed under an open panel. Redraw the section where the reader is, keeping what was typed.
   function redrawAccess() {
-    question?.done(false);
+    // Our own closure can revoke access before its response arrives. Keep the
+    // question alive to interpret that response; the controls behind it still
+    // lose access immediately.
+    if (!settings.closure?.pending) question?.done(false);
     const top = body.scrollTop;
-    drawAccess(); point(null);
+    drawAccess(); drawTitle(); point(null);
     release?.(true);
     moving = true;
     try { body.replaceChildren(); } finally { moving = false; }
@@ -173,6 +184,25 @@ function createPanel(doc, settings) {
     if (!opening && accessMoved()) { drawn = view; redrawAccess(); return; }
     drawSection(view);
   }
+  // How many people wait for a Producer's answer, on the gear and on Paid services.
+  function drawWaiting() {
+    if (!paid) return;
+    const { waiting } = paid, asked = waiting + (waiting === 1 ? " request" : " requests");
+    if (gear) {
+      dot.textContent = String(waiting);
+      if (waiting) gear.after(dot); else dot.remove();
+      if (waiting) gear.setAttribute("aria-label", "Project settings, " + asked + " for paid services");
+      else if (gearLabel === null) gear.removeAttribute("aria-label");
+      else gear.setAttribute("aria-label", gearLabel);
+    }
+    if (!dialog) return;
+    badge.textContent = String(waiting);
+    badge.setAttribute("aria-label", asked + " waiting");
+    paidEntry.classList.toggle("ps-nav-waiting", waiting > 0);
+    if (waiting) paidEntry.append(badge); else badge.remove();
+  }
+  // Other people ask while this page is in the background.
+  const seen = () => { if (!doc.hidden) void paid.refresh(); };
   const toggle = () => settings.view().open ? settings.close() : settings.show();
   function keydown(event) {
     if (!dialog) return;
@@ -200,6 +230,7 @@ function createPanel(doc, settings) {
     // next live row can restore it, without stealing focus from another dialog.
     held = dialog && { node: dialog.contains(doc.activeElement) ? doc.activeElement : null, top: body.scrollTop };
     unsubscribe?.();
+    if (paid) { stopWaiting(); doc.removeEventListener("visibilitychange", seen); dot.remove(); }
     gear.removeEventListener("click", toggle);
     wrap.removeEventListener("keydown", keydown);
     doc.removeEventListener("keydown", strayKeydown, true);
@@ -220,6 +251,12 @@ function createPanel(doc, settings) {
       wrap.addEventListener("keydown", keydown);
       doc.addEventListener("keydown", strayKeydown, true);
       if (dialog) drawTitle();
+      if (paid) {
+        gearLabel = gear.getAttribute("aria-label");
+        stopWaiting = paid.subscribe(drawWaiting);
+        doc.addEventListener("visibilitychange", seen);
+        if (!watched) { watched = true; if (settings.role === "producer") void paid.refresh(); }
+      }
       unsubscribe = settings.subscribe(draw);
       if (was && dialog) {
         body.scrollTop = was.top;

@@ -8,7 +8,7 @@ import type { createPreviewPlayer, PreviewPlayer, PreviewPlayerState } from "../
 import { expectations, generateMedia, generateScript, servePreview } from "./preview-player-fixture.js";
 
 interface SoundEvent { type: "on" | "off" | "word"; time: number }
-interface Page_ { preview: { player: PreviewPlayer; log: { sound: SoundEvent[]; states: PreviewPlayerState[] }; context: AudioContext; visibleName: () => string; heardAt: (at: number) => number;
+interface Page_ { preview: { player: PreviewPlayer; log: { sound: SoundEvent[]; states: PreviewPlayerState[]; frame: number | null }; context: AudioContext; visibleName: () => string; heardAt: (at: number) => number;
   peak: () => number; barcode: () => { frame: number; clip: number }; createPreviewPlayer: typeof createPreviewPlayer } }
 
 const script = generateScript(75), { plan } = script, expected = expectations(script);
@@ -80,15 +80,17 @@ it("plays through cuts with the frame on screen matching the words being heard",
   // Row 6 is four quick clips. Start two seconds before its second cut.
   const second = expected.shots.find(shot => shot.file === clipFile(6))!, from = Math.round((second.start - 2) * rate);
   expect(await play({ from })).toBe("playing");
-  const seen = await page.evaluate(async () => {
+  // Watch by script time, not by a number of samples, so every machine sees the same three clips and two cuts.
+  const until = expected.shots.find(shot => shot.file === clipFile(7))!.end - 0.4;
+  const seen = await page.evaluate(async until => {
     const { preview } = window as unknown as Page_, samples: { heard: number; name: string; clip: number; frame: number }[] = [];
-    for (let index = 0; index < 70; index += 1) {
+    while (preview.player.state().status === "playing" && preview.player.state().seconds < until) {
       await new Promise(resolve => { requestAnimationFrame(resolve); });
       samples.push({ heard: preview.heardAt(performance.now()), name: preview.visibleName(), ...preview.barcode() });
       await new Promise(resolve => { setTimeout(resolve, 80); });
     }
     return samples;
-  });
+  }, until);
   const { events, peak } = await sound(), start = seconds(from), zero = expectUnbroken(words(events), start);
   const files = new Set<string>();
   for (const sample of seen) {
@@ -100,9 +102,155 @@ it("plays through cuts with the frame on screen matching the words being heard",
     expect(clipFile(sample.clip)).toBe(shot.file);
     expect(Math.abs(sample.frame / rate - (shot.source + now - shot.start))).toBeLessThan(0.1);
   }
-  expect(files.size).toBe(3);
+  expect([...files]).toEqual([clipFile(5), clipFile(6), clipFile(7)]);
   expect(peak).toBeLessThan(0.55);
   expect(errors).toEqual([]);
+}, 60_000);
+
+it("shows the same zoom and blur at a frame whether it is played to or scrubbed to", async () => {
+  await open();
+  const photo = plan.pictures.find(picture => picture.name === "Photo 0")!, from = photo.startFrame + 24, to = from + 60;
+  const quote: PreviewPlanV2["graphics"][number] = { id: "played-backdrop", rowId: photo.rowId, timing: "measured",
+    startFrame: from, endFrame: to, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
+    speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
+  const zoom = { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .58, focusY: .56, scale: 1.2 } };
+  await load({ ...plan, graphics: [quote], pictures: plan.pictures.map(picture => picture === photo ? { ...picture, zoom } : picture) });
+  expect(await play({ from: from - 12 })).toBe("playing");
+  type Look = { frame: number; name: string; filter: string; transform: string };
+  const played = await page.evaluate(async until => {
+    const { preview } = window as unknown as Page_, looks: Look[] = [];
+    const image = () => [...document.querySelectorAll<HTMLElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1");
+    while (preview.player.state().status === "playing" && preview.log.frame! < until) {
+      await new Promise(resolve => { requestAnimationFrame(resolve); });
+      // The frame and its styles are set in one pass, so they belong together.
+      looks.push({ frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter, transform: image()?.style.transform ?? "" });
+    }
+    preview.player.pause();
+    return looks;
+  }, to + 6);
+  const byFrame = new Map(played.filter(look => look.name.endsWith(".jpg")).map(look => [look.frame, look]));
+  const within = (start: number, end: number) => [...byFrame.keys()].filter(frame => frame >= start && frame < end).length;
+  // On its way on, held, on its way off, and clear again.
+  for (const [start, end] of [[from + 3, from + 14], [from + 14, to - 9], [to - 9, to - 1], [to, to + 6]] as const) expect(within(start, end), `${start}-${end}`).toBeGreaterThan(0);
+  const scrubbed: Look[] = [];
+  for (const frame of byFrame.keys()) {
+    scrubbed.push(await page.evaluate(async at => {
+      const { preview } = window as unknown as Page_;
+      await preview.player.seek(at);
+      const image = [...document.querySelectorAll<HTMLElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1");
+      return { frame: preview.log.frame!, name: preview.visibleName(), filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter, transform: image?.style.transform ?? "" };
+    }, frame));
+  }
+  expect(scrubbed).toEqual([...byFrame.values()]);
+  // The zoom goes on through the effect: every later frame is larger, with no jump or restart.
+  const sizes = [...byFrame.values()].map(look => Number(/scale\(([\d.]+)\)/u.exec(look.transform)?.[1]));
+  sizes.forEach((size, index) => { if (index) expect(size).toBeGreaterThan(sizes[index - 1]!); });
+  expect(sizes[0]).toBeGreaterThan(1.05);
+  expect(sizes.at(-1)).toBeLessThan(1.2);
+  // The measured Build route centers the requested source-normalized focus.
+  // Check the actual rendered DOM geometry, not merely the transform string.
+  const frame = photo.endFrame - 1;
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), frame);
+  await expect.poll(visibleName).toBe(`${photo.mediaReferenceId}.jpg`);
+  const projected = await page.evaluate(({ focusX, focusY }) => {
+    const image = [...document.querySelectorAll<HTMLImageElement>(".script-preview-stage img")].find(item => item.style.zIndex === "1")!;
+    const stage = document.querySelector(".script-preview-stage")!.getBoundingClientRect();
+    const bounds = image.getBoundingClientRect();
+    const fit = image.style.objectFit === "cover" ? Math.max : Math.min;
+    const multiplier = fit(bounds.width / image.naturalWidth, bounds.height / image.naturalHeight);
+    return {
+      x: bounds.left + bounds.width / 2 + (focusX - .5) * image.naturalWidth * multiplier - stage.left - stage.width / 2,
+      y: bounds.top + bounds.height / 2 + (focusY - .5) * image.naturalHeight * multiplier - stage.top - stage.height / 2,
+      scale: bounds.width / image.clientWidth,
+    };
+  }, zoom.end);
+  expect(Math.abs(projected.x)).toBeLessThan(.5);
+  expect(Math.abs(projected.y)).toBeLessThan(.5);
+  expect(projected.scale).toBeCloseTo(zoom.end.scale, 3);
+  expect(errors).toEqual([]);
+}, 60_000);
+
+it("plays and scrubs the same article camera and highlights under the quote backdrop", async () => {
+  await open();
+  const photo = plan.pictures.find(picture => picture.name === "Photo 0")!;
+  const start = photo.startFrame, end = photo.endFrame, duration = seconds(end - start);
+  const article: NonNullable<PreviewPlanV2["pictures"][number]["article"]> = {
+    pin: { captureId: "article", captureVersion: "1", rasterDigest: "sha256:" + "a".repeat(64) },
+    raster: { width: 1920, height: 1080 }, recordRange: { startFrame: start, endFrame: end }, frameRate: plan.frameRate,
+    input: { page: { width: 1280, height: 720 }, use: { startSeconds: 0, endSeconds: duration },
+      frames: [{ id: "wide", hold: { startSeconds: 0, endSeconds: .4 }, crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease" },
+        { id: "tight", hold: { startSeconds: 2.5, endSeconds: duration }, crop: { x: 160, y: 100, width: 640 }, outgoing: "cut" }],
+      groups: [{ id: "highlight", onSeconds: .6, offSeconds: 1.8, fadeInSeconds: .2, fadeOutSeconds: .2,
+        boxes: [{ id: "line", x: 240, y: 160, width: 250, height: 80 }] }] },
+  };
+  const quote: PreviewPlanV2["graphics"][number] = { id: "article-backdrop", rowId: photo.rowId, timing: "measured",
+    startFrame: start + 24, endFrame: start + 60, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
+    speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
+  await load({ ...plan, graphics: [quote], pictures: plan.pictures.map(picture => picture === photo ? { ...picture, article } : picture) });
+  const canvas = page.locator("canvas.script-preview-article");
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), start + 1);
+  await expect.poll(() => canvas.isVisible()).toBe(true);
+  const wide = await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL());
+  expect(await play({ from: start + 2 })).toBe("playing");
+  const played = await page.evaluate(async ({ start, end }) => {
+    const { preview } = window as unknown as Page_;
+    const canvas = document.querySelector<HTMLCanvasElement>("canvas.script-preview-article")!;
+    const seen: { frame: number; pixels: number[]; filter: string }[] = [];
+    while (preview.player.state().status === "playing" && preview.log.frame! < end - 2) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const frame = preview.log.frame!;
+      if (frame < start || frame >= end || canvas.style.display === "none" || seen.some(sample => sample.frame === frame)) continue;
+      const ctx = canvas.getContext("2d")!;
+      const pixels = [100, 300, 500, 700].flatMap(x => Array.from(ctx.getImageData(x, 180, 1, 1).data));
+      seen.push({ frame, pixels, filter: getComputedStyle(document.querySelector(".script-preview-backdrop")!).backdropFilter });
+    }
+    preview.player.pause();
+    return seen;
+  }, { start, end });
+  // The quote envelope starts two frames after its range begins, then eases in over
+  // twelve frames. Sample the fully held effect, not its intentionally clear lead-in.
+  const selected = [played.find(sample => sample.frame < start + 10), played.find(sample => sample.frame >= start + 38 && sample.frame < start + 50), played.find(sample => sample.frame >= start + 64)];
+  for (const sample of selected) {
+    expect(sample).toBeDefined();
+    await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), sample!.frame);
+    await expect.poll(() => canvas.evaluate(node => {
+      const ctx = (node as HTMLCanvasElement).getContext("2d")!;
+      return [100, 300, 500, 700].flatMap(x => Array.from(ctx.getImageData(x, 180, 1, 1).data));
+    })).toEqual(sample!.pixels);
+    expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toBe(sample!.filter);
+  }
+  expect(selected[1]!.filter).toContain("blur(");
+  expect(selected[2]!.filter).toBe("none");
+  expect(await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL())).not.toBe(wide);
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), quote.startFrame + 1);
+  expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toBe("none");
+  await page.evaluate(at => (window as unknown as Page_).preview.player.seek(at), quote.startFrame + 14);
+  expect(await page.locator(".script-preview-backdrop").evaluate(node => getComputedStyle(node).backdropFilter)).toContain("blur(");
+  await load(plan);
+  await expect.poll(() => canvas.isVisible()).toBe(false);
+  expect(errors).toEqual([]);
+}, 60_000);
+
+it("clears the picture backdrop when a replacement plan removes the effect", async () => {
+  await open();
+  const filters = () => page.locator(".script-preview-backdrop").evaluateAll(nodes => nodes.map(node => getComputedStyle(node).backdropFilter));
+  const seek = (frame: number) => page.evaluate(value => (window as unknown as Page_).preview.player.seek(value), frame);
+  const quote: PreviewPlanV2["graphics"][number] = { id: "backdrop-test", rowId: row(0).rowId, timing: "measured",
+    startFrame: 0, endFrame: 90, name: "Quote", status: "available", card: null, kind: "quote_box", quote: "A quote",
+    speaker: "", speakerTitle: "", citation: "", italicSpan: null, backgroundEffect: { enabled: true, blur: .015, darken: .4 } };
+  await seek(25);
+  // The effect is for a picture, never a message card, so wait for the picture.
+  await expect.poll(visibleName).toBe(clipFile(0));
+  expect(await filters()).toEqual(["none"]);
+  await load({ ...plan, graphics: [quote] });
+  await expect.poll(async () => (await filters()).join()).toMatch(/^blur\([\d.]+px\) brightness\(0.6\)$/u);
+  const active = await filters();
+  await seek(26);
+  expect(await filters()).toEqual(active);
+  await load({ ...plan, graphics: [] });
+  expect(await filters()).toEqual(active.map(() => "none"));
+  await seek(27);
+  expect(await filters()).toEqual(active.map(() => "none"));
 }, 60_000);
 
 it("pauses on the frame it reports, and keeps to it when a cutaway is removed", async () => {
@@ -124,6 +272,60 @@ it("pauses on the frame it reports, and keeps to it when a cutaway is removed", 
     blocks: blocks.map(block => block === target ? { ...target, primaryVisualSequence: { ...sequence, slots: sequence.slots.slice(0, 1) } } : block) } } }));
   await expect.poll(visibleName).toBe(clipFile(2));
   await expect.poll(frame).toBe(sourceOf(at));
+}, 60_000);
+
+it("#2569 plays a nonzero standalone clip exactly once on the audio clock between narration rows", async () => {
+  type Started = { when: number; offset: number; duration: number; peak: number };
+  type MeasuredPage = Window & { standaloneStarts: Started[] };
+  await open(async target => target.addInitScript(() => {
+    const starts: Started[] = [];
+    (window as unknown as MeasuredPage).standaloneStarts = starts;
+    const start = Reflect.get(AudioBufferSourceNode.prototype, "start");
+    AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0, duration?: number) {
+      const buffer = this.buffer!;
+      const samples = buffer.getChannelData(0);
+      let peak = 0;
+      for (let index = 0; index < samples.length; index += 1) peak = Math.max(peak, Math.abs(samples[index]!));
+      starts.push({ when, offset, duration: duration ?? buffer.duration - offset, peak });
+      start.call(this, when, offset, duration);
+    };
+  }));
+  const clip = row(4), before = row(3), after = row(5);
+  expect(clip.startFrame).toBe(before.endFrame);
+  expect(clip.endFrame).toBe(after.startFrame);
+  const from = clip.startFrame - 48;
+  expect(await play({ from })).toBe("playing");
+  await expect.poll(async () => (await state()).frame, { timeout: 20_000 }).toBeGreaterThan(after.startFrame + 24);
+  await page.evaluate(() => (window as unknown as Page_).preview.player.pause());
+  const starts = await page.evaluate(() => (window as unknown as MeasuredPage).standaloneStarts);
+  // The fixture's standalone WAV is a 0.10–0.14 tone; narration pieces
+  // carry 0.50 word pulses. Real samples, not just plan metadata.
+  const pieces = starts.filter(item => item.peak > 0.09 && item.peak < 0.16).sort((a, b) => a.when - b.when);
+  expect(pieces.length).toBeGreaterThan(1);
+  const first = pieces[0]!, last = pieces.at(-1)!;
+  expect(first.offset).toBeCloseTo(seconds(48), 3);
+  expect(last.when + last.duration - first.when).toBeCloseTo(seconds(clip.endFrame - clip.startFrame), 3);
+  for (let index = 1; index < pieces.length; index += 1)
+    expect(pieces[index]!.when).toBeCloseTo(pieces[index - 1]!.when + pieces[index - 1]!.duration, 3);
+  const zero = first.when - seconds(clip.startFrame);
+  const heard = words((await sound()).events).map(time => time - zero);
+  const heardBefore = heard.filter(time => time < seconds(clip.startFrame));
+  const heardAfter = heard.filter(time => time >= seconds(after.startFrame));
+  expect(heardBefore.length).toBeGreaterThan(0);
+  expect(heardAfter.length).toBeGreaterThan(0);
+  expect(heard.filter(time => seconds(clip.startFrame) <= time && time < seconds(clip.endFrame))).toEqual([]);
+  // Starting in an already sounding word can emit one partial word.
+  for (const time of heard.filter(time => time > seconds(from) + 0.25))
+    expect(Math.min(...expected.words.map(word => Math.abs(word - time)))).toBeLessThan(0.01);
+  expect(await page.locator("#stage video").evaluateAll(videos => videos.every(video => (video as HTMLVideoElement).muted))).toBe(true);
+  expect(errors).toEqual([]);
+  // Isolate the same row to measure the actual signal at the worklet output.
+  await page.close();
+  await open();
+  expect(await play({ from: clip.startFrame, rowOnly: true })).toBe("playing");
+  await expect.poll(async () => (await sound()).peak, { timeout: 10_000 }).toBeGreaterThan(0.09);
+  expect((await sound()).peak).toBeLessThan(0.16);
+  expect(errors).toEqual([]);
 }, 60_000);
 
 it("stops at the end of the row, stays on its last picture, and plays it again from the start", async () => {
@@ -279,7 +481,8 @@ it("names a clip that cannot load and keeps going; a lost sound leaves the pictu
   const narration = plan.sounds.find(item => item.rowId === row(1).rowId && item.kind === "narration") as { audioId: string };
   await open(async target => { await target.route(`**/${clipFile(0)}`, route => route.fulfill({ status: 404 })); await target.route(`**/${narration.audioId}.wav`, route => route.abort()); });
   await play({ from: row(0).endFrame - 36 });
-  expect(await state()).toMatchObject({ status: "playing", card: "Could not load: Clip 0", soundProblem: null });
+  // Playback can start while the browser is still reporting the failed video request.
+  await expect.poll(state).toMatchObject({ status: "playing", rowId: row(0).rowId, card: "Could not load: Clip 0", soundProblem: null });
   await expect.poll(async () => (await state()).rowId).toBe(row(1).rowId);
   await expect.poll(state).toMatchObject({ status: "playing", card: null, soundProblem: "Could not load the sound: Narration" });
   expect(await visibleName()).toBe(expected.shots[1]!.file);

@@ -30,6 +30,7 @@ const fakeDocument = {
     hasAttribute(name) { return Object.hasOwn(this.attrs, name); },
     getAttribute(name) { return this.attrs[name] ?? null; },
     append(child) { child.parent = this; this.children.push(child); },
+    before(child) { child.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this), 0, child); },
     remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
     focus() { fakeDocument.focusedNode = this; },
     querySelectorAll(selector) {
@@ -151,9 +152,10 @@ test("Z11 explicit Extras closure is distinct from Library and Sorting defaults,
     for (const role of ["producer", "editor", "viewer", "researcher", "unknown", undefined]) {
       const editable = role === "producer" || role === "editor";
       const ctx = { savedProject: { headerContext: { role } }, params };
-      assert.equal(row2Selected(role, sidebarPanel(params)), editable ? "closed" : "role-viewer");
-      assert.equal(sidebarClosed(role, params), editable);
-      assert.equal(shouldMountLibrary(ctx), !editable);
+      const reader = role === "viewer" || role === "researcher";
+      assert.equal(row2Selected(role, sidebarPanel(params)), editable ? "closed" : reader ? "viewer-closed" : "role-viewer");
+      assert.equal(sidebarClosed(role, params), editable || reader);
+      assert.equal(shouldMountLibrary(ctx), !editable && !reader);
     }
     assert.equal(shouldMountLibrary({ params }), false);
   }
@@ -187,6 +189,18 @@ test("Z11 closed toolbar keeps all tabs inactive and actionable; Z12 keeps both 
   }
 });
 
+test("closed read-only toolbar reopens Library without gaining script edit controls", () => {
+  for (const viewport of viewports) {
+    const root = renderRow2(fakeDocument, viewport, "viewer-closed", known);
+    assert.ok(root.hasAttribute("data-z11-viewer-closed"));
+    for (const key of Object.keys(tabOf)) assert.equal(marker(root, key).attrs["aria-pressed"], "false");
+    assert.equal(marker(root, "data-foot-btn").attrs["data-z11-tab"], "library");
+    assert.equal(marker(root, "data-stash-btn").attrs["data-z11-tab"], undefined);
+    assert.equal(marker(root, "data-otosort"), undefined);
+    assert.equal(marker(root, "data-undo"), undefined);
+  }
+});
+
 test("Z11 History replaces the exclusive float, preserves the full address and does not reload an open History", () => {
   const base = "https://local.example/next/?project=p&panel=stash&stash-view=script&other=1";
   for (const float of ["", "&float=music", "&float=lower-third", "&float=unknown&float=music"]) {
@@ -215,6 +229,15 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
       assert.equal(content(marker(root, "data-cmt-view-btn")), "Comments8");
       assert.equal(content(marker(root, "data-cxpend")), "6");
       assert.equal(content(marker(root, "data-r32build-btn")), state === "role-viewer" ? "Build results" : "Build");
+      // #2010: Prompter stands just before Build, for every role, with no count until #2014.
+      const buttons = root.querySelectorAll("button");
+      assert.deepEqual(buttons.slice(-2).map(content), ["Prompter", state === "role-viewer" ? "Build results" : "Build"]);
+      const takes = marker(root, "data-takesbtn");
+      assert.equal(content(takes), "Presenter takes");
+      assert.equal(buttons[buttons.indexOf(takes) - 1], marker(root, "data-cxbtn"));
+      assert.equal(buttons[buttons.indexOf(takes) + 1], marker(root, "data-foot-btn"));
+      assert.equal(content(marker(root, "data-cxbtn").children[0]), viewport === "1024x768" ? "Contributions" : "Show contributions");
+      assert.match(marker(root, "data-cxbtn").attrs["aria-label"], /^Show contributions, /u);
       assert.equal(Boolean(marker(root, "data-otosort")), state !== "role-viewer");
       assert.equal(Boolean(marker(root, "data-undo")), state !== "role-viewer");
       const open = row2Tab(state);
@@ -230,7 +253,7 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
       for (const button of root.querySelectorAll("button")) {
         assert.equal(button.attrs.type, "button");
         assert.equal(button.attrs.tabindex, undefined, "every control is reachable by keyboard");
-        assert.equal(["data-z11-tab", "data-z11-unwired", "data-r32hist-btn"].filter(key => Object.hasOwn(button.attrs, key)).length, 1);
+        assert.equal(["data-z11-tab", "data-z11-unwired", "data-r32hist-btn", "data-prompter-btn", "data-takesbtn"].filter(key => Object.hasOwn(button.attrs, key)).length, 1);
         if (button.attrs["data-r32hist-btn"]) assert.equal(button.attrs["aria-controls"], "r32-history");
         // Only r36's own disabled Undo carries aria-disabled.
         assert.equal(button.attrs["aria-disabled"], button.attrs["data-undo"] ? "true" : undefined);
@@ -347,8 +370,8 @@ test("Z11 reads only real panel addresses, not role queries or invalid panel val
     ["z56-state=sorting&panel=comments", "comments"], ["z56-state=other", "library"]]) {
     assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
   }
-  assert.equal(row2Selected("viewer", sidebarPanel(new URLSearchParams("z56-state=sorting"))), "role-viewer",
-    "the Sorting address opens no Stash for a Viewer");
+  assert.equal(row2Selected("viewer", sidebarPanel(new URLSearchParams("z56-state=sorting"))), "viewer-stash",
+    "the Sorting address can open only read-only Stash for a Viewer");
   const href = "https://local.example/next/?project=p&role=producer#row";
   for (const tab of ["stash", "comments", "library"]) {
     const address = new URL(tabAddress(href, tab));
@@ -356,8 +379,8 @@ test("Z11 reads only real panel addresses, not role queries or invalid panel val
     assert.equal(address.hash, "#row");
     const requested = sidebarPanel(address.searchParams);
     assert.equal(requested, tab);
-    assert.equal(row2Selected("viewer", requested), tab === "comments" ? "viewer-comments" : "role-viewer",
-      "URL cannot promote the actual Viewer beyond Comments");
+    assert.equal(row2Selected("viewer", requested), tab === "library" ? "role-viewer" : "viewer-" + tab,
+      "URL cannot promote the actual Viewer to editing authority");
     assert.equal(row2Selected("editor", requested), tab === "library" ? "default" : tab);
   }
 });
@@ -369,23 +392,24 @@ test("Z11 panel selection cannot override the real role or select a hidden panel
       assert.equal(row2Selected(role, value), library, `${role}: ${value}`);
     }
     for (const panel of ["stash", "comments"]) {
-      const expected = ["producer", "editor"].includes(role) ? panel : ["viewer", "researcher"].includes(role) && panel === "comments" ? "viewer-comments" : library;
+      const expected = ["producer", "editor"].includes(role) ? panel : ["viewer", "researcher"].includes(role) ? "viewer-" + panel : library;
       assert.equal(row2Selected(role, panel), expected);
     }
   }
 });
 
-test("Z11 a Viewer can open Comments but never the Stash", () => {
+test("Z11 a Viewer can open read-only Stash and Comments without editing controls", () => {
   for (const role of ["viewer", "researcher"]) {
     assert.equal(row2Selected(role, "comments"), "viewer-comments");
     assert.equal(row2Tab(row2Selected(role, "comments")), "comments");
-    assert.equal(row2Selected(role, "stash"), "role-viewer");
+    assert.equal(row2Selected(role, "stash"), "viewer-stash");
+    assert.equal(row2Tab(row2Selected(role, "stash")), "stash");
     for (const size of ["1280x800", "1024x768"]) {
       const root = renderRow2(fakeDocument, size, row2Selected(role, "stash"), { library: null, comments: null });
       for (const key of ["data-otosort", "data-undo"]) assert.equal(marker(root, key), undefined);
       const stash = marker(root, "data-stash-btn");
       assert.equal(stash.attrs["data-z11-tab"], undefined);
-      assert.equal(stash.attrs["data-z11-unwired"], "");
+      assert.equal(stash.attrs["aria-pressed"], "true");
       assert.ok(marker(root, "data-r32hist-btn"));
     }
   }
@@ -399,7 +423,7 @@ test("Z11 hidden Library starts only the count task; Viewer defaults to Library 
     headerContext: { role },
   });
   assert.equal(row2Region.read, undefined, "the count is no longer an ordered pre-read");
-  for (const [role, state] of [["producer", "stash"], ["producer", "comments"], ["producer", "closed"], ["editor", "closed"], ["viewer", "comments"], ["researcher", "comments"]]) {
+  for (const [role, state] of [["producer", "stash"], ["producer", "comments"], ["producer", "closed"], ["editor", "closed"], ["viewer", "comments"], ["researcher", "comments"], ["viewer", "stash"], ["researcher", "stash"], ["viewer", "closed"], ["researcher", "closed"]]) {
     const savedProject = makeSaved(role);
     const paths = [];
     let release;
@@ -421,7 +445,7 @@ test("Z11 hidden Library starts only the count task; Viewer defaults to Library 
   }
   assert.equal(startHiddenLibraryBadgeRead(makeSaved(), new URLSearchParams("panel=stash"), undefined), undefined,
     "an invalidated authorized GET cannot be reused for a fresh hidden load");
-  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null], ["viewer", "closed"], ["researcher", "stash"], ["researcher", null], ["researcher", "closed"], ["unknown", "stash"], ["unknown", "closed"]]) {
+  for (const [role, state] of [["producer", null], ["viewer", null], ["researcher", null], ["unknown", "stash"], ["unknown", "closed"]]) {
     const task = startHiddenLibraryBadgeRead(makeSaved(role), new URLSearchParams(state ? "panel=" + state : ""),
       () => assert.fail("visible Library must keep its catalog path"));
     assert.equal(task, undefined);
@@ -470,7 +494,10 @@ test("Z11 hidden mount and remount do not await counts; only the live badge chan
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
     headerContext: { role: "producer" },
   };
-  const frame = new EventTarget();
+  const frame = Object.assign(new EventTarget(), {
+    querySelector: () => null,
+    hasAttribute: () => false,
+  });
   let restoreLocked = false;
   const params = new URLSearchParams("panel=stash");
   let release, requests = 0;

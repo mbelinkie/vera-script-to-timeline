@@ -3,35 +3,45 @@
   position: fixed; z-index: 82; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
   box-sizing: border-box; overflow-y: auto; display: grid; grid-auto-rows: max-content;
   align-content: start; gap: 8px; padding: 12px 14px; border: 1px solid #2a2f38;
-  border-radius: 10px; background: #161920; color: #e7e4dd; box-shadow: 0 22px 54px rgb(0 0 0 / 58%);
+  border-radius: 8px; background: #161920; color: #e7e4dd; box-shadow: 0 22px 54px rgb(0 0 0 / 58%);
   font: 500 12px/1.4 Inter, sans-serif;
 }
 .z55-player [hidden] { display: none; }
-.z55-player button { height: 28px; padding: 0 11px; border: 1px solid #4b515b; border-radius: 6px;
-  background: #222630; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif; cursor: pointer; }
+.z55-player button { height: 26px; padding: 0 10px; border: 1px solid #2f353e; border-radius: 6px;
+  background: #1c2028; color: #d6dae0; font: 700 12px/1 Inter, sans-serif; white-space: nowrap; cursor: pointer; }
 .z55-player button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
 .z55-player button:disabled, .z55-player button[aria-disabled="true"] { opacity: .5; cursor: default; }
-.z55-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: grab; touch-action: none; font-size: 14px; font-weight: 600; }
-.z55-muted { color: #8b929e; font-size: 11px; overflow-wrap: anywhere; }
+.z55-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: grab; touch-action: none; font: 600 12.5px/1.3 Inter, sans-serif; }
+.z55-player .z55-header button { flex: 0 0 auto; width: 26px; padding: 0; }
+.z55-muted { color: #8b929e; font: 400 11.5px/1.4 Inter, sans-serif; overflow-wrap: anywhere; text-wrap: pretty; }
 /* The dark caution notice (as in Countdown settings). */
 .z55-approximate { display: flex; gap: 6px; padding: 5px 8px; border: 1px solid #7a6334; border-radius: 6px; background: #262117; color: #f0d39b; }
-.z55-stage { position: relative; aspect-ratio: 16/9; background: #101318; overflow: hidden; border-radius: 6px; }
+.z55-stage { position: relative; aspect-ratio: 16/9; background: #0f1116; overflow: hidden; border-radius: 5px; }
+/* Drawn over the picture, so a 16:9 frame still fills the stage. */
+.z55-stage::after { content: ""; position: absolute; inset: 0; border: 1px solid #2a2f38; border-radius: 5px; pointer-events: none; }
 .z55-media, .z55-media img, .z55-media video { width: 100%; height: 100%; object-fit: contain; }
-.z55-time { position: absolute; bottom: 5px; left: 6px; padding: 1px 5px; background: rgb(10 12 16 / 66%); border-radius: 3px; color: #e2e5e8; font: 11px/1.35 monospace; }
+.z55-time { position: absolute; bottom: 6px; left: 7px; padding: 1px 5px; background: rgb(10 12 16 / 66%); border-radius: 3px; color: #e2e5e8; font: 400 11.5px/1.35 ui-monospace, Menlo, monospace; }
 .z55-progress { height: 5px; border-radius: 99px; background: #2a2f38; overflow: hidden; }
 .z55-progress span { display: block; height: 100%; background: #b8933f; }
 .z55-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.z55-player [data-player-trimbtn] { border-color: #c49b50; background: #2a2318; color: #f4e1b9; }
-.z55-readout { font: 11px/1.45 monospace; color: #c3c8d0; }
+.z55-tools { gap: 5px; }
+.z55-player [data-player-trimbtn] { height: 28px; padding: 0 11px; border-color: #c49b50; background: #2a2318; color: #f4e1b9; font-weight: 600; }
+.z55-readout { font: 400 11.5px/1.45 ui-monospace, Menlo, monospace; color: #c3c8d0; }
+.z55-actions .z55-readout { line-height: 1.4; }
 .z55-status:empty { display: none; }
 .z55-status { color: #c3c8d0; }
 .z55-controls { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid #2a2f38; }
-.z55-track { position: relative; height: 24px; margin: 0 7px; border-radius: 4px; background: #2a2f38; cursor: crosshair; }
-.z55-selection { position: absolute; top: 4px; bottom: 4px; background: #735b2f; border: 1px solid #c49b50; }
-.z55-player .z55-handle { position: absolute; top: 0; width: 12px; height: 24px; padding: 0; transform: translateX(-50%); border: 1px solid #f4e1b9; background: #c49b50; cursor: ew-resize; touch-action: none; }
-.z55-head { position: absolute; top: 0; bottom: 0; width: 2px; background: #e7e4dd; pointer-events: none; }
-.z55-transcript { max-height: 210px; overflow: auto; padding: 8px; border: 1px solid #2a2f38; border-radius: 6px; background: #101318; }
-.z55-player .z55-transcript button { display: inline; height: auto; padding: 2px 3px; border: 0; background: transparent; color: #8b929e; font-weight: 400; line-height: 1.5; }
-.z55-player .z55-transcript button.z55-in-range { color: #f4e1b9; background: #2a2318; }
-.z55-player .z55-resize { position: absolute; bottom: 3px; right: 3px; padding: 0; width: 17px; height: 17px; border: 0; background: transparent; color: #8b929e; cursor: nwse-resize; touch-action: none; }
+.z55-track { position: relative; box-sizing: border-box; height: 26px; border: 1px solid #2f353e; border-radius: 3px; background: #1c2028; cursor: pointer; }
+.z55-selection { position: absolute; top: 0; bottom: 0; background: rgb(184 147 63 / 46%); }
+.z55-player .z55-handle { position: absolute; top: -3px; bottom: -3px; width: 10px; height: auto; margin-left: -5px; padding: 0; border: 1px solid #f0e0bb; border-radius: 3px; background: #b8933f; cursor: ew-resize; touch-action: none; }
+.z55-head { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #e7e4dd; pointer-events: none; }
+.z55-source { display: grid; gap: 5px; }
+.z55-transcript { max-height: 210px; overflow: auto; padding: 6px 8px; border: 1px solid #2a2f38; border-radius: 5px; background: #12151b; font: 400 12px/1.45 Inter, sans-serif; }
+.z55-player .z55-transcript button { height: auto; margin: 0 3px 3px 0; padding: 1px 3px; border: 0; border-radius: 3px; background: transparent; color: #8b929e; font: inherit; text-align: left; white-space: normal; }
+.z55-player .z55-transcript button.z55-in-range { color: #f0e0bb; background: rgb(184 147 63 / 26%); }
+.z55-player .z55-resize { position: absolute; bottom: 3px; right: 3px; display: inline-flex; align-items: center; justify-content: center; padding: 0; width: 17px; height: 17px; border-color: transparent; border-radius: 3px; background: transparent; color: #5b626c; font: 400 11px/1 Inter, sans-serif; cursor: nwse-resize; touch-action: none; }
 @media (max-width: 1151px) { .z55-player { gap: 6px; padding: 10px 12px; } }
+.z55-player [data-amark] { display: block; overflow-wrap: anywhere; }
+
+.z55-player[data-z55-stash-player] .z55-media { background-size: contain; background-position: center; background-repeat: no-repeat; }
+.z55-player[data-z55-stash-player] iframe { display: block; width: 100%; height: 100%; border: 0; }

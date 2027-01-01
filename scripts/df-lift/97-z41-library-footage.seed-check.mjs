@@ -28,16 +28,19 @@ async function assertCards(next, viewport, expected) {
     owner: node.parentElement.getAttribute("aria-label"),
     // DF-71: a clip with a saved range can be placed as sound only.
     soundOnly: [...node.querySelectorAll("[data-z71-place-audio]")].map(b => [b.textContent, b.disabled]),
-    // Preview and the single-use jump are wired; nested actions stay inert.
-    inert: [...node.querySelectorAll("button:not([data-z71-place-audio])")].every(b => !b.disabled &&
+    // #2518: the same sound can go to Stash without selecting words.
+    stashSound: [...node.querySelectorAll("[data-z44-capture-audio]")].map(b => [b.textContent, b.disabled]),
+    // Uses, placement and labels are wired (#2227); a preview is too, for a clip with a saved range.
+    inert: [...node.querySelectorAll("button:not([data-z71-place-audio], [data-z44-capture-audio])")].every(b => !b.disabled &&
       b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
         (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
-        (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1"))),
+        ["data-fpill", "data-fplace", "data-flabfilter", "data-flabadd", "data-flabrm"].some(name => b.hasAttribute(name)))),
     unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true]") ||
       node.querySelector("[data-ftrmark]").textContent !== "",
   })));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, media: "unavailable",
-    owner: "Project footage", soundOnly: [["Place audio only", false]], inert: true, unsafe: false })));
+    owner: "Project footage", soundOnly: [["Place audio only", false]],
+    stashSound: [["Add audio only to Stash", false]], inert: true, unsafe: false })));
 }
 async function assertLayout(next, viewport) {
   const errors = await next.locator(selector).evaluateAll(async nodes => {
@@ -75,6 +78,10 @@ async function assertLayout(next, viewport) {
         "label row extends beyond header/card");
       check(insideX(bounds(summary), bounds(card)), "summary extends beyond card");
       check(bounds(title).bottom <= bounds(meta).top + epsilon, "date overlaps title");
+      // A logger's name can wrap the details: each further line is a whole 15px, so the cards below stay on their pixels.
+      const margins = getComputedStyle(meta), taken = bounds(meta).height + parseFloat(margins.marginTop) + parseFloat(margins.marginBottom);
+      const further = (taken - 14.85) / 15;
+      check(Math.abs(further - Math.round(further)) < 0.01, "details line leaves the cards below between pixels: " + taken);
       check(bounds(meta).bottom <= bounds(labels).top + epsilon, "date overlaps labels");
       check(bounds(head).bottom <= bounds(summary).top + epsilon, "summary overlaps header");
       check(bounds(summary).bottom <= bounds(footer).top + epsilon, "summary overlaps footer");
@@ -262,7 +269,8 @@ async function exerciseJump(next, expected, usage) {
     const seen = globalThis.__z41JumpEvents;
     delete globalThis.__z41JumpEvents;
     return seen;
-  }), [{ clipId: clip.id, index: 0 }]);
+  }), [{ use: { projectId: clip.projectId, clipId: clip.id,
+    version: Number(await target.getAttribute("data-z31-clip-version")), rowId: use.rowId, placementId: use.placementId, surface: "script" } }]);
   await next.waitForFunction(id => {
     const card = document.querySelector('[data-z31-footage][data-z31-clip="' + id + '"]');
     return card?.getAnimations().length === 1;

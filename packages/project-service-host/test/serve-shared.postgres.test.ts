@@ -1,13 +1,19 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer, request as nodeRequest } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { ProjectAuthorizationService } from "@vera/project-authorization";
+import { ProjectDocumentService, type DocumentView } from "@vera/project-documents";
+import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FRONT_DOOR_HEADER, signHandover } from "../src/front-door.js";
+import { createSharedCatalogPgPool } from "../src/pg-pool.js";
+import { RESEARCH_CREDENTIAL_PATH } from "../src/shared-research.js";
+import { writeReplacementWorker } from "./research-binding-proof-media.js";
 import { protectedCheckoutRoots } from "../src/serve.js";
 import { builtRelease, nodeProblem, prepareSharedStart } from "../src/serve-shared.js";
 import { createPageAuthoringPort } from "../src/page-authoring.js";
@@ -96,10 +102,18 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
 
   it("retains the explicitly supplied Page authority after ordinary shared startup checks", async () => {
     const port = createPageAuthoringPort({});
-    const prepared = await prepareSharedStart(env, undefined, { pageAuthoringPort: port });
+    const pictures = at("retained-quote-pictures");
+    await mkdir(pictures, { mode: 0o700 });
+    const prepared = await prepareSharedStart({ ...env, VERA_SHARED_PICTURES_ROOT: pictures },
+      undefined, { pageAuthoringPort: port });
     expect(prepared.infrastructure.pageAuthoringPort).toBe(port);
+    expect(prepared.infrastructure.retainedPicturesRoot).toBe(pictures);
     expect(prepared.infrastructure.admission.identity).toEqual(identity);
-    expect((await prepareSharedStart(env)).infrastructure.pageAuthoringPort).toBeUndefined();
+    // #1186: Show contributions is on in the shared app.
+    expect(prepared.infrastructure.contributions).toBe(true);
+    const previousLauncher = (await prepareSharedStart(env)).infrastructure;
+    expect(previousLauncher.pageAuthoringPort).toBeUndefined();
+    expect(previousLauncher.retainedPicturesRoot).toBeUndefined();
   });
 
   it("starts, serves only the front door, keeps agents out until committed, and drains on SIGTERM", async () => {
@@ -125,35 +139,224 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     expect(run.output()).not.toContain(password);
   });
 
-  it("files a problem report with the token from its private file, and says so when there is none", async () => {
+  it("uses private Research and project-specific media only when the signed-in shared host enables it", async () => {
+    const personId = await seedPerson(admin, "private-research-editor");
+    const clip = { ...researchCandidate(), id: randomUUID() };
+    const projects = [randomUUID(), randomUUID()];
+    for (const project of projects) {
+      await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Synthetic Research Timeline')", [project]);
+      await admin.query("INSERT INTO public.project_members VALUES($1,$2,'editor',1)", [project, personId]);
+    }
+    const calls: Array<{ path: string; bearer: string | undefined }> = [];
+    const issued = new Set<string>();
+    const fake = createServer((request, response) => {
+      const path = request.url!, bearer = request.headers.authorization;
+      calls.push({ path, bearer });
+      if (path === RESEARCH_CREDENTIAL_PATH && request.method === "POST") {
+        let body = "";
+        request.setEncoding("utf8").on("data", (part: string) => { body += part; }).on("end", () => {
+          const claims = JSON.parse(body) as { personId: string; admissionGeneration: string };
+          const proof = createHmac("sha256", secret).update("vera-authoring-research/v1\n").update(body).digest("base64url");
+          if (bearer || claims.personId !== personId || claims.admissionGeneration !== "0" ||
+              proof !== request.headers["x-vera-authoring-proof"]) {
+            response.writeHead(403).end();
+            return;
+          }
+          const token = "synthetic-editor-" + randomUUID();
+          issued.add("Bearer " + token);
+          response.writeHead(204, { "X-Vera-Research-Credential": token }).end();
+        });
+      } else if (!bearer || !issued.delete(bearer)) {
+        response.writeHead(403).end();
+      } else {
+        const result = path === "/api/projects" ? [{ id: clip.projectId, name: "Synthetic Research" }] :
+          path === `/api/projects/${clip.projectId}/clips/${clip.id}` ? clip : null;
+        response.writeHead(result ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(result));
+      }
+    });
+    fake.listen(0, "127.0.0.1");
+    await once(fake, "listening");
+    const address = fake.address();
+    if (!address || typeof address === "string") throw new Error("Missing fake Research address");
+    const researchOrigin = `http://127.0.0.1:${address.port}`;
+    const origin = `http://127.0.0.1:${port}`;
+    const session = { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") };
+    const call = (path: string, method = "GET", body?: unknown, writeSessionId?: string) => fetch(origin + path, {
+      method, headers: { origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": session.csrfToken,
+        "content-type": "application/json", ...(writeSessionId && { "x-vera-write-session": writeSessionId }),
+        [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method, path, issuedAt: Date.now(),
+          expiresAt: Date.now() + 60_000, personId, ...session }) },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    const runtime = createSharedCatalogPgPool((await prepareSharedStart(env)).config);
+    const documents = new ProjectDocumentService(runtime, new ProjectAuthorizationService(runtime, undefined, "shared-catalog"));
+    const principal = { principalKind: "user" as const, principalId: personId };
+    const library = (project: string) => `/authoring/research/${project}/projects`;
+    try {
+      const disabled = start({ VERA_RESEARCH_URL: researchOrigin, VERA_RESEARCH_BEARER: "ambient-host-bearer" });
+      await vi.waitFor(() => { expect(disabled.output()).toContain("listening"); }, 30_000);
+      for (const project of projects) {
+        expect((await call(`/authoring/projects/${project}/open`, "POST", {})).status).toBe(201);
+        expect((await call(library(project))).status).toBe(503);
+      }
+      expect(calls).toEqual([]);
+      disabled.child.kill("SIGTERM");
+      expect(await disabled.exited).toBe(0);
+      const worker = at("replacement-worker");
+      await writeReplacementWorker(worker);
+      const enabled = start({ VERA_STT_SHARED_RESEARCH_ORIGIN: researchOrigin,
+        VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: root, VERA_STT_SHARED_RESEARCH_PYTHON: worker,
+        VERA_RESEARCH_BEARER: "ambient-host-bearer" });
+      await vi.waitFor(() => { expect(enabled.output()).toContain("listening"); }, 30_000);
+      for (const project of projects) {
+        const { document, revision } = await documents.getDocument(project, principal);
+        const row = researchOccurrence(693000, false);
+        row.visualOnlyTiming.durationOverrideMs = 250;
+        document.activeDraft.blocks.push(row);
+        const before = await documents.putDocument(project, principal, { document, expectedRevision: revision, clientMutationId: randomUUID() });
+        const libraryRead = await call(library(project));
+        expect(libraryRead.status).toBe(200);
+        expect(await libraryRead.json()).toEqual({ projects: [{ id: clip.projectId, name: "Synthetic Research" }] });
+        expect((await documents.getDocument(project, principal)).revision).toBe(before.revision);
+        const lease = await call(`/authoring/projects/${project}/write-session`, "POST", {});
+        expect(lease.status).toBe(200);
+        const { writeSessionId } = await lease.json() as { writeSessionId: string };
+        const body = { timelineProjectId: project, expectedRevision: before.revision, expectedDigest: before.digest,
+          expectedRowEditRevision: document.rowEditRevision ?? 0, clientMutationId: randomUUID(),
+          researchProjectId: clip.projectId, clipId: clip.id, clipVersion: clip.version,
+          target: { rowId: row.id, rowVersion: row.version, placementId: row.id, payloadId: row.payload.payloadId } };
+        const replace = (intent: typeof body) => call("/authoring/research-replace", "POST", intent, writeSessionId);
+        const saved = await replace(body);
+        const receipt = await saved.json() as DocumentView & { undoProof: string };
+        expect(saved.status, JSON.stringify(receipt)).toBe(200);
+        expect(receipt.undoProof).toMatch(/^[a-f0-9]{64}$/u);
+        expect(receipt.revision).toBe(before.revision + 1);
+        expect(receipt.document.projectId).toBe(project);
+        const replacement = receipt.document.activeDraft.blocks.find(block => block.id === row.id);
+        expect(replacement).toMatchObject({ type: "visual_only", researchClip: { clipId: clip.id } });
+        const count = calls.length;
+        const replay = await replace(body);
+        expect(replay.status).toBe(200);
+        expect(await replay.json()).toEqual({ ...receipt, duplicateDelivery: true });
+        expect((await replace({ ...body, clipVersion: body.clipVersion + 1 })).status).toBe(409);
+        expect(calls).toHaveLength(count);
+      }
+      const reads = calls.filter(call => call.path !== RESEARCH_CREDENTIAL_PATH);
+      expect(reads.filter(call => call.path.endsWith("/clips/" + clip.id))).toHaveLength(4);
+      expect(reads.every(call => call.bearer?.startsWith("Bearer synthetic-editor-"))).toBe(true);
+      expect(issued.size).toBe(0);
+      enabled.child.kill("SIGTERM");
+      expect(await enabled.exited).toBe(0);
+    } finally {
+      await runtime.close();
+      await new Promise<void>((resolve, reject) => fake.close(error => error ? reject(error) : resolve()));
+    }
+  }, 90_000);
+
+  it("files viewer and catalog-only Researcher reports with the token from its private file (#1411)", async () => {
     const token = "synthetic_" + randomBytes(24).toString("hex"), projectId = randomUUID();
     const personId = await seedPerson(admin, "reporter");
+    const researchProject = randomUUID(), researcher = await seedPerson(admin, "research-reporter");
+    const outsider = await seedPerson(admin, "report-outsider");
     await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Synthetic')", [projectId]);
     await admin.query("INSERT INTO public.project_members VALUES($1,$2,'viewer',1)", [projectId, personId]);
-    // GitHub's stand-in, inside the real process: created only for exactly this token.
-    const github = `globalThis.fetch = async (url, init) => new Response("{}", { status:
-      String(url) === "https://api.github.com/repos/mbelinkie/vera-intake/issues" && init.headers.authorization === "Bearer ${token}" ? 201 : 401 });`;
+    await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Synthetic Research')", [researchProject]);
+    await admin.query("INSERT INTO public.project_members VALUES($1,$2,'researcher',1)", [researchProject, researcher]);
+    const catalogOnly = async () => {
+      expect((await admin.query("SELECT user_id,role FROM public.project_members WHERE project_id=$1", [researchProject])).rows)
+        .toEqual([{ user_id: researcher, role: "researcher" }]);
+      expect((await admin.query("SELECT 1 FROM stt_authoring.vera_project_members WHERE project_id=$1", [researchProject])).rows).toEqual([]);
+      expect((await admin.query("SELECT 1 FROM stt_authoring.stt_document_heads WHERE project_id=$1", [researchProject])).rows).toEqual([]);
+    };
+    await catalogOnly();
+    const capture = at("synthetic-intake.jsonl");
+    await writeFile(capture, "", { mode: 0o600 });
+    // Capture only synthetic payloads, never authorization headers; no real network request.
+    const github = `import { appendFile } from "node:fs/promises";
+      globalThis.fetch = async (url, init) => {
+        const issues = "https://api.github.com/repos/mbelinkie/vera-intake/issues";
+        const authenticated = init.headers.authorization === "Bearer ${token}";
+        if (init.method === "GET") {
+          const valid = String(url).startsWith(issues + "?state=all&per_page=") && authenticated;
+          return new Response("[]", { status: valid && !process.env.TEST_REFUSE_ISSUE_LIST ? 200 : 403 });
+        }
+        const valid = String(url) === issues && init.method === "POST" && authenticated;
+        await appendFile(${JSON.stringify(capture)}, JSON.stringify({ valid, issue: JSON.parse(init.body) }) + "\\n");
+        return new Response("{}", { status: valid ? 201 : 401 });
+      };`;
     const NODE_OPTIONS = "--import=data:text/javascript;base64," + Buffer.from(github).toString("base64");
-    const report = async (change: Record<string, string>) => {
-      const run = start({ NODE_OPTIONS, ...change });
-      await vi.waitFor(() => { expect(run.output()).toContain("listening"); }, 30_000);
+    const captured = async () => (await readFile(capture, "utf8")).split("\n").filter(Boolean).map(line => JSON.parse(line) as unknown);
+    const description = "The page is blank.";
+    const submissionId = randomUUID();
+    const report = async (actor: string, project: string, mode: "authoring" | "research") => {
       const session = { sessionId: "s".repeat(43), csrfToken: "c".repeat(43) }, path = "/api/problem-reports";
       const answer = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { origin: `http://127.0.0.1:${port}`,
         "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": session.csrfToken, "content-type": "application/json",
-        [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method: "POST", path, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, personId, ...session }) },
-      body: JSON.stringify({ projectId, description: "The page is blank.", context: { mode: "authoring", page: "/next/", appVersion: "1" } }) });
-      run.child.kill("SIGTERM");
-      expect(await run.exited, run.output()).toBe(0);
-      expect(run.output()).not.toContain(token);
-      return { status: answer.status, body: await answer.json() as { error?: string } };
+        [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method: "POST", path, issuedAt: Date.now(), expiresAt: Date.now() + 60_000, personId: actor, ...session }) },
+      body: JSON.stringify({ projectId: project, description, ...(mode === "authoring" && { submissionId }),
+        context: { mode, page: mode === "research" ? "/library" : "/next/", appVersion: "1", role: "owner" } }),
+      signal: AbortSignal.timeout(10_000) });
+      return { status: answer.status, body: await answer.json() as unknown };
     };
-    expect(await report({})).toMatchObject({ status: 503, body: { error: "problem_reports_unavailable" } });
-    await writeFile(at("intake.token"), token + "\n", { mode: 0o600 });
-    expect(await report({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("intake.token") })).toMatchObject({ status: 201 });
+    const withHost = async (change: Record<string, string>, check: () => Promise<void>) => {
+      const run = start({ NODE_OPTIONS, ...change });
+      try {
+        await vi.waitFor(() => { expect(run.output()).toContain("listening"); }, 30_000);
+        await check();
+      } finally {
+        run.child.kill("SIGTERM");
+        expect(await run.exited).toBe(0);
+        expect(run.output().includes(token) || run.output().includes(at("intake.token"))).toBe(false);
+        expect(await readdir(join(root, "gate", "leases"))).toEqual([]);
+      }
+    };
+    const expected = (actor: string, project: string, mode: "authoring" | "research", role: string) => ({ valid: true, issue: {
+      title: description,
+      body: ["```text", description, "```", "", "---", "```text", `mode: ${mode}`,
+        `page: ${mode === "research" ? "/library" : "/next/"}`, "app version: 1", `role: ${role}`,
+        `project ID: ${project}`, `reporter account ID: ${actor}`, "```",
+        ...(mode === "authoring" ? ["", `<!-- vera-report:${createHash("sha256")
+          .update(JSON.stringify([actor, project, submissionId])).digest("hex")} -->`] : [])].join("\n"),
+      labels: ["source:in-app-report", `mode:${mode}`],
+    } });
+    const configured = async (value: boolean) => {
+      const path = "/next/app.js";
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: signed(path) });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-vera-problem-reports-configured")).toBe(String(value));
+      const headers = JSON.stringify([...response.headers]);
+      expect(headers.includes(token) || headers.includes(at("intake.token"))).toBe(false);
+      await response.body?.cancel();
+    };
+    const intake = { VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("intake.token") };
+    await withHost({}, async () => {
+      await configured(false);
+      await writeFile(at("intake.token"), token + "\n", { mode: 0o600 });
+      await configured(false);
+      expect(await report(personId, projectId, "authoring")).toMatchObject({ status: 503, body: { error: "problem_reports_unavailable" } });
+      expect(await captured()).toEqual([]);
+    });
+    await withHost({ ...intake, TEST_REFUSE_ISSUE_LIST: "1" }, async () => {
+      await configured(false);
+      expect(await report(personId, projectId, "authoring")).toMatchObject({ status: 502, body: { error: "problem_report_not_sent" } });
+      expect(await captured()).toEqual([]);
+    });
+    await withHost(intake, async () => {
+      await configured(true);
+      const viewerIssue = expected(personId, projectId, "authoring", "viewer");
+      const researchIssue = expected(researcher, researchProject, "research", "researcher");
+      expect(await report(personId, projectId, "authoring")).toEqual({ status: 201, body: { status: "sent" } });
+      expect(await captured()).toEqual([viewerIssue]);
+      expect(await report(researcher, researchProject, "research")).toEqual({ status: 201, body: { status: "sent" } });
+      expect(await captured()).toEqual([viewerIssue, researchIssue]);
+      expect(await report(outsider, researchProject, "research")).toEqual({ status: 403, body: { error: "action_not_allowed" } });
+      expect(await captured()).toEqual([viewerIssue, researchIssue]);
+      await catalogOnly();
+    });
     await chmod(at("intake.token"), 0o644);
     await refused({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("intake.token") }, "problem report token file can be read by other people");
     await refused({ VERA_STT_SHARED_INTAKE_TOKEN_FILE: at("absent") }, "problem report token file is missing");
-  });
+  }, 120_000);
 
   it("starts without page capture, and refuses a named capture file it can't use", async () => {
     expect((await prepareSharedStart(env)).infrastructure.pageCapture).toBeUndefined();

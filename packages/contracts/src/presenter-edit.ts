@@ -5,7 +5,10 @@ import type {
   CatalogueRecording, NarrationBlockV2, PresenterAnalysisV1, PresenterCutV2, PresenterReadingChoiceV2,
   PresenterReadingRecordV1, PublishedReading, ScriptDocumentV2, ScriptSentence,
 } from "./generated/contracts-v2.js";
-import { presenterCutAppliesV2, presenterRunTokenIdsV2, presenterWordChoicesV2 } from "./presenter-choices.js";
+import {
+  applyPresenterChoicesV2, presenterCutAppliesV2, presenterRunTokenIdsV2, presenterWordChoicesV2,
+  type PresenterChoiceChangeV2, type PresenterChoicesCommandV2,
+} from "./presenter-choices.js";
 import {
   matchPresenterSentence, presenterScript, sameSpokenWords, spokenWords,
   type PresenterReadingUse, type PresenterReadingWord, type PresenterScript, type PresenterSentence,
@@ -40,6 +43,8 @@ export interface PresenterTakes {
    * analysis; giving every chosen one also shows which of them were read in one go.
    */
   records?: readonly PresenterReadingRecordV1[];
+  /** Stable catalogue details for saved takes outside the latest analysis. */
+  retainedTakes?: readonly { takeId: string; number: number; recordingId: string }[];
 }
 
 export interface PresenterEditOptions {
@@ -103,6 +108,8 @@ export interface PresenterCutSide {
   recordingId: string;
   readingId: string;
   hasPicture: boolean;
+  tokenId: string;
+  frame: number | null;
   /** Null when the presenter is not on camera there. */
   framing: OnCameraFramingV2 | null;
   /** Null when nobody chose it, so VERA may change it, as it may its own choice. */
@@ -207,6 +214,8 @@ export interface PresenterRowResult {
 export interface PresenterTimingIssue {
   rowId: string;
   sentence: number;
+  /** First word of this use of the reading. */
+  startTokenId: string;
   takeNumber: number | null;
   readingId: string;
   choiceIds: string[];
@@ -217,6 +226,8 @@ export interface PresenterTimingIssue {
 }
 
 export interface PresenterToFix {
+  /** Anchored to the words of the warning across sentence renumbering. */
+  id: string;
   kind: "missing" | "no_take_chosen" | "jump_cut" | "uncertain_timing";
   rowId: string;
   /** For a jump cut, the sentence it leads into. */
@@ -242,6 +253,22 @@ export interface PresenterSuggestion {
   wholeRow: { takeId: string; takeNumber: number } | null;
   /** For undecided sentences only. */
   uses: PresenterSuggestedUse[];
+}
+
+export type PresenterChoiceScope = { rowId: string } & (
+  { takeId: string; from: number; to: number } | { takeId?: undefined });
+
+export type PresenterChoiceOption =
+  | { command: PresenterChoicesCommandV2 }
+  | { reason: "no_measured_time" };
+
+export interface PresenterChoiceOptions {
+  use?: PresenterChoiceOption | undefined;
+  /** The selected range already plays this take, so it can be auditioned as saved. */
+  auditionCurrent?: true;
+  whole?: PresenterChoiceOption | undefined;
+  clear?: PresenterChoiceOption | undefined;
+  suggested?: PresenterChoiceOption | undefined;
 }
 
 export interface PresenterEditResult {
@@ -279,6 +306,8 @@ const EPSILON_MS = 1e-3;
 
 interface Reading {
   id: string;
+  /** Publication of the evidence that won, which can differ from the latest analysis of the recording. */
+  analysisId: string;
   /** What was heard, by analysis. Places among the heard words compare only within one. */
   heardIn: Map<string, PublishedReading["said"]>;
   takeId: string;
@@ -302,10 +331,44 @@ interface Take {
   readings: Reading[];
 }
 
+function readingTime(reading: Reading): { start: number; end: number } {
+  let start = Infinity, end = -Infinity;
+  for (const word of reading.evidence.words) {
+    if (word.startMs === null || word.endMs === null) continue;
+    start = Math.min(start, word.startMs);
+    end = Math.max(end, word.endMs);
+  }
+  return { start, end };
+}
+
+function isSameSoundTake(sound: Take, clip: Take, offsetMs: number): boolean {
+  const available = new Set(clip.readings);
+  return sound.readings.length > 0 && sound.readings.every((reading) => {
+    const time = readingTime(reading);
+    const ids = new Set(reading.words.map(({ wordId }) => wordId));
+    for (const other of available) {
+      // A surviving script token links the two versions of the sentence.
+      if (!other.words.some(({ wordId }) => ids.has(wordId))) continue;
+      const paired = readingTime(other);
+      const shorter = Math.min(time.end - time.start, paired.end - paired.start);
+      const overlap = Math.min(time.end, paired.end + offsetMs) - Math.max(time.start, paired.start + offsetMs);
+      if (shorter > 0 && overlap >= shorter / 2) {
+        available.delete(other);
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
 interface Catalogue {
   readings: ReadonlyMap<string, Reading>;
-  /** Takes that can be suggested, earliest first. */
   takes: Take[];
+  /** Takes that can be suggested, earliest first. */
+  candidates: Take[];
+  /** A sound-only take and the clip take that represents it in the row. */
+  pairedTakeIds: ReadonlyMap<string, string>;
+  retainedTakes: ReadonlyMap<string, NonNullable<PresenterTakes["retainedTakes"]>[number]>;
   anyTakes: boolean;
   anyUnsettled: boolean;
 }
@@ -351,17 +414,17 @@ function inShootOrder(recordings: readonly CatalogueRecording[]): CatalogueRecor
   return imported.map((item) => item.shotOn === null ? item : dated.shift()!);
 }
 
-function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): Catalogue {
+function readCatalogue({ recordings, analyses, records = [], retainedTakes = [] }: PresenterTakes, pairedOnly = false): Catalogue {
   const facts = new Map(recordings.map((recording) => [recording.recordingId, recording]));
   const byId = new Map(analyses.map((analysis) => [analysis.analysisId, analysis]));
   const readings = new Map<string, Reading>();
-  const numbers = new Map(analyses.flatMap((analysis) => analysis.takes).map((take) => [take.takeId, take.number]));
+  const numbers = new Map([...retainedTakes, ...analyses.flatMap((analysis) => analysis.takes)].map((take) => [take.takeId, take.number]));
   const add = (analysisId: string, recordingId: string, takeId: string, sentence: ScriptSentence, evidence: PublishedReading): Reading => {
     const recording = facts.get(recordingId);
     if (!recording) throw new RangeError(`Recording ${recordingId} is not in the catalogue that was passed in.`);
     const [numerator, denominator] = recording.frameRate.split("/").map(Number) as [number, number];
     const reading: Reading = {
-      id: evidence.readingId, takeId,
+      id: evidence.readingId, takeId, analysisId,
       heardIn: new Map(readings.get(evidence.readingId)?.heardIn).set(analysisId, evidence.said),
       takeNumber: numbers.get(takeId) ?? null, recordingId,
       hasPicture: recording.hasPicture, frameMs: denominator * 1000 / numerator, evidence, ...readingWords(sentence, evidence),
@@ -381,7 +444,10 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
   let anyTakes = false;
   for (const recording of inShootOrder(recordings)) {
     const analysis = byId.get(recording.latestAnalysisId);
-    if (!analysis) throw new RangeError(`The latest analysis of recording ${recording.recordingId} was not passed in.`);
+    if (!analysis) {
+      if (pairedOnly) continue; // The shortlist command loads analyses only for recordings that can be paired.
+      throw new RangeError(`The latest analysis of recording ${recording.recordingId} was not passed in.`);
+    }
     const found = analysis.takes.filter((take) => take.recordingId === recording.recordingId).sort((left, right) => left.order - right.order);
     anyTakes ||= found.length > 0;
     // Its takes wait until someone has settled how the sound lines up.
@@ -391,7 +457,33 @@ function readCatalogue({ recordings, analyses, records = [] }: PresenterTakes): 
       readings: take.readings.map((reading) => readings.get(reading.readingId)!),
     })));
   }
-  return { readings, takes, anyTakes, anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+  const paired = new Map<string, { take: Take; offsetMs: number }[]>();
+  for (const take of takes) {
+    const recording = facts.get(take.recordingId)!;
+    if (!recording.hasPicture || !recording.separateSound || recording.sync.state !== "paired" || recording.sync.offsetMs === null) continue;
+    const hash = recording.separateSound.sha256;
+    const clips = paired.get(hash) ?? [];
+    clips.push({ take, offsetMs: recording.sync.offsetMs });
+    paired.set(hash, clips);
+  }
+  const pairedTakeIds = new Map<string, string>();
+  for (const take of takes) {
+    if (take.hasPicture) continue;
+    const clip = paired.get(facts.get(take.recordingId)!.file.sha256)
+      ?.find((clip) => isSameSoundTake(take, clip.take, clip.offsetMs));
+    if (clip) pairedTakeIds.set(take.takeId, clip.take.takeId);
+  }
+  const candidates = takes.filter((take) => !pairedTakeIds.has(take.takeId));
+  return { readings, takes, candidates, pairedTakeIds, anyTakes,
+    retainedTakes: new Map(retainedTakes.map(take => [take.takeId, take])),
+    anyUnsettled: recordings.some((recording) => recording.sync.state === "unsure") };
+}
+
+const listedTakeId = (catalogue: Catalogue, takeId: string) => catalogue.pairedTakeIds.get(takeId) ?? takeId;
+
+/** The displayed take ID for each sound-only take represented by a paired clip. */
+export function presenterPairedTakeIds(takes: PresenterTakes): ReadonlyMap<string, string> {
+  return readCatalogue(takes, true).pairedTakeIds;
 }
 
 // ---- where a reading can be cut --------------------------------------------
@@ -405,12 +497,16 @@ const saidIn = ({ reading, from, to }: Span): number[] =>
 const saidBeyond = ({ reading, from, to }: Span, side: "start" | "end"): boolean =>
   reading.wasSaid.some((said, index) => said && (side === "start" ? index < from : index > to));
 
+function edgeWordIndex(span: Span, side: "start" | "end"): number {
+  const start = side === "start";
+  return saidIn(span).at(start ? 0 : -1) ?? (start ? span.from : span.to);
+}
+
 function edgeOf(span: Span, side: "start" | "end"): PresenterEdge {
   const { reading, from, to } = span;
   const { cut, noCutReason, words, quietGaps } = reading.evidence;
   const start = side === "start";
-  const said = saidIn(span);
-  const word = words[start ? said[0] ?? from : said.at(-1) ?? to]!;
+  const word = words[edgeWordIndex(span, side)]!;
   let uncertain: PresenterTimingReason | null;
   if (saidBeyond(span, side)) {
     const beyond = words.filter((_item, index) => reading.wasSaid[index] && (start ? index < from : index > to)).at(start ? -1 : 0)!;
@@ -479,6 +575,7 @@ interface Piece extends Span {
   startTokenId: string;
   endTokenId: string;
   choice: PresenterReadingChoiceV2;
+  wordIds: (string | null)[];
 }
 
 interface Line {
@@ -513,13 +610,17 @@ function wordPictures(document: ScriptDocumentV2): Map<string, WordPicture> {
       slot.kind === "content" && slot.payload.kind === "on_camera" && slot.payload.framing ? [[slot.id, slot.payload.framingBy ?? "hand" as const]] : []));
     for (const appearance of projected.appearances) {
       const words = projected.tokens.slice(appearance.startTokenIndex, appearance.endTokenIndexExclusive);
-      const by = words.flatMap((word) => chosenBy.get(word.primarySlotId ?? "") ?? []);
-      const picture: WordPicture = {
+      const base = {
         shows: appearance.hostState === "on_camera" ? "on_camera" : "visual", framing: appearance.framing,
-        framingBy: by.includes("hand") ? "hand" : by[0] ?? null, payloadId: appearance.payloadId,
+        payloadId: appearance.payloadId,
         toFill: unfilled.has(appearance.payloadId ?? ""),
-      };
-      for (const word of words) pictures.set(word.tokenId, picture);
+      } as const;
+      let picture: WordPicture | undefined;
+      for (const word of words) {
+        const framingBy = chosenBy.get(word.primarySlotId ?? "") ?? null;
+        if (!picture || picture.framingBy !== framingBy) picture = { ...base, framingBy };
+        pictures.set(word.tokenId, picture);
+      }
     }
   }
   return pictures;
@@ -585,8 +686,8 @@ function piecesOf(
   // Words the presenter left out can't be played by themselves.
   if (found.some((piece) => saidIn(piece).length === 0)) return null;
   const starts = spanStarts(sentence, found);
-  return found.map(({ reading, from, to, choice }, index): Piece => ({
-    reading, from, to, choice, rowId: sentence.rowId, sentence: number,
+  return found.map(({ reading, from, to, choice, wordIds }, index): Piece => ({
+    reading, from, to, choice, wordIds, rowId: sentence.rowId, sentence: number,
     startTokenId: sentence.words[starts[index]!]!.wordId,
     endTokenId: sentence.words[(starts[index + 1] ?? sentence.words.length) - 1]!.wordId,
   }));
@@ -627,7 +728,7 @@ function readScript(document: ScriptDocumentV2, catalogue: Catalogue, before?: P
   const pictures = wordPictures(document);
   const notFound = new Set<string>();
   const takesOf = new Map<PresenterSentence, Set<Take>>();
-  for (const take of catalogue.takes) {
+  for (const take of catalogue.candidates) {
     for (const word of take.readings.flatMap((reading) => reading.words)) {
       const sentence = script.wordPlaces.get(word.wordId)?.sentence;
       if (sentence) takesOf.set(sentence, (takesOf.get(sentence) ?? new Set()).add(take));
@@ -790,7 +891,7 @@ function suggestSentences(
   return result;
 }
 
-function suggestedUses(line: Line, { read }: Suggested): PresenterSuggestedUse[] {
+function usesOf(line: Line, read: Read): PresenterSuggestedUse[] {
   const { words } = line.sentence;
   const here = new Set(words.map((word) => word.wordId));
   const spans = read.spans.map((span) => ({ ...span, tokenAt: span.reading.words.map((word) => here.has(word.wordId) ? word.wordId : null) }));
@@ -800,6 +901,18 @@ function suggestedUses(line: Line, { read }: Suggested): PresenterSuggestedUse[]
     startTokenId: words[starts[index]!]!.wordId, endTokenId: words[(starts[index + 1] ?? words.length) - 1]!.wordId,
     wordIds: tokenAt.slice(from, to + 1),
   }));
+}
+
+function presenterUseCommand(
+  rowId: string, uses: readonly PresenterSuggestedUse[], chosenBy: "editor" | "suggestion", newId: () => string,
+): PresenterChoicesCommandV2 {
+  const readings = uses.map(({ startTokenId, endTokenId, readingId, from, to, wordIds }) => ({
+    kind: "use_reading" as const, rowId, id: newId(), words: { startTokenId, endTokenId }, readingId, from, to, wordIds, chosenBy,
+  }));
+  const shortlist = [...new Set(uses.map(use => use.takeId))].map(takeId => ({
+    kind: "set_shortlist" as const, rowId, takeId, shortlisted: true,
+  }));
+  return { kind: "edit_presenter_choices", changes: [...readings, ...shortlist] };
 }
 
 // ---- what plays ------------------------------------------------------------
@@ -838,7 +951,7 @@ function unbroken(stretches: readonly Stretch[]): Stretch[] {
   return result;
 }
 
-function playOf(stretch: Stretch): PresenterPlay {
+function playOf(stretch: Stretch, sources?: WeakMap<PresenterPiece, Piece>): PresenterPlay {
   const { pieces, line } = stretch;
   if (!pieces) return { kind: "temp_narration", rowId: line.row.id, sentence: line.number, startTokenId: firstToken(line), endTokenId: lastToken(line) };
   const { reading } = pieces[0]!;
@@ -847,11 +960,15 @@ function playOf(stretch: Stretch): PresenterPlay {
   return {
     kind: "take", takeId: reading.takeId, takeNumber: reading.takeNumber, recordingId: reading.recordingId, hasPicture: reading.hasPicture,
     start, end, durationMs: start.frame === null || end.frame === null ? null : (end.frame - start.frame) * reading.frameMs,
-    pieces: pieces.map((piece) => ({
-      rowId: piece.rowId, sentence: piece.sentence, startTokenId: piece.startTokenId, endTokenId: piece.endTokenId,
-      takeId: piece.reading.takeId, takeNumber: piece.reading.takeNumber, readingId: piece.reading.id, from: piece.from, to: piece.to,
-      choiceId: piece.choice.id, chosenBy: piece.choice.chosenBy,
-    })),
+    pieces: pieces.map((piece) => {
+      const result = {
+        rowId: piece.rowId, sentence: piece.sentence, startTokenId: piece.startTokenId, endTokenId: piece.endTokenId,
+        takeId: piece.reading.takeId, takeNumber: piece.reading.takeNumber, readingId: piece.reading.id, from: piece.from, to: piece.to,
+        choiceId: piece.choice.id, chosenBy: piece.choice.chosenBy,
+      };
+      sources?.set(result, piece);
+      return result;
+    }),
   };
 }
 
@@ -905,9 +1022,10 @@ function cutsOf(
   const atWord = savedReadings(rows);
   const unfilled = unfilledPayloads(document);
   const pictureAt = (tokenId: string) => pictures.get(tokenId) ?? UNKNOWN;
-  const side = (piece: Piece | undefined, picture: WordPicture): PresenterCutSide | null => piece ? {
+  const side = (piece: Piece | undefined, picture: WordPicture, edge: "start" | "end"): PresenterCutSide | null => piece ? {
     takeId: piece.reading.takeId, takeNumber: piece.reading.takeNumber, recordingId: piece.reading.recordingId, readingId: piece.reading.id,
     hasPicture: piece.reading.hasPicture, framing: picture.framing, framingBy: picture.framingBy,
+    tokenId: edge === "start" ? piece.startTokenId : piece.endTokenId, frame: edgeOf(piece, edge).frame,
   } : null;
 
   return stretches.map((right, index): PresenterCut | null => {
@@ -923,8 +1041,8 @@ function cutsOf(
     const at = atWord(spoken.slice(startsAt).map((word) => word.wordId));
     const before = pictureAt(last?.endTokenId ?? lastToken(left.line));
     const next = pictureAt(spoken[startsAt]!.wordId);
-    const from = side(last, before);
-    const to = side(first, next);
+    const from = side(last, before, "end");
+    const to = side(first, next, "start");
     const shown = [before.shows, next.shows];
     const other = betweenRows ? apart.get(into.rowId) : undefined;
     const picture = shown.includes("visual") || other === "footage" ? "hidden" : shown.includes("unknown") || other ? "unknown" : "visible";
@@ -973,7 +1091,8 @@ function timingOf(stretches: readonly Stretch[], cuts: readonly (PresenterCut | 
       const [leading, trailing] = [cuts[index], cuts[index + 1]].map((item) => item?.canFlag ? item : null);
       const cut = opens || !closes ? leading ?? trailing : trailing ?? leading;
       return [{
-        rowId: piece.rowId, sentence: piece.sentence, takeNumber: piece.reading.takeNumber, readingId: piece.reading.id,
+        rowId: piece.rowId, sentence: piece.sentence, startTokenId: parts[0]!.startTokenId,
+        takeNumber: piece.reading.takeNumber, readingId: piece.reading.id,
         choiceIds: [...new Set(parts.map((part) => part.choice.id))], reasons: [...new Set(found.map(({ reason }) => reason))], cut: cut?.at ?? null,
         settled: found.every((item) => item.piece.choice.timingAccepted) ? "accepted" : cut?.flag?.clearedTiming ? "flagged" : null,
       }];
@@ -1031,15 +1150,22 @@ function stripOf(lines: readonly Line[], gaps: ReadonlyMap<Line, Gap>, cuts: rea
 
 function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Catalogue): PresenterRowResult["takes"] {
   const words = new Set(row.tokens.map((token) => token.id));
-  const shortlist = new Set((row.presenterShortlist ?? []).map((take) => take.id));
-  const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => piece.reading.takeId === takeId) ? [line.number] : []);
-  const found = catalogue.takes.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
+  const listedId = (takeId: string) => listedTakeId(catalogue, takeId);
+  const shortlist = new Set((row.presenterShortlist ?? []).map((take) => listedId(take.id)));
+  const using = (takeId: string) => lines.flatMap((line) => line.pieces?.some((piece) => listedId(piece.reading.takeId) === takeId) ? [line.number] : []);
+  const found = catalogue.candidates.filter((take) => take.readings.some((reading) => reading.words.some((word) => words.has(word.wordId))));
   const known = new Set(found.map((take) => take.takeId));
-  // A take in use is listed even when it can't be suggested, such as one from an older analysis.
-  const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [reading.takeId, reading]));
+  // Older picks and shortlist ticks stay visible even when the latest analysis omits their take.
+  const older = new Map(lines.flatMap((line) => line.pieces ?? []).map(({ reading }) => [listedId(reading.takeId), {
+    number: reading.takeNumber, recordingId: reading.recordingId,
+  }]));
+  for (const takeId of shortlist) {
+    const take = catalogue.retainedTakes.get(takeId);
+    if (take) older.set(takeId, take);
+  }
   return [
-    ...[...older].filter(([takeId]) => !known.has(takeId)).map(([takeId, reading]) => ({
-      takeId, number: reading.takeNumber, recordingId: reading.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
+    ...[...older].filter(([takeId]) => !known.has(takeId)).map(([takeId, take]) => ({
+      takeId, number: take.number, recordingId: take.recordingId, reads: using(takeId), inUse: using(takeId), shortlisted: shortlist.has(takeId),
     })),
     ...found.map((take) => ({
       takeId: take.takeId, number: take.number, recordingId: take.recordingId,
@@ -1051,7 +1177,106 @@ function takesOfRow(row: NarrationBlockV2, lines: readonly Line[], catalogue: Ca
 
 /** The current edit, what needs fixing in it, and VERA's suggested takes. */
 export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes, options: PresenterEditOptions = {}): PresenterEditResult {
+  return editFromCatalogue(document, readCatalogue(takes), options);
+}
+
+/** Evaluate the cuts of the proposed edit, including the far side of a join.
+ * Sentence timing on its own cannot tell whether a range runs straight through. */
+export function presenterChoiceOptions(
+  document: ScriptDocumentV2, takes: PresenterTakes, scope: PresenterChoiceScope, newId: () => string,
+): PresenterChoiceOptions {
+  const { rowId, takeId } = scope;
   const catalogue = readCatalogue(takes);
+  const before = readScript(document, catalogue);
+  const mine = before.lines.filter(line => line.row.id === rowId);
+  const existing = unmeasuredEdges(document, before);
+  const listedId = (id: string) => listedTakeId(catalogue, id);
+  const listed = new Set(mine[0]?.row.presenterShortlist?.map(take => listedId(take.id)));
+  const inUseIds = new Set(mine.flatMap(line => line.pieces?.map(piece => piece.reading.takeId) ?? []));
+  const option = (command: PresenterChoicesCommandV2): PresenterChoiceOption | undefined => {
+    // Older choices may be in use without an explicit tick. Keep their place in the Shortlist.
+    const includes = new Set(command.changes.flatMap(change => change.kind === "set_shortlist" ? [listedId(change.takeId)] : []));
+    for (const takeId of inUseIds) if (!listed.has(listedId(takeId)) && !includes.has(listedId(takeId))) {
+      command.changes.push({ kind: "set_shortlist", rowId, takeId, shortlisted: true });
+      includes.add(listedId(takeId));
+    }
+    const candidate = structuredClone(document);
+    if (applyPresenterChoicesV2(candidate, command, new Set())) return undefined;
+    return [...unmeasuredEdges(candidate, readScript(candidate, catalogue))].some(edge => !existing.has(edge))
+      ? { reason: "no_measured_time" } : { command };
+  };
+  if (takeId === undefined) {
+    const suggested = suggestRow(mine, before.pictures);
+    const uses = mine.flatMap((line, index) => suggested[index] ? usesOf(line, suggested[index].read) : []);
+    return uses.length ? { suggested: option(presenterUseCommand(rowId, uses, "suggestion", newId)) } : {};
+  }
+  const { from, to } = scope;
+  const picked = mine.slice(from - 1, to);
+  if (from < 1 || to < from || picked.length !== to - from + 1) return {};
+  const read = (line: Line) => line.reads.find(item => item.take.takeId === takeId);
+  const uses = (lines: Line[]) => lines.flatMap(line => {
+    const reading = read(line);
+    return reading ? usesOf(line, reading) : [];
+  });
+  const selected = uses(picked);
+  const usesTake = (piece: Piece) => listedId(piece.reading.takeId) === takeId;
+  const inUse = picked.every(line => line.pieces?.some(usesTake));
+  const result: PresenterChoiceOptions = {};
+  const use = (uses: PresenterSuggestedUse[]) => option(presenterUseCommand(rowId, uses, "editor", newId));
+  if (inUse) {
+    result.clear = option({ kind: "edit_presenter_choices", changes: [{
+      kind: "clear_readings", rowId, words: { startTokenId: firstToken(picked[0]!), endTokenId: lastToken(picked.at(-1)!) },
+    }] });
+  }
+  const entirelyInUse = inUse && picked.every(line => line.pieces?.every(usesTake));
+  if (entirelyInUse) result.auditionCurrent = true;
+  if (!entirelyInUse && picked.every(line => read(line))) result.use = use(selected);
+  const whole = uses(mine);
+  if (whole.length > selected.length && mine.some(line => read(line) &&
+      !line.pieces?.every(usesTake))) result.whole = use(whole);
+  return result;
+}
+
+function unmeasuredEdges(document: ScriptDocumentV2, { lines, rowsNotRead }: ReadScript): Set<string> {
+  return new Set(unbroken(stretchesOf(lines, betweenRowsOf(document, rowsNotRead))).flatMap(({ pieces }) =>
+    pieces ? (["start", "end"] as const).flatMap(side => {
+      const piece = pieces.at(side === "start" ? 0 : -1)!;
+      return edgeOf(piece, side).cannotCut
+        ? [JSON.stringify([side, piece.rowId, piece.reading.id, side === "start" ? piece.from : piece.to,
+          side === "start" ? piece.startTokenId : piece.endTokenId])] : [];
+    }) : []));
+}
+
+/** The same edit, with access to the exact catalogue evidence used by that edit. */
+export function presenterEditWithSource(
+  document: ScriptDocumentV2, takes: PresenterTakes,
+  onSourceClock: (recordingId: string, analysisId: string, reading: PublishedReading) => PublishedReading,
+  options: PresenterEditOptions = {},
+) {
+  const catalogue = readCatalogue(takes);
+  const sources = new WeakMap<PresenterPiece, Piece>();
+  return {
+    edit: editFromCatalogue(document, catalogue, options, sources),
+    sourceFor: (piece: PresenterPiece) => {
+      const source = sources.get(piece)!;
+      const { reading } = source;
+      const evidence = onSourceClock(reading.recordingId, reading.analysisId, reading.evidence);
+      const span = { ...source, reading: { ...reading, evidence } };
+      return {
+        words: evidence.words,
+        wordIds: source.wordIds,
+        edge: (side: "start" | "end") => edgeOf(span, side),
+        edgeWordIndex: (side: "start" | "end") => edgeWordIndex(span, side),
+        startAt: (from: number) => edgeOf({ ...span, from }, "start"),
+        writtenWord: (index: number) => reading.words[index]!.text,
+      };
+    },
+  };
+}
+
+function editFromCatalogue(
+  document: ScriptDocumentV2, catalogue: Catalogue, options: PresenterEditOptions, sources?: WeakMap<PresenterPiece, Piece>,
+): PresenterEditResult {
   const { lines, pictures, rowsNotRead, notFound } = readScript(document, catalogue, options.before);
   const wanted = options.rowIds && new Set(options.rowIds);
   const include = (rowId: string) => wanted === undefined || wanted.has(rowId);
@@ -1063,7 +1288,8 @@ export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes,
   const played = unbroken(stretches);
   // Where the footage runs on, no word can be clipped, however unclean a cut there would be.
   const timing = timingOf(played, allCuts.filter((_cut, index) => !stretches[index]!.playsOn)).filter((issue) => include(issue.rowId));
-  const plays = played.filter(({ pieces, line }) => pieces ? pieces.some((piece) => include(piece.rowId)) : include(line.row.id)).map(playOf);
+  const plays = played.filter(({ pieces, line }) => pieces ? pieces.some((piece) => include(piece.rowId)) : include(line.row.id))
+    .map((stretch) => playOf(stretch, sources));
   const cannotCut = plays.flatMap((play) => play.kind === "take" ? (["start", "end"] as const).flatMap((side) => {
     const piece = play.pieces.at(side === "start" ? 0 : -1)!;
     return play[side].cannotCut && include(piece.rowId)
@@ -1080,7 +1306,7 @@ export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes,
     const mine = lines.filter((line) => line.row === row);
     if (!include(row.id) || mine.length === 0) continue;
     const suggested = suggestRow(mine, pictures);
-    const uses = mine.flatMap((line, index) => suggested[index] ? suggestedUses(line, suggested[index]) : []);
+    const uses = mine.flatMap((line, index) => suggested[index] ? usesOf(line, suggested[index].read) : []);
     if (uses.length > 0) {
       const whole = suggested.find((item) => item?.whole)?.read.take;
       suggestions.push({ rowId: row.id, wholeRow: whole ? { takeId: whole.takeId, takeNumber: whole.number } : null, uses });
@@ -1105,11 +1331,13 @@ export function presenterEdit(document: ScriptDocumentV2, takes: PresenterTakes,
     const rowCuts = cuts.filter((cut) => cut.rowId === row.id);
     const rowTiming = timing.filter((issue) => issue.rowId === row.id && issue.settled === null);
     for (const line of mine) {
-      const add = (kind: PresenterToFix["kind"]) => toFix.push({ kind, rowId: row.id, sentence: line.number });
-      for (const cut of rowCuts) if (cut.into.sentence === line.number && cut.jumpCut === "warns") add("jump_cut");
+      const add = (kind: PresenterToFix["kind"], tokenId: string) => toFix.push({
+        id: JSON.stringify([kind, row.id, tokenId]), kind, rowId: row.id, sentence: line.number,
+      });
+      for (const cut of rowCuts) if (cut.into.sentence === line.number && cut.jumpCut === "warns") add("jump_cut", cut.at.tokenId);
       const gap = gaps.get(line);
-      if (gap && gap !== "undecided") add(gap);
-      for (const issue of rowTiming) if (issue.sentence === line.number) add("uncertain_timing");
+      if (gap && gap !== "undecided") add(gap, firstToken(line));
+      for (const issue of rowTiming) if (issue.sentence === line.number) add("uncertain_timing", issue.startTokenId);
     }
 
     const rowPickups = (row.presenterPickups ?? []).flatMap((pickup) => {
@@ -1143,4 +1371,195 @@ export function presenterRowsShotOn(document: ScriptDocumentV2, takes: Presenter
   const words = new Set(readCatalogue(takes).takes.filter((take) => days.get(take.recordingId) === shotOn)
     .flatMap((take) => take.readings.flatMap((reading) => reading.words.map((word) => word.wordId))));
   return activeRows(document).filter((row) => row.tokens.some((token) => words.has(token.id))).map((row) => row.id);
+}
+
+export interface PresenterJumpCutSettings {
+  allowJumpCuts: boolean;
+  width: number;
+  height: number;
+}
+
+type FramingChange = Extract<PresenterChoiceChangeV2, { kind: "frame_reading" }>;
+type RepairSide = "before" | "after";
+
+function cutFramingChoices(document: ScriptDocumentV2, edit: PresenterEditResult, cut: PresenterCut,
+  takes: PresenterTakes, settings: PresenterJumpCutSettings) {
+  return (["after", "before"] as const).flatMap(side => {
+    const after = side === "after";
+    const view = after ? cut.to : cut.from;
+    const { rowId } = after ? cut.into : cut.after;
+    if (!view?.framing) return [];
+    const play = edit.plays.find(play => play.kind === "take" &&
+      play.pieces.some(piece => (after ? piece.startTokenId : piece.endTokenId) === view.tokenId));
+    if (play?.kind !== "take") return [];
+    const row = document.activeDraft.blocks.find(row => row.id === rowId);
+    if (row?.type !== "narration") return [];
+    const words = presenterWordsInOrder(row);
+    const pieces = play.pieces.filter(piece => piece.rowId === rowId);
+    const shots = edit.rows.find(row => row.rowId === rowId)?.sentences.flatMap(sentence => sentence.pictures) ?? [];
+    const here = words.indexOf(view.tokenId);
+    const shot = shots.findIndex(picture => words.indexOf(picture.startTokenId) <= here && here <= words.indexOf(picture.endTokenId));
+    if (shot < 0 || !pieces.length) return [];
+    const framing: OnCameraFramingV2 = view.framing === "wide" ? "tight" : "wide";
+    const size = takes.recordings.find(item => item.recordingId === view.recordingId)?.pictureSize;
+    const tooSmall = framing === "tight" && !!size && size.width <= settings.width && size.height <= settings.height;
+    const fits = framing === "wide" || !!size && !tooSmall;
+    const sameShot = (picture: PresenterPicture) => picture.shows === "on_camera" &&
+      picture.framing === view.framing && picture.framingBy === view.framingBy;
+    let edge = shot;
+    const direction = after ? 1 : -1;
+    while (shots[edge + direction] && sameShot(shots[edge + direction]!)) edge += direction;
+    const start = after ? here : Math.max(words.indexOf(shots[edge]!.startTokenId), words.indexOf(pieces[0]!.startTokenId));
+    const end = after ? Math.min(words.indexOf(shots[edge]!.endTokenId), words.indexOf(pieces.at(-1)!.endTokenId)) : here;
+    const wordsToFrame = { startTokenId: words[start]!, endTokenId: words[end]! };
+    const change: FramingChange = { kind: "frame_reading", rowId, words: wordsToFrame, framing, by: "vera" };
+    return [{ side, framing, tooSmall, fits, byHand: view.framingBy === "hand", change }];
+  });
+}
+
+function presenterWordsInOrder(row: NarrationBlockV2): string[] {
+  return presenterScript([row]).sentences.flatMap(sentence => sentence.words.map(word => word.wordId));
+}
+
+function changedPresenterEdit(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2) {
+  const candidate = structuredClone(document);
+  if (applyPresenterChoicesV2(candidate, command, new Set())) return;
+  return { document: candidate, edit: presenterEdit(candidate, takes) };
+}
+
+const choiceCommand = (changes: PresenterChoiceChangeV2[]): PresenterChoicesCommandV2 => ({ kind: "edit_presenter_choices", changes });
+const warningsOf = (edit: PresenterEditResult) => edit.cuts.filter(cut => cut.jumpCut === "warns");
+
+function tryFraming(document: ScriptDocumentV2, takes: PresenterTakes, edit: PresenterEditResult,
+  cut: PresenterCut, change: FramingChange) {
+  const command = choiceCommand([change]);
+  const next = changedPresenterEdit(document, takes, command);
+  if (!next) return;
+  const before = warningsOf(edit);
+  const remaining = warningsOf(next.edit);
+  if (remaining.some(other => sameCut(other.at, cut.at) || !before.some(known => sameCut(known.at, other.at)))) return;
+  return { ...next, command };
+}
+
+/** Add framing to the same saved action, solely for jump cuts created by this choice. */
+export function avoidNewPresenterJumpCuts(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
+  settings: PresenterJumpCutSettings): PresenterChoicesCommandV2 {
+  if (settings.allowJumpCuts || !command.changes.some(change => change.kind === "use_reading")) return command;
+  return frameNewPresenterCuts(document, takes, command, settings, "vera") ?? command;
+}
+
+/** A manual audition is offered only when Tight resolves every new jump in this choice. */
+export function presenterChoiceWithTight(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
+  settings: PresenterJumpCutSettings): PresenterChoicesCommandV2 | undefined {
+  return frameNewPresenterCuts(document, takes, command, settings, "hand");
+}
+
+function frameNewPresenterCuts(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
+  settings: PresenterJumpCutSettings, by: "hand" | "vera"): PresenterChoicesCommandV2 | undefined {
+  const before = warningsOf(presenterEdit(document, takes));
+  let current = changedPresenterEdit(document, takes, command);
+  if (!current) return;
+  const changes = [...command.changes];
+  for (const cut of warningsOf(current.edit)) {
+    if (before.some(old => sameCut(old.at, cut.at)) || !warningsOf(current.edit).some(item => sameCut(item.at, cut.at))) continue;
+    const choices = cutFramingChoices(current.document, current.edit, cut, takes, settings);
+    // Audition the new reading in Tight first, leaving the surrounding edit alone where possible.
+    if (by === "hand" && !command.changes.some(change => change.kind === "use_reading" &&
+      change.readingId === cut.to?.readingId)) choices.reverse();
+    for (const offer of choices) {
+      if (!offer.fits || offer.byHand || by === "hand" && offer.framing !== "tight") continue;
+      const change = { ...offer.change, by };
+      const next = tryFraming(current.document, takes, current.edit, cut, change);
+      if (!next) continue;
+      changes.push(change);
+      current = next;
+      break;
+    }
+  }
+  if (changes.length === command.changes.length || by === "hand" &&
+    warningsOf(current.edit).some(cut => !before.some(old => sameCut(old.at, cut.at)))) return;
+  return choiceCommand(changes);
+}
+
+export interface PresenterCutRepairs {
+  reading?: { takeNumber: number; from: number; to: number; command: PresenterChoicesCommandV2 };
+  framing: { side: RepairSide; framing: OnCameraFramingV2; command: PresenterChoicesCommandV2 }[];
+  release?: PresenterChoicesCommandV2;
+  cover?: PresenterChoicesCommandV2;
+  keep?: PresenterChoicesCommandV2;
+  reason?: "size" | "hand" | "size_and_hand";
+}
+
+function readThroughCut(document: ScriptDocumentV2, takes: PresenterTakes, edit: PresenterEditResult, cut: PresenterCut,
+  settings: PresenterJumpCutSettings, newId: () => string): PresenterCutRepairs["reading"] {
+  const from = cut.after.sentence, to = cut.into.sentence;
+  const first = edit.rows.find(row => row.rowId === cut.after.rowId)!.sentences[from - 1]!;
+  const last = edit.rows.find(row => row.rowId === cut.into.rowId)!.sentences[to - 1]!;
+  const ranges = cut.betweenRows ? [
+    { rowId: cut.after.rowId, from, to: from }, { rowId: cut.into.rowId, from: to, to },
+  ] : [{ rowId: cut.rowId, from, to }];
+  for (const read of first.readBy.toReversed()) {
+    if (!read.hasPicture || !last.readBy.some(other => other.takeId === read.takeId)) continue;
+    const options = ranges.map(range => presenterChoiceOptions(document, takes, { ...range, takeId: read.takeId }, newId));
+    if (options.some(option => !option.auditionCurrent && (!option.use || !("command" in option.use)))) continue;
+    const changes = options.flatMap(({ use }) => use && "command" in use ? use.command.changes : []);
+    if (!changes.length) continue;
+    const command = avoidNewPresenterJumpCuts(document, takes, choiceCommand(changes), settings);
+    const next = changedPresenterEdit(document, takes, command);
+    if (next && !next.edit.cuts.some(other => other.at.tokenId === cut.at.tokenId && !other.playsOn)) {
+      return { takeNumber: read.takeNumber, from, to, command };
+    }
+  }
+}
+
+function coverRange(document: ScriptDocumentV2, edit: PresenterEditResult, cut: PresenterCut) {
+  const row = document.activeDraft.blocks.find(row => row.id === cut.rowId);
+  if (row?.type !== "narration") return;
+  const words = presenterWordsInOrder(row);
+  const pictures = edit.rows.find(row => row.rowId === cut.rowId)!.sentences.flatMap(sentence => sentence.pictures);
+  const camera = new Set(pictures.filter(picture => picture.shows === "on_camera").flatMap(picture =>
+    words.slice(words.indexOf(picture.startTokenId), words.indexOf(picture.endTokenId) + 1)));
+  const at = words.indexOf(cut.at.tokenId);
+  if (!camera.has(words[at]!)) return;
+  let start = at, end = at;
+  while (start > Math.max(0, at - 3) && camera.has(words[start - 1]!)) start--;
+  while (end < Math.min(words.length - 1, at + 2) && camera.has(words[end + 1]!)) end++;
+  return { startTokenId: words[start]!, endTokenId: words[end]! };
+}
+
+/** Offers are proved against the same saved script and recordings as the player. */
+export function presenterCutRepairs(document: ScriptDocumentV2, takes: PresenterTakes, edit: PresenterEditResult, cut: PresenterCut,
+  settings: PresenterJumpCutSettings, newId: () => string): PresenterCutRepairs {
+  const repairs: PresenterCutRepairs = { framing: [] };
+  if (cut.jumpCut !== "warns") return repairs;
+  const reading = readThroughCut(document, takes, edit, cut, settings, newId);
+  if (reading) repairs.reading = reading;
+  const candidates = cutFramingChoices(document, edit, cut, takes, settings);
+  for (const offer of candidates) {
+    if (!offer.fits) continue;
+    const { side, framing, change } = offer;
+    if (offer.byHand) {
+      const released = tryFraming(document, takes, edit, cut, { ...change, by: "released" });
+      if (released && !repairs.release) repairs.release = released.command;
+    } else {
+      const tried = tryFraming(document, takes, edit, cut, { ...change, by: "hand" });
+      if (tried) repairs.framing.push({ side, framing, command: tried.command });
+    }
+  }
+  if (repairs.framing.length === 0) {
+    const size = candidates.some(offer => offer.tooSmall), hand = candidates.some(offer => offer.byHand);
+    if (candidates.length === 2 && candidates.every(offer => offer.tooSmall || offer.byHand)) {
+      repairs.reason = size && hand ? "size_and_hand" : size ? "size" : "hand";
+    }
+  }
+  if (cut.canFlag) {
+    const basis = { rowId: cut.rowId, at: cut.at };
+    const words = coverRange(document, edit, cut);
+    if (words) {
+      const cover = choiceCommand([{ ...basis, kind: "cover_cut", id: newId(), slotId: newId(), coverPayloadId: newId(), words }]);
+      if (changedPresenterEdit(document, takes, cover)) repairs.cover = cover;
+    }
+    repairs.keep = choiceCommand([{ ...basis, kind: "set_cut", id: newId(), keptJumpCut: true }]);
+  }
+  return repairs;
 }

@@ -324,9 +324,18 @@ export function createRestoreSession() {
         const detail = await get(path);
         if (!matchesCheckpointDetail(saved, attempt.checkpoint, detail)) throw Error("Checkpoint changed");
         if (live && !sharedHead) {
-          // Everyone's words up to now are in this exact revision, or nothing is restored.
-          const at = await edits.settledHead();
+          // Recovery pins the failed merge itself. Waiting for it to become a
+          // saved revision would leave the Producer unable to restore.
+          const locked = state();
+          const at = locked.recoveryHead ?? await edits.settledHead();
           if (at?.revision !== attempt.basis.revision || at.digest !== attempt.basis.digest) throw Error("The script changed");
+          if (locked.recoveryHead) {
+            const savedHead = await get("/history/" + at.revision);
+            if (savedHead.revision !== at.revision || savedHead.digest !== at.digest ||
+                savedHead.document?.id !== attempt.basis.documentId) throw Error("The script changed");
+            // Commit the draft before dispatch, including when the response is lost.
+            await at.keepRecoveryWords(locked.document, savedHead.document, attempt.body.clientMutationId);
+          }
           sharedHead = { digest: at.digest, liveSequence: at.liveSequence };
         }
         sent = true;

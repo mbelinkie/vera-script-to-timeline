@@ -20,7 +20,7 @@ import type {
   AuthoringReferencePort,
   ProjectAuthorizationPort,
 } from "../src/authorization.js";
-import { validateApiMessage, validateProvenance, validateWorkerMessage } from "../src/contracts.js";
+import { validateApiMessage, validateCaptureObservationProvenance, validateProvenance, validateWorkerMessage } from "../src/contracts.js";
 import {
   canonicalJson,
   CapabilitySigner,
@@ -46,7 +46,9 @@ import { CaptureService } from "../src/service.js";
 import { previewAuthoringCapture, readPinnedLocalCapture, readPinnedLocalPdfCapture, stageAuthoringCapture } from "../src/authoring-capture.js";
 import type { PdfObservation, PdfObservationQualification } from "../src/pdf-observation.js";
 import type { CaptureObservationProvenance } from "../src/observation-provenance.js";
+import type { YouTubeWatchMeasurements } from "../src/youtube-watch.js";
 import { retryPublicPagePicture } from "../src/page-pictures.js";
+import { pinRevision } from "./support/watch-service.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
 const WORKER_ID = "18181818-1818-4818-8818-181818181818";
@@ -105,12 +107,13 @@ async function harness(
   now: () => Date = () => new Date("2026-09-08T16:00:05.000Z"),
   projectAuthorization: ProjectAuthorizationPort = authorization,
   inspectQualifiedPdf?: PdfObservationQualification["inspect"],
+  youtubeWatchCaptureEnabled = Boolean(inspectQualifiedPdf),
 ): Promise<Harness> {
   const db = new PGlite();
   databases.push(db);
   await db.waitReady;
   await applyPublicCaptureMigration(db);
-  if (inspectQualifiedPdf) await applyPdfRepresentationMigration(db);
+  if (youtubeWatchCaptureEnabled || inspectQualifiedPdf) await applyPdfRepresentationMigration(db);
   await db.query(
     `UPDATE public_page_capture_settings SET enabled = true
       WHERE setting_name = 'public_page_capture_execution'`,
@@ -118,6 +121,7 @@ async function harness(
   const objects = new MemoryImmutableObjectStore();
   const service = new CaptureService({
     authorization: projectAuthorization,
+    youtubeWatchCaptureEnabled,
     ...(inspectQualifiedPdf ? { inspectQualifiedPdf } : {}),
     capabilities: new CapabilitySigner(Buffer.alloc(32, 2)),
     cipher: new RestrictedRequestCipher(Buffer.alloc(32, 1)),
@@ -203,6 +207,8 @@ function provenanceBytes(
   revisionId: string,
   rasterBytes: Buffer,
   warningCodes: readonly string[] = [],
+  watchMeasurements?: YouTubeWatchMeasurements,
+  alter?: (value: CaptureObservationProvenance) => void,
 ): Buffer {
   const value: CaptureObservationProvenance = structuredClone(FIXTURE);
   value.identity = {
@@ -231,6 +237,7 @@ function provenanceBytes(
   const height = assignment.profile.render.viewportHeight * assignment.profile.render.deviceScaleFactor;
   value.output!.width = width;
   value.output!.height = height;
+  if (watchMeasurements) Object.assign(value.output!, { watchMeasurements });
   if (assignment.profile.profileVersion === 4) {
     value.schemaVersion = "public-page-capture-provenance/v2";
     value.request.captureProfileId = "vera-public-page-capture-v4";
@@ -254,6 +261,7 @@ function provenanceBytes(
   value.honesty.partialReason =
     warningCodes.length === 0 ? null : "Capture warnings require explicit review.";
   if (value.change) value.change.reviewRequired = warningCodes.length > 0;
+  alter?.(value);
   return Buffer.from(canonicalJson(value as unknown as JsonValue), "utf8");
 }
 
@@ -303,6 +311,8 @@ async function stageForCommit(
   rasterBytes: Buffer,
   warningCodes: readonly string[] = [],
   qualified = false,
+  watchMeasurements?: YouTubeWatchMeasurements,
+  alter?: (value: CaptureObservationProvenance) => void,
 ): Promise<{
   readonly assignment: LeaseAssignment;
   readonly proof: LeaseProof;
@@ -348,6 +358,8 @@ async function stageForCommit(
       revisionId,
       rasterBytes,
       warningCodes,
+      watchMeasurements,
+      alter,
     ),
   );
   const rasterDescriptor: StagedObjectDescriptor = {
@@ -464,6 +476,84 @@ afterEach(async () => {
 });
 
 describe("atomic capture commit", () => {
+  it("accepts a live-class watch observation but refuses mismatched provenance", async () => {
+    const { service, db, objects } = await harness(undefined, authorization, undefined, true);
+    const captureId = await createCapture(service, true);
+    const png = raster(255, 1920, 4320);
+    const live = (value: CaptureObservationProvenance) => {
+      value.runtime.sandbox = "process";
+      value.runtime.browser = "chromium";
+      value.network.evidenceClass = "live";
+      value.network.actualConnectionCount = 1;
+      // The generated V1 IP union is an intersection type; the strict runtime schema
+      // verifies this fixture's actual string address.
+      Object.assign(value.network, { peerConnections: [{ host: "www.youtube.com", address: "93.184.216.34", port: 443,
+        addressClass: "public", matchedAdmission: true, connectedAt: "2026-09-08T16:00:01Z" }] });
+    };
+    await queue(service, captureId, 1);
+    const staged = await stageForCommit(service, png, [], true, undefined, live);
+    const record = JSON.parse((await objects.readStaged(staged.request.provenanceObject.stagingObjectId)).toString("utf8")) as CaptureObservationProvenance;
+    expect(() => validateCaptureObservationProvenance(record)).not.toThrow();
+    for (const mutate of [
+      (v: CaptureObservationProvenance) => { v.runtime.sandbox = "synthetic_fixture"; },
+      (v: CaptureObservationProvenance) => { v.runtime.browser = "synthetic_fixture"; },
+      (v: CaptureObservationProvenance) => { v.network.actualConnectionCount = 2; },
+      (v: CaptureObservationProvenance) => { Object.assign(v.network.peerConnections[0]!, { address: "127.0.0.1" }); },
+      (v: CaptureObservationProvenance) => { v.network.evidenceClass = "synthetic"; },
+      (v: CaptureObservationProvenance) => { v.network.actualConnectionCount = 0; v.network.peerConnections = []; },
+    ]) {
+      const changed = structuredClone(record);
+      mutate(changed);
+      expect(() => validateCaptureObservationProvenance(changed)).toThrow();
+    }
+    const committed = await service.commitAttempt(staged.request);
+    expect(committed.revision.artifact.digest).toBe(sha256(png));
+    expect((await db.query("SELECT count(*)::int AS count FROM capture_revisions")).rows).toEqual([{ count: 1 }]);
+    const { revisionId } = committed.revision;
+    const saved = await service.readRestrictedProvenance(PROJECT_ID, revisionId, await pinRevision(service, revisionId), PRINCIPAL);
+    const readBack = JSON.parse(saved.bytes.toString("utf8")) as CaptureObservationProvenance;
+    validateCaptureObservationProvenance(readBack);
+    expect(readBack).toMatchObject({ runtime: { sandbox: "process", browser: "chromium" }, network: {
+      evidenceClass: "live", actualConnectionCount: 1, peerConnections: record.network.peerConnections } });
+    await queue(service, captureId, 2);
+    const bad = await stageForCommit(service, png, [], true, undefined, value => {
+      live(value);
+      value.runtime.sandbox = "synthetic_fixture";
+    });
+    await expect(service.commitAttempt(bad.request)).rejects.toMatchObject({ code: "object_verification_unavailable" });
+    expect((await db.query("SELECT count(*)::int AS count FROM capture_revisions")).rows).toEqual([{ count: 1 }]);
+  }, 60_000);
+
+  it("keeps watch framing measurements on the saved revision even when the PNG is reused", async () => {
+    const { service } = await harness(undefined, authorization, async () => { throw new Error("PNG only"); });
+    const captureId = await createCapture(service, true);
+    const png = raster(255, 1920, 4320);
+    const target: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
+      resourceId: randomUUID(), resourceVersionDigest: sha256("saved"), occurrenceId: randomUUID() };
+    const commit = async (sequence: number, bounds?: YouTubeWatchMeasurements) => {
+      await queue(service, captureId, sequence);
+      const { request } = await stageForCommit(service, png, [], true, bounds);
+      const { revision } = await service.commitAttempt(request);
+      const pin = { captureId, revisionId: revision.revisionId, rasterDigest: revision.artifact.digest };
+      await service.addExplicitPin({ schemaVersion: "public-page-capture-api/v1", messageType: "add_explicit_pin",
+        projectId: PROJECT_ID, revisionId: pin.revisionId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(), source: target }, PRINCIPAL);
+      return pin;
+    };
+    const legacy = await commit(1);
+    const measured = await commit(2, { playerRect: { x: 72, y: 100, width: 480, height: 360 },
+      topComment: { x: 48, y: 3600, width: 1800, height: 144 }, topCommentTextRight: 690 });
+    expect(measured.rasterDigest).toBe(legacy.rasterDigest);
+    await expect(service.readYouTubeWatchMeasurements(legacy, target, PRINCIPAL)).resolves.toBeUndefined();
+    await expect(service.readYouTubeWatchMeasurements(measured, target, PRINCIPAL)).resolves.toEqual({
+      measuredPlayer: { revisionId: measured.revisionId, x: 144, y: 200, width: 960, height: 720 },
+      measuredComment: { revisionId: measured.revisionId, x: 32, y: 2400, width: 1200, height: 96, textRight: 460 },
+    });
+    await expect(service.readYouTubeWatchMeasurements({ ...measured, captureId: randomUUID() }, target, PRINCIPAL)).resolves.toBeUndefined();
+    await expect(service.readYouTubeWatchMeasurements({ ...measured, rasterDigest: sha256("different PNG") }, target, PRINCIPAL)).resolves.toBeUndefined();
+    await expect(service.readYouTubeWatchMeasurements(measured, { ...target, occurrenceId: randomUUID() }, PRINCIPAL))
+      .rejects.toMatchObject({ code: "resource_not_found" });
+  }, 60_000);
+
   it("qualifies a watch PDF atomically, reads only its exact protected pin, and retains PNG fallback", async () => {
     const box = { x: 0, y: 0, width: 480, height: 1080 };
     const inspect: PdfObservationQualification["inspect"] = async () => ({
@@ -484,7 +574,27 @@ describe("atomic capture commit", () => {
     expect(await db.query("SELECT count(*)::int AS count FROM capture_revision_pdf_representations")).toMatchObject({ rows: [{ count: 1 }] });
     const target: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
       resourceId: randomUUID(), resourceVersionDigest: sha256("saved"), occurrenceId: randomUUID() };
-    await expect(service.readPageRepresentationManifest(PROJECT_ID, revision.revisionId, target, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
+    const watchPin = { captureId, revisionId: revision.revisionId, rasterDigest: sha256(png) };
+    await expect(service.readSavedWatchPage(target, PRINCIPAL, watchPin, "abcdefghijk"))
+      .rejects.toMatchObject({ code: "resource_not_found" });
+    const use = await service.recordRevisionUseDecision({
+      schemaVersion: "public-page-capture-api/v1", messageType: "record_revision_use_decision", projectId: PROJECT_ID,
+      revisionId: revision.revisionId, context: target, decision: "preview_acknowledged",
+      clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
+    }, PRINCIPAL);
+    await service.selectRevision({
+      schemaVersion: "public-page-capture-api/v1", messageType: "select_revision", projectId: PROJECT_ID,
+      revisionId: revision.revisionId, target, expectedPreviousSelectionId: null, reason: "manual",
+      requiredUseDecisionId: use.effectId, clientRequestId: randomUUID(), idempotencyKey: randomUUID(),
+    }, PRINCIPAL);
+    const later = { ...target, resourceVersionDigest: sha256("later save") };
+    expect(await service.readSavedWatchPage(later, PRINCIPAL, watchPin, "abcdefghijk")).toEqual(png);
+    await expect(service.readSavedWatchPage(later, PRINCIPAL, watchPin, "otherVideo1"))
+      .rejects.toMatchObject({ code: "resource_not_found" });
+    await expect(service.readSavedWatchPage({ ...later, occurrenceId: randomUUID() }, PRINCIPAL, watchPin, "abcdefghijk"))
+      .rejects.toMatchObject({ code: "resource_not_found" });
+    const unselected = { ...target, occurrenceId: randomUUID() };
+    await expect(service.readPageRepresentationManifest(PROJECT_ID, revision.revisionId, unselected, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
     await service.addExplicitPin({ schemaVersion: "public-page-capture-api/v1", messageType: "add_explicit_pin",
       projectId: PROJECT_ID, revisionId: revision.revisionId, clientRequestId: randomUUID(),
       idempotencyKey: randomUUID(), source: target }, PRINCIPAL);

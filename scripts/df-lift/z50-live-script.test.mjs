@@ -1,7 +1,7 @@
 /* global AbortController, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changedTextRows, moveEdit, wordsMovedTo } from "../../packages/project-service-host/browser/next/live-script.js";
+import { changedTextRows, extrasReceiptArrived, matchesExtrasReceipt, moveEdit, wordsMovedTo } from "../../packages/project-service-host/browser/next/live-script.js";
 import { createSortingTrial } from "../../packages/project-service-host/browser/next/sorting-trial.js";
 import { createRestoreSession, restoreBasis } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
 import { createScriptWriter, textEditAt } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
@@ -222,4 +222,175 @@ test("a Restore whose request was lost lets go once the host says it was never s
   answer = () => Response.json({ error: "version_conflict" }, { status: 409 });
   await submit();
   assert.deepEqual([locked, session.snapshot().pending], [false, null]);
+});
+
+test("Extras completion requires the exact receipt and a caught-up saved head", () => {
+  const digest = "sha256:" + "a".repeat(64);
+  const receipt = { projectId: "p", clientMutationId: "m", revision: 5, digest };
+  assert.equal(matchesExtrasReceipt(receipt, "p", "m", 4), true);
+  for (const forged of [{ ...receipt, projectId: "other" }, { ...receipt, clientMutationId: "old" },
+    { ...receipt, revision: 4 }, { ...receipt, digest: "unverified" }, null]) {
+    assert.equal(matchesExtrasReceipt(forged, "p", "m", 4), false);
+  }
+  assert.equal(extrasReceiptArrived(null, receipt), false);
+  assert.equal(extrasReceiptArrived({ revision: 4, digest }, receipt), false);
+  assert.equal(extrasReceiptArrived({ revision: 5, digest: "sha256:" + "b".repeat(64) }, receipt), false);
+  assert.equal(extrasReceiptArrived({ revision: 5, digest }, receipt), true);
+  assert.equal(extrasReceiptArrived({ revision: 6, digest: "sha256:" + "b".repeat(64) }, receipt), true);
+});
+
+test("a shared Stash command retries only an unchanged source under peer typing and commits one history step", async () => {
+  const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "saved text")], supportingItems: [] }] };
+  let shared = original, prepared = 0, writable = true;
+  const committed = [];
+  const live = { document: () => shared, state: () => ({ writable, revision: 1, digest: "d", save: "saved", message: "" }),
+    labels: () => [], acknowledged: async () => true,
+    commit(basis, next, entry) { assert.equal(basis, shared); shared = next; committed.push(entry.label); return true; } };
+  const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+    request: async (_path, init) => {
+      const { document } = JSON.parse(init.body);
+      if (++prepared === 1) shared = { ...shared, activeDraft: { ...shared.activeDraft, blocks: [row("a", "peer text")] } };
+      return Response.json({ ok: true, document: { ...document, stash: [] } });
+    } });
+  const result = await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete saved", null, original);
+  assert.equal(result.ok, true);
+  assert.equal(prepared, 2);
+  assert.deepEqual(committed, ["Delete saved"]);
+  assert.equal(shared.activeDraft.blocks[0].text, "peer text");
+  assert.deepEqual(shared.stash, []);
+  writable = false;
+  const admission = await writer.stashCommand(() => assert.fail("read-only command"), "Delete", null, shared);
+  assert.equal(admission.ok, false);
+  assert.equal(admission.committed, false);
+  assert.equal(prepared, 2);
+});
+
+test("a Stash command refuses a changed saved branch or lost edit access during preparation", async () => {
+  for (const change of ["stash", "role"]) {
+    const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "before")], supportingItems: [] }] };
+    let shared = original, writable = true, prepared = 0, commitAttempts = 0;
+    const live = { document: () => shared, state: () => ({ writable, revision: 1, digest: "d", save: "saved", message: "" }),
+      labels: () => [], acknowledged: async () => true, commit() { commitAttempts++; return false; } };
+    const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+      request: async (_path, init) => {
+        const { document } = JSON.parse(init.body);
+        prepared++;
+        if (change === "role") writable = false;
+        else shared = { ...shared, stash: [{ ...shared.stash[0], rows: [row("saved", "peer edit")] }] };
+        return Response.json({ ok: true, document: { ...document, stash: [] } });
+      } });
+    const refusal = await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original);
+    assert.equal(refusal.ok, false);
+    assert.equal(refusal.committed, false, `${change}: the refused save is known to be uncommitted`);
+    assert.equal(prepared, 1);
+    assert.equal(commitAttempts, 0, `${change}: stale or unauthorized preparation must not attempt a commit`);
+    assert.equal(shared.stash.length, 1);
+  }
+});
+
+test("#2581 a committed Stash edit with an unconfirmed acknowledgement is not a proven refusal", async () => {
+  for (const throws of [false, true]) {
+    const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "before")], supportingItems: [] }] };
+    let shared = original, commits = 0;
+    const live = { document: () => shared, state: () => ({ writable: true, revision: 1, digest: "d", save: "saved", message: "" }),
+      labels: () => [], acknowledged: async () => { if (throws) throw Error("Uncertain acknowledgement"); return false; },
+      commit(basis, next) { assert.equal(basis, shared); shared = next; commits++; return true; } };
+    const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+      request: async () => Response.json({ ok: true, document: { ...shared, stash: [] } }) });
+    const refused = await writer.stashCommand(() => { throw Error("Captured Stash changed"); }, "Delete", null, original);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.committed, false);
+    assert.equal(commits, 0);
+    const result = await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original);
+    assert.equal(result.ok, false);
+    assert.equal(result.committed, throws ? undefined : true);
+    assert.equal(commits, 1);
+    assert.deepEqual(shared.stash, []);
+  }
+});
+
+test("#2269 a stale manual checklist revision cannot overwrite a peer's completion", async () => {
+  const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "note", {
+    stashChecklist: { completed: false, manualRevision: 1 },
+  })], supportingItems: [] }], stashOutline: [{ rowId: "saved", kind: "note", sectionId: null, parentRowId: null }] };
+  const shared = structuredClone(original);
+  shared.stash[0].rows[0].stashChecklist = { completed: false, manualRevision: 3 };
+  let requests = 0, commits = 0;
+  const live = { document: () => shared, state: () => ({ writable: true, revision: 3, digest: "d", save: "saved", message: "" }),
+    labels: () => [], acknowledged: async () => true, commit() { commits++; return true; } };
+  const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+    request: async () => { requests++; throw Error("Stale completion must not reach authoring"); } });
+  const result = await writer.stashCommand(() => ({ kind: "set_stash_completion", rowId: "saved", completed: true }),
+    "Complete Stash note", null, original);
+  assert.equal(result.ok, false);
+  assert.equal(requests, 0);
+  assert.equal(commits, 0);
+  assert.deepEqual(shared.stash[0].rows[0].stashChecklist, { completed: false, manualRevision: 3 });
+});
+
+test("a proven comment receipt records exactly one external history step, even before readback", async () => {
+  const document = script(row("a", "unchanged"));
+  const at = { document, revision: 1, digest: sha("a") };
+  const stacks = {undo:[],redo:[]}, replays = [];
+  const live = { document: () => document, state: () => ({revision:1,digest:sha("a"),settled:true,save:"saved",message:"",writable:true}),
+    labels: direction => stacks[direction].map(entry=>({label:entry.label})),
+    recordSaved: (label, entry) => { stacks.undo.push({label,...entry}); stacks.redo.length=0; },
+    step: async direction => {
+      const source=stacks[direction], entry=source.at(-1);
+      if (!entry) return {ok:false};
+      const result=await entry.replay(direction);
+      if (result.ok) stacks[direction==="undo"?"redo":"undo"].push(source.pop());
+      return result;
+    } };
+  const writer = createScriptWriter({projectId,head:{projectId,...at},headers:account,live,request:assert.fail});
+  const receipt={projectId,clientMutationId:"reattach-1",commentRevision:8,digest:sha("b"),duplicateDelivery:false};
+  const replay=async (id,direction)=>{replays.push([id,direction]);return {ok:true};};
+  await writer.reattachDiscussion(async()=>({changed:false}),replay);
+  assert.equal(writer.read().undo.length,0);
+  await writer.reattachDiscussion(async()=>({changed:true,receipt,refreshRequired:true}),replay);
+  await writer.reattachDiscussion(async()=>({changed:true,receipt:{...receipt,duplicateDelivery:true}}),replay);
+  assert.deepEqual(writer.read().undo,[{label:"Reattach discussion"}]);
+  assert.equal((await writer.undo()).ok,true);
+  assert.equal(writer.read().undo.length,0);
+  assert.equal(writer.read().redo.length,1);
+  assert.equal((await writer.redo()).ok,true);
+  assert.deepEqual(replays,[["reattach-1","undo"],["reattach-1","redo"]]);
+  assert.deepEqual(writer.read().document,document);
+  assert.equal(writer.read().revision,1);
+});
+
+test("locked writer replays only the admitted one-step comment history, never ordinary script history", async () => {
+  const document = script(row("a", "unchanged"));
+  const at = { document, revision: 1, digest: sha("a") };
+  const stacks = {undo:[{label:"Edit narration"}],redo:[]}, calls = [];
+  const live = { document: () => document,
+    state: () => ({...at,settled:true,save:"saved",message:"",writable:false,lock:{on:true},
+      commentUndo:stacks.undo.at(-1)?.commentHistory===true,
+      commentRedo:stacks.redo.at(-1)?.commentHistory===true}),
+    labels: direction => stacks[direction].map(({label})=>({label})),
+    recordSaved: (label, entry) => { stacks.undo.push({label,...entry}); stacks.redo.length=0; },
+    step: async (direction,steps) => {
+      calls.push([direction,steps]);
+      const source=stacks[direction], entry=source.at(-1);
+      assert.equal(entry.commentHistory,true);
+      const result=await entry.replay(direction);
+      if (result.ok) stacks[direction==="undo"?"redo":"undo"].push(source.pop());
+      return result;
+    } };
+  const writer = createScriptWriter({projectId,head:{projectId,...at},headers:account,live,request:assert.fail});
+  assert.equal((await writer.undo()).ok,false);
+  const receipt={projectId,clientMutationId:"locked-reattach",commentRevision:8,digest:sha("b")};
+  const replays=[];
+  await writer.reattachDiscussion(async()=>({changed:true,receipt}),async(id,direction)=>{
+    replays.push([id,direction]); return {ok:true};
+  });
+  assert.equal(writer.read().writable,false);
+  assert.equal(writer.read().commentUndo,true);
+  assert.equal((await writer.undo(2)).ok,false);
+  assert.equal((await writer.undo()).ok,true);
+  assert.equal((await writer.undo()).ok,false);
+  assert.equal((await writer.redo()).ok,true);
+  assert.deepEqual(calls,[["undo",1],["redo",1]]);
+  assert.deepEqual(replays,[["locked-reattach","undo"],["locked-reattach","redo"]]);
+  assert.deepEqual(writer.read().document,document);
 });

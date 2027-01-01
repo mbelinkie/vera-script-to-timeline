@@ -34,8 +34,7 @@
 }
 
 /* r30 sizes Logged by and Label to their longest sample option (105 and 144px
-   at both sizes). The real catalog has no loggers or labels yet, so they hold
-   only "Any ..." and would shrink. Keep the designed widths as a floor; real
+   at both sizes). Keep the designed widths as a floor; real
    names longer than that still widen the select as r30 does. */
 #next-side-panel [data-fpanel] [data-fp-logger] {
   min-width: 105px;
@@ -44,22 +43,17 @@
   min-width: 144px;
 }
 
-/* A control that is not wired yet looks exactly as designed. Only on hover or
-   keyboard focus does it say so: then, and only then, the control (or the
-   wrapper of an input or select, which draw no ::after) becomes the note's
-   positioned anchor. Position alone never moves it. */
-#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible),
-#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within),
-#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible)) {
+/* The empty Library's Open in VERA Research button (Z43) is not wired yet. It
+   looks exactly as designed and says so only on hover or keyboard focus. */
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within) {
   position: relative;
 }
-#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after,
-#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
-#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible))::after {
+#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after {
   content: "Not available yet";
   position: absolute;
   z-index: 90;
   top: calc(100% + 4px);
+  left: 0;
   padding: 4px 8px;
   border: 1px solid #3a4048;
   border-radius: 6px;
@@ -68,13 +62,6 @@
   font: 500 11.5px/1.3 Inter, sans-serif;
   white-space: nowrap;
   pointer-events: none;
-}
-#next-side-panel [data-z40-side-close][data-z40-unwired]:is(:hover, :focus-visible)::after {
-  right: 0;
-}
-#next-side-panel [data-fpanel] [data-z40-note]:is(:hover, :focus-within)::after,
-#next-side-panel [data-fpanel] [data-z40-note-select]:has(> [data-z40-unwired]:is(:hover, :focus-visible))::after {
-  left: 0;
 }
 
 /* Library owns its close affordance even when Comments CSS is not loaded. */
@@ -117,4 +104,88 @@
 #next-side-panel [data-fpanel] [data-fp-clear]:focus-visible {
   outline: 2px solid #c49b50;
   outline-offset: 1px;
+}
+
+#next-side-panel [data-fpanel][data-z40-thumb="0"] :is([data-fthumb], [data-q30cardpic]) {
+  display: none !important;
+}
+#next-side-panel [data-fpanel][data-z40-thumb]:not([data-z40-thumb="40"]) [data-q30cardpic] {
+  width: var(--z40-quote-width);
+  height: var(--z40-quote-height);
+}
+
+[data-z51-library-picker] {
+  position: fixed; z-index: 80; display: flex; flex-direction: column;
+  gap: 8px; padding: 10px; box-sizing: border-box;
+  border: 1px solid #c9cdd3; border-radius: 8px; background: #fff;
+  color: #16181c; box-shadow: 0 14px 34px rgb(20 24 30 / 22%);
+  font: 400 12px/1.4 Inter, sans-serif;
+}
+[data-z51-picker-header] { display: flex; align-items: center; gap: 8px; }
+[data-z51-picker-header] strong { flex: 1; font: 600 13px/1.3 Inter, sans-serif; }
+[data-z51-picker-header] label { display: flex; align-items: center; gap: 5px; color: #2b2f36; font: 600 11.5px/1 Inter, sans-serif; white-space: nowrap; }
+[data-z51-picker-header] input { width: 13px; height: 13px; margin: 0; accent-color: #5b626c; }
+[data-z51-library-picker] input[type=search] { height: 32px; padding: 0 9px; border: 1px solid #b9bfc7; border-radius: 6px; background: #fff; color: #16181c; font: 500 13px/1 Inter, sans-serif; }
+[data-z51-library-picker] [role=status]:empty { display: none; }
+[data-z51-picker-list] { display: grid; gap: 2px; overflow-y: auto; min-height: 0; flex: 1 1 auto; }
+[data-z51-library-picker] button { color: #2b2f36; background: #fff; border: 1px solid #c9cdd3; border-radius: 6px; padding: 4px 7px; font: 600 11.5px/1.3 Inter, sans-serif; cursor: pointer; }
+[data-z51-library-picker] [data-z51-picker-row] { display: grid; grid-template-columns: 64px minmax(0,1fr); gap: 9px; align-items: start; width: 100%; padding: 6px; border: none; background: transparent; text-align: left; }
+[data-z51-library-picker] [data-z51-picker-row]:hover { background: #f1f2f4; }
+[data-z51-library-picker] :focus-visible { outline: 2px solid #c49b50; outline-offset: 1px; }
+[data-z51-picker-thumb] { display: grid; place-items: center; width: 64px; aspect-ratio: 16/9; background: #e2e5e8 center / cover; color: #4b525d; font: 500 10px/1 Inter, sans-serif; border-radius: 4px; }
+[data-z51-picker-words] { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+[data-z51-picker-title] { color: #16181c; font: 600 12.5px/1.3 Inter, sans-serif; }
+[data-z51-picker-transcript] { color: #2b2f36; font: 400 11.5px/1.4 Inter, sans-serif; text-wrap: pretty; }
+[data-z51-picker-meta] { color: #4b525d; font: 500 11px/1.3 Inter, sans-serif; }
+[data-z51-picker-research] { display: grid; gap: 2px; padding: 7px 6px; border-top: 1px solid #e2e5e8; color: #6d5316; font: 600 12px/1.3 Inter, sans-serif; }
+a[data-z51-picker-research] { border-radius: 6px; text-decoration: none; cursor: pointer; }
+a[data-z51-picker-research]:hover { background: #f1f2f4; }
+[data-z51-picker-research] span { color: #3f4650; font: 400 11px/1.3 Inter, sans-serif; }
+
+/* Quote selection uses the existing Library cards rather than a second list. */
+[data-z51-library-picker][data-z51-quote-picker] { position: static; box-shadow: none; flex: 0 0 auto; }
+
+/* TL1258 r3 Authoring-only controls. The r36 lift remains the owner of its
+   existing nodes; the narrow variant relocates the same real facet controls. */
+#next-side-panel [data-fpanel] [data-fp-from] {
+  height: 26px; padding: 0 4px; border: 1px solid #c9cdd3;
+  border-radius: 6px; background: #fff; color: #2b2f36;
+  font: 600 11.5px/1 Inter, sans-serif; min-width: 0; max-width: 100%;
+}
+#next-side-panel [data-fpanel] [data-fp-filters] {
+  display: grid; gap: 6px; padding: 8px; border: 1px solid #c9cdd3;
+  border-radius: 6px; background: #fff; box-shadow: 0 6px 16px rgb(20 24 30 / 12%);
+  min-width: 0;
+}
+#next-side-panel [data-fpanel] [data-fp-filters] select { width: 100%; }
+#next-side-panel [data-fpanel] [data-fp-filters] [role="radiogroup"] { justify-self: start; }
+/* The empty node that holds Thumbnails to the right beside Usage. */
+#next-side-panel [data-fpanel] [data-fp-thumbs] > :empty { display: none; }
+#next-side-panel [data-fpanel] :is([data-imp-entry], [data-fp-filters-btn]) {
+  height: 26px; padding: 0 10px; border: 1px solid #8b929e; border-radius: 6px;
+  background: #fff; color: #16181c; font: 600 11.5px/1 Inter, sans-serif;
+  cursor: pointer; max-width: 100%; white-space: nowrap;
+}
+#next-side-panel [data-fpanel] :is([data-imp-entry], [data-fp-filters-btn]):hover { background: #f1f2f4; }
+#next-side-panel [data-fpanel] :is([data-imp-entry], [data-fp-filters-btn], [data-fp-from]):focus-visible {
+  outline: 2px solid #c49b50; outline-offset: 1px;
+}
+#next-side-panel [data-imp-entry-row] { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+#next-side-panel [data-imp-entry-status]:empty { display: none; }
+#next-side-panel [data-imp-entry-status] { font: 400 12px/1.4 Inter, sans-serif; color: #3f4650; }
+#next-side-panel [data-fpanel] [data-amark] {
+  overflow-wrap: anywhere;
+}
+#next-side-panel [data-imp-entry], #next-side-panel [data-imp-entry-carry] {
+  height: 26px; padding: 0 10px; border: 1px solid #8b929e; border-radius: 6px;
+  background: #fff; color: #16181c; font: 600 11.5px/1 Inter, sans-serif;
+  cursor: pointer; max-width: 100%; min-width: 0;
+}
+#next-side-panel [data-imp-entry-carry] { height: auto; min-height: 26px; overflow-wrap: anywhere; }
+#next-side-panel [data-fp-showall] {
+  justify-self: start; height: 22px; padding: 0 4px; border: 0; background: transparent; color: #6d5316;
+  font: 600 11.5px/1 Inter, sans-serif; cursor: pointer; text-decoration: underline;
+}
+#next-side-panel :is([data-imp-entry], [data-imp-entry-carry], [data-fp-showall]):focus-visible {
+  outline: 2px solid #c49b50; outline-offset: 1px;
 }

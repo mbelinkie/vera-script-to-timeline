@@ -8,7 +8,9 @@ particular `row-N` is a #45 *passage*, not a v2 narration block UUID or a
 from __future__ import annotations
 
 import copy
+import subprocess
 from fractions import Fraction
+from pathlib import Path
 from typing import Any
 
 from experiments.issue53.takes import tokens as normalize_words
@@ -39,6 +41,37 @@ class ConformRefused(ValueError):
     def __init__(self, problems: str | list[str]):
         self.problems = [problems] if isinstance(problems, str) else problems
         super().__init__("; ".join(self.problems))
+
+
+def saved_choices_snapshot(
+    document: Json, catalogue: Json, analyses: list[Json], records: list[Json]
+) -> bytes:
+    """Freeze v2 using VERA's own saved-edit projection and catalogue timing."""
+    bridge = (
+        Path(__file__).resolve().parents[2]
+        / "packages/contracts/src/recorded-conform-snapshot-cli.ts"
+    )
+    try:
+        result = subprocess.run(
+            ["node", str(bridge)],
+            input=canonical_json(
+                {
+                    "document": document,
+                    "catalogue": catalogue,
+                    "analyses": analyses,
+                    "records": records,
+                }
+            ),
+            capture_output=True,
+            check=False,
+            timeout=90,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        raise ConformRefused("offline presenter edit projection unavailable") from exc
+    if result.returncode != 0:
+        detail = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ConformRefused(detail or "offline presenter edit projection failed")
+    return result.stdout
 
 
 def fraction(value: Any, label: str) -> Fraction:

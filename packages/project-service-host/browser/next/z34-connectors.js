@@ -1,4 +1,5 @@
 import { isAuthoringReadOnly } from "./authoring-role.js";
+import { cssZoom } from "./css-zoom.js";
 import { wordElement } from "./narration-region.js";
 import { fullCardTarget, insertRightChrome } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
@@ -184,21 +185,18 @@ function makeLane(document, range, viewport) {
   node.setAttribute("aria-hidden", "true");
   return node;
 }
+const stemOpacity = (drawn, lit) => drawn ? lit ? "0.9" : "0.45" : "0";
 function paint(node, g) {
   const [stem, pin, rail, drop, port, dot] = node.children;
   px(node, { top: g.pinTop, width: g.width });
   px(stem, { top: g.stem, height: g.stemHeight });
-  stem.style.opacity = g.stemHeight > 1 ? "0.45" : "0";
+  stem.style.opacity = stemOpacity(g.stemHeight > 1, node.hasAttribute("data-z34-lit"));
   px(pin, { top: g.nudge });
   px(rail, { top: g.nudge + 8, width: Math.max(0, g.track - 16) });
   px(drop, { left: g.track, top: g.nudge + 8, height: g.elbow });
   px(port, { left: g.track, top: g.nudge + 8 + g.elbow, width: Math.max(0, g.dot + 7 - g.track) });
   px(dot, { left: g.dot, top: g.nudge + 5 + g.elbow });
 }
-// r36 text-small zooms the script (k = 0.8). offsetWidth is a whole number, so
-// the ratio alone would skew every rounding; Chromium reports the zoom itself.
-export const cssZoom = (element, box) => typeof element.currentCSSZoom === "number" && element.currentCSSZoom > 0
-  ? element.currentCSSZoom : Math.round(box.width / element.offsetWidth * 100) / 100;
 const usable = box => [box.top, box.left, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0;
 
 // Z52 can move a cap while the saved document and mounted cards stay intact.
@@ -236,11 +234,14 @@ function measureLanes(right, scale, items) {
   return entries.length ? laneGeometry(entries, Math.round(box.height / scale)) : [];
 }
 
-export function mountConnectors(root, saved, viewport, role) {
-  if (root.id !== "z20-script" || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-offset]").length) {
+export function mountConnectors(root, saved, viewport, role, { inspectionRowId } = {}) {
+  const validRoot = inspectionRowId === undefined ? root.id === "z20-script" :
+    isAuthoringReadOnly(role) && root.getAttribute("data-z56-detail") === inspectionRowId &&
+    root.children.length === 1 && root.firstElementChild.getAttribute("data-z20-block") === inspectionRowId;
+  if (!validRoot || root.querySelectorAll("[data-z34-cap], [data-z34-lane], [data-z34-offset]").length) {
     throw Error("Invalid or populated Z34 root");
   }
-  const ranges = savedConnectors(saved);
+  const ranges = savedConnectors(saved).filter(range => inspectionRowId === undefined || range.rowId === inspectionRowId);
   const names = new Map(z20Blocks(saved).filter(item => item.kind === "row").map(item => [item.id, item.name]));
   const caps = placeCaps(root, ranges, capTemplates(role), names, viewport);
   const owned = [];
@@ -324,6 +325,16 @@ export function mountConnectors(root, saved, viewport, role) {
   return {
     resize(size) {
       try { render(size); } catch (error) { dispose(); throw error; }
+    },
+    // Light the lane of one saved occurrence, or none. The stem's opacity is set inline by paint().
+    light(occurrenceId) {
+      for (const { nodes } of rowsById.values()) for (const [id, node] of nodes) {
+        const lit = id === occurrenceId;
+        if (lit === node.hasAttribute("data-z34-lit")) continue;
+        if (lit) node.setAttribute("data-z34-lit", ""); else node.removeAttribute("data-z34-lit");
+        const stem = node.children[0];
+        stem.style.opacity = stemOpacity(stem.style.opacity !== "0", lit);
+      }
     },
     dispose,
   };

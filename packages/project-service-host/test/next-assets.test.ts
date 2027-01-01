@@ -49,14 +49,16 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   expect(html).toContain('id="next-frame"');
   expect(html).toContain('href="/next/foundation-frame.generated.css"');
   expect(html).toContain('href="/next/frame.css"');
-  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"],
+  expect(html).toContain('href="/next/script-preview-font.css"');
+  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"], ["script-preview-font.css", "text/css"],
     ["foundation-frame.generated.css", "text/css"], ["frame.css", "text/css"]]) {
     const response = await get("/next/" + path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
   }
   for (const [path, mime] of [["youtube-viewport.js", "text/javascript"],
-    ["youtube-viewport-model.js", "text/javascript"], ["youtube-viewport.css", "text/css"]]) {
+    ["youtube-viewport-model.js", "text/javascript"], ["youtube-viewport.css", "text/css"],
+    ["music-warnings.js", "text/javascript"], ["music-warnings-model.js", "text/javascript"]]) {
     const response = await get("/next/" + path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
@@ -77,6 +79,10 @@ it("serves the chooser, rebuilt project entry, explicit classic shell and bundle
   const font = await get("/next/fonts/Inter-Regular.ttf");
   expect(font?.status).toBe(200);
   expect(font?.headers.get("content-type")).toBe("font/ttf");
+  const quoteFont = await get("/next/saira-extra-condensed-semibold.ttf");
+  expect(quoteFont?.status).toBe(200);
+  expect(quoteFont?.headers.get("content-type")).toBe("font/ttf");
+  expect(await get("/next/saira-extra-condensed.LICENSE.txt")).toMatchObject({ status: 404 });
   expect(upstream).not.toHaveBeenCalled();
 });
 
@@ -124,14 +130,18 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
   // Public root modules needed by the rebuilt shell, including literal lazy
   // imports. A new dependency must be intentionally classified as shared.
   const shared = new Set([
-    "/row-model.js", "/comment-model.js", "/history-comparison-model.js",
+    "/row-model.js", "/comment-model.js", "/history-comparison-model.js", "/member-controls.js",
     "/live-authoring.js", "/comments-client.js", "/stash-actions.js",
     "/visual-selection.js", "/visual-only-actions.js", "/research-panel.js",
-    "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js",
-    "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js",
+    "/research-still-panel.js", "/footage-player.js", "/footage-trim-timing.js", "/plain-research-card.js",
+    "/research-search.js", "/lower-third.js", "/contracts/browser/authoring-v2-json.js", "/contracts/browser/graphic-background-effect.js",
     "/ev24-lower-third-schema.js", "/ev24-table-schema.js", "/table-paste.js", "/collaboration-client.js", "/sorting-rebase.js", "/range-proposal.js",
     "/spellcheck-controller.js", "/spellcheck-core.js", "/spellcheck-dictionary-key.js",
     "/spellcheck-input.js", "/spellcheck-menu.js", "/spellcheck-preference.js",
+    "/clip-breaker.js", "/clip-breaker-model.js", "/clip-breaker-segments.js",
+    "/clip-breaker-physics.js", "/clip-breaker-observer.js",
+    // Edit row on a Stash item opens the saved-row editor both shells use (#2229).
+    "/stash-row-editor.js", "/narration-editor.js", "/view.js",
   ]);
   const pending = new Set(["/next/app.js"]);
   const visited = new Set<string>();
@@ -178,6 +188,17 @@ it("keeps the rebuilt module graph independent of classic view assets", async ()
   }
 }, 30_000);
 
+it("serves only the named YouTube logo SVG with restricted avatar image sources", async () => {
+  const logo = await get("/next/youtube-logo.svg");
+  expect(logo?.status).toBe(200);
+  expect(logo?.headers.get("content-type")).toBe("image/svg+xml");
+  expect(Buffer.from(await logo!.arrayBuffer())).toEqual(await readFile(new URL("../browser/next/youtube-logo.svg", import.meta.url)));
+  expect((await get("/next/other.svg"))?.status).toBe(404);
+  expect((await get("/next/youtube-logo.svg", "POST"))?.status).toBe(404);
+  const csp = (await get("/next/"))?.headers.get("content-security-policy");
+  expect(csp?.split(";").map(part => part.trim()).find(part => part.startsWith("img-src"))).toBe("img-src 'self' data: blob: https://yt3.ggpht.com https://yt3.googleusercontent.com");
+});
+
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {
   for (const path of ["/next/missing.js", "/next/index.html", "/next/read-project.d.ts", "/next/app.js.map",
     "/next/.hidden.js", "/next/nested/app.js", "/next/%2e%2e%2fapp.js", "/next/..%5capp.js",
@@ -197,10 +218,14 @@ it("permits future safe basenames but refuses symlinked files and directories", 
     const root = pathToFileURL(temp + "/");
     await writeFile(join(temp, "frame.generated.js"), "export const frame = 1;");
     await symlink(join(temp, "frame.generated.js"), join(temp, "link.js"));
+    await writeFile(join(temp, "private.ttf"), "not a public font");
+    await symlink(join(temp, "private.ttf"), join(temp, "saira-extra-condensed-semibold.ttf"));
     await symlink(temp, join(temp, "linked"));
     const request = (name: string) => new Request(origin + "/next/" + name);
     expect(await (await serveNextAsset(request("frame.generated.js"), root))?.text()).toBe("export const frame = 1;");
     expect((await serveNextAsset(request("link.js"), root))?.status).toBe(404);
+    expect((await serveNextAsset(request("private.ttf"), root))?.status).toBe(404);
+    expect((await serveNextAsset(request("saira-extra-condensed-semibold.ttf"), root))?.status).toBe(404);
     expect((await serveNextAsset(request("frame.generated.js"), new URL("linked/", root)))?.status).toBe(404);
   } finally { await rm(temp, { recursive: true, force: true }); }
 });

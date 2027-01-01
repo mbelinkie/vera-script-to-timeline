@@ -1,4 +1,4 @@
-import { createBlankNarrationRow, rowGaps } from "./rows-editor.js";
+import { createBlankNarrationRow, rowGaps } from "./row-model.js";
 import { moveVisualBracket, proposeVisualRange, stepVisualBracket } from "./range-proposal.js";
 import { soundCrowdMessage, soundCrowds } from "./next/z23-music-model.js";
 import { ADD_VISUAL_TYPES, selectedSpokenWords } from "./visual-selection.js";
@@ -1264,7 +1264,7 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
   if (!row) return () => undefined;
   const { compositionChange, requestRender, projection, visualCommand, reselect, cancelReselect, commitReselect, previewReselect,
     attaching, finishAttach, cancelAttach, chooseFootage, chooseStill, chooseGraphic, stashWords, watchLiveText, commentWords,
-    textRefused } =
+    textRefused, captureAttemptedText } =
     options && typeof options === "object" ? options : {};
   const document = root.ownerDocument;
   const editor = element(document, "p", "narration-text narration-editor");
@@ -1519,7 +1519,12 @@ export function mountNarration(root, scriptDocument, command, options = {}) {
     try {
       // Invoke the app command immediately at the input event. The app owns
       // serialization and the document-wide refusal/render policy.
-      result = command(payload, label, { expectedRow: expectedRow(rowSnapshot), ...meta });
+      result = command(payload, label, { expectedRow: expectedRow(rowSnapshot), ...meta,
+        // The detached Stash editor can reject a queued command before its
+        // private model has these words. Opt in without changing live edits.
+        ...(captureAttemptedText && localRow.id === rowSnapshot.id && localRow.text !== rowSnapshot.text
+          ? { attemptedText: localRow.text } : {}),
+      });
     } catch {
       blockRefusedText();
       return Promise.resolve(false);

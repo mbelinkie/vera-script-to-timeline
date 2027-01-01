@@ -62,11 +62,11 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     counts.comments === null ? "—" : String(counts.comments));
   const commentsLabel = counts.comments === null ? "Comments, count unavailable." : "Comments, " + counts.comments + " active.";
   assert.ok((await row.locator("[data-cmt-view-btn]").getAttribute("aria-label")).startsWith(commentsLabel + " "));
-  // The enrolled Viewer can open Comments; its other tabs stay inert.
+  // The enrolled Viewer can open Comments and read-only Stash.
   for (const [marker, tab] of Object.entries(tabs)) {
     const button = row.locator("[" + marker + "]");
     assert.equal(await button.getAttribute("aria-pressed"), String(tab === openTab(state)));
-    const wired = state === "role-viewer" ? tab === "comments" : tab !== openTab(state);
+    const wired = state === "role-viewer" ? ["comments", "stash"].includes(tab) : tab !== openTab(state);
     assert.equal(await button.getAttribute("data-z11-tab"), wired ? tab : null);
   }
   assert.equal(await row.locator("[data-undo]").count(), state === "role-viewer" ? 0 : 1);
@@ -76,7 +76,8 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     type: button.type, tabIndex: button.tabIndex, tab: button.hasAttribute("data-z11-tab"),
     unwired: button.hasAttribute("data-z11-unwired"),
     disabled: button.getAttribute("aria-disabled"), undo: button.hasAttribute("data-undo"),
-    menu: button.hasAttribute("data-undomenu"), history: button.hasAttribute("data-r32hist-btn"), sort: button.hasAttribute("data-z56-sort"),
+    menu: button.hasAttribute("data-undomenu"), history: button.hasAttribute("data-r32hist-btn"),
+    prompter: button.hasAttribute("data-prompter-btn"), takes: button.hasAttribute("data-takesbtn"), sort: button.hasAttribute("data-z56-sort"),
   })));
   assert.ok(controls.length > 0);
   for (const control of controls) {
@@ -84,8 +85,8 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     assert.equal(control.tabIndex, 0);
     // DF-50: a writable session's Undo and its ▾ menu are wired (neither a tab nor unwired); z50-typing checks them.
     // DF-56: Sort rows is wired too; z56-sorting checks it.
-    assert.notEqual(control.tab, control.unwired || control.undo || control.menu || control.sort || control.history);
-    if (control.history) assert.equal(control.unwired, false);
+    assert.notEqual(control.tab, control.unwired || control.undo || control.menu || control.sort || control.history || control.prompter || control.takes);
+    if (control.history || control.prompter || control.takes) assert.equal(control.unwired, false);
     assert.equal(control.disabled, control.undo ? "true" : null);
   }
   const history = row.locator("button[data-r32hist-btn]");
@@ -282,22 +283,28 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
           assert.equal(await comments.getAttribute("aria-pressed"), "true");
           assert.equal(await library.getAttribute("aria-pressed"), "false");
           assert.equal(await library.getAttribute("data-z11-tab"), "library");
-          assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), null);
+          assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), "stash");
           assert.equal(await row.locator("[data-undo], [data-undomenu], [data-otosort], [data-z56-sort]").count(), 0);
           assert.ok(await page.locator("#next-side-panel[data-z45-comments-panel]").isVisible());
           await Promise.all([page.waitForURL(address.href), key === null ? library.click() : library.press(key)]);
           await verify(viewport, counts);
           assert.deepEqual(await readSaved(), saved);
         }
-        // Forged editing-role/panel addresses cannot mount a different Viewer sidebar.
-        // (panel=comments is the Viewer's real Comments address on main, so it is not forged.)
-        for (const query of ["panel=stash", "role=producer&panel=stash"]) {
+        // Stash is readable; a forged editing role must never restore write controls.
+        for (const query of ["panel=stash", "role=producer&panel=stash", "panel=stash&stash-view=script"]) {
           await page.goto(address.href + "&" + query);
-          await assertViewerReceipt(page, { projectId, saved });
+          const receipt = await assertReceipt(page, projectId, saved);
+          assert.equal(receipt.headerContext?.role, "viewer");
+          assert.equal(receipt.headerContext?.mode, "account");
+          assert.equal(await page.locator("#next-side-panel > [data-fpanel]").count(), 0);
+          assert.equal(await page.locator("#next-side-panel [data-more], #next-side-panel [data-xrestore], #next-side-panel [data-addsec], [data-undo], [data-otosort]").count(), 0);
+          assert.equal(await row.getAttribute("data-z11-viewer-stash"), "");
+          assert.ok(await page.locator(query.includes("stash-view") ? '[data-df-family="z68-extras"]' : '[data-cmt-stash]').isVisible());
           await traffic.settled();
-          assert.deepEqual(await viewerCounts(page), counts);
-          await verify(viewport, counts);
+          assert.deepEqual(await readSaved(), saved);
         }
+        await page.goto(address.href);
+        await verify(viewport, counts);
       }
     } finally { await page.close(); }
   });
@@ -320,6 +327,7 @@ export default {
       stop("data-otosort", "Sort rows", false),
       stop("data-r32hist-btn", "History", false),
       stop("data-cxbtn", "Show contributions, count unavailable. Shows the contributions bar."),
+      stop("data-takesbtn", "Presenter takes", false),
       stop("data-foot-btn", "Library, 4 quotes and 10 clips. Closes the library panel."),
       stop("data-stash-btn", "Stash, 8 items. Opens Stash in the sidebar."),
       stop("data-cmt-view-btn", "Comments, count unavailable. Opens the sidebar."),

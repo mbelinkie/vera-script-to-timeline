@@ -26,6 +26,17 @@ function contentById(document) {
   for (const bundle of Array.isArray(document?.stash) ? document.stash : []) {
     for (const row of Array.isArray(bundle?.rows) ? bundle.rows : []) result.set(row.id, JSON.stringify(row));
   }
+  for (const item of document?.stashResearchItems ?? []) result.set(item.id, JSON.stringify(item));
+  return result;
+}
+
+function sectionMembership(document) {
+  let section = null;
+  const result = new Map();
+  for (const block of draftBlocks(document)) {
+    if (block.type === "section") section = block.id;
+    else result.set(block.id, section);
+  }
   return result;
 }
 
@@ -45,9 +56,16 @@ export function sortingTouchedIds(baseline, operations) {
   const edited = new Set();
   for (const item of flatten(operations)) {
     if (item.kind === "undo") continue;
+    if (item.kind === "restore_quote") {
+      if (typeof item.itemId === "string") edited.add(item.itemId);
+      if (typeof item.placement?.rowId === "string") edited.add(item.placement.rowId);
+      continue;
+    }
     const command = item.command;
     if (!command || typeof command !== "object") continue;
-    if (item.kind === "command" && command.kind === "move_rows") {
+    if (item.kind === "command" && command.kind === "stash_rows") {
+      for (const id of command.rowIds ?? []) { moved.add(id); edited.add(id); }
+    } else if (item.kind === "command" && command.kind === "move_rows") {
       for (const id of command.rowIds ?? []) moved.add(id);
     } else if (item.kind === "command" && command.kind === "move_section") {
       moved.add(command.sectionId);
@@ -114,11 +132,18 @@ export function sortingConflict(baseline, head, operations) {
   const after = contentById(head);
   const relocated = relocatedIds(baseline, head);
   const clash = new Set();
+  const beforeDraft = new Set(draftBlocks(baseline).map(block => block.id));
+  const afterDraft = new Set(draftBlocks(head).map(block => block.id));
+  const beforeSection = sectionMembership(baseline), afterSection = sectionMembership(head);
+  // Only a row leaving for Stash remembers the section it left; a plain move names its own destination.
+  const stashed = new Set(flatten(operations).flatMap((item) =>
+    item.command?.kind === "stash_rows" ? item.command.rowIds ?? [] : []));
   for (const id of moved) {
-    if (before.has(id) && (!after.has(id) || relocated.has(id))) clash.add(id);
+    if (before.has(id) && (!after.has(id) || relocated.has(id) || beforeDraft.has(id) !== afterDraft.has(id) ||
+        stashed.has(id) && beforeSection.get(id) !== afterSection.get(id))) clash.add(id);
   }
   for (const id of edited) {
-    if (before.has(id) && (!after.has(id) || before.get(id) !== after.get(id))) clash.add(id);
+    if (before.has(id) && (!after.has(id) || before.get(id) !== after.get(id) || beforeDraft.has(id) !== afterDraft.has(id))) clash.add(id);
   }
   if (!clash.size) return null;
   const order = [...draftBlocks(baseline).map((block) => block.id), ...before.keys()];

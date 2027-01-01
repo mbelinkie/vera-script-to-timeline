@@ -1,8 +1,9 @@
+import { transcriptResearchClipV2 } from "../src/research-plain-clip.js";
 import { describe, expect, it } from "vitest";
 
 import { insertResearchClipBrowserV2, type ResearchClipBrowserInsertV2 } from "../src/research-clip-browser-insert.js";
 import { indexResearchClipUsageV2 } from "../src/research-clip-usage-v2.js";
-import { applyRowEditV2, applyVisualSequenceEditV2 } from "../src/authoring-v2.js";
+import { applyRowEditV2, applyVisualSequenceEditV2, hasPendingResearchGapAudioDefaultV2 } from "../src/authoring-v2.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import {
   boundPrimaryFixture, researchCandidate, researchId, researchNote, researchStashFixture,
@@ -42,6 +43,77 @@ function words(row: ReturnType<typeof fixture>["first"]): Extract<ResearchClipBr
 }
 
 describe("Research clip browser insertion: one atomic script edit", () => {
+
+  it("#2271 replaces only the exact standalone missing-source row, with new Research provenance and no old trim", () => {
+    const { doc, anchor, note, clip } = researchStashFixture();
+    delete note.attachedFootage;
+    delete clip.researchClip;
+    delete clip.frameBinding;
+    const original = structuredClone(clip);
+    const missingFileId = researchId(990010);
+    clip.payload.source = { kind: "media_reference", mediaReferenceId: missingFileId };
+    const bundleId = researchId(990011);
+    doc.stash!.push({ id: bundleId, rows: [clip], supportingItems: [] });
+    doc.stashOutline!.push({ rowId: clip.id, kind: "clip", parentRowId: null, sectionId: null });
+    const before = structuredClone(doc);
+    const placement = { kind: "stash_replacement" as const, rowId: clip.id, expectedRowVersion: clip.version, missingFileId };
+    const candidate = researchCandidate();
+    const result = insertResearchClipBrowserV2(doc, candidate, request(placement), newIds(990100));
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const row = result.document.stash!.find(bundle => bundle.id === bundleId)!.rows[0];
+    expect(row).toMatchObject({ id: clip.id, version: clip.version + 1, orderKey: clip.orderKey,
+      researchClip: { clipId: candidate.id, clipVersion: candidate.version, loggedSelection: candidate.selection },
+      payload: { payloadId: researchId(990101), pictureKind: "unresolved_visual" }, visualOnlyTiming: { kind: "visual_only" } });
+    if (row.type !== "visual_only") throw Error("Expected clip");
+    expect(row.visualOnlyTiming.selectedSourceRange).toBeUndefined();
+    expect(row.frameBinding).toBeUndefined();
+    expect(row.payload.payloadId).not.toBe(original.payload.payloadId);
+    expect(result.document.stash!.slice(0, 2)).toEqual(before.stash!.slice(0, 2));
+    expect(result.document.stashOutline).toEqual(before.stashOutline);
+    expect(doc).toEqual(before);
+    for (const bad of [{ ...placement, rowId: anchor.id }, { ...placement, expectedRowVersion: clip.version + 1 },
+      { ...placement, missingFileId: researchId(990012) }]) {
+      const refused = insertResearchClipBrowserV2(doc, candidate, request(bad), newIds(990200));
+      expect(refused.ok).toBe(false);
+      expect(refused.document).toEqual(before);
+    }
+  });
+
+  it("#2267 inserts new top notes and clips first, but appends in the named section", () => {
+    const { doc, anchor, note } = researchStashFixture(false);
+    const sectionId = researchId(910000);
+    doc.stashSections = [{ id: sectionId, title: "Later", rowIds: [] }];
+    doc.stashOutline![1]!.sectionId = sectionId;
+    const before = structuredClone(doc);
+    const top = researchNote(910100), later = researchNote(910200);
+    const create = (row: typeof top, section: string | null, atStart = false) => ({
+      kind: "create_stash_note" as const, row, bundleId: researchId(section === null ? 910300 : 910400),
+      sectionId: section, parentRowId: null, afterRowId: null, ...(atStart ? { atStart: true as const } : {}),
+    });
+    const a = applyRowEditV2(doc, 0, create(top, null, true));
+    expect(a.ok, JSON.stringify(a.diagnostics)).toBe(true);
+    expect(a.document.stashOutline!.map(e => e.rowId)).toEqual([top.id, anchor.id, note.id]);
+    const b = applyRowEditV2(a.document, 1, create(later, sectionId));
+    expect(b.ok, JSON.stringify(b.diagnostics)).toBe(true);
+    expect(b.document.stashOutline!.map(e => e.rowId)).toEqual([top.id, anchor.id, note.id, later.id]);
+    const candidate = researchCandidate();
+    const c = insertResearchClipBrowserV2(b.document, candidate,
+      request({ kind: "stash", sectionId, noteRowId: null, replace: false }, 2), newIds(910500));
+    expect(c.ok, JSON.stringify(c.diagnostics)).toBe(true);
+    expect(c.document.stashOutline!.map(e => [e.rowId, e.sectionId])).toEqual([
+      [top.id, null], [anchor.id, null], [note.id, sectionId], [later.id, sectionId], [researchId(910500), sectionId],
+    ]);
+    const d = insertResearchClipBrowserV2(c.document, candidate,
+      request({ kind: "stash", sectionId: null, noteRowId: null, replace: false }, 3), newIds(910600));
+    expect(d.ok, JSON.stringify(d.diagnostics)).toBe(true);
+    expect(d.document.stashOutline![0]).toMatchObject({ rowId: researchId(910600), sectionId: null, kind: "clip" });
+    expect(d.document.activeDraft).toEqual(before.activeDraft);
+    expect(doc).toEqual(before);
+    const invalid = applyRowEditV2(doc, 0, { ...create(top, null, true), afterRowId: anchor.id });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.document).toEqual(before);
+  });
+
   it("creates an independent source-unresolved footage row in an exact section gap", () => {
     const { doc, first, second } = fixture();
     const before = structuredClone(doc);
@@ -63,6 +135,9 @@ describe("Research clip browser insertion: one atomic script edit", () => {
       englishText: candidate.englishText, video: candidate.video,
       loggedSelection: { text: candidate.selection.text, timingPrecision: "cue", exportStartMs: 500, exportEndMs: 4500 },
     });
+    expect(row.researchGapAudioDefaultPending).toBe(true);
+    expect(hasPendingResearchGapAudioDefaultV2(row)).toBe(true);
+    expect(row.payload.audioPolicy).toBe("mute");
     expect(row.frameBinding).toBeUndefined();
     expect(row.visualOnlyTiming.selectedSourceRange).toBeUndefined();
     expect(inserted.document.rowEditRevision).toBe(1);
@@ -74,7 +149,31 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     expect(doc).toEqual(before);
     expect(candidate).toEqual(savedCandidate);
     candidate.video.title = "updated upstream";
-    expect(row.researchClip?.video.title).toBe(savedCandidate.video.title);
+    expect(transcriptResearchClipV2(row.researchClip)?.video.title).toBe(savedCandidate.video.title);
+  });
+
+  it("retains the pending Full default when the exact Draft row moves to another gap", () => {
+    const { doc, first, second } = fixture();
+    const result = insertResearchClipBrowserV2(doc, researchCandidate(),
+      request({ kind: "gap", destination: { sectionId: null, afterRowId: first.id, beforeRowId: second.id } }),
+      newIds(900100));
+    expect(result.ok).toBe(true);
+    const row = result.document.activeDraft.blocks[1]!;
+    const moved = applyRowEditV2(result.document, 1, {
+      kind: "move_rows", rowIds: [row.id],
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
+    });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    expect(moved.document.activeDraft.blocks.map(block => block.id)).toEqual([first.id, second.id, row.id]);
+    const pending = moved.document.activeDraft.blocks[2];
+    expect(pending).toEqual(row);
+    expect(pending?.type === "visual_only" && hasPendingResearchGapAudioDefaultV2(pending)).toBe(true);
+    const stashed = applyRowEditV2(moved.document, 2, {
+      kind: "stash_rows", rowIds: [row.id], bundleId: researchId(900900),
+    });
+    expect(stashed.ok, JSON.stringify(stashed.diagnostics)).toBe(true);
+    const saved = stashed.document.stash?.flatMap(bundle => bundle.rows).find(block => block.id === row.id);
+    expect(saved?.type === "visual_only" && saved.researchGapAudioDefaultPending).toBeUndefined();
   });
 
   it("creates an authorized Stash clip and replaces an attached clip without changing Draft", () => {
@@ -88,6 +187,7 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     const rows = result.document.stash!.flatMap((bundle) => bundle.rows);
     const updated = rows.find((row) => row.id === note.id);
     expect(updated?.type === "narration" && updated.attachedFootage?.clip.researchClip?.clipId).toBe(candidate.id);
+    expect(updated?.type === "narration" && updated.attachedFootage?.clip.researchGapAudioDefaultPending).toBeUndefined();
     expect(result.document.stashOutline).toContainEqual({
       rowId: note.attachedFootage!.clip.id, kind: "clip", sectionId: null, parentRowId: note.id,
     });
@@ -115,7 +215,7 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     const clipSlot = clipSlots[0]!;
     if (clipSlot.kind !== "content" || clipSlot.payload.kind !== "visual") return;
     expect(clipSlot.id).toBe(researchId(900203));
-    expect(clipSlot.payload.researchClip?.loggedSelection.text).toBe("Research transcript");
+    expect(transcriptResearchClipV2(clipSlot.payload.researchClip)?.loggedSelection.text).toBe("Research transcript");
     expect(clipSlot.payload.sourceUsage).toBeNull();
     expect(clipSlot.payload.selectedSourceRange).toBeUndefined();
     expect(clipSlot.payload.frameBinding).toBeUndefined();

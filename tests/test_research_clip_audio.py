@@ -7,6 +7,8 @@ import hashlib
 import io
 import json
 import struct
+import subprocess
+import sys
 import wave
 from pathlib import Path
 from typing import Any
@@ -15,6 +17,7 @@ import pytest
 from issue177_package_fixture import make_package_case
 from test_prep_media_research import (
     CLIP_ID,
+    PROJECT_ID,
     VIDEO_ID,
     _catalog_record,
     _cut_response,
@@ -448,14 +451,20 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
         )
         for event in audio
     }
+    lengths = {
+        event["music"]["spanId"]: event["recordRange"]["endFrame"]
+        - event["recordRange"]["startFrame"]
+        for event in audio
+    }
     defaults = {"music": 24, "ambience": 12, "effects": 0, "dialogue": 0}
     for span in document["rowAudioSpans"]:
         default = defaults[span.get("role", "music")]
         by_hand = span["settings"]
-        assert fades[span["id"]] == (
-            by_hand.get("fadeInMs", default * 1000 // 24) * 24 // 1000,
-            by_hand.get("fadeOutMs", default * 1000 // 24) * 24 // 1000,
-        )
+        fade_in = by_hand.get("fadeInMs", default * 1000 // 24) * 24 // 1000
+        fade_out = by_hand.get("fadeOutMs", default * 1000 // 24) * 24 // 1000
+        # Resolve holds both fades only up to one frame less than the sound.
+        room = lengths[span["id"]] - 1 - fade_in
+        assert fades[span["id"]] == (fade_in, max(0, min(fade_out, room)))
 
     if mixed:
         # The attested package above admits Ambience on A6. Exercise the
@@ -565,3 +574,76 @@ def test_logged_clip_audio_preparation_and_signed_dialogue_package(
                 workflow_v2._validate_view(
                     changed, package.manifest, package.root, inventory
                 )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("removed", [False, True], ids=["expiry", "removal"])
+def test_clip_audio_worker_requests_fresh_credentials_during_cut(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, removed: bool
+) -> None:
+    snapshot = _snapshot()
+    snapshot["loggedSelection"]["exportEndMs"] = 14000
+    export = tmp_path / "exports"
+    export.mkdir()
+    media = tmp_path / "Media"
+    media.mkdir()
+    state = _ServerState(
+        [_catalog_record(snapshot)],
+        cut_body=_cut_response(export),
+        package_path=export / f"{CLIP_ID}-v7",
+        package_source=_generated_audio_cut(tmp_path / "generated", snapshot),
+    )
+    # The cut expires its incoming credential before returning the package.
+    state.authorize = lambda bearer: bearer == f"Bearer person-{len(state.requests)}"
+    monkeypatch.setenv("VERA_RESEARCH_BEARER", "ambient-host-bearer")
+    with (
+        _serve(state) as origin,
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "vera_timeline_agent.research_authoring_media",
+                str(media),
+                str(export),
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ) as worker,
+    ):
+        assert worker.stdin and worker.stderr
+        try:
+            worker.stdin.write(
+                json.dumps(
+                    {
+                        "action": "prepare_clip_audio",
+                        "projectId": PROJECT_ID,
+                        "pin": snapshot,
+                        "privateResearchOrigin": origin,
+                    }
+                )
+                + "\n"
+            )
+            worker.stdin.flush()
+            for ordinal in range(1, 4):
+                assert worker.stderr.readline() == "request-research-credential\n"
+                credential = (
+                    {"denied": True}
+                    if removed and ordinal == 3
+                    else {"bearer": f"person-{ordinal}"}
+                )
+                worker.stdin.write(json.dumps(credential) + "\n")
+                worker.stdin.flush()
+            output, _ = worker.communicate(timeout=15)
+        finally:
+            if worker.poll() is None:
+                worker.kill()
+    assert state.package_path and state.package_path.is_dir()
+    assert [(r["method"], r["authorization"]) for r in state.requests] == (
+        [("GET", "Bearer person-1"), ("POST", "Bearer person-2")]
+        + ([] if removed else [("GET", "Bearer person-3")])
+    )
+    assert worker.returncode == (5 if removed else 0)
+    if not removed:
+        assert json.loads(output)["durationSamples"] == 96_000

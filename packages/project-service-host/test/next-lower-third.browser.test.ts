@@ -239,3 +239,78 @@ it("pressing another lower third's card straight from a changed field saves the 
     await expect.poll(() => page.locator(panel).getAttribute("data-z72-panel")).toBe(await card(1).getAttribute("data-z33-card"));
   });
 }, 60_000);
+
+it("the lower third menu deletes only its saved occurrence, and Undo restores it", async () => {
+  await studio(["Nemo sang The Code"], async (s) => {
+    const page = await s.open("editor");
+    await placed(page, s.rows[0]!);
+    const current = async () => {
+      const row = (await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!)).document.activeDraft.blocks.find(({ id }) => id === s.rows[0]);
+      if (row?.type !== "narration") throw new Error("Expected narration");
+      return row;
+    };
+    await expect.poll(async () => (await current()).overlayEvents.length).toBe(1);
+    const before = await current();
+    const event = before.overlayEvents[0]!;
+    const card = page.locator(`[data-z33-card="${event.id}"]`);
+    const trigger = card.locator("[data-vmore]");
+    await card.hover();
+    await trigger.click();
+    const menu = page.locator('[data-menu-pop][aria-label="Graphic actions"]');
+    await menu.waitFor();
+    expect(await page.locator(panel).count()).toBe(0);
+    expect(await trigger.getAttribute("data-z33-unwired")).toBeNull();
+    await page.keyboard.press("Escape");
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    await menu.waitFor();
+    await menu.locator('[data-z51-action="delete"]').click();
+    await expect.poll(async () => (await current()).overlayEvents).toEqual([]);
+    expect((await current()).primaryVisualSequence).toEqual(before.primaryVisualSequence);
+    expect((await current()).text).toBe(before.text);
+    await expect.poll(() => card.count()).toBe(0);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await current()).overlayEvents).toEqual(before.overlayEvents);
+    await page.reload();
+    await card.waitFor();
+  });
+}, 60_000);
+
+it("opens a lower third discussion from its menu and persists the exact card marker", async () => {
+  await studio(["Nemo sang The Code"], async (s) => {
+    const page = await s.open("editor");
+    await placed(page, s.rows[0]!);
+    await expect.poll(async () => (await saved(s)).length).toBe(1);
+    const { document } = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
+    const row = document.activeDraft.blocks.find(block => block.id === s.rows[0]);
+    if (row?.type !== "narration") throw new Error("Expected narration");
+    const event = row.overlayEvents[0]!;
+    const card = page.locator(`[data-z33-card="${event.id}"]`);
+    const trigger = card.locator("[data-vmore]");
+    await card.hover();
+    await trigger.click();
+    await page.locator('[data-menu-pop] [data-z51-action="comment"]').click();
+    await page.locator("[data-cmt-composer]").fill("Check this lower third");
+    await page.locator("[data-cmt-post]").click();
+    const read = async () => await (await s.h.request(`/authoring/projects/${s.h.projectId}/comments`, "owner")).json() as {
+      threads: { id: string; attachment: { status: string; anchor: unknown }; messages: { body: string }[] }[];
+    };
+    const anchor = { kind: "card", blockId: row.id, cardId: event.id };
+    await expect.poll(async () => (await read()).threads.map(({ attachment }) => attachment)).toMatchObject([
+      { status: "attached", anchor },
+    ]);
+    const thread = (await read()).threads[0]!;
+    expect(thread.messages[0]?.body).toBe("Check this lower third");
+    const marker = card.locator(`[data-cmt-marker="${event.id}"]`);
+    await marker.waitFor();
+    await page.reload();
+    await marker.waitFor();
+    await marker.click();
+    await page.locator(`[data-cmt-panel="${thread.id}"]`).waitFor();
+    expect(await page.locator(`[data-cmt-panel="${thread.id}"]`).innerText()).toContain("Check this lower third");
+    const viewer = await s.open("viewer");
+    const viewerCard = viewer.locator(`[data-z33-card="${event.id}"]`);
+    await viewerCard.locator("[data-cmt-marker]").waitFor();
+    expect(await viewerCard.locator("[data-vmore]").count()).toBe(0);
+  });
+}, 90_000);

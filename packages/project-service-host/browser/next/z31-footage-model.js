@@ -3,12 +3,49 @@ import { z20Blocks } from "./z20-model.js";
 import { spokenBoundary } from "./narration-data.js";
 import { projectReturnCards } from "./z35-data.js";
 import { hasApproximateTimes } from "./approximate-times.js";
+import { plainResearchCard } from "../plain-research-card.js";
 
 const identity = value => typeof value === "string" && value.length > 0;
 const text = value => typeof value === "string" ? value.trim() : "";
 const frame = value => Number.isSafeInteger(value) && value >= 0;
+const positive = value => Number.isSafeInteger(value) && value > 0;
 const clipKey = pin => identity(pin?.researchProjectId) && identity(pin?.clipId)
   ? JSON.stringify([pin.researchProjectId, pin.clipId]) : null;
+
+export function soundOwner(script, rowId, payloadId) {
+  const matches = script?.activeDraft.blocks.filter(row => row.id === rowId) ?? [];
+  const row = matches[0];
+  if (matches.length !== 1 || row?.type !== "visual_only" || row.additionalVisuals?.length ||
+      row.clearedNarration || row.researchGapAudioDefaultPending || row.payload?.payloadId !== payloadId ||
+      row.payload.kind !== "visual" || row.payload.pictureKind !== "clip" || row.payload.source?.kind !== "media_reference" ||
+      !row.visualOnlyTiming?.selectedSourceRange || row.visualOnlyTiming.matchAudioDuration || row.visualOnlyTiming.placementDuration) return null;
+  if (row.researchClip && (!row.frameBinding || row.frameBinding.mediaReferenceId !== row.payload.source.mediaReferenceId ||
+      row.frameBinding.clipId !== row.researchClip.clipId || row.frameBinding.clipVersion !== row.researchClip.clipVersion)) return null;
+  return row;
+}
+// A card menu must name the sole bound Draft occurrence, not a pin shared by many uses.
+export function standaloneSoundModel(document, rowId, slotId, payloadId) {
+  if (rowId !== slotId) return null;
+  const row = soundOwner(document, rowId, payloadId);
+  if (!row || !positive(row.version) || !Number.isSafeInteger(row.version + 1) ||
+      !["mute", "quiet", "full"].includes(row.payload.audioPolicy) ||
+      (document.stashGroups ?? []).some(group => group.rowIds.includes(rowId)) ||
+      !selectedRange(row.payload, row.researchClip, row.frameBinding, row.visualOnlyTiming.selectedSourceRange)) return null;
+  const transition = (document.rowTransitions ?? []).some(intent => intent.fromRowId === rowId || intent.toRowId === rowId);
+  return { row, policy: row.payload.audioPolicy, fullRefusal: transition ? "Remove the transition first." :
+    "Verified clip audio is unavailable.", canCheck: !transition && !!row.researchClip && row.researchClip.transcriptEvidence !== "none" };
+}
+
+export function localVideoId({ payload, researchClip, frameBinding }) {
+  return !researchClip && !frameBinding && payload?.pictureKind === "clip" &&
+    payload.source?.kind === "media_reference" ? payload.source.mediaReferenceId : null;
+}
+
+/** Add file places a whole video. A file's duration cannot time an arbitrary subrange. */
+export function localVideoSeconds(file, range) {
+  return file?.kind === "video" && positive(file.durationMs) && positive(file.frameCount) &&
+    range?.startFrame === 0 && range.durationFrames === file.frameCount ? file.durationMs / 1000 : null;
+}
 
 // Source frame rate and media descriptors are not in the authorized saved
 // receipt. Never translate frames into seconds using a project/default fps.
@@ -84,7 +121,7 @@ export function footageCommentAnchorId({ kind, placementId, payloadId }) {
 
 // The saved script surface only. Attached hidden owners, Stash and audio are
 // never card sources. Each placement owns its own range, even for one pin.
-export function footageOccurrences(document, commentCounts = new Map()) {
+export function footageOccurrences(document, commentCounts = new Map(), localFiles) {
   // Validates duplicate active row identity before any mount; r36 names rows by their words.
   const names = new Map(z20Blocks(document).map(block => [block.id, block.name]));
   const blocks = document.activeDraft.blocks;
@@ -98,17 +135,27 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     if (seen.has(key)) throw new Error("Duplicate footage placement identity");
     seen.add(key);
     const selected = selectedRange(payload, pin, binding, range);
-    const title = text(payload.displayName) || text(pin?.video?.title) ||
-      text(payload.source?.description) || "Footage";
-    const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || title;
+    const fileId = kind === "visual_only" && localVideoId({ payload, researchClip: pin, frameBinding: binding });
+    const localVideo = fileId && localFiles?.file(fileId);
+    const plain = plainResearchCard(pin);
+    const sourceTitle = plain?.title || text(pin?.video?.title) || text(payload.source?.description) || "Footage";
+    const displayName = text(payload.displayName);
+    const title = displayName || sourceTitle;
+    const isLocalVideo = localVideo?.kind === "video";
+    const transcript = plain ? plain.words :
+      text(pin?.englishText) || text(pin?.loggedSelection?.text) || (isLocalVideo ? title : sourceTitle);
     const comments = footageCommentAnchorId({ kind, placementId: id, payloadId: payload.payloadId })
       ? commentCounts.get(key) : 0;
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
-      kind, cue, ordinal, cutaway, title, transcript, selected, clipKey: clipKey(pin),
-      selectedSeconds: selectedSeconds(selected, pin, binding),
+      kind, cue, ordinal, cutaway, title, ...(displayName && !isLocalVideo ? { sourceTitle } : {}),
+      displayName, transcript, selected, clipKey: clipKey(pin),
+      ...(plain ? { plain } : {}),
+      selectedSeconds: isLocalVideo ? localVideoSeconds(localVideo, selected) : selectedSeconds(selected, pin, binding),
+      ...(isLocalVideo ? { localVideoId: fileId, hasLocalPicture: localVideo.hasPicture } : {}),
       needSeconds: kind === "primary" ? needSeconds(row, id, blocks) : null,
       clipId: clipKey(pin) ? pin.clipId : null, clipVersion: clipKey(pin) ? pin.clipVersion : null,
+      transcriptEvidence: pin?.transcriptEvidence ?? null,
       audioPolicy: ["mute", "quiet", "full"].includes(payload.audioPolicy) ? payload.audioPolicy : null,
       waiting: kind === "unattached", mediaUnavailable: true,
       approximateTimes: hasApproximateTimes(pin?.loggedSelection),

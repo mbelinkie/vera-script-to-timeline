@@ -29,6 +29,7 @@ type RowSlot =
       /** Frozen timing order; the independently sortable outline is not timing evidence. */
       bundleRowIds?: string[];
       bundleOriginalGap?: RowStashBundleV2["originalGap"];
+      bundleOriginalVisualCue?: RowStashBundleV2["originalVisualCue"];
       bundleOriginalFollowingSection?: RowStashBundleV2["originalFollowingSection"];
       entry: StashOutlineEntryV2;
       afterSiblingRowId: string | null;
@@ -164,6 +165,7 @@ function slotFor(document: ScriptDocumentV2, rowId: string): RowSlot | null {
     surface: "stash",
     bundleId: bundle.id,
     bundleRowIds: bundle.rows.map((row) => row.id),
+    ...(bundle.originalVisualCue ? { bundleOriginalVisualCue: structuredClone(bundle.originalVisualCue) } : {}),
     ...(bundle.originalGap ? { bundleOriginalGap: structuredClone(bundle.originalGap) } : {}),
     ...(bundle.originalFollowingSection ? { bundleOriginalFollowingSection: structuredClone(bundle.originalFollowingSection) } : {}),
     entry: structuredClone(entry),
@@ -569,6 +571,7 @@ function addRow(document: ScriptDocumentV2, row: Row, slot: RowSlot): boolean {
       id: slot.bundleId,
       rows: [structuredClone(row)],
       supportingItems: [],
+      ...(slot.bundleOriginalVisualCue ? { originalVisualCue: structuredClone(slot.bundleOriginalVisualCue) } : {}),
       ...(slot.bundleOriginalGap ? { originalGap: structuredClone(slot.bundleOriginalGap) } : {}),
       ...(slot.bundleOriginalFollowingSection ? { originalFollowingSection: structuredClone(slot.bundleOriginalFollowingSection) } : {}),
     });
@@ -729,6 +732,7 @@ function restoreStashSiblingBatch(document: ScriptDocumentV2, rows: Map<string, 
         id: slot.bundleId,
         rows: [cleanRow],
         supportingItems: [],
+        ...(slot.bundleOriginalVisualCue ? { originalVisualCue: structuredClone(slot.bundleOriginalVisualCue) } : {}),
         ...(slot.bundleOriginalGap ? { originalGap: structuredClone(slot.bundleOriginalGap) } : {}),
         ...(slot.bundleOriginalFollowingSection ? { originalFollowingSection: structuredClone(slot.bundleOriginalFollowingSection) } : {}),
       });
@@ -952,7 +956,7 @@ function reconcileAttachmentPresentation(row: Row, slot: RowSlot): Row | null {
   const copy = structuredClone(row);
   const visual = copy.primaryVisualSequence?.slots[0];
   if (copy.primaryVisualSequence?.slots.length !== 1 || visual?.kind !== "content") return null;
-  if (slot.surface === "draft" && visual.payload.kind === "on_camera" && !presentAttachedFootageForSortingV2(copy)) return null;
+  if (slot.surface === "draft" && visual.payload.kind === "on_camera" && !presentAttachedFootageForSortingV2(copy, true)) return null;
   if (slot.surface === "stash" && visual.payload.kind === "visual" && !parkAttachedFootageForSortingV2(copy)) return null;
   return copy;
 }

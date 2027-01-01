@@ -407,6 +407,7 @@ test("an overlay whose start follows 12,000 Table starts resolves without overfl
   const baseline = compiled(overlayInput()).report.diagnostics.map((item) => item.code);
   const first = row(input).overlayEvents[0]!;
   const links = Number(process.env.LINKS ?? 12000);
+  input.dependencies.tableTemplateRevision = TABLE_REVISION;
   const tables = Array.from({ length: links }, (_, i): OverlayEventV2 => ({
     ...structuredClone(first), id: id(0x500000 + i),
     payload: { kind: "visual" as const, payloadId: id(0x600000 + i), pictureKind: "graphic" as const,
@@ -423,8 +424,16 @@ test("an overlay whose start follows 12,000 Table starts resolves without overfl
   expect(checked.diagnostics.filter((item) => item.severity !== "warning").slice(0, 3)).toEqual([]);
   const result = compileTimelineV2(input.document, input.dependencies);
   if (!result.ok) throw new Error(JSON.stringify(result.diagnostics.slice(0, 2)));
-  expect(result.report.diagnostics.map((item) => item.code).filter((code) => code !== "TABLE_BUILD_UNAVAILABLE")).toEqual(baseline);
-  expect(result.manifest.events.find((item) => item.provenance.overlayEventId === first.id)?.recordRange).toEqual({ startFrame: 24, endFrame: 36 });
+  const tableDiagnostics = result.report.diagnostics.filter(item => item.code === "TABLE_TOO_SHORT");
+  expect(tableDiagnostics).toHaveLength(links);
+  expect(tableDiagnostics.every(item => item.severity === "blocking")).toBe(true);
+  expect(result.report.diagnostics.map((item) => item.code).filter((code) => code !== "TABLE_TOO_SHORT")).toEqual(baseline);
+  expect(result.manifest.events.some(event => event.kind === "table")).toBe(false);
+  // The invalid Tables now block the entire row, but resolving the long chain
+  // must still yield the same exact boundaries for the dependent picture.
+  expect(result.manifest.boundaryEvidence.filter(item => item.entityId === first.id && item.kind === "independent_timing")
+    .map(item => item.resolvedRecordFrame)).toEqual([24, 36]);
+  expect(result.manifest.events.some(item => item.provenance.overlayEventId === first.id)).toBe(false);
 }, 60_000);
 test("overlay row endpoints use adjacent blocks without inventing final-word ends", () => {
   const input = overlayInput(); endpointsOnly(input);

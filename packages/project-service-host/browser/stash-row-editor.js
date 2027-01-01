@@ -1,4 +1,5 @@
-import { createBlankNarrationRow } from "./rows-editor.js";
+import { documentStashSnapshot } from "./stash-actions.js";
+import { createBlankNarrationRow } from "./row-model.js";
 import { mountNarration } from "./narration-editor.js";
 import { mountVisualCardMenus, renderRows } from "./view.js";
 
@@ -7,10 +8,17 @@ const markerTitle = "Saved rows";
 const visualCommandKinds = new Set([
   "add_visual_on_selection", "change_visual_type", "delete_visual", "set_visual_range",
   "set_on_camera_framing", "set_on_camera_framing_range", "move_visual_to_row", "attach_visual_to_words",
+  "set_research_still_credit",
 ]);
 
 function clone(value) {
   return structuredClone(value);
+}
+
+/** Only a proven, same-script Stash conflict merits late copy-only recovery. */
+export function confirmedStaleSaveRefusal(result, current, scope) {
+  return result?.ok === false && result.committed === false && current?.projectId === scope.projectId &&
+    current?.id === scope.documentId && documentStashSnapshot(current) !== scope.stashSnapshot;
 }
 
 function isRow(value) {
@@ -83,6 +91,32 @@ function stagedRows(documentModel) {
   return blocks.slice(marker + 1).filter(isRow);
 }
 
+/** Copy-only text, compared with the members at open time, in attempted order. */
+export function refusedMemberTexts(baselineMembers, attemptedMembers, refusedInputs = new Map()) {
+  const baseline = new Map(baselineMembers.map((row) => [row.id, row.text ?? ""]));
+  return attemptedMembers.flatMap((row) => {
+    const text = refusedInputs.has(row.id) ? refusedInputs.get(row.id) : row.text;
+    return typeof text === "string" && text !== "" && text !== (baseline.get(row.id) ?? "")
+      ? [{ rowId: row.id, text }] : [];
+  });
+}
+
+/** One editor opening owns the ledger. Equal words in distinct rows are distinct. */
+export function retainRefusedMembers(baselineMembers, attemptedMembers, seen, retain, refusedInputs) {
+  if (typeof retain !== "function") return false;
+  const fresh = refusedMemberTexts(baselineMembers, attemptedMembers, refusedInputs)
+    .filter(({ rowId, text }) => !seen.get(rowId)?.has(text));
+  if (!fresh.length) return false;
+  // Retention must be synchronous so a reload cannot race the recovery mirror.
+  if (retain(fresh.map(({ text }) => text).join("\n")) === false) return false;
+  for (const { rowId, text } of fresh) {
+    let versions = seen.get(rowId);
+    if (!versions) seen.set(rowId, versions = new Set());
+    versions.add(text);
+  }
+  return true;
+}
+
 function selectionOffset(root, selection) {
   if (!selection?.rangeCount || !root.contains(selection.anchorNode)) return null;
   try {
@@ -116,7 +150,7 @@ function restoreCaret(root, offset) {
 }
 
 /** Detached saved-row/group editor. No command writes the canonical document. */
-export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProjection, getProjectVisualHoldMs, onSave }) {
+export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProjection, getProjectVisualHoldMs, onSave, onRefusedText }) {
   if (!host?.ownerDocument || typeof getDocument !== "function" || typeof applyCommand !== "function") {
     throw new TypeError("The saved-row editor needs a host, document reader and command adapter.");
   }
@@ -190,6 +224,9 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
   const allStageRows = () => stagedRows(stageDocument);
   const currentMembers = () => allStageRows();
   const dirty = () => JSON.stringify(currentMembers()) !== JSON.stringify(baselineMembers);
+  // A stale stage refusal can leave the private document untouched, even
+  // when the writer has typed or cleared visible words.
+  const hasRefusedInput = () => !!session?.refusedInputs.size;
   const label = () => session?.groupId ? "this group" : "this row";
 
   function captureFocus() {
@@ -220,11 +257,16 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     for (const cell of rowsRoot.querySelectorAll(".script-row .narration-cell")) {
       cleanup.push(mountNarration(cell, renderedDocument,
         (command, caption, meta) => stageCommand(command, caption, meta), {
+          captureAttemptedText: true,
           projection: projection?.rows?.find((row) => row.blockId === cell.closest("[data-row-id]")?.dataset.rowId),
           visualCommand: (command, caption) => stageVisualCommand(command, caption),
           requestRender: () => {
+            // The words lose focus when the editor closes, which asks for one more draw.
+            const drawing = session;
+            if (!drawing) return;
             const focus = captureFocus();
             void refreshProjection().then(() => {
+              if (session !== drawing) return;
               render();
               focusCaptured(focus);
             });
@@ -285,8 +327,14 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     const task = queued.then(async () => {
       if (!sessionAtInput || session !== sessionAtInput) return false;
       const current = getDocument();
-      if (current?.projectId !== sessionAtInput.projectId ||
-          (current?.rowEditRevision ?? 0) !== sessionAtInput.expectedRevision) {
+      if (current?.projectId !== sessionAtInput.projectId || current?.id !== sessionAtInput.documentId ||
+          documentStashSnapshot(current) !== sessionAtInput.stashSnapshot) {
+        // Narration has already painted the complete optimistic words. Keep
+        // only this editor's rejected text, never apply it to the stage/model.
+        const rowId = meta.expectedRow?.id;
+        if (typeof meta.attemptedText === "string" && allStageRows().some((row) => row.id === rowId)) {
+          sessionAtInput.refusedInputs.set(rowId, meta.attemptedText);
+        }
         status.textContent = "The saved rows changed while you were editing. Reopen them before continuing.";
         return false;
       }
@@ -309,6 +357,7 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
         if (session !== sessionAtInput) return false;
         if (!result?.ok || !result.document) throw new Error("The saved row edit was refused.");
         stageDocument = result.document;
+        if (typeof meta.attemptedText === "string") sessionAtInput.refusedInputs.delete(meta.expectedRow?.id);
         sessionAtInput.splitProof = resolved.kind === "split_row" ? result.splitProof : undefined;
         if (["split_row", "join_rows"].includes(resolved.kind) && meta.focusAfter) {
           requestedFocus = { rowId: meta.focusAfter.rowId, offset: meta.focusAfter.offset };
@@ -317,14 +366,17 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
           document.activeElement?.matches?.("[data-narration-editor]");
         if (!textOnly) {
           await refreshProjection();
+          if (session !== sessionAtInput) return false;
           render();
           if (!requestedFocus) focusCaptured(focusAtInput);
         }
         status.textContent = `${caption} staged. Save to keep the changes.`;
         return true;
       } catch (error) {
+        if (session !== sessionAtInput) return false;
         status.textContent = error?.message || "The saved row edit was refused.";
         await refreshProjection();
+        if (session !== sessionAtInput) return false;
         render();
         focusCaptured(focusAtInput);
         return false;
@@ -473,7 +525,7 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     await queued;
     if (session !== closing || pending) return;
     reopenAfterClose = reopen;
-    if (!dirty()) { closeNow(); return; }
+    if (!dirty() && !hasRefusedInput()) { closeNow(); return; }
     promptText.textContent = `Save your changes to ${label()}?`;
     prompt.hidden = false;
     footer.hidden = true;
@@ -490,12 +542,11 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     if (!saving || pending) return false;
     await queued;
     if (session !== saving || pending) return false;
-    if (!dirty()) {
+    if (!dirty() && !hasRefusedInput()) {
       closeNow();
       return true;
     }
     const current = getDocument();
-    const actualRevision = current?.rowEditRevision ?? 0;
     const members = clone(currentMembers());
     const expectedRowIds = [...session.expectedRowIds];
     const expected = new Set(expectedRowIds);
@@ -505,9 +556,18 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
     const membershipCurrent = session.groupId
       ? currentGroup && JSON.stringify(currentGroup.rowIds) === JSON.stringify(expectedRowIds)
       : members.length === 1 && currentStashRows.has(expectedRowIds[0]);
-    if (current?.projectId !== session.projectId || actualRevision !== session.expectedRevision || !membershipCurrent ||
-        [...expected].some((id) => !currentStashRows.has(id))) {
-      status.textContent = "The saved rows changed while you were editing. Reopen them before saving.";
+    const sameScope = current?.projectId === saving.projectId && current?.id === saving.documentId;
+    const staleStash = sameScope && documentStashSnapshot(current) !== saving.stashSnapshot;
+    if (!sameScope || staleStash || !membershipCurrent ||
+        [...expected].some((id) => !currentStashRows.has(id)) || hasRefusedInput()) {
+      status.textContent = sameScope && !staleStash && !hasRefusedInput() && !session.groupId && members.length !== 1
+        ? "A saved row must stay one row. Correct the row count, then Save again."
+        : "The saved rows changed while you were editing. Reopen them before saving.";
+      // A locally invalid member count can be corrected and saved without
+      // reopening. Do not persist copy-only words for that retryable refusal.
+      if (sameScope && (staleStash || hasRefusedInput())) {
+        retainRefusedMembers(baselineMembers, members, saving.refusedVersions, onRefusedText, saving.refusedInputs);
+      }
       return false;
     }
     const saveHandler = session.onSave ?? onSave;
@@ -522,11 +582,21 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       const result = await saveHandler(members, {
         groupId: session.groupId ?? null,
         expectedRevision: session.expectedRevision,
+        // The exact saved Stash this edit began from. A change to the script itself
+        // (someone else typing) moves the row revision but not these rows.
+        stashSnapshot: session.stashSnapshot,
         expectedRowIds,
       });
-      if (session) {
-        if (result === false) {
-          status.textContent = "The saved rows were not changed. Review the save status and try again.";
+      if (session === saving) {
+        if (result === false || result?.ok === false) {
+          // A retryable admission/transport failure on an unchanged Stash must
+          // not leave copy-only text behind after a later successful Save.
+          if (confirmedStaleSaveRefusal(result, getDocument(), saving)) {
+            retainRefusedMembers(baselineMembers, members, saving.refusedVersions, onRefusedText, saving.refusedInputs);
+          }
+          status.textContent = result === false || result?.committed === false
+            ? "The saved rows were not changed. Review the save status and try again."
+            : "The saved rows could not be confirmed. Check the saved script.";
           return false;
         }
         status.textContent = "Saved rows updated.";
@@ -570,9 +640,13 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       onSave: next.onSave,
       onStatus: next.onStatus,
       projectId: current.projectId,
+      documentId: current.id,
+      stashSnapshot: documentStashSnapshot(current),
       originalBundles: clone(current.stash ?? []),
       originalOutline: clone(current.stashOutline ?? []),
       originalSections: clone(current.stashSections ?? []),
+      refusedInputs: new Map(),
+      refusedVersions: new Map(),
       splitProof: undefined,
     };
     if (JSON.stringify(session.expectedRowIds) !== JSON.stringify(members.map((row) => row.id))) {
@@ -604,10 +678,10 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
   function closeEditor() { requestClose(); }
 
   close.addEventListener("click", () => requestClose());
-  cancel.addEventListener("click", closeNow);
+  cancel.addEventListener("click", () => { if (!pending) closeNow(); });
   save.addEventListener("click", () => { closeAfterSave = true; void commit(); });
   promptSave.addEventListener("click", () => { closeAfterSave = true; void commit(); });
-  discard.addEventListener("click", closeNow);
+  discard.addEventListener("click", () => { if (!pending) closeNow(); });
   keep.addEventListener("click", () => {
     prompt.hidden = true;
     footer.hidden = false;

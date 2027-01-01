@@ -52,7 +52,7 @@ const saves = (): [at: string, document: () => ScriptDocumentV2][] => {
   ];
 };
 
-interface Shoot { recording: "camera" | "sound" | "offline"; row: string; sentences: number[]; said?: number }
+export interface Shoot { recording: "camera" | "sound" | "offline"; row: string; sentences: number[]; said?: number }
 const sha = (name: string) => "sha256:" + createHash("sha256").update(name).digest("hex");
 
 /** An analysis of the saved script in which each take reads the named sentences of a row, or only the first `said` words of them. */
@@ -116,7 +116,8 @@ export async function recordedScript(state: RecordedState) {
     // Only new saves in this disposable database get the pictures' dates. No saved row is rewritten.
     await h.db.exec("CREATE TABLE test_clock (at timestamptz); INSERT INTO test_clock VALUES (NULL);" +
       "CREATE FUNCTION test_now() RETURNS timestamptz LANGUAGE sql STABLE AS 'SELECT coalesce((SELECT at FROM test_clock), now())';" +
-      "ALTER TABLE stt_document_revisions ALTER COLUMN created_at SET DEFAULT test_now();");
+      "ALTER TABLE stt_document_revisions ALTER COLUMN created_at SET DEFAULT test_now();" +
+      "ALTER TABLE stt_prompter_exports ALTER COLUMN created_at SET DEFAULT test_now();");
     const publish = async (takes: (document: ScriptDocumentV2) => Shoot[]) => {
       const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
       const response = await fetch(`${h.origin}/v1/projects/${h.projectId}/presenter-recordings/analyses`, { method: "POST",

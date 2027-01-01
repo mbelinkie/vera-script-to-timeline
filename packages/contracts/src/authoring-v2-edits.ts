@@ -24,7 +24,9 @@ import {
 } from "./authoring-v2-coverage.js";
 import {
   addVisualOnSelectionV2,
+  addWaitingVisualV2,
   attachVisualToWordsV2,
+  replaceResearchClipV2,
   changeVisualTypeV2,
   deleteVisualV2,
   moveVisualToRowV2,
@@ -230,15 +232,33 @@ function applyCommand(
       });
     }
     case "attach_visual_to_words":
-      return lifecycleInRow(document, command.blockId, command.slotId, (row) => attachVisualToWordsV2(row, command.slotId, command.startTokenId, command.endTokenId));
+      return lifecycleInRow(document, command.blockId, command.slotId, (row) => attachVisualToWordsV2(row, command.slotId, command.startTokenId, command.endTokenId, command.restoreCutaways));
+    case "add_waiting_visual":
+      return lifecycleInRow(document, command.blockId, command.slotId, (row) => addWaitingVisualV2(row, command.slotId, command.payloadId, command.visualType));
     case "add_visual_on_selection":
       return lifecycleInRow(document, command.blockId, command.slotId, (row) => addVisualOnSelectionV2(
         row, command.slotId, command.payloadId, command.startTokenId, command.endTokenId, command.visualType,
       ));
+    case "replace_research_clip": {
+      if (command.visualType !== "on_camera") {
+        const ids = [command.newSlotId, command.newPayloadId].map(id => typeof id === "string" ? id.toLowerCase() : "");
+        if (!ids.every(id => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(id)) ||
+            ids[0] === ids[1] || usesIdentity(document, new Set(ids))) {
+          return refused("RESEARCH_CLIP_REPLACEMENT_ID", "Use fresh slot and payload IDs for the new visual.", command.blockId, command.slotId);
+        }
+      }
+      return lifecycleInRow(document, command.blockId, command.slotId, row => replaceResearchClipV2(row, command));
+    }
     case "change_visual_type":
       return lifecycleInRow(document, command.blockId, command.slotId, (row) => changeVisualTypeV2(row, command.slotId, command.to));
-    case "delete_visual":
-      return lifecycleInRow(document, command.blockId, command.slotId, (row) => deleteVisualV2(row, command.slotId));
+    case "delete_visual": {
+      const row = findRow(document, command.blockId);
+      const slot = row?.primaryVisualSequence?.slots.find(slot => slot.id === command.slotId);
+      const payloadId = slot?.kind === "content" && slot.payload.kind !== "on_camera" ? slot.payload.payloadId : null;
+      const cover = payloadId !== null && document.activeDraft.blocks.some(block =>
+        block.type === "narration" && block.presenterCuts?.some(cut => cut.coverPayloadId === payloadId));
+      return lifecycleInRow(document, command.blockId, command.slotId, (row) => deleteVisualV2(row, command.slotId, cover));
+    }
     case "move_payload":
       return movePayload(document, expectedVersion, command);
     case "delete_slot":
@@ -940,6 +960,14 @@ function acceptsPolicy(slot: ContentSlot, payload: ContentSlot["payload"]): bool
 
 function isClip(slot: ContentSlot): boolean {
   return slot.payload.kind === "visual" && slot.payload.pictureKind === "clip";
+}
+
+function usesIdentity(value: unknown, ids: Set<string>): boolean {
+  if (Array.isArray(value)) return value.some(item => usesIdentity(item, ids));
+  if (typeof value !== "object" || value === null) return false;
+  return Object.entries(value).some(([key, item]) =>
+    typeof item === "string" && (key === "id" || key === "slotId" || key === "payloadId")
+      ? ids.has(item.toLowerCase()) : usesIdentity(item, ids));
 }
 
 function findRow(document: ScriptDocumentV2, blockId: string): NarrationBlockV2 | undefined {

@@ -785,6 +785,26 @@ function historyEvents(s) {
   };
 }
 
+test("#2430 Stash preview owns its typing-blur gesture without a second page hold", async () => {
+  const s = setup(), e = historyEvents(s);
+  await s.type();
+  // A nested picture or title is in the side panel and its enabled, marked
+  // preview button has a separate mount-owned gesture hold.
+  s.trigger.closest = selector => selector === "#next-side-panel" ||
+    selector.includes("data-z44-preview-identity") ? s.trigger : null;
+  e.emit("pointerdown", { target: s.trigger });
+  const finishPreview = s.edits.holdBlurRefresh();
+  await s.blur();
+  e.emit("pointerup");
+  e.emit("click");
+  await finishPreview({ selector: "#trigger" });
+  assert.deepEqual(s.draws, [{ text: "after" }], "the preview release must await the redraw, not open before a later page release");
+  assert.equal(s.document.activeElement, s.trigger);
+  await e.tick();
+  assert.equal(s.draws.length, 1);
+  e.dispose();
+});
+
 test("native History gestures defer blur through release and preserve focus until departure", async () => {
   const s = setup(), e = historyEvents(s);
   await s.type();
@@ -839,6 +859,41 @@ test("unrelated presses do not delay typing reconciliation", async () => {
     assert.deepEqual(s.draws, [{ text: "after" }]);
     e.dispose();
   }
+});
+
+test("#2519 a native credit label press keeps the mounted card until its click", async () => {
+  const s = setup(), e = historyEvents(s);
+  const credit = { closest: selector => selector === ".z32-still-credit" ? {} : null };
+  await s.type();
+  e.emit("pointerdown", { target: credit });
+  await s.blur();
+  assert.deepEqual(s.draws, [], "typing blur must not detach the pressed label before click");
+  e.emit("pointerup");
+  e.emit("click");
+  await e.tick();
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  e.dispose();
+});
+
+test("#2519 independent live refresh cannot consume a credit gesture or its pending receipt", async () => {
+  const s = setup(), e = historyEvents(s);
+  const credit = { closest: selector => selector === ".z32-still-credit" ? {} : null };
+  await s.type();
+  e.emit("pointerdown", { target: credit });
+  await s.blur();
+  // An independent collaboration refresh is not the typing-blur refresh.
+  await s.edits.refresh(() => null);
+  assert.deepEqual(s.draws, [], "live refresh must not detach the native label");
+  e.emit("pointerup");
+  e.emit("click");
+  // Native change owns its own hold before the page gesture releases.
+  const finishCredit = s.edits.holdBlurRefresh({ stillCredit: true });
+  await e.tick();
+  await s.edits.refresh(() => null);
+  assert.deepEqual(s.draws, [], "live refresh must not detach the pending receipt owner");
+  await finishCredit();
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  e.dispose();
 });
 
 test("no dirty typing means no redraw; later focus change suppresses old Escape restoration", async () => {
@@ -1129,12 +1184,16 @@ test("toolbar Undo keeps toolbar focus while keyboard Undo returns to the restor
 
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {
   const handlers = {};
-  const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null };
+  let settingsOpen = false;
+  const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null,
+    querySelector: selector => settingsOpen && selector === ".yt-personal-settings[open]" ? {} : null };
   const calls = [];
-  const field = selector => selector === ".yt-editor" ? null : {};
-  const sink = { closest: field };
-  const other = { closest: field };
-  const editor = { closest: () => ({}) };
+  const targetWith = (...matches) => ({ closest: selector => selector.split(/,\s*/u).some(part => matches.includes(part)) ? {} : null });
+  const sink = targetWith("input:not(.takes-tick[type=checkbox])");
+  const other = targetWith("textarea");
+  const editor = targetWith(".yt-editor");
+  const card = targetWith(".yt-comment-card");
+  const settings = targetWith("[data-acct-settings]");
   const edits = { writable: true, writingTarget: target => target === sink ? {} : null,
     undo: from => calls.push(["undo", from]), redo: () => calls.push(["redo"]) };
   mountUndoKeys(doc, edits);
@@ -1145,5 +1204,34 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   assert.equal(press(other), false);
   // The YouTube presentation editor keeps its own Undo/Redo.
   assert.equal(press(editor), false);
+  assert.equal(press(card), false);
+  assert.equal(press(settings), false);
+  settingsOpen = true;
+  assert.equal(press(sink), false);
+  assert.equal(press(sink, { shiftKey: true }), false);
   assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
+});
+
+test("locked shortcuts dispatch only the currently admitted comment inverse", () => {
+  const handlers={}, calls=[];
+  const doc={addEventListener:(name,fn)=>{handlers[name]=fn;},removeEventListener(){},querySelector:()=>null};
+  let state={commentUndo:false,commentRedo:false};
+  const edits={writable:false,state:()=>state,writingTarget:()=>null,
+    undo:from=>calls.push(["undo",from]),redo:()=>calls.push(["redo"])};
+  mountUndoKeys(doc,edits);
+  const target={closest:()=>null};
+  const press=shiftKey=>{
+    let prevented=false;
+    handlers.keydown({target,key:"z",ctrlKey:true,shiftKey,preventDefault:()=>{prevented=true;}});
+    return prevented;
+  };
+  assert.equal(press(false),false);
+  assert.equal(press(true),false);
+  state={commentUndo:true,commentRedo:false};
+  assert.equal(press(false),true);
+  assert.equal(press(true),false);
+  state={commentUndo:false,commentRedo:true};
+  assert.equal(press(false),false);
+  assert.equal(press(true),true);
+  assert.deepEqual(calls,[["undo","keyboard"],["redo"]]);
 });

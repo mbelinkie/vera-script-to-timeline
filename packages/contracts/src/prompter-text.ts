@@ -1,3 +1,5 @@
+import { isSentenceEnd, type SentenceText } from "./sentence-end.js";
+
 /**
  * How prompter text is laid out (TL#2009): `[OC]`/`[VO]` in line with the words,
  * every stage direction in square brackets where it sits, spoken words untouched.
@@ -19,6 +21,7 @@ export interface PrompterSpokenItem {
   directions: readonly Span[];
   /** One per word. "unresolved" is labeled `[OC]` for safety. */
   cameras: readonly PrompterCamera[];
+  omittedCameraCues?: ReadonlySet<number>;
   beatStarts: readonly number[];
   notes: readonly { word: number; cue: string }[];
 }
@@ -48,7 +51,7 @@ export function renderPrompterText(items: readonly PrompterItem[], includeBeatNu
     let text = "";
     let cursor = 0;
     for (const word of item.words.keys()) {
-      const label = cameraLabel(item.cameras, word, camera);
+      const label = item.omittedCameraCues?.has(word) ? undefined : cameraLabel(item.cameras, word, camera);
       const cues = lines.get(word);
       if (label === undefined && cues === undefined) continue;
       const position = prompterCuePosition(item, word);
@@ -70,6 +73,31 @@ export function renderPrompterText(items: readonly PrompterItem[], includeBeatNu
     return text.replace(/[\t ]+$/u, "");
   });
   return rendered.length === 0 ? "" : `${rendered.join("\n\n")}\n`;
+}
+
+/** Find pairs in the saved states, taking the first pair if two islands share a cue. */
+export function briefCameraCues(block: SentenceText, cameras: readonly PrompterCamera[]): ReadonlySet<number> {
+  const omitted = new Set<number>();
+  for (let end = 0; end < cameras.length;) {
+    const start = end;
+    const camera = cameras[start];
+    end += 1;
+    while (end < cameras.length && cameras[end] === camera) end += 1;
+    const surrounding = cameras[start - 1];
+    if (start === 0 || end === cameras.length || end - start > 5 || surrounding !== cameras[end] ||
+        camera === "unresolved" || surrounding === "unresolved" || omitted.has(start)) continue;
+
+    let word = start - 1;
+    for (; word < end; word += 1) {
+      const gap = block.text.slice(block.tokens[word]!.endOffset, block.tokens[word + 1]!.startOffset);
+      if (/[\r\n\u2028\u2029]/u.test(gap) || isSentenceEnd(block, word)) break;
+    }
+    if (word === end) {
+      omitted.add(start);
+      omitted.add(end);
+    }
+  }
+  return omitted;
 }
 
 /** The label to write before this word: at the start, at a change, and at every unresolved passage. */
@@ -121,7 +149,7 @@ function directionCue(authored: string): string {
   return `[${inner.replaceAll("[", "(").replaceAll("]", ")")}]`;
 }
 
-function sectionCue(title: string): string {
+export function sectionCue(title: string): string {
   return `[SECTION: ${escapeCueText(title)}]`;
 }
 

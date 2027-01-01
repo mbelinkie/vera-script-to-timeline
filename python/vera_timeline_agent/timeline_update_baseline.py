@@ -15,13 +15,16 @@ from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from . import timeline_update_native as native
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .timeline_baseline import (
     _MAX_JSON,
+    BACKUP_NAME,
     MIXED_MODE,
     RECORD_NAME,
     RECORD_SCHEMA,
     Baseline,
+    baseline_evidence,
     check_chain,
     load_baseline,
 )
@@ -35,8 +38,16 @@ STARTED_NAME = "timeline-update-started.json"
 def publish(path: Path, value: Any) -> None:
     """Replace a record atomically so a crash never leaves half a file."""
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(value, sort_keys=True, indent=2) + "\n")
+    with temporary.open("w") as stream:
+        stream.write(json.dumps(value, sort_keys=True, indent=2) + "\n")
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 
 
 def _row_map(
@@ -110,15 +121,19 @@ def write_baseline(
     items: Mapping[str, tuple[str, int, Any]],
     archive_name: str,
     swapped: bool = False,
+    hand_music_ends: Mapping[str, int] | None = None,
     kept_note_markers: Sequence[Mapping[str, Any]] | None = None,
+    retained_media_paths: Sequence[str] = (),
 ) -> None:
     """Write the folder's row map and record, then load it back.
 
     ``updated_rows`` is None when the whole timeline is at the current script.
     ``swapped`` says the updated rows only had pictures swapped, so nothing moved.
     ``changed_events`` are the clips the update altered or placed. Every other
-    clip keeps the record it had, at its new frame.
+    clip keeps the record it had, at its new frame. For a preserved music trim,
+    record the script length and separately keep the hand-set timeline frame.
     """
+    hand_music_ends = hand_music_ends or {}
     saved = baseline.saved
     earlier = {
         item["resolveItemId"]: item for row in saved["rows"] for item in row["items"]
@@ -127,9 +142,19 @@ def write_baseline(
     for event in view["events"]:
         uid = uid_by_event.get(event["id"])
         if uid is not None and uid in earlier and event["id"] not in changed_events:
+            prior = earlier[uid]
+            if uid in hand_music_ends:
+                duration = event["recordRange"]["durationFrames"]
+                prior = {
+                    **prior,
+                    "durationFrames": duration,
+                    "sourceEndFrame": prior["sourceEndFrame"]
+                    + duration
+                    - prior["durationFrames"],
+                }
             observed.append(
                 {
-                    **earlier[uid],
+                    **prior,
                     "eventId": event["id"],
                     "startFrame": event["recordRange"]["startFrame"],
                 }
@@ -160,6 +185,12 @@ def write_baseline(
             "timelineName": saved["timelineName"],
             "timelineId": saved["timelineId"],
             "archiveTimeline": archive_name,
+            **({"handMusicEnds": dict(hand_music_ends)} if hand_music_ends else {}),
+            **(
+                {"retainedMediaPaths": list(retained_media_paths)}
+                if retained_media_paths
+                else {}
+            ),
             **(
                 {"keptNoteMarkers": list(kept_note_markers)}
                 if kept_note_markers is not None
@@ -178,14 +209,78 @@ def write_baseline(
     load_baseline(output)
 
 
-def mark_started(baseline: Baseline, output: Path, fingerprint: str) -> None:
-    """Note, before the first edit, that an update from this folder has begun."""
+def write_backup(
+    output: Path, baseline: Baseline, before: Mapping[str, Any], archive: Any
+) -> None:
+    """Rebind the earlier row map to the verified copy, preserving hand edits."""
+    copied = native.snapshot(archive)
+    if not native.same_content(before, copied):
+        raise ValueError("the backup differs from the original timeline")
+    # Resolve assigns new item IDs. Each managed clip must have a unique match
+    # among the copied clips, including at cuts with hand-added material.
+    slots: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for item in copied["items"]:
+        key = (item["kind"], item["track"], item["start"], item["type"])
+        slots.setdefault(key, []).append(item)
+    seen = {item["id"] for item in before["items"]}
+    copied_ids = {item["id"] for item in copied["items"]}
+    ids = {}
+    for item in before["items"]:
+        key = (item["kind"], item["track"], item["start"], item["type"])
+        matches = slots[key]
+        if len(matches) == 1:
+            ids[item["id"]] = native.identity(matches[0]["id"])
+
+    def copy_id(uid: str) -> str:
+        # A row already missing from Resolve is still missing from its backup.
+        if uid not in seen and uid not in copied_ids:
+            return uid
+        if uid not in ids:
+            raise ValueError("a managed clip cannot be identified in the backup")
+        return ids[uid]
+
+    saved = {
+        **baseline.saved,
+        "timelineName": archive.GetName(),
+        "timelineId": copied["timelineId"],
+        "rows": [
+            {
+                **row,
+                "timelineId": copied["timelineId"],
+                "items": [
+                    {**item, "resolveItemId": copy_id(item["resolveItemId"])}
+                    for item in row["items"]
+                ],
+            }
+            for row in baseline.saved["rows"]
+        ],
+    }
+    output.mkdir(mode=0o700)
+    publish(output / ROW_MAP_NAME, saved)
+    publish(
+        output / BACKUP_NAME,
+        {
+            "source": str(baseline.root),
+            "sourceFiles": baseline_evidence(baseline),
+            "handMusicEnds": {
+                copy_id(uid): end for uid, end in baseline.hand_music_ends.items()
+            },
+        },
+    )
+    load_baseline(output, allow_missing_media=True)
+
+
+def mark_started(
+    baseline: Baseline, output: Path, fingerprint: str, setup: Mapping[str, Any]
+) -> None:
+    """Record the setup intent before any Resolve write, then its returned IDs."""
     publish(
         baseline.root / STARTED_NAME,
         {
             "timelineId": baseline.saved["timelineId"],
             "output": str(output),
             "before": fingerprint,
+            "setup": dict(setup),
         },
     )
 
@@ -197,20 +292,31 @@ def clear_started(baseline: Baseline) -> None:
         (baseline.root / STARTED_NAME).unlink(missing_ok=True)
 
 
+def read_started(baseline: Baseline) -> dict[str, Any] | None:
+    path = baseline.root / STARTED_NAME
+    if not path.exists() and not path.is_symlink():
+        return None
+    return _strict_object(
+        _read_regular(path, "unfinished update note", max_bytes=_MAX_JSON),
+        "unfinished update note",
+    )
+
+
 def unfinished_update(baseline: Baseline, fingerprint: str) -> str | None:
     """Where an update that never finished kept its report, or None.
 
     Clips it had already moved would look moved by hand, and be moved again. A
     timeline that is exactly as it was before that update is safe to use.
     """
-    path = baseline.root / STARTED_NAME
-    if not path.exists() and not path.is_symlink():
+    note = read_started(baseline)
+    if note is None:
         return None
-    note = _strict_object(
-        _read_regular(path, "unfinished update note", max_bytes=_MAX_JSON),
-        "unfinished update note",
+    return (
+        None
+        if note.get("before") == fingerprint
+        and note.get("timelineId") == baseline.saved["timelineId"]
+        else str(note.get("output"))
     )
-    return None if note.get("before") == fingerprint else str(note.get("output"))
 
 
 def discard_baseline(output: Path) -> None:

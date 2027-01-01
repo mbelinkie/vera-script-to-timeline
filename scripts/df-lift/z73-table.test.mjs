@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blankTable, pasteTable, tableGroups, tableAction, tableBasis, rangeTokens } from "../../packages/project-service-host/browser/next/z73-table-model.js";
+import { blankTable, pasteTable, tableGroups, tableAction, tableBasis, tableCardOpenBasis, rangeTokens } from "../../packages/project-service-host/browser/next/z73-table-model.js";
+import { setTableCardOpen, tableCardOpenTarget } from "../../packages/project-service-host/browser/next/z73-table-card.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { renderTablePreview } from "../../packages/project-service-host/browser/next/z73-table-preview.js";
 import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
@@ -12,6 +13,103 @@ const document = () => ({ id: "doc", projectId: "project", activeDraft: { id: "d
   primaryVisualSequence: { version: 1 }, overlayEvents: [{ id: "unrelated" }],
 }] } });
 const data = () => pasteTable("A\tB\nx\ty", blankTable(schema), schema).values;
+
+test("a new Table carries the background effect it was placed with, and nothing when none was given", () => {
+  const doc = document(), row = doc.activeDraft.blocks[0], backgroundEffect = { enabled: true, blur: .025, darken: .6 };
+  const snapshot = captureSelection(doc, { rowId: row.id, text: row.text, selection: { start: 0, end: 7 } });
+  const place = extra => tableAction(doc, { type: "place", draftId: "draft", snapshot, values: data(), ...extra }, schema, () => "new").command.row.overlayEvents.at(-1);
+  assert.deepEqual(place({ backgroundEffect }).backgroundEffect, backgroundEffect);
+  assert.equal(Object.hasOwn(place({}), "backgroundEffect"), false);
+});
+
+test("opening a Table resolves the live row, event, payload and pinned template together", () => {
+  const doc = document(), row = doc.activeDraft.blocks[0];
+  const snapshot = captureSelection(doc, { rowId: row.id, text: row.text, selection: { start: 0, end: 7 } });
+  let next = 0;
+  const placed = tableAction(doc, { type: "place", draftId: "draft", snapshot, values: data() }, schema, () => String(++next));
+  doc.activeDraft.blocks[0] = placed.command.row;
+  const event = placed.command.row.overlayEvents.at(-1);
+  const target = { rowId: row.id, overlayId: event.id, payloadId: event.payload.payloadId };
+  assert.deepEqual(tableCardOpenBasis(doc, target, schema), tableBasis(doc, row.id, event.id));
+  for (const change of [{ rowId: "other" }, { overlayId: "unrelated" }, { payloadId: "replacement" }])
+    assert.equal(tableCardOpenBasis(doc, { ...target, ...change }, schema), null);
+  assert.equal(tableCardOpenBasis(doc, target, null), null);
+  assert.equal(tableCardOpenBasis(doc, target, { ...schema, revision: "other" }), null);
+  event.payload.payloadId = "replacement";
+  assert.equal(tableCardOpenBasis(doc, target, schema), null);
+});
+
+test("only a connected Table root and its own enabled Edit button activate, not menu or comment controls", () => {
+  // Small DOM double supporting the selectors used by the delegated handler.
+  class Element {
+    constructor(tag, attributes = {}, parent = null) {
+      this.tag = tag; this.attributes = attributes; this.parent = parent; this.children = [];
+      parent?.children.push(this);
+    }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    removeAttribute(key) { delete this.attributes[key]; }
+    hasAttribute(key) { return Object.hasOwn(this.attributes, key); }
+    getAttribute(key) { return this.attributes[key] ?? null; }
+    matches(selector) {
+      return selector.split(", ").some(part => part.startsWith("[")
+        ? [...part.matchAll(/\[([^=\]]+)(?:=([^\]]+))?\]/gu)].every(([, key, value]) =>
+          value === undefined ? this.hasAttribute(key) : this.getAttribute(key) === value)
+        : part.startsWith(".") ? this.getAttribute("class") === part.slice(1) : this.tag === part);
+    }
+    closest(selector) { return this.matches(selector) ? this : this.parent?.closest(selector) ?? null; }
+    querySelector(selector) {
+      for (const child of this.children) {
+        const found = child.matches(selector) ? child : child.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    }
+    contains(node) { return node === this || !!node.parent && this.contains(node.parent); }
+  }
+  const root = new Element("div"), row = new Element("div", { "data-rowid": "r" }, root);
+  const card = new Element("div", { "data-z73-row": "r", "data-z33-card": "event", "data-z33-payload": "payload" }, row);
+  const summary = new Element("span", { class: "z73-card-summary" }, card); summary.textContent = "Table title";
+  const edit = new Element("button", { "data-z73-edit": "event" }, card);
+  const menu = new Element("button", { "data-vmore": "event" }, card);
+  const comment = new Element("button", { "data-cmt-marker": "comment" }, card);
+  const nested = new Element("span", {}, comment);
+  const click = target => tableCardOpenTarget({ type: "click", target }, root);
+  const key = (target, key) => tableCardOpenTarget({ type: "keydown", target, key }, root);
+  const expected = { rowId: "r", overlayId: "event", payloadId: "payload", fromCard: true };
+  assert.equal(click(summary), null);
+  setTableCardOpen(card, true);
+  assert.equal(card.getAttribute("role"), "button");
+  assert.equal(card.getAttribute("tabindex"), "0");
+  assert.equal(card.getAttribute("aria-label"), "Edit table · Table title");
+  assert.deepEqual(click(summary), expected);
+  assert.deepEqual(click(card), expected);
+  assert.deepEqual(click(edit), { ...expected, fromCard: false });
+  assert.deepEqual(key(card, "Enter"), expected);
+  assert.deepEqual(key(card, " "), expected);
+  for (const target of [menu, comment, nested]) assert.equal(click(target), null);
+  assert.equal(key(edit, "Enter"), null);
+  assert.equal(key(card, "Escape"), null);
+  assert.equal(tableCardOpenTarget({ type: "click", target: summary, defaultPrevented: true }, root), null);
+  assert.equal(tableCardOpenTarget({ type: "click", target: summary }, new Element("div")), null);
+  row.setAttribute("data-rowid", "other");
+  assert.equal(click(summary), null);
+  row.setAttribute("data-rowid", "r");
+  edit.setAttribute("data-z73-edit", "other");
+  assert.equal(click(summary), null);
+  edit.setAttribute("data-z73-edit", "event");
+  edit.disabled = true;
+  setTableCardOpen(card, true);
+  assert.equal(click(summary), null);
+  assert.equal(card.hasAttribute("data-z73-open"), false);
+  edit.disabled = false;
+  setTableCardOpen(card, true);
+  setTableCardOpen(card, false);
+  assert.equal(click(summary), null);
+  assert.equal(card.hasAttribute("tabindex"), false);
+  const reader = new Element("div", { "data-z73-row": "r" }, row);
+  setTableCardOpen(reader, true);
+  assert.equal(reader.hasAttribute("data-z73-open"), false);
+});
 test("paste refuses bad or header-only rectangles without changing values", () => {
   const original = data(), before = structuredClone(original);
   for (const text of ["A\tB", "A\tB\nx", '"unclosed', ""]) assert.equal(pasteTable(text, original, schema).ok, false);

@@ -1,17 +1,21 @@
+import { assertStandaloneClipSoundWrite, enablesStandaloneClipSound } from "./standalone-clip-sound.js";
 import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, applyVisualSequenceEditV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type AuthoringDiagnosticV2, type StashWordPlacementV2, type TrustedYouTubePresentationV2, type VisualSequenceEditCommandV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import type { ReplacedShotV2 } from "@vera/contracts/authoring-v2-comments";
 import {
   LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
 } from "@vera/contracts/authoring-v2-local-relink";
-import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { replaceResearchClipV2, type FootageReplacementTargetV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { takeUpTimedVersionV2, type TimedCutV2 } from "@vera/contracts/research-timed-version";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import { isProjectDictionaryWord, projectDictionaryWordKey, PROJECT_DICTIONARY_LIMIT } from "@vera/contracts/project-dictionary";
-import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectDictionaryV1, ProjectDictionaryMutationV1, AuthoringProjectSettingsV2, ResearchClipSnapshotV2,
+  ResearchFrameBindingV2, RowGapV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   ProjectAuthorizationService,
@@ -54,14 +58,25 @@ import {
   requireUuid,
   sha256,
 } from "./model.js";
-import { reconcileCommentsForDocumentRevision } from "./comments.js";
+import {
+  completeStashReturns,
+  reconcileCommentsForDocumentRevision,
+  rememberStashWordPlacements,
+  type CommentAnchorResolver,
+  type CommentDocumentRevisionContext,
+  type CommentLiveHead,
+} from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
 import { chooseVersionForm, SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
-import { applyExtrasHistory } from "./extras-history.js";
-import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
+import { applyExtrasHistory, undoResearchFollowUp } from "./extras-history.js";
+import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand,
+  canBindStashClipTrim, stashClipTrimLocked, stashClipTrimRow, supportedStashClipTrim } from "./extras-operations.js";
+import { applyResearchFollowUp, parseResearchFollowUp, type ResearchFollowUp, type ResolvedFollowUpQuote } from "./research-follow-up.js";
 import { assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence } from "./research-choices.js";
+import { assertRenderPresetChanges, viewRenderPresets, type ProjectRenderPresetsView, type ReadRenderPresetInventory } from "./render-presets.js";
 import type { SecondaryTimingOperationInput, VerifiedSecondaryTimingEvidence } from "./secondary-timing.js";
+import { presenterPaceSamples } from "./presenter-recordings.js";
 import {
   checkedIdeas, checkedPromotionPositionV1, emptyIdeasV1, promoteIdeaToNoteV1,
   type IdeaOutlineV1, type IdeaItemV1,
@@ -320,6 +335,41 @@ export interface PutDocumentInput {
   clientMutationId: string;
   document: ScriptDocumentV2;
   writeSessionId?: string;
+  shotReplacement?: unknown;
+}
+
+function verifiedShotReplacement(before: ScriptDocumentV2, after: ScriptDocumentV2, input: unknown): ReplacedShotV2 {
+  const value = requireObject(input);
+  const id = (key: string) => {
+    const original = value[key];
+    requireUuid(original);
+    return original as string;
+  };
+  const blockId = id("blockId"), slotId = id("slotId"), payloadId = id("payloadId");
+  const base = { kind: "replace_research_clip" as const, blockId, slotId, payloadId };
+  const { visualType } = value;
+  let command: Extract<VisualSequenceEditCommandV2, { kind: "replace_research_clip" }>;
+  if (visualType === "on_camera") {
+    command = { ...base, visualType };
+  } else if (visualType === "onscreen_placeholder" || visualType === "need_to_find" ||
+      visualType === "visual_undefined" || visualType === "web_capture") {
+    command = { ...base, visualType, newSlotId: id("newSlotId"), newPayloadId: id("newPayloadId") };
+  } else throw new ProjectDocumentInputError("Invalid shot replacement.");
+  if (fingerprint(value) !== fingerprint(command)) throw new ProjectDocumentInputError("Invalid shot replacement.");
+  const sequence = (document: ScriptDocumentV2) => {
+    const row = document.activeDraft.blocks.find(block => block.id === blockId);
+    return row?.type === "narration" ? row.primaryVisualSequence : undefined;
+  };
+  const prior = sequence(before);
+  const intended = prior && applyVisualSequenceEditV2(before, prior.version, command);
+  const saved = sequence(after);
+  // The occurrence and its coverage must match the command. Narration and
+  // row versions can also change in this revision.
+  if (!intended?.ok || !saved || saved.id !== prior?.id ||
+      fingerprint(sequence(intended.document)?.slots) !== fingerprint(saved.slots)) {
+    throw new ProjectDocumentInputError("The saved shot does not match the replacement.");
+  }
+  return { blockId, slotId, payloadId };
 }
 
 export interface ResearchChoiceInput {
@@ -332,13 +382,32 @@ export interface ResearchChoiceInput {
   expectedLatestVersion: number;
   clientMutationId?: string;
   writeSessionId?: string;
+  /** With "update" only: the item's other changed clips, and where it goes, in the same revision. */
+  followUp?: ResearchFollowUp;
 }
+export interface FootageReplacementRequest {
+  timelineProjectId: string;
+  clientMutationId: string;
+  expectedRevision: number;
+  expectedDigest: string;
+  expectedRowEditRevision: number;
+  researchProjectId: string;
+  clipId: string;
+  clipVersion: number;
+  target: FootageReplacementTargetV2;
+}
+
 export interface FootageReplacementSave {
   expectedRevision: number;
   expectedDigest: string;
   clientMutationId: string;
-  edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
-    { kind: "undo"; originalRevision: number };
+  edit: { kind: "replace"; request: FootageReplacementRequest; verified: VerifiedFootageReplacementV2 } |
+    /** `savedDigest`: the revision after the original, when it was saved with a `followUp` (#2229).
+     * Its Undo keeps what other people have saved since; without it, nothing else may have been. */
+    { kind: "undo"; originalRevision: number; savedDigest?: string } |
+    /** #2465: the host verified that Research only timed this clip's words, and both cuts of a use with footage.
+     * No `cut` means the use has no footage. */
+    { kind: "timed"; occurrenceId: string; latest: ResearchClipSnapshotV2; cut?: TimedCutV2 };
 }
 /** Host port (#945): what the trusted import worker's private records prove about one pick. */
 export interface LocalFileRelinkVerifier {
@@ -372,6 +441,8 @@ export interface YouTubePresentationSave {
   clientMutationId: string;
   command: YouTubePresentationCommandV2;
   evidence?: TrustedYouTubePresentationV2;
+  /** A reference to the original actor-owned ordinary authored gesture. */
+  history?: { originalMutationId: string; originalCommand: YouTubePresentationCommandV2 };
 }
 export interface ExtrasOperationInput {
   expectedRevision: number;
@@ -458,6 +529,14 @@ export interface SettingsView {
   digest: string | null;
   settings: AuthoringProjectSettingsV2 | null;
   effective: EffectiveProjectSettings;
+  renderPresets?: ProjectRenderPresetsView;
+  settingChange?: {
+    setting: ProjectSettingKey;
+    currentValue: ProjectSettingValue;
+    currentSettingsRevision: number;
+    currentChangedBy: string | null;
+    currentChangedAt: string;
+  };
 }
 export interface MutationReceipt {
   projectId: string;
@@ -488,7 +567,7 @@ const unavailable = (): ProjectDocumentError =>
   new ProjectDocumentError("service_unavailable", 503);
 const missing = (): ProjectDocumentError =>
   new ProjectDocumentError("not_found", 404);
-const conflict = (metadata?: Readonly<Record<string, string | number>>): ProjectDocumentError =>
+const conflict = (metadata?: Readonly<Record<string, string | number | null>>): ProjectDocumentError =>
   new ProjectDocumentError("version_conflict", 409, metadata);
 const reused = (): ProjectDocumentError =>
   new ProjectDocumentError("idempotency_conflict", 409);
@@ -795,6 +874,19 @@ export interface ProjectCountdownVerifier {
 }
 
 export class ProjectDocumentService {
+  private foldStashReturn?: (db: SqlClient, projectId: string) => Promise<void>;
+
+  setStashReturnSynchronizer(fold: (db: SqlClient, projectId: string) => Promise<void>): void {
+    this.foldStashReturn = fold;
+  }
+
+  async prepareStashWordPlacements(projectId: string, principal: PrincipalRef, writeSessionId: string | undefined,
+    placements: StashWordPlacementV2[]): Promise<void> {
+    if (!placements.length) return;
+    await this.authorized(requireUuid(projectId), principal, "edit_document",
+      db => rememberStashWordPlacements(db, projectId, placements), writeSessionId);
+  }
+
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
@@ -803,6 +895,8 @@ export class ProjectDocumentService {
     private readonly historyAuthorNames?: HistoryAuthorNames,
     private readonly localRelinks?: LocalFileRelinkVerifier,
     private readonly onScriptEdit?: (db: SqlClient, projectId: string, actor: string) => Promise<void>,
+    private readonly readRenderPresetInventory?: ReadRenderPresetInventory,
+    private readonly resolveCommentAnchors?: CommentAnchorResolver,
   ) {}
 
   private async historyNames(db: SqlClient, projectId: string,
@@ -858,6 +952,22 @@ export class ProjectDocumentService {
     catch { throw new ProjectDocumentInputError("Selected quote template is unavailable for this project."); }
   }
 
+  private async assertMeasuredPace(db: SqlClient, projectId: string, next: ProjectSettings | undefined,
+    previous?: ProjectSettings | null): Promise<void> {
+    const pace = next?.schemaVersion === "authoring-project-settings/v2" ? next.narrationPace : undefined;
+    if (!pace?.measured) return;
+    const prior = previous?.schemaVersion === "authoring-project-settings/v2" ? previous.narrationPace : undefined;
+    // Existing settings can still be edited or switched back to manual without their old sample.
+    const measured = pace.measured;
+    if (prior?.measured && fingerprint(prior.measured) === fingerprint(measured) &&
+        (pace.source === "manual" || prior.source === "measured")) return;
+    const [sample] = await presenterPaceSamples(db, projectId, measured.sampleMediaReferenceId);
+    if (!sample || measured.durationMs !== sample.durationMs || measured.spokenWords !== sample.spokenWords ||
+        measured.wordsPerMinute !== sample.wordsPerMinute || sample.wordsPerMinute < 60 || sample.wordsPerMinute > 260) {
+      throw new ProjectDocumentInputError("Measured pace does not match a usable presenter take in this project.");
+    }
+  }
+
   private async transaction<T>(operation: (db: SqlClient) => Promise<T>,
     isolation: "SERIALIZABLE" | "READ COMMITTED" = "SERIALIZABLE"): Promise<T> {
     return await retryTransaction(async () => {
@@ -896,13 +1006,14 @@ export class ProjectDocumentService {
       DICTIONARY_WRITE_ATTEMPTS, DICTIONARY_RETRY_PAUSE_MS);
   }
 
-  private async selectProject(db: SqlClient, projectId: string): Promise<ProjectRow> {
+  private async selectProject(db: SqlClient, projectId: string, lockLocal = false): Promise<ProjectRow> {
     // In shared mode the catalog's name and version are the only truth (Research #286).
     // stt_projects.title keeps the name from the first open and is never read here.
     const result = await db.query<ProjectRow>(this.auth.sharedCatalog ?
       "SELECT s.id,p.name AS title,p.version::text AS project_version,s.linked_research_project_ids " +
         "FROM stt_projects s JOIN public.projects p ON p.id=s.id WHERE s.id=$1" :
-      "SELECT id,title,project_version::text,linked_research_project_ids FROM stt_projects WHERE id=$1",
+      "SELECT id,title,project_version::text,linked_research_project_ids FROM stt_projects WHERE id=$1" +
+        (lockLocal ? " FOR UPDATE" : ""),
       [projectId],
     );
     const row = result.rows[0];
@@ -1106,13 +1217,14 @@ export class ProjectDocumentService {
 
   /** Walk only contiguous, verified same-owner cue history. Stop at the
    * first explicit Page change, deletion, moved owner, or missing revision.
-   * Repeated saves/Undo/Redo of the same cue state may intervene. */
+   * Repeated saves/Undo/Redo of the same cue state may intervene. Page in
+   * bounded batches without treating an arbitrary history depth as a refusal. */
   private async hasSavedCueHistory(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
     revision: number, payloadId: string, proposed: unknown): Promise<boolean> {
     if (isDeepStrictEqual(pageCueRestorationState(saved, payloadId), proposed)) return true;
     let cursor = saved, before = revision;
     const versions = new SavedVersions(db, projectId);
-    for (let page = 0; page < 16; page++) {
+    for (;;) {
       const result = await db.query<StoredRevisionRow>(
         "SELECT " + REVISION_COLUMNS + REVISION_FROM +
           " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
@@ -1131,7 +1243,6 @@ export class ProjectDocumentService {
       }
       if (result.rows.length < 16) return false;
     }
-    return false;
   }
 
   private async verifyPageRestorations(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
@@ -1153,6 +1264,9 @@ export class ProjectDocumentService {
   /** Live ingress is already authorized and serialized by collaboration.
    * For a pending deletion the locked saved head itself is the proof. */
   async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<boolean> {
+    // Live updates cannot bypass the verified saved-head command/CAS path.
+    if (enablesStandaloneClipSound(previous as ScriptDocumentV2, next as ScriptDocumentV2))
+      throw new ProjectDocumentError("invalid_request", 400, { operationCode: "CLIP_SOUND_COMMAND_REQUIRED" });
     const check = pageWriteRestorations(previous, next);
     if (!check.restorations.size) return check.cueChange;
     const basis = await this.readLiveBasis(db, projectId);
@@ -1171,14 +1285,18 @@ export class ProjectDocumentService {
     restore?: { checkpointId: string; sourceRevision: number; sourceDigest: string },
     verifiedPageCommand = false,
     trustedPresentationEdit = false,
+    commentContext?: CommentDocumentRevisionContext,
     fromLive = false,
+    returnedLive?: Omit<CommentLiveHead, "matches" | "documentRevision">,
+    serverGeneratedCopyIds?: ReadonlySet<string>,
   ): Promise<MutationReceipt> {
     if (!restore) {
+      assertStandaloneClipSoundWrite(expected, previousDocument, next.document);
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
       if (!verifiedPageCommand) await this.verifyPageRestorations(db, projectId, previousDocument, expected,
         pageWriteRestorations(previousDocument, next.document));
       if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
-        payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
+        payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId), serverGeneratedCopyIds);
     }
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
@@ -1207,8 +1325,13 @@ export class ProjectDocumentService {
     if (!fromLive && current.content_digest !== next.digest) await this.onScriptEdit?.(db, projectId, actor);
     // Keep anchored comments in lockstep with the restored document as well
     // as ordinary PUTs; a comment failure rolls back revision, origin and head.
-    await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
-      next.document, revision, actor);
+    const pendingReturn = await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
+      next.document, revision, actor, commentContext);
+    if (pendingReturn) {
+      if (returnedLive) await completeStashReturns(db, projectId, actor,
+        { ...returnedLive, documentRevision: revision }, next.document);
+      else await this.foldStashReturn?.(db, projectId);
+    }
     return { projectId, clientMutationId: mutationId, revision,
       digest: next.digest, duplicateDelivery: false };
   }
@@ -1645,6 +1768,9 @@ export class ProjectDocumentService {
     const document = checkedDocument(input.document, projectId);
     assertNoNewYouTubePresentations(document.document);
     const settings = input.settings === undefined ? undefined : checkedSettings(input.settings, projectId);
+    if (settings?.settings.schemaVersion === "authoring-project-settings/v2" && settings.settings.renderPresets?.entries.length) {
+      throw new ProjectDocumentInputError("Add render presets after creating and pairing the project.");
+    }
     const createDigest = fingerprint({ projectId, title, document: document.document, settings: settings?.settings ?? null });
     const creator = actorId(principal);
     return await this.transaction(async (db) => {
@@ -1679,6 +1805,7 @@ export class ProjectDocumentService {
       assertPageWrites(undefined, document.document);
       await this.assertQuoteDefault(projectId, creator, settings?.settings);
       await this.assertCountdown(projectId, creator, settings?.settings);
+      await this.assertMeasuredPace(db, projectId, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",
@@ -1863,7 +1990,8 @@ export class ProjectDocumentService {
   /** No Research network request is made within this authorized SQL transaction/retry. */
   async applyResearchChoice(
     projectIdInput: string, principal: PrincipalRef, input: ResearchChoiceInput,
-    latest: ResearchClipSnapshotV2,
+    latest: ResearchClipSnapshotV2, followUpLatest: readonly ResearchClipSnapshotV2[] = [],
+    reviewedQuotes: ReadonlyMap<string, ResolvedFollowUpQuote> = new Map(),
   ): Promise<MutationReceipt | ResearchKeepReceipt> {
     const projectId = requireUuid(projectIdInput);
     const occurrenceId = requireUuid(input.occurrenceId);
@@ -1884,9 +2012,17 @@ export class ProjectDocumentService {
       throw new ProjectDocumentInputError("Keep requires no mutation identifier.");
     }
     const mutationId = input.choice === "update" ? requireUuid(input.clientMutationId) : undefined;
+    const followUp = input.followUp === undefined ? undefined : parseResearchFollowUp(input.followUp);
+    if (followUp && input.choice !== "update") throw new ProjectDocumentInputError("Keep has no follow-up.");
+    if ((followUp?.choices.length ?? 0) !== followUpLatest.length || followUp?.choices.some((choice, index) => {
+      const next = followUpLatest[index]!;
+      return next.clipVersion !== choice.expectedLatestVersion ||
+        next.researchProjectId.toLowerCase() !== choice.researchProjectId || next.clipId.toLowerCase() !== choice.clipId;
+    })) throw conflict();
     const requestDigest = fingerprint({ kind: "research_choice", projectId, choice: input.choice,
       occurrenceId, researchProjectId, clipId, expectedRevision: expected,
-      expectedClipVersion: pinnedVersion, expectedLatestVersion: latestVersion });
+      expectedClipVersion: pinnedVersion, expectedLatestVersion: latestVersion,
+      ...(followUp ? { followUp } : {}) });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       if (mutationId) {
         await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
@@ -1916,18 +2052,30 @@ export class ProjectDocumentService {
           projectId, current.document_id).document;
       } catch { throw unavailable(); }
       if (int(current.revision) !== expected) throw conflict();
-      const occurrence = enumerateResearchOccurrences(previous)
-        .find((entry) => entry.occurrenceId === occurrenceId);
-      if (!occurrence || occurrence.pinned.clipVersion !== pinnedVersion ||
-          occurrence.pinned.researchProjectId.toLowerCase() !== researchProjectId ||
-          occurrence.pinned.clipId.toLowerCase() !== clipId) throw conflict();
+      const occurrences = enumerateResearchOccurrences(previous);
+      const reviewed = (choice: { occurrenceId: string; researchProjectId: string; clipId: string; expectedClipVersion: number }) => {
+        const saved = occurrences.find((entry) => entry.occurrenceId === choice.occurrenceId)?.pinned;
+        return !!saved && saved.clipVersion === choice.expectedClipVersion &&
+          saved.researchProjectId.toLowerCase() === choice.researchProjectId && saved.clipId.toLowerCase() === choice.clipId;
+      };
+      if (!reviewed({ occurrenceId, researchProjectId, clipId, expectedClipVersion: pinnedVersion }) ||
+          !(followUp?.choices ?? []).every(reviewed)) throw conflict();
       if (input.choice === "keep") {
         // No writes, head bump, receipt or suppression flag. Its old bytes remain valid.
         return { projectId, choice: "keep", revision: expected,
           digest: current.content_digest, unchanged: true };
       }
-      const next = checkedDocument(updateResearchOccurrence(previous, occurrenceId, latest),
+      let next = checkedDocument(updateResearchOccurrence(previous, occurrenceId, latest),
         projectId, current.document_id);
+      if (followUp) {
+        const updated = followUp.choices.reduce((document, choice, index) =>
+          updateResearchOccurrence(document, choice.occurrenceId, followUpLatest[index]!), next.document);
+        const basis = checkedDocument(updated, projectId, current.document_id).document;
+        next = checkedDocument(applyResearchFollowUp(basis, followUp.operations, reviewedQuotes), projectId, current.document_id);
+        // The moves carry the reviewed clips; they never change one.
+        assertFrozenResearchPinsOnPut(basis, next.document);
+        assertFrozenQuotePinsOnPut(basis, next.document);
+      }
       return await this.appendDocumentHead(db, projectId, current, previous, expected,
         actor, mutationId!, requestDigest, next);
     }, sessionId);
@@ -2204,7 +2352,8 @@ export class ProjectDocumentService {
     }, sessionId);
   }
 
-  async getSettings(projectIdInput: string, principal: PrincipalRef): Promise<SettingsView> {
+  async getSettings(projectIdInput: string, principal: PrincipalRef,
+    readback?: { setting: ProjectSettingKey; baseSettingsRevision: number }): Promise<SettingsView> {
     const projectId = requireUuid(projectIdInput);
     return await this.authorized(projectId, principal, "view_document", async (db) => {
       await this.selectProject(db, projectId);
@@ -2213,7 +2362,22 @@ export class ProjectDocumentService {
           "FROM stt_project_settings WHERE project_id=$1",
         [projectId],
       );
-      return viewSettings(projectId, head.rows[0]);
+      const row = head.rows[0];
+      const view = viewSettings(projectId, row);
+      if (readback && row && readback.baseSettingsRevision < view.settingsRevision) {
+        const key = requireSettingKey(readback.setting);
+        const base = requireRevision(readback.baseSettingsRevision);
+        const previous = await this.settingsAtRevision(db, projectId, row, base);
+        if (!sameSettingValue(previous, view.settings, key)) {
+          view.settingChange = { setting: key, currentValue: settingValue(view.settings, key),
+            currentSettingsRevision: view.settingsRevision,
+            ...await this.settingAttribution(db, projectId, key, view.settings, base, view.settingsRevision) };
+        }
+      }
+      if (this.readRenderPresetInventory) {
+        view.renderPresets = viewRenderPresets(view.settings, await this.readRenderPresetInventory(db, projectId));
+      }
+      return view;
     });
   }
 
@@ -2246,7 +2410,8 @@ export class ProjectDocumentService {
     const expected = requireRevision(input.expectedRevision);
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
     const document = checkedDocument(input.document, projectId);
-    const requestDigest = fingerprint({ expectedRevision: expected, document: document.document });
+    const requestDigest = fingerprint({ expectedRevision: expected, document: document.document,
+      ...(input.shotReplacement === undefined ? {} : { shotReplacement: input.shotReplacement }) });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
       const prior = await db.query<MutationRow>(
@@ -2259,6 +2424,11 @@ export class ProjectDocumentService {
         return { projectId, clientMutationId: mutationId, revision: int(prior.rows[0].revision),
           digest: prior.rows[0].content_digest, duplicateDelivery: true };
       }
+      // Acquire the live head before the saved document lock. Reconciliation
+      // can park a live word comment only if this pre-edit selection still matches.
+      let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+      try { live = await this.resolveCommentAnchors?.(db, projectId, "update") ?? null; }
+      catch { /* Fail closed for live provenance; do not block an ordinary document save. */ }
       await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
@@ -2291,8 +2461,11 @@ export class ProjectDocumentService {
         await this.auth.authorizeInTransaction(db, projectId, principal, "manage_settings");
       }
       assertFrozenResearchPinsOnPut(previousDocument, document.document);
+      const replacedShot = input.shotReplacement === undefined ? undefined
+        : verifiedShotReplacement(previousDocument, document.document, input.shotReplacement);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, document);
+        expected, actor, mutationId, requestDigest, document, undefined, false, false,
+        { live, ...(replacedShot && { replacedShot }) });
     }, sessionId);
   }
 
@@ -2372,8 +2545,15 @@ export class ProjectDocumentService {
     const expected = requireRevision(input.expectedRevision);
     const rowRevision = requireRevision(input.expectedRowEditRevision);
     if (!validYouTubePresentationCommandV2(input.command)) throw new ProjectDocumentInputError("Invalid presentation gesture.");
+    const history = input.history;
+    if (history && (!validYouTubePresentationCommandV2(history.originalCommand) ||
+        !["set_authored", "set_narration_authored"].includes(input.command.edit.kind) ||
+        history.originalCommand.edit.kind !== input.command.edit.kind ||
+        history.originalCommand.rowId !== input.command.rowId || history.originalCommand.payloadId !== input.command.payloadId)) {
+      throw new ProjectDocumentInputError("Invalid presentation history gesture.");
+    }
     const requestDigest = fingerprint({ operation: "youtube_presentation", expected,
-      expectedDigest: input.expectedDigest, rowRevision, command: input.command });
+      expectedDigest: input.expectedDigest, rowRevision, command: input.command, ...(history && { history }) });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
       const prior = await db.query<MutationRow>(
@@ -2397,8 +2577,45 @@ export class ProjectDocumentService {
       try { checkedDocument(priorHead.document, projectId, current.document_id); } catch { throw unavailable(); }
       if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest ||
           (priorHead.document.rowEditRevision ?? 0) !== rowRevision) throw conflict();
+      // Verify the original immutable ordinary edit and its before/after
+      // documents under the current authorized head lock. A client cannot
+      // declare arbitrary stale anchors to be an undo, or restore another
+      // occurrence's intent. The same receipt supports both directions.
+      let restoration;
+      if (history) {
+        const priorMutation = await db.query<MutationRow>(
+          "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+            "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+          [projectId, actor, requireUuid(history.originalMutationId)]);
+        const original = priorMutation.rows[0];
+        if (!original) throw conflict();
+        const afterRevision = int(original.revision);
+        if (afterRevision < 2 || afterRevision > expected) throw conflict();
+        const before = await this.selectRevision(db, projectId, afterRevision - 1);
+        const after = await this.selectRevision(db, projectId, afterRevision);
+        if (before.document.id !== priorHead.document.id || after.document.id !== priorHead.document.id ||
+            after.digest !== original.content_digest || original.request_digest !== fingerprint({
+              operation: "youtube_presentation", expected: before.revision, expectedDigest: before.digest,
+              rowRevision: before.document.rowEditRevision ?? 0, command: history.originalCommand,
+            })) throw conflict();
+        const { rowId, payloadId } = input.command;
+        const locate = (doc: ScriptDocumentV2) => findYouTubePresentationOwnerV2(doc, rowId, payloadId);
+        const old = locate(before.document), saved = locate(after.document), now = locate(priorHead.document);
+        const basis = (owner: NonNullable<ReturnType<typeof locate>>) => ({
+          sequence: owner.sequence?.id, slot: owner.slot?.id, researchClip: owner.researchClip,
+          frameBinding: owner.frameBinding, range: owner.selectedSourceRange, pictureKind: owner.payload.pictureKind,
+        });
+        if (!old?.payload.youtubePresentation || !saved?.payload.youtubePresentation || !now?.payload.youtubePresentation ||
+            !isDeepStrictEqual(basis(old), basis(saved)) || !isDeepStrictEqual(basis(saved), basis(now))) throw conflict();
+        const oldState = old.payload.youtubePresentation, savedState = saved.payload.youtubePresentation;
+        const currentState = now.payload.youtubePresentation;
+        if (isDeepStrictEqual(oldState, savedState)) throw conflict();
+        if (isDeepStrictEqual(currentState, savedState)) restoration = oldState;
+        else if (isDeepStrictEqual(currentState, oldState)) restoration = savedState;
+        else throw conflict();
+      }
       const result = applyRowEditV2(priorHead.document, rowRevision, input.command,
-        undefined, undefined, [], undefined, undefined, undefined, input.evidence);
+        undefined, undefined, [], undefined, undefined, undefined, input.evidence, undefined, restoration);
       if (!result.ok) throw new ProjectDocumentError("version_conflict", 409,
         { operationCode: result.diagnostics[0]?.code ?? "YOUTUBE_PRESENTATION_INVALID" });
       const next = checkedDocument(result.document, projectId, current.document_id);
@@ -2409,28 +2626,42 @@ export class ProjectDocumentService {
     });
   }
 
+  private async selectFootageReceipt(db: SqlClient, projectId: string, actor: string, mutationId: string,
+    requestDigest: string): Promise<(MutationReceipt & { document: ScriptDocumentV2 }) | undefined> {
+    await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+    const { rows: [prior] } = await db.query<MutationRow>(
+      "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+        "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3", [projectId, actor, mutationId]);
+    if (!prior) return undefined;
+    if (prior.request_digest !== requestDigest) throw reused();
+    const saved = await this.selectRevision(db, projectId, int(prior.revision));
+    if (saved.digest !== prior.content_digest) throw unavailable();
+    return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
+      document: saved.document, duplicateDelivery: true };
+  }
+
+  /** Look up an authorized retry before checking today's head or resolving media again. */
+  async readFootageReplacementReceipt(principal: PrincipalRef, request: FootageReplacementRequest) {
+    const projectId = requireUuid(request.timelineProjectId);
+    const mutationId = requireUuid(request.clientMutationId);
+    return await this.authorized(projectId, principal, "edit_document", (db, actor) =>
+      this.selectFootageReceipt(db, projectId, actor, mutationId, fingerprint({ operation: "replace_footage", request })));
+  }
+
   /** Host-only command. The caller verifies Research and signs the exact replacement's Undo. */
   async saveFootageReplacement(
     projectIdInput: string, principal: PrincipalRef, input: FootageReplacementSave,
+    guard?: (db: SqlClient) => Promise<void>,
   ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedRevision);
-    const requestDigest = fingerprint({ operation: "footage_replacement", ...input });
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
-      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
-      const prior = await db.query<MutationRow>(
-        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
-          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
-        [projectId, actor, mutationId],
-      );
-      if (prior.rows[0]) {
-        if (prior.rows[0].request_digest !== requestDigest) throw reused();
-        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
-        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
-        return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
-          document: saved.document, duplicateDelivery: true };
-      }
+      const requestDigest = input.edit.kind === "replace" ? fingerprint({ operation: "replace_footage", request: input.edit.request })
+        : fingerprint({ operation: "footage_replacement", ...input });
+      const prior = await this.selectFootageReceipt(db, projectId, actor, mutationId, requestDigest);
+      if (prior) return prior;
+      await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
           "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId],
@@ -2439,7 +2670,12 @@ export class ProjectDocumentService {
       const current = head.rows[0];
       if (sha256(current.document_json) !== current.content_digest) throw unavailable();
       const priorHead = viewDocument(projectId, current);
-      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) throw conflict();
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) {
+        // An identical delivery can commit between the first lookup and this lock.
+        const concurrent = await this.selectFootageReceipt(db, projectId, actor, mutationId, requestDigest);
+        if (concurrent) return concurrent;
+        throw conflict();
+      }
 
       let nextDocument: ScriptDocumentV2;
       if (input.edit.kind === "replace") {
@@ -2447,13 +2683,29 @@ export class ProjectDocumentService {
         const result = replaceResearchClipV2(priorHead.document, target, candidate, binding, sourceRate, duration);
         if (!result?.ok) throw conflict();
         nextDocument = result.document;
+      } else if (input.edit.kind === "timed") {
+        const { occurrenceId, latest, cut } = input.edit;
+        const updated = takeUpTimedVersionV2(priorHead.document, occurrenceId, latest, cut);
+        if (!updated) throw conflict();
+        nextDocument = updated;
       } else {
         // The host's Undo proof binds this saved original to the exact replacement digest.
         const originalRevision = requireRevision(input.edit.originalRevision);
         if (originalRevision >= expected) throw conflict();
         const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
-        if (replacement.digest !== priorHead.digest) throw conflict();
-        nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+        const original = await this.selectRevision(db, projectId, originalRevision);
+        if (replacement.digest === priorHead.digest) nextDocument = original.document;
+        else if (replacement.digest !== input.edit.savedDigest) throw conflict();
+        else {
+          const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
+          const restored = await db.query("SELECT 1 FROM stt_document_restores WHERE project_id=$1 " +
+            "AND new_revision>$2 AND new_revision<=$3 LIMIT 1", [projectId, replacement.revision, expected]);
+          const reversed = restored.rows[0] ? null
+            : undoResearchFollowUp(replacement.document, original.document, priorHead.document);
+          if (!reversed) throw incompatible();
+          try { nextDocument = checkedDocument(reversed, projectId, current.document_id).document; }
+          catch (error) { throw error instanceof ProjectDocumentInputError ? incompatible() : error; }
+        }
       }
       const next = checkedDocument(nextDocument, projectId, current.document_id);
       const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
@@ -2595,9 +2847,15 @@ export class ProjectDocumentService {
   /** Save a merged script as the next ordinary revision. Throws invalid_request if it cannot be stored. */
   async commitLiveDocument(
     db: SqlClient, projectIdInput: string, actor: string, expectedRevision: number, input: unknown,
+    returnedLive?: Omit<CommentLiveHead, "matches" | "documentRevision">,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const expected = requireRevision(expectedRevision);
+    // A Stash transfer is materialized before the collaboration transaction
+    // overwrites the locked live head. Only that pre-cut selection can match.
+    let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+    try { live = await this.resolveCommentAnchors?.(db, projectId) ?? null; }
+    catch { /* Fail closed for live provenance; preserve the ordinary materialization. */ }
     const head = await db.query<HeadRow>(
       "SELECT document_id,revision::text,document_json,content_digest " +
         "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE",
@@ -2617,7 +2875,7 @@ export class ProjectDocumentService {
     }
     return await this.appendDocumentHead(db, projectId, current, previousDocument, expected, actor,
       randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next,
-      undefined, false, false, true);
+      undefined, false, false, { live }, true, returnedLive);
   }
 
   /**
@@ -2682,27 +2940,43 @@ export class ProjectDocumentService {
   async applyExtrasOperation(
     projectIdInput: string, principal: PrincipalRef, input: ExtrasOperationInput,
     guard?: (db: SqlClient) => Promise<void>,
+    verifyResearch?: (pin: ResearchClipSnapshotV2, row: VisualOnlyBlockV2, binding?: ResearchFrameBindingV2) => Promise<void>,
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
     const expected = requireRevision(input.expectedRevision);
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
+    let command: ReturnType<typeof parseExtrasOperationCommand> = null;
+    let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
+    try {
+      const replay = parseExtrasHistoryCommand(input.operation);
+      if (replay) {
+        history = { direction: replay.direction, originalMutationId: requireUuid(replay.originalMutationId) };
+        command = replay.originalOperation;
+      } else {
+        command = parseExtrasOperationCommand(input.operation);
+      }
+    } catch {
+      command = null;
+    }
+    // The Research read may take its own DB connection. Verify outside the write
+    // transaction, then accept that evidence only for the exact saved head.
+    let verifiedTrimDigest: string | undefined;
+    if (!history && command?.kind === "trim_stash_clip" && verifyResearch) {
+      const basis = await this.getEditableResearchChoiceDocument(projectId, principal, sessionId);
+      if (basis.revision === expected && basis.digest === command.expectedDigest) {
+        const row = stashClipTrimRow(basis.document, command);
+        if (row?.researchClip && row.version === command.rowVersion && row.researchClip.clipId === command.clipId &&
+            row.researchClip.researchProjectId === command.researchProjectId && row.researchClip.clipVersion === command.clipVersion &&
+            !stashClipTrimLocked(basis.document, row.id) && supportedStashClipTrim(row) &&
+            canBindStashClipTrim(row) === !!command.binding) {
+          await verifyResearch(row.researchClip, row, command.binding);
+          verifiedTrimDigest = basis.digest;
+        }
+      }
+    }
     return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
       // Recheck permissions and the write-session lease BEFORE honoring a replay.
-      let command: ReturnType<typeof parseExtrasOperationCommand> = null;
-      let history: { direction: "undo" | "redo"; originalMutationId: string } | undefined;
-      try {
-        const raw = requireObject(input.operation);
-        if (raw.kind === "extras_history" && Object.keys(raw).length === 4 &&
-            (raw.direction === "undo" || raw.direction === "redo")) {
-          history = { direction: raw.direction, originalMutationId: requireUuid(raw.originalMutationId) };
-          command = parseExtrasOperationCommand(raw.originalOperation);
-        } else {
-          command = parseExtrasOperationCommand(input.operation);
-        }
-      } catch {
-        command = null;
-      }
       if (!command || (input.recordHistory !== undefined && input.recordHistory !== true) ||
           ((history || input.recordHistory) && (!guard || !sessionId)) || (history && input.recordHistory)) {
         throw new ProjectDocumentError("invalid_request", 400,
@@ -2725,11 +2999,17 @@ export class ProjectDocumentService {
         const revision = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
         if (revision.digest !== prior.rows[0].content_digest) throw unavailable();
         // The first answer may have been lost, so a repeated copy says again what it left out.
-        const copied = !history && command.kind === "duplicate_stash_rows" ? applyExtrasStorageOperation(
+        const copied = !history && (command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash") ? applyExtrasStorageOperation(
           (await this.selectRevision(db, projectId, revision.revision - 1)).document, command, randomUUID) : null;
         return { projectId, clientMutationId: mutationId, revision: revision.revision,
           digest: revision.digest, duplicateDelivery: true, ...savedWarnings(copied?.diagnostics) };
       }
+      // Resolve the pre-command live head before the saved document lock. A
+      // word Stash may park a comment only when its original CRDT selection
+      // still identifies the exact characters being removed.
+      let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+      try { live = await this.resolveCommentAnchors?.(db, projectId, "update") ?? null; }
+      catch { /* Fail closed for live provenance; do not block an ordinary Extras save. */ }
       // Comments acquire this same head lock: the edit and comment rebase
       // either commit together or roll back together.
       await guard?.(db);
@@ -2752,6 +3032,8 @@ export class ProjectDocumentService {
         throw conflict({ currentRevision: int(current.revision), currentDigest: current.content_digest });
       }
       let next: ReturnType<typeof checkedDocument>;
+      let reversibleStashCopyId: string | undefined;
+      const serverGeneratedCopyIds = new Set<string>();
       let warnings: ReturnType<typeof savedWarnings> = {};
       if (history) {
         const incompatible = () => conflict({ operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" });
@@ -2771,8 +3053,13 @@ export class ProjectDocumentService {
         const after = await this.selectRevision(db, projectId, revision);
         if (after.digest !== source.content_digest) throw unavailable();
         const undo = history.direction === "undo";
-        const reversed = applyExtrasHistory(undo ? after.document : before.document,
-          undo ? before.document : after.document, previousDocument);
+        const from = undo ? after.document : before.document, to = undo ? before.document : after.document;
+        if (command.kind === "trim_stash_clip" &&
+            (stashClipTrimLocked(previousDocument, command.rowId) || !stashClipTrimRow(previousDocument, command))) {
+          throw incompatible();
+        }
+        const reversed = command.kind === "trim_stash_clip" ? undoResearchFollowUp(from, to, previousDocument)
+          : applyExtrasHistory(from, to, previousDocument);
         if (!reversed) throw incompatible();
         try {
           next = checkedDocument(reversed, projectId, current.document_id);
@@ -2781,21 +3068,48 @@ export class ProjectDocumentService {
           throw error;
         }
       } else {
-        const result = applyExtrasStorageOperation(previousDocument, command, randomUUID);
+        if (command.kind === "trim_stash_clip" && current.content_digest !== command.expectedDigest) {
+          throw conflict({ operationCode: "ROW_REVISION_STALE" });
+        }
+        const isDuplicate = command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash";
+        const result = applyExtrasStorageOperation(previousDocument, command, isDuplicate ? () => {
+          const id = randomUUID();
+          serverGeneratedCopyIds.add(id);
+          return id;
+        } : randomUUID);
         if (!result.ok) {
           const operationCode = result.diagnostics[0]?.code ?? "EXTRAS_OPERATION_INVALID";
           const stale = operationCode === "ROW_REVISION_STALE";
           throw new ProjectDocumentError(stale ? "version_conflict" : "invalid_request", stale ? 409 : 400,
             { operationCode });
         }
+        if (command.kind === "trim_stash_clip" && verifiedTrimDigest !== current.content_digest) throw unavailable();
         next = checkedDocument(result.document, projectId, current.document_id);
-        warnings = savedWarnings(command.kind === "duplicate_stash_rows" ? result.diagnostics : []);
+        reversibleStashCopyId = result.reversibleStashCopyId;
+        warnings = savedWarnings(command.kind === "duplicate_stash_rows" || command.kind === "duplicate_within_stash" ? result.diagnostics : []);
       }
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });
       }
+      const previousActiveIds = new Set(previousDocument.activeDraft.blocks.map((row) => row.id));
+      const noteIdsInStash = new Set((previousDocument.stash ?? []).flatMap((bundle) => bundle.rows)
+        .filter((row) => row.type === "narration" &&
+          previousDocument.stashOutline?.some((entry) => entry.rowId === row.id && entry.kind === "note"))
+        .map((row) => row.id));
+      const stashNoteReturnsV1 = !history && command.kind === "place_stash_rows"
+        ? [...new Set(next.document.activeDraft.blocks.flatMap((row) => {
+          if (row.type !== "narration" || previousActiveIds.has(row.id) || row.stashOrigin?.kind !== "note" ||
+              row.stashOrigin.returnEligible !== true) return [];
+          const sourceNoteRowId = row.stashOrigin.sourceNoteRowId;
+          return typeof sourceNoteRowId === "string" && noteIdsInStash.has(sourceNoteRowId)
+            ? [sourceNoteRowId] : [];
+        }))].sort()
+        : [];
       return { ...await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, next), ...warnings };
+        expected, actor, mutationId, requestDigest, next, undefined, false, false,
+        { live, ...(reversibleStashCopyId ? { reversibleStashCopyId } : {}),
+          ...(stashNoteReturnsV1.length ? { stashNoteReturnsV1 } : {}) },
+        false, undefined, serverGeneratedCopyIds), ...warnings };
     }, sessionId);
   }
 
@@ -2813,6 +3127,7 @@ export class ProjectDocumentService {
     const sessionId = input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId);
     const requestDigest = fingerprint({ expectedProjectVersion: expected, title });
     return await this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
+      const row = await this.selectProject(db, projectId, true);
       const prior = await db.query<TitleMutationRow>(
         "SELECT request_digest,project_version::text,title FROM stt_project_title_mutations " +
           "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
@@ -2824,9 +3139,15 @@ export class ProjectDocumentService {
           projectVersion: int(prior.rows[0].project_version), linkedResearchProjectIds: [] },
         clientMutationId: mutationId, duplicateDelivery: true };
       }
-      const row = await this.selectProject(db, projectId);
-      if (int(row.project_version) !== expected) {
-        throw conflict({ currentProjectVersion: int(row.project_version) });
+      const currentProjectVersion = int(row.project_version);
+      if (currentProjectVersion !== expected) {
+        const change = (await db.query<{ actor_id: string; created_at: Date | string }>(
+          "SELECT actor_id,created_at FROM stt_project_title_mutations WHERE project_id=$1 " +
+          "AND project_version>$2 AND project_version<=$3 ORDER BY project_version DESC LIMIT 1",
+          [projectId, expected, currentProjectVersion],
+        )).rows[0];
+        throw conflict({ currentProjectVersion, ...(change && { currentValue: row.title,
+          ...await this.changeAttribution(db, projectId, change) }) });
       }
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Project version exhausted.");
       const changed = await db.query<{ project_version: string }>(
@@ -2862,6 +3183,44 @@ export class ProjectDocumentService {
       [projectId, actor, mutationId],
     );
     return prior.rows[0];
+  }
+
+  private async settingsAtRevision(db: SqlClient, projectId: string, head: SettingsRow | undefined, revision: number) {
+    if (revision === 0) return null;
+    if (!head) throw unavailable();
+    if (revision === int(head.settings_revision)) return verifiedSettingsRow(projectId, head);
+    const { rows: [row] } = await db.query<SettingsRow>(
+      "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+        "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=$2", [projectId, revision]);
+    if (!row || row.settings_id !== head.settings_id) throw unavailable();
+    return verifiedSettingsRow(projectId, row);
+  }
+
+  private async settingAttribution(db: SqlClient, projectId: string, key: ProjectSettingKey,
+    head: ProjectSettings | null, base: number, headRevision: number) {
+    type Revision = SettingsRow & { actor_id: string; created_at: Date | string };
+    let change: Revision | undefined;
+    // Walk back to the start of the current value. Later revisions can save other keys.
+    history: for (let revision = headRevision; revision > base;) {
+      const { rows } = await db.query<Revision>(
+        "SELECT settings_id,settings_revision::text,settings_json,content_digest,actor_id,created_at " +
+        "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision BETWEEN $2 AND $3 " +
+        "ORDER BY stt_settings_revisions.settings_revision DESC LIMIT 32", [projectId, base + 1, revision]);
+      if (!rows.length) throw unavailable();
+      for (const row of rows) {
+        if (int(row.settings_revision) !== revision) throw unavailable();
+        if (!sameSettingValue(verifiedSettingsRow(projectId, row), head, key)) break history;
+        change = row;
+        revision--;
+      }
+    }
+    if (!change) throw unavailable();
+    return await this.changeAttribution(db, projectId, change);
+  }
+
+  private async changeAttribution(db: SqlClient, projectId: string, change: { actor_id: string; created_at: Date | string }) {
+    const names = await this.auth.historyAuthorNamesInTransaction(db, projectId, [change.actor_id]);
+    return { currentChangedBy: names.get(change.actor_id) ?? null, currentChangedAt: asIso(change.created_at) };
   }
 
   private async appendSettings(
@@ -2934,6 +3293,8 @@ export class ProjectDocumentService {
       }
       const previous = current ? verifiedSettingsRow(projectId, current) : null;
       assertTransitionDefaultsRetained(previous, settings.settings);
+      await this.assertMeasuredPace(db, projectId, settings.settings, previous);
+      await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, settings.settings, previous);
       await this.assertQuoteDefault(projectId, actor, settings.settings);
       await this.assertCountdown(projectId, actor, settings.settings, previous);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
@@ -2946,6 +3307,7 @@ export class ProjectDocumentService {
 
   async patchSetting(
     projectIdInput: string, principal: PrincipalRef, input: PatchSettingInput,
+    options?: { retainPresenterFraming: true },
   ): Promise<PatchSettingReceipt> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
@@ -2953,7 +3315,9 @@ export class ProjectDocumentService {
     const key = requireSettingKey(input.setting);
     requireJsonValue(input.value);
     const value = structuredClone(input.value);
-    const requestDigest = fingerprint({ baseSettingsRevision: base, setting: key, value });
+    const retainPresenterFraming = options?.retainPresenterFraming && key === "presenterImage" && value !== null;
+    const requestDigest = fingerprint({ baseSettingsRevision: base, setting: key, value,
+      ...(retainPresenterFraming && { retainPresenterFraming }) });
     return await retryFirstSettingsInsert(() => this.authorized(projectId, principal, "manage_settings", async (db, actor) => {
       const current = await this.lockedSettingsHead(db, projectId);
       const prior = await this.settingsReceipt(db, projectId, actor, mutationId);
@@ -2966,28 +3330,30 @@ export class ProjectDocumentService {
       const headRevision = current ? int(current.settings_revision) : 0;
       if (base > headRevision) throw new ProjectDocumentInputError("Base settings revision exceeds head.");
       const headDoc = current ? verifiedSettingsRow(projectId, current) : null;
-      let baseDoc: ProjectSettings | null = null;
-      if (base > 0) {
-        if (base === headRevision) baseDoc = headDoc;
-        else {
-          const old = await db.query<SettingsRow>(
-            "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
-              "FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=$2",
-            [projectId, base],
-          );
-          const row = old.rows[0];
-          if (!row || !current || row.settings_id !== current.settings_id) throw unavailable();
-          baseDoc = verifiedSettingsRow(projectId, row);
-        }
-      }
+      const baseDoc = base === headRevision ? headDoc : await this.settingsAtRevision(db, projectId, current, base);
       if (!sameSettingValue(baseDoc, headDoc, key)) {
-        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision);
+        const attribution = await this.settingAttribution(db, projectId, key, headDoc, base, headRevision);
+        throw new SettingConflictError(key, settingValue(headDoc, key), headRevision, attribution);
       }
       if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = headRevision + 1;
-      const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      // Rebind the crops from the same locked settings head used for conflict detection.
+      const previousFraming = retainPresenterFraming && headDoc?.schemaVersion === "authoring-project-settings/v2"
+        ? headDoc.framingProfile : undefined;
+      let nextValue = value;
+      if (previousFraming) {
+        const group = requireObject(value);
+        const still = requireObject(group.presenterStill);
+        nextValue = { ...group, framingProfile: { ...previousFraming, stillContentHash: still.contentHash } };
+      }
+      const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, nextValue);
       assertTransitionDefaultsRetained(headDoc, next.settings);
+      await this.assertMeasuredPace(db, projectId, next.settings, headDoc);
+      if (key === "renderPresets") {
+        await assertRenderPresetChanges(db, projectId, this.readRenderPresetInventory, next.settings, headDoc);
+      }
       await this.assertCountdown(projectId, actor, next.settings, headDoc);
+      if (key === "quoteTemplateProjectRevisionId") await this.assertQuoteDefault(projectId, actor, next.settings);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,
         digest: next.digest, setting: key, value: settingValue(next.settings, key), duplicateDelivery: false };

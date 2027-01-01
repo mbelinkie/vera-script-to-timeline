@@ -26,7 +26,7 @@ const MAX_READ_BODY_BYTES = 64 * 1024;
  */
 const MAX_SCRIPT_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
-const ATTEMPT_MILLISECONDS = 60_000;
+export const YOUTUBE_WATCH_ATTEMPT_MILLISECONDS = 60_000;
 // The page also fetches about 90 button icons, past the profile's 128 subresources.
 const MAX_SUBRESOURCE_REQUESTS = 300;
 // Room above that for the page itself and its frames.
@@ -124,7 +124,7 @@ export function youTubeWatchAdapter(
     maxTotalBytes: MAX_TOTAL_BYTES,
     maxSubresourceRequests: MAX_SUBRESOURCE_REQUESTS,
     maxTotalRequests: MAX_TOTAL_REQUESTS,
-    attemptMilliseconds: ATTEMPT_MILLISECONDS,
+    attemptMilliseconds: YOUTUBE_WATCH_ATTEMPT_MILLISECONDS,
     prepareViewport: async (page) => onBounds(await prepareYouTubeWatchPage(page, videoId)),
     ...(pdfQualification && {
       capturePdf: async (page: Page, raster: Buffer) => {
@@ -169,6 +169,8 @@ export interface YouTubeWatchBounds {
    * is drawn in the picture; the page is still usable with a chosen rectangle. */
   readonly playerRect: OutputRect | null;
 }
+
+export type YouTubeWatchMeasurements = Pick<YouTubeWatchBounds, "playerRect" | "topComment" | "topCommentTextRight">;
 
 function refusal(code: string, message: string): CaptureDenied {
   return new CaptureDenied(code, message, "response", true);
@@ -275,7 +277,9 @@ export async function prepareYouTubeWatchPage(
     // Its block is as wide as the column, so measure the lines themselves.
     // A long comment is cut short: only lines in the picture count.
     let cutAt = window.innerHeight;
-    for (let node = text; node; node = node.parentElement) {
+    // The body and root don't clip: theirs is the page's own scroll. The live
+    // page's body scrolls and has no height, which cut off every line.
+    for (let node = text; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
       if (getComputedStyle(node).overflowY !== "visible") cutAt = Math.min(cutAt, node.getBoundingClientRect().bottom);
     }
     const lineEnds = text ? [...lines.getClientRects()].filter(({ width, top, bottom }) => width > 0 && (top + bottom) / 2 < cutAt)

@@ -1,3 +1,5 @@
+import { rowCommentAnchor } from "./z20-model.js";
+import { cardPayloadIdentity, cardAnchorPayload } from "./z45-comments-model.js";
 import { captureSavedCommentAnchor } from "../live-authoring.js";
 import { isAuthoringRole, canEditAuthoring } from "./authoring-role.js";
 
@@ -43,6 +45,22 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       throw denied();
     }
   }
+  const cardCaptures = new WeakMap();
+  const captureAnchor = async (head, anchor, previous) => {
+    if (busy || readOnly || head?.projectId !== projectId || !["text", "card", "block"].includes(anchor?.kind)) return null;
+    if (anchor.kind === "block" && (Object.keys(anchor).length !== 2 || !rowCommentAnchor(head.document, anchor.blockId))) return null;
+    const payload = anchor.kind === "card" && cardAnchorPayload(head.document, anchor);
+    if (anchor.kind === "card" && (!payload || previous && cardCaptures.get(previous) !== cardPayloadIdentity(payload))) return null;
+    busy = true;
+    try {
+      await verify();
+      const evidence = await capture({...basis, projectId, csrfToken: accountHeaders["X-VERA-CSRF"]}, head, anchor, lifetime.signal);
+      await verify();
+      if (readOnly) return null;
+      if (payload && evidence) cardCaptures.set(evidence, cardPayloadIdentity(payload));
+      return evidence;
+    } finally { busy = false; }
+  };
   return Object.freeze({
     get active() { return !lifetime.signal.aborted; },
     projectId,
@@ -64,17 +82,11 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       return true;
     },
     dispose,
-    async capture(head, anchor) {
-      if (busy || head?.projectId !== projectId || anchor?.kind !== "text") return null;
-      busy = true;
-      try {
-        await verify();
-        const evidence = await capture({...basis, projectId, csrfToken: accountHeaders["X-VERA-CSRF"]},
-          head, anchor, lifetime.signal);
-        await verify();
-        return evidence;
-      } finally { busy = false; }
-    },
+    // Moving a discussion needs an Editor; a new comment does not.
+    capture: (head, anchor, {reattach = false} = {}) =>
+      reattach && (!canEditAuthoring(basis.role) || anchor?.kind === "block") ? Promise.resolve(null) : captureAnchor(head, anchor),
+    recaptureCard: (head, previous) => previous?.anchor?.kind === "card"
+      ? captureAnchor(head, previous.anchor, previous) : null,
     async create(input) {
       if (busy || readOnly || input?.operation?.kind !== "create") throw denied();
       busy = true;
@@ -93,7 +105,7 @@ export function createCommentAccountCapability({mode, projectId, access, headers
       } finally { busy = false; }
     },
     async status(input) {
-      if (busy || readOnly || !canEditAuthoring(basis.role) || !["resolve", "reopen"].includes(input?.operation?.kind)) throw denied();
+      if (busy || readOnly || !canEditAuthoring(basis.role) || !["resolve", "reopen", "reattach", "reattach_history"].includes(input?.operation?.kind)) throw denied();
       busy = true;
       try {
         await verify();

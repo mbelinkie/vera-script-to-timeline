@@ -58,7 +58,7 @@
       "description": "Build computer's frozen inventory evidence for previously seen transition effects now missing.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["Cross Dissolve", "Edge Wipe"] }
+      "items": { "enum": ["Cross Dissolve", "Edge Wipe", "Swish"] }
     },
     "rowAudioLowAttenuationDb": {
       "description": "Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.",
@@ -69,6 +69,10 @@
     "rowAudioTreatment": {
       "description": "Frozen Producer sound defaults (#646). Omitted keeps the earlier short fades and the refusal of unacknowledged speech over narration.",
       "$ref": "#/$defs/RowAudioTreatmentV2"
+    },
+    "rowAudioDucking": {
+      "description": "Opt in to the offline music and ambience level curve under narration and speech. Prep Media does not set this input.",
+      "const": "speech-v1"
     },
     "musicBindings": {
       "description": "Optional frozen, explicitly resolved row music sources. Missing is an absent path before freeze, never a hash-validation fallback.",
@@ -88,6 +92,10 @@
       "items": {
         "$ref": "#/$defs/PreparedMediaBindingV1"
       }
+    },
+    "articleFrameDelivery": {
+      "description": "Derived only after independent inspection of the immutable article raster sequence. The base dependency digest excludes this binding.",
+      "$ref": "#/$defs/ArticleFrameDeliveryV1"
     },
     "ordinaryPdfDeliveries": {
       "description": "Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.",
@@ -114,8 +122,56 @@
         "$ref": "#/$defs/PresenterAlignmentResolutionV1"
       }
     },
+    "introOutro": {
+      "description": "The Intro and Outro whose show files Prep Media placed in this script. One it did not prepare blocks the Build.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["items", "musicSpanIds"],
+      "properties": {
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "rowId", "version"],
+            "properties": {
+              "kind": { "enum": ["intro", "outro"] },
+              "rowId": { "$ref": "#/$defs/EntityId" },
+              "version": { "$ref": "script-document-v2.schema.json#/$defs/IntroOutroVersionPinV2" }
+            }
+          }
+        },
+        "bubble": { "$ref": "#/$defs/IntroBubbleV2" },
+        "outroMinimumFrames": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "musicSpanIds": {
+          "description": "The show's own music, delivered as the file is.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/EntityId" }
+        }
+      }
+    },
+    "wallOfTextCountdown": {
+      "description": "Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["assetId", "contentHash", "frameCount"],
+      "properties": {
+        "assetId": { "$ref": "#/$defs/EntityId" },
+        "contentHash": { "$ref": "#/$defs/ContentHash" },
+        "frameCount": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      }
+    },
     "lowerThirdTemplateRevision": {
       "description": "Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.",
+      "anyOf": [
+        { "$ref": "#/$defs/ContentHash" },
+        { "type": "null" }
+      ]
+    },
+    "tableTemplateRevision": {
+      "description": "Frozen hash of the installed EV24 Table .setting. Null records an unavailable installation; a different readable hash records a mismatch.",
       "anyOf": [
         { "$ref": "#/$defs/ContentHash" },
         { "type": "null" }
@@ -853,8 +909,27 @@
         "displayFilename": { "$ref": "#/$defs/NonEmptyString" },
         "status": { "const": "ready" },
         "sampleRate": { "const": 48000 },
-        "channels": { "const": 1 },
+        "channels": { "description": "Mono, or the show's own stereo Intro and Outro music.", "enum": [1, 2] },
         "durationSamples": { "$ref": "#/$defs/PositiveSafeInteger" }
+      }
+    },
+    "IntroBubbleV2": {
+      "description": "The installed title over the Intro's first shot, with the values its own controls take.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blockId", "title", "animationHash", "animationRate", "animationFrames", "pictureHash", "size", "centerX", "centerY", "angle", "photoBoost"],
+      "properties": {
+        "blockId": { "$ref": "#/$defs/EntityId" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "animationHash": { "description": "The show's own render, at its own rate.", "$ref": "#/$defs/ContentHash" },
+        "animationRate": { "$ref": "#/$defs/RationalRate" },
+        "animationFrames": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "pictureHash": { "$ref": "#/$defs/ContentHash" },
+        "size": { "type": "number", "minimum": 0.5, "maximum": 3 },
+        "centerX": { "type": "number" },
+        "centerY": { "type": "number" },
+        "angle": { "type": "number", "minimum": -45, "maximum": 45 },
+        "photoBoost": { "type": "number", "minimum": 0, "maximum": 1 }
       }
     },
     "MissingMusicBindingV2": {
@@ -1472,6 +1547,35 @@
         }
       ]
     },
+    "ArticleFrameShotV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payloadId", "eventId", "mediaReferenceId", "captureId", "captureVersion", "rasterDigest", "recordRange", "frameRate", "frameCount"],
+      "properties": {
+        "payloadId": { "$ref": "#/$defs/EntityId" },
+        "eventId": { "$ref": "#/$defs/EntityId" },
+        "mediaReferenceId": { "$ref": "#/$defs/EntityId" },
+        "captureId": { "$ref": "#/$defs/EntityId" },
+        "captureVersion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rasterDigest": { "$ref": "#/$defs/ContentHash" },
+        "recordRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "frameRate": { "$ref": "#/$defs/RationalRate" },
+        "frameCount": { "type": "integer", "minimum": 1, "maximum": 18000 }
+      }
+    },
+    "ArticleFrameDeliveryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inventoryHash", "baseDependenciesHash", "documentBytesHash", "width", "height", "shots"],
+      "properties": {
+        "inventoryHash": { "$ref": "#/$defs/ContentHash" },
+        "baseDependenciesHash": { "$ref": "#/$defs/ContentHash" },
+        "documentBytesHash": { "$ref": "#/$defs/ContentHash" },
+        "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "height": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "shots": { "type": "array", "minItems": 1, "maxItems": 18000, "items": { "$ref": "#/$defs/ArticleFrameShotV1" } }
+      }
+    },
     "OrdinaryPdfPinV1": {
       "type": "object",
       "additionalProperties": false,
@@ -1652,6 +1756,10 @@
         },
         "selectedPage": {
           "$ref": "#/$defs/SelectedPageIdentityV2"
+        },
+        "researchStill": {
+          "$ref": "script-document-v2.schema.json#/$defs/ResearchStillSnapshotV2",
+          "description": "Verified kept-image pin, independently of the content hash of the normalized build image."
         },
         "sourceSnapshot": {
           "type": "object",

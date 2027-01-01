@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from .review_gap_row import GAP_ROW_CONFLICT, _wordless, gap_row_state
 from .review_narration import (
     UNVERIFIED_AUDIO,
     narration_changes,
@@ -62,6 +63,10 @@ CLIP_IN_GAP = (
 MERGE_MOVED = (
     "A new visual joins rows that were also moved in Resolve. Accepting both at "
     "once is not supported yet."
+)
+RESTORE_DUPLICATE = (
+    "This row or some of its words already exist elsewhere in the script. "
+    "Accepting Resolve would bring them back a second time."
 )
 UNBOUNDED = (
     "VERA can't bound the conflict. Review the affected Resolve changes before "
@@ -359,6 +364,36 @@ def script_changes(fixture: Mapping[str, Any]) -> Json:
     }
 
 
+def _unsafe_restorations(
+    fixture: Mapping[str, Any], changes: Mapping[str, Any]
+) -> set[str]:
+    """Removed rows that are still owned by the active draft or Stash."""
+    current = fixture["currentDocument"]
+    saved_rows = [row for bundle in current.get("stash", []) for row in bundle["rows"]]
+    saved_ids = {row["id"] for row in saved_rows}
+    live_tokens = {
+        token["id"]
+        for row in [*_blocks(current), *saved_rows]
+        for token in row.get("tokens", [])
+        if token.get("id")
+    }
+    # Use T5 only when the removed row has no word identities. Repeated
+    # independently authored text is not evidence of shared ownership.
+    unsafe: set[str] = set()
+    removed = set(changes["removed"])
+    for row in _blocks(fixture["baselineDocument"]):
+        if row["id"] not in removed:
+            continue
+        token_ids = {token["id"] for token in row.get("tokens", []) if token.get("id")}
+        if (
+            row["id"] in saved_ids
+            or token_ids.intersection(live_tokens)
+            or (not token_ids and row["id"] in changes["merged"])
+        ):
+            unsafe.add(row["id"])
+    return unsafe
+
+
 def _script_rows(changes: Mapping[str, Any]) -> dict[str, set[str]]:
     """Row -> what the script touched there (event ids, or a whole-row edit)."""
     out: dict[str, set[str]] = {r: set(t) for r, t in changes["changed"].items()}
@@ -545,7 +580,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 for field, change in observed.get(item_id, {})
                 .get("changes", {})
                 .items()
-                if field in {"sourceStartFrame", "sourceEndFrame"}
+                if field in {"mediaId", "sourceStartFrame", "sourceEndFrame"}
             )
         ):
             music[item["eventId"]] = owner
@@ -557,6 +592,43 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         for row in saved
         if row["rowId"] in spans
     }
+    # T10 applies to changed existing pictures too. Keep these separate from
+    # added clips: they already belong to a built row and must not be imported.
+    crossing: list[list[str]] = []
+    for item_id, (owner, item) in base_items.items():
+        if item["trackKind"] != "video" or is_music(item):
+            continue
+        place = now(item_id)
+        if place is None or place == (item["startFrame"], item["durationFrames"]):
+            continue
+        start, end = place[0], place[0] + place[1]
+        covered = [r for r in now_order if said[r][0] < end and start < said[r][1]]
+        if len({sections.get(r) for r in covered}) > 1:
+            # T1: an existing crossing that merely followed its row's ripple
+            # is not a new crossing edit. Check the built word spans as well.
+            if (
+                place[1] == item["durationFrames"]
+                and start - item["startFrame"] == slides[owner]
+            ):
+                built_sections = set()
+                for row in saved:
+                    built_clips = [i for i in row["items"] if not is_music(i)]
+                    built_words = [
+                        i for i in built_clips if kinds.get(i["eventId"]) == "narration"
+                    ]
+                    built_anchors = built_words or built_clips
+                    if (
+                        built_anchors
+                        and min(i["startFrame"] for i in built_anchors) < _end(item)
+                        and item["startFrame"] < max(map(_end, built_anchors))
+                    ):
+                        built_sections.add(sections.get(row["rowId"]))
+                if len(built_sections) > 1:
+                    continue
+            # T13: the original row's edit belongs to the same blocked card,
+            # even if the picture was dragged completely away from that row.
+            crossing.append([owner, *(r for r in covered if r != owner)])
+
     added: list[Json] = []
     unplaced: list[str] = []
     for row in observation:
@@ -741,6 +813,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "unsettled": unsettled,
         "music": music,
         "added": added,
+        "crossing": crossing,
         "unplaced": sorted(unplaced + nowhere),
         "unreadable": unreadable,
         "turnedOff": turned_off,
@@ -1176,7 +1249,9 @@ def inbound_review(
 def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list[Json]:
     """The #123 review: one card per editor change (T1-T17)."""
     resolve = resolve_changes(fixture, future)
-    script = _script_rows(script_changes(fixture))
+    script_delta = script_changes(fixture)
+    script = _script_rows(script_delta)
+    unsafe_restorations = _unsafe_restorations(fixture, script_delta)
     order = resolve["order"]
     raw: list[Json] = []
     for run in _runs(resolve["removed"], order):
@@ -1237,6 +1312,12 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
         raw.append(
             _card("inbound", rows, kinds=["clip-dragged"], blockedReason=DRAG_UNCLEAR)
         )
+    for rows in resolve["crossing"]:
+        raw.append(
+            _card(
+                "inbound", rows, kinds=["crosses-heading"], blockedReason=CROSS_HEADING
+            )
+        )
     unclear = [row for row, shown in resolve["presenter"].items() if shown is None]
     # The last reason wins where a row has several: the words matter most.
     for kind, rows, reason in (
@@ -1277,6 +1358,27 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
             card.update(state="resolve_changed", blocked=False, choices=DECIDE)
         if not card["blocked"] and fixture["observation"].get("enabledUnread"):
             card.update(choices=KEEP_OR_DEFER, cannotAccept=ENABLED_UNREAD)
+        elif not card["blocked"] and set(card["kinds"]) == {"new-row"}:
+            entries = [e for e in resolve["added"] if e["owner"] == rows[0]]
+            proposed = _wordless(fixture, entries)
+            if (
+                gap_row_state(_blocks(fixture["currentDocument"]), proposed)
+                == "conflict"
+            ):
+                card.update(
+                    state="both_conflict",
+                    choices=KEEP_OR_DEFER,
+                    cannotAccept=GAP_ROW_CONFLICT,
+                )
+        # The writer handles a native removal by deleting, not restoring. A
+        # merge takes precedence over that route and can restore covered rows.
+        # Check every covered row before reducing a merge to its decision key.
+        if (
+            not card["blocked"]
+            and ("merge" in card["kinds"] or "rows-removed" not in card["kinds"])
+            and unsafe_restorations.intersection(rows)
+        ):
+            card.update(choices=KEEP_OR_DEFER, cannotAccept=RESTORE_DUPLICATE)
         card["carriedOver"] = bool(deferred & set(rows))
         if card["carriedOver"]:
             card["badge"] = "Deferred last review"

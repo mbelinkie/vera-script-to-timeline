@@ -8,7 +8,7 @@
 //
 // Areas:
 //   python       - Python tests (6 shards)
-//   service_host - service-host tests (4 shards)
+//   service_host - service-host tests (6 shards)
 //   design       - design seed, r30 versus r36, C0 sheet, and unless skipped by
 //                  their own lists below, design fidelity shards and lift drift
 import { execFileSync } from "node:child_process";
@@ -29,6 +29,9 @@ const SERVICE_HOST_AND_DESIGN = Object.freeze(["service_host", "design"]);
 
 const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const runtimeMarkdownPaths = new Set(RUNTIME_MARKDOWN_PATHS);
+
+// The test app host the design jobs start, and what it imports.
+const APP_HOST_FIXTURES = /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port|clip-breaker-fidelity-fixture|youtube-presentation-(seed|capture)-fixture|page-capture-(worker|seed)-fixture|research-binding-proof-media|account-fixture|research-range-fixture)\.ts$/;
 
 /**
  * First match wins. Workspace dependencies (package.json): project-service-host
@@ -55,7 +58,7 @@ export const RULES = Object.freeze([
   // Service-host tests feed only the service-host jobs, except the test app
   // host the design jobs start (scripts/visual-fidelity-capture.mjs,
   // scripts/seed-design-script.mjs) and what it imports.
-  { pattern: /^packages\/project-service-host\/test\/(fidelity-app-host|loopback-port|clip-breaker-fidelity-fixture|youtube-presentation-(seed|capture)-fixture|page-capture-(worker|seed)-fixture|research-binding-proof-media|account-fixture|research-range-fixture)\.ts$/, areas: SERVICE_HOST_AND_DESIGN },
+  { pattern: APP_HOST_FIXTURES, areas: SERVICE_HOST_AND_DESIGN },
   { pattern: /^packages\/project-service-host\/test\//, areas: Object.freeze(["service_host"]) },
 
   // Service host, its workspace dependencies and the web UI it serves.
@@ -119,39 +122,31 @@ export function affectsLift(filePath, options) {
 }
 
 // The design fidelity jobs compare pictures of the seeded app with the locked
-// designs. These design-area paths never reach that app: neither the page, nor
-// the host that serves it, nor the Python worker it starts imports them.
-// ci-areas.test.mjs traces those imports and fails if one is reached; then
-// remove it here. Anything else that selects design, unknown paths included,
-// runs the comparison. The design seed still runs for all of them.
-const FIDELITY_UNAFFECTED = Object.freeze([
-  // Tests, except the one fixture the app host imports.
-  /^packages\/(contracts|project-authorization|project-builds|project-collaboration|project-documents)\/test\/(?!issue-367-fixture\.ts$)/,
-  // Test data, except the script and capture observation the app host seeds from.
+// designs. Ordinary app code can change those pictures, but comparing them took
+// more than a quarter of all pull request machine time, so for these paths only
+// main's own runs compare them (Matthew, 2026-12-29). A pull request still
+// compares when it changes a design, a recipe, a generated page file, the
+// comparison itself or what it draws from, shared config, or an unknown path.
+// The design seed still runs for all of them.
+const FIDELITY_ON_MAIN_ONLY = Object.freeze([
+  // Workspaces, except their config, generated page files and the fixtures the compared app starts from.
+  /^packages\/(contracts|project-service-host|project-authorization|project-builds|project-collaboration|project-documents)\/(?!(.*\/)?(package\.json|tsconfig[^/]*\.json|vitest[^/]*\.[cm]?[jt]s)$)(?!.*\.generated\.)(?!test\/issue-367-fixture\.ts$)/,
+  /^(python|contracts)\//,
   /^tests\/data\/(?!authoring_v2\/|issue_39_public_page_capture\/provenance-revision-observation\.json$)/,
-  // Command-line tools and backend modules the app host does not import.
-  /^packages\/contracts\/src\/(issue-(144|189|191|192)-|outbound-review|presenter-framing|selective-outbound)[^/]*\.ts$/,
-  /^packages\/contracts\/src\/(graphic-provenance|prompter-export-cli|research-clip-cli|review-word-cuts-cli|shoot-registration|subtitle-captions)\.ts$/,
-  /^packages\/project-service-host\/src\/(export-authoring|local-relink-verifier|migrate-shared|qa-smoke|qa-smoke-checks|relocate-archive|serve-shared)\.ts$/,
-  // Python: narration, building, Resolve read-back, review and presenter work.
-  // The app host's Research media worker and presenter import (#1966) use many others, so not python/ as a whole.
-  /^python\/vera_timeline_agent\/narration\/(?!(__init__|cache|models|normalize)\.py$)[^/]+\.py$/,
-  /^python\/vera_timeline_agent\/(after_effects_inspection|companion_readiness|inbound_|issue\d+_|prep_media(_inputs|_narration)?\.|recorded_(?!word_evidence\.py$)|resolve_inventory|review_(?!(ingest|proxy)\.py$)|roundtrip_|three_way_compare|timeline_)[^/]*py$/,
-  /^python\/vera_timeline_agent\/build_(agent_service|compile_stage|composition|composition_cli|jobs_cli|media_stage|music_warnings|narration_stage|package_stage|studio_[^/]+|submission_inputs|timeline_cli)\.py$/,
-  /^python\/vera_timeline_agent\/presenter_(approvals|approvals_cli|audio|conform|framing|framing_mapping|master|source)\.py$/,
-  /^python\/vera_timeline_agent\/(changed_rows|observe_timeline|readback_timeline|update_timeline|studio_assembly|studio_assembly_acceptance|studio_graphics|studio_graphics_workflow|studio_spike)_cli\.py$/,
+  // Checks the design seed jobs run, except the three the comparison's states import.
+  // ci-areas.test.mjs follows those imports and fails if another is added.
+  /^scripts\/(design-seed[^/]*\.test\.mjs$|long-script)/,
+  /^scripts\/df-lift\/(?!(98-z54-quote-placement|99-z42-quotes|99-z57-stash-actions)\.seed-check\.mjs$).*\.(seed-check|test)\.mjs$/,
 ]);
 
-// The app host imports these too, though on their own they select no design job.
-// Beside a path listed above they keep the comparison running, as before.
-const FIDELITY_REACHED = /^(packages\/(public-page-capture|spotlight-matte)\/(?!test\/)|scripts\/clip-breaker-fidelity-state\.mjs$)/;
-
-/** Whether one changed path can change what the design fidelity jobs draw. */
+/** Whether a pull request changing this path must run the design fidelity jobs. */
 export function affectsFidelity(filePath, options) {
-  if (options?.locked?.has(filePath) || FIDELITY_REACHED.test(filePath)) return true;
+  if (options?.locked?.has(filePath)) return true;
   // Runtime Markdown is prose that only tests read.
   if (runtimeMarkdownPaths.has(filePath)) return false;
-  return areasForPath(filePath, options).includes("design") && !FIDELITY_UNAFFECTED.some((pattern) => pattern.test(filePath));
+  // The compared app's own fixtures and states.
+  if (APP_HOST_FIXTURES.test(filePath) || filePath === "scripts/clip-breaker-fidelity-state.mjs") return true;
+  return areasForPath(filePath, options).includes("design") && !FIDELITY_ON_MAIN_ONLY.some((pattern) => pattern.test(filePath));
 }
 
 const allAreas = () => Object.fromEntries(AREAS.map((area) => [area, true]));

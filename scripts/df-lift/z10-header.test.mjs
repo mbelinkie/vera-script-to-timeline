@@ -73,7 +73,7 @@ const textOf = (node) => descendants(node).map((item) => item.text ?? "").join("
 test("Members describes Editors using the shared Research wording", async () => {
   const body = fakeDocument.createElement("div");
   const release = mountSection("members", {
-    h: builder(fakeDocument), add: node => body.append(node),
+    h: builder(fakeDocument), add: node => { body.append(node); return node; },
     settings: { members: async () => [{ role: "editor", actorId: "editor", displayName: "Edda" }] },
     readOnly: false, actorId: "owner",
   });
@@ -82,6 +82,12 @@ test("Members describes Editors using the shared Research wording", async () => 
     const group = descendants(body).find(node => node.className === "ps-group-head" && textOf(node.children[0]) === "Editors · 1");
     assert.ok(group);
     assert.equal(textOf(group.children[1]), "Research and write the script. Can’t change shared settings or manage members.");
+    const role = descendants(body).find(node => node.getAttribute?.("aria-label") === "Role for Edda");
+    assert.ok(role);
+    assert.equal(textOf(role), "Editor");
+    assert.equal(role.hasAttribute("disabled"), true);
+    assert.equal(role.hasAttribute("data-ps-na"), false);
+    assert.equal(role.hasAttribute("data-unavailable-control"), false);
   } finally { release(); }
 });
 
@@ -445,6 +451,39 @@ test("the open Project settings panel and focused control survive resize and scr
   assert.equal(fakeDocument.activeElement, other);
   cleanup();
   fakeDocument.activeElement = null;
+});
+
+test("#2460: the Research switch is a real link at VERA's own address, stays one after a resize, and is inert anywhere else", () => {
+  const projectId = "11111111-2222-4333-8444-555555555555";
+  const saved = { ...receipt({ mode: "account", role: "viewer" }), project: { title, projectId } };
+  let resize;
+  const media = { matches: false, addEventListener: (_, handler) => { resize = handler; }, removeEventListener() {} };
+  const hosted = href => {
+    const document = Object.create(fakeDocument, { defaultView: { value: { location: new URL(href) } } });
+    const host = { ownerDocument: document, replaceChildren(...children) { this.children = children; },
+      querySelector(selector) { return this.children[0]?.querySelector(selector) ?? null; } };
+    return { host, link: () => host.querySelector('[data-mode="research"]') };
+  };
+  const own = hosted(`https://vera.example/p/${projectId}/authoring?panel=stash`);
+  const cleanup = mountHeader(own.host, saved, media);
+  for (const compact of [false, true]) {
+    media.matches = compact;
+    resize();
+    assert.equal(own.link().attrs.href, `https://vera.example/p/${projectId}/research`);
+    assert.equal(own.link().attrs["aria-disabled"], undefined);
+    assert.equal(own.link().attrs.tabindex, "0");
+    assert.equal(typeof own.link().listeners.get("click"), "function");
+  }
+  cleanup();
+  media.matches = false;
+  for (const href of [`http://127.0.0.1:4173/next/?project=${projectId}`, `http://127.0.0.1:4173/?project=${projectId}`]) {
+    const { host, link } = hosted(href);
+    const done = mountHeader(host, saved, media);
+    assert.equal(link().attrs.href, undefined);
+    assert.equal(link().attrs["aria-disabled"], "true");
+    assert.equal(link().listeners.get("click"), undefined);
+    done();
+  }
 });
 
 test("explicit gated presentation selects neither mode as drawn; live receipts cannot opt in", () => {

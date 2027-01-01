@@ -56,7 +56,7 @@ export default {
         assert.equal(await state.locator('[data-z77-cue="unresolved"]').count(), Number(missing));
         const simplify = state.getByRole("checkbox", { name: "Simplify brief camera changes" });
         assert.equal(await simplify.getAttribute("aria-checked"), "false");
-        assert.equal(await simplify.getAttribute("aria-disabled"), "true");
+        assert.equal(await simplify.isEnabled(), true);
         const create = state.getByRole("button", { name: "Create prompter script" });
         assert.equal(await create.isEnabled(), true);
         assert.equal(await state.getByText("1 passage has no OC or VO yet", { exact: true }).count(), Number(missing));
@@ -68,7 +68,10 @@ export default {
         await create.click();
         const madeResponse = await making;
         assert.equal(madeResponse.status(), 200);
-        assert.deepEqual(await madeResponse.json(), pair);
+        const { createdAt, ...madePair } = await madeResponse.json();
+        assert.match(createdAt, /^\d{4}-\d{2}-\d{2}T/u);
+        assert.ok(Number.isFinite(Date.parse(createdAt)), "Create returns the saved script date");
+        assert.deepEqual(madePair, pair, "Create preserves the complete preview payload");
         const downloadText = state.getByRole("button", { name: "Download prompter text" });
         await downloadText.waitFor({ state: "visible" });
         const downloading = next.waitForEvent("download");

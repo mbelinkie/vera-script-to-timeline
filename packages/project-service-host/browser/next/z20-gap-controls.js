@@ -3,13 +3,15 @@
 import { rowGaps } from "../row-model.js";
 import { captureGap, resolveGap } from "./z20-gap-model.js";
 import { z20Blocks } from "./z20-model.js";
+import { transitionPanel } from "./z74-transition-panel.js";
 
-export function mountGapControls(root, savedDocument, edits) {
+export function mountGapControls(root, savedDocument, edits, openMenu) {
   if (!edits?.writable) return () => {};
   const document = root.ownerDocument, view = document.defaultView;
   const bands = new Map([...root.children].map(band => [band.getAttribute("data-rowband"), band]));
   const names = new Map(z20Blocks(savedDocument).map(block => [block.id, block.name]));
   const surfaces = [], cleanups = [], focusReleases = [];
+  const transitions = transitionPanel(root, edits, openMenu);
   let disposed = false, gesture;
   const releasePointer = () => {
     const active = gesture;
@@ -31,6 +33,7 @@ export function mountGapControls(root, savedDocument, edits) {
   const sync = () => {
     for (const surface of surfaces) surface.hidden = !edits.writable;
     if (!edits.writable) {
+      transitions.close(false);
       releasePointer();
       for (const release of focusReleases) release();
     }
@@ -73,7 +76,11 @@ export function mountGapControls(root, savedDocument, edits) {
         busy = true;
         try {
           // Capture is the painted pair, never a freshly chosen neighbour.
-          await edits.gapAction(capture, kind, { current });
+          if (kind === "add_row_transition" || kind === "edit_row_transition") {
+            await transitions.open(node, capture, bound, names);
+          } else {
+            await edits.gapAction(capture, kind, { current });
+          }
         } finally {
           busy = false;
           releaseOwnPointer();
@@ -86,14 +93,19 @@ export function mountGapControls(root, savedDocument, edits) {
       const chip = document.createElement("span");
       chip.className = "z20-gap-chip";
       chip.setAttribute("data-z20-transition-id", bound.saved.id);
-      const label = document.createElement("span");
-      label.textContent = bound.saved.effect + " · " + bound.saved.settings.durationFrames + "f";
+      if (bound.introSwish) surface.setAttribute("data-z83-swish", "");
+      const label = button("edit-transition", bound.introSwish ? "Swish" : bound.saved.effect + (bound.saved.settings.durationFrames ? " · " + bound.saved.settings.durationFrames + "f" : ""), "edit_row_transition", "Edit " + bound.saved.effect);
       chip.append(label, button("remove-transition", "Remove", "remove_row_transition",
         "Remove transition " + bound.saved.effect));
       surface.append(chip);
     } else if (bound.canAdd) {
       surface.append(button("add-transition", "+ Add transition", "add_row_transition",
         "Add transition between " + names.get(bound.from.id) + " and " + names.get(bound.to.id)));
+    } else if (bound.transitionUnavailableReason) {
+      const reason = document.createElement("span");
+      reason.className = "z20-gap-reason";
+      reason.textContent = bound.transitionUnavailableReason;
+      surface.append(reason);
     }
     band.append(surface);
     surfaces.push(surface);
@@ -108,6 +120,7 @@ export function mountGapControls(root, savedDocument, edits) {
   sync();
   return () => {
     disposed = true;
+    transitions.close(false);
     unsubscribe();
     view.removeEventListener("pointerup", onUp);
     view.removeEventListener("pointercancel", onCancel);

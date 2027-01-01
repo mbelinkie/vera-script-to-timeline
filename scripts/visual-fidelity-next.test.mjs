@@ -12,8 +12,35 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/library-badge-read.js";
-import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, evidenceImages, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, needsChromeFreeReference, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, reflowChromeFreeReference, selfCheckSide, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence, youtubeMeasurementFailures } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
+
+test("YouTube requires both app captures at each CI viewport even when pixels differ", async () => {
+  const { states, regions } = await loadFidelityInputs();
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const shards = [1, 2, 3].map(index => planRenderWork(states.states, regions.regions, states,
+      { onlyViewports: [viewport], shard: { index, count: 3 } }));
+    const captures = shards.map(work => work.flatMap(({ groups }) => groups.flatMap(({ regions }) =>
+      regions.filter(region => region.app?.state === "youtube-presentation").map(region => ({
+        region: region.id, viewport, app: { measured: true, pass: false },
+      })))));
+    assert.deepEqual(captures.flat().map(result => result.region).sort(),
+      ["s16-youtube.default", "s16-youtube.highlight-fades"]);
+    for (const [index, work] of shards.entries()) {
+      const results = captures[index];
+      assert.deepEqual(youtubeMeasurementFailures(work, results), []);
+      assert.deepEqual(youtubeMeasurementFailures(work, [], true), []);
+      for (const capture of results) {
+        const missing = results.filter(result => result !== capture);
+        assert.deepEqual(youtubeMeasurementFailures(work, missing),
+          [`${capture.region} at ${viewport}: YouTube app capture missing`]);
+        assert.deepEqual(youtubeMeasurementFailures(work, [...missing,
+          { ...capture, app: { measured: false, captureFailed: true, reason: "selector failed" } }]),
+          [`${capture.region} at ${viewport}: selector failed`]);
+      }
+    }
+  }
+});
 
 const PANEL = { id: "s03.dfz-z45-comments.comments", reference: { design: "s03-r36" }, state: "s03.comments", design: { selector: "[data-cmt-sidebar]" } };
 const SCROLLER = { ...PANEL, id: "s03.dfz-page-scroller.default", state: "s03.default", design: { selector: "[data-scroller]" } };
@@ -795,16 +822,18 @@ test("Z33 capture setup shows the row's \u22ef without another card's note, and 
           <div data-z20-mount="left" style="width:300px">Rain gathers along the window</div>
           <div data-z20-mount="right">
             <div data-z32-kind="still" data-slot="still" data-next-card-order="0" role="button" tabindex="0" style="${card}">Still</div>
-            <div data-z33-card="${cardId}" data-z33-kind="overlay" data-z33-unwired data-slot="${cardId}" data-next-card-order="1" role="button" tabindex="0" style="${card}">Graphic${
+            <div data-z33-card="${cardId}" data-z33-kind="overlay" data-z33-note="You can view this graphic but not edit it." data-slot="${cardId}" data-next-card-order="1" role="button" tabindex="0" onclick="document.body.dataset.opened = 'lower third'" style="${card}">Graphic${
               state === "default" ? '<button data-vmore="x" data-z33-unwired tabindex="0">more</button>' : ""}</div>
           </div></div><div style="height:3000px"></div></div>`);
-      const notes = () => page.evaluate(() => [...document.querySelectorAll("[data-z32-kind], [data-z33-unwired]")]
+      const notes = () => page.evaluate(() => [...document.querySelectorAll("[data-z32-kind], [data-z33-note], [data-z33-unwired]")]
         .filter(el => getComputedStyle(el, "::after").display !== "none").map(el => el.getAttribute("data-slot") ?? "more"));
       // The seeded state plan and the gate each replay the setup once.
       for (let replay = 0; replay < 2; replay += 1) {
         for (const step of region.app.setup ?? []) assert.equal(await runStep(page, step, "app", viewport), "done");
       }
       assert.deepEqual(await notes(), [], `${region.id} ${viewport}: no unavailable note in the capture`);
+      // Clicking the graphic opens its Lower Third panel, whose shadow falls on the card (#1176).
+      assert.equal(await page.evaluate(() => document.body.dataset.opened), undefined, `${region.id} ${viewport}: no panel opened`);
       const shot = PNG.sync.read(await screenshotRegion(page, region.app.selector));
       assert.deepEqual([shot.width, shot.height], await page.locator(region.app.selector).evaluate(el => [el.offsetWidth, el.offsetHeight]));
       assert.ok(await page.locator(region.app.selector).evaluate(el => {

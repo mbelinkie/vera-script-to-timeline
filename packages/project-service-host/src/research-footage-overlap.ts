@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  deriveResearchClipOverlapUsageV2, deserializeAuthoringDocumentV2, listSavedResearchClipOccurrencesV2,
+  deriveResearchClipOverlapUsageV2, deserializeAuthoringDocumentV2, hasTranscriptSnapshotV2, listSavedResearchClipOccurrencesV2,
   savedResearchOccurrenceRangeKindV2, savedResearchTrimEvidenceKeyV2,
   type ResearchClipUseLocationV2, type ResearchSourceIntervalV2, type SavedResearchClipOccurrenceV2,
 } from "@vera/contracts/authoring-v2";
@@ -177,7 +177,7 @@ function cutEvidenceReader(
     }
   }
 
-  return async (occurrence: SavedResearchClipOccurrenceV2): Promise<VerifiedCut | null> => {
+  return async (occurrence: SavedResearchClipOccurrenceV2<ResearchClipSnapshotV2>): Promise<VerifiedCut | null> => {
     const pin = occurrence.snapshot;
     if (stopped() || config?.projectId !== timelineProjectId || pin.researchProjectId !== researchProjectId ||
         !uuid.test(pin.clipId) || !Number.isSafeInteger(pin.clipVersion) || pin.clipVersion < 1 ||
@@ -213,7 +213,7 @@ export async function computeResearchFootageOverlap(
 ): Promise<ResearchFootageOverlapResult["candidates"]> {
   const results: ResearchFootageOverlapResult["candidates"] = [];
   const saved = structuredClone(document);
-  const occurrences = listSavedResearchClipOccurrencesV2(saved);
+  const occurrences = listSavedResearchClipOccurrencesV2(saved).filter(hasTranscriptSnapshotV2);
   for (const { snapshot, frameBinding } of occurrences) {
     Object.assign(snapshot, { researchProjectId: lower(snapshot.researchProjectId), clipId: lower(snapshot.clipId),
       catalogVideoId: lower(snapshot.catalogVideoId) });

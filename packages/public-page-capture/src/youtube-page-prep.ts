@@ -5,7 +5,7 @@
  * read; the stored copy only gives the renderer a path and never grants access.
  */
 import {
-  findYouTubePresentationOwnerV2, resolveYouTubePresentationV2,
+  findYouTubePresentationOwnerV2, isDefaultYouTubeMoveV2, resolveYouTubePresentationV2,
 } from "@vera/contracts/authoring-v2";
 import { sourceFramesForDurationV2 } from "@vera/contracts/compiler-core-v2";
 import type { ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
@@ -29,6 +29,8 @@ export interface YouTubePagePrepOptions {
   readonly projectRoot: string;
   /** Timeline rate, so a slate lasts exactly as long as the clip it replaces. */
   readonly frameRate: RationalRate;
+  /** Prepare a single occurrence when servicing a frozen Build lease. */
+  readonly onlyPayloadId?: string;
   /** The host's authorized read of one pinned picture; undefined when it is missing or denied. */
   readonly readCapture: (document: ScriptDocumentV2, rowId: string, payloadId: string,
     pin: YouTubePresentationCapturePinV2, signal: AbortSignal) =>
@@ -46,7 +48,7 @@ export interface YouTubePagePreparation {
   readonly rowId: string;
   readonly payloadId: string;
   /** review_required: saved moves, highlights or words that the Build will refuse. */
-  readonly status: "ready" | "reused" | "review_required" | "failed";
+  readonly status: "ready" | "reused" | "timing_pending" | "review_required" | "failed";
   readonly reason: string | null;
   readonly rasterPath: string | null;
 }
@@ -129,18 +131,22 @@ export async function prepareYouTubePageComposites(authored: ScriptDocumentV2,
     const owner = findYouTubePresentationOwnerV2(authored, rowId, payloadId);
     const state = owner?.payload.youtubePresentation;
     // Anything else with its page on is refused by the compiler, never built plain.
-    if (!owner || !state?.enabled || owner.payload.pictureKind !== "clip") continue;
+    if (!owner || !state?.enabled || owner.payload.pictureKind !== "clip" ||
+        (options.onlyPayloadId && options.onlyPayloadId !== payloadId)) continue;
     signal.throwIfAborted();
     const clip = await options.readClip(authored, rowId, payloadId, signal);
-    const picture = pagePicture(state, await options.readCapture(authored, rowId, payloadId, state.capture, signal));
+    const picture = clip.size && pagePicture(state, await options.readCapture(authored, rowId, payloadId, state.capture, signal));
     if (!clip.size || !picture) {
       const reason = `${owner.researchClip.video.title}: ${clip.size ? "the YouTube page picture is unavailable" : "the clip is unavailable"}`;
       useSlate(document, rowId, payloadId, reason, clip.frameRate, options.frameRate);
       pages.push({ rowId, payloadId, status: "failed", reason, rasterPath: null });
       continue;
     }
-    let framing: YouTubePresentationCropV2 | null = TOP;
-    if (state.frames.length || state.groups.length) {
+    const narrated = !!(state.narration?.frames.length || state.narration?.groups.length);
+    // Frozen preparation has no program clock yet. Carry the verified raster
+    // and clip, not a guessed framing; the compiler resolves measured cues.
+    let framing: YouTubePresentationCropV2 | null = narrated ? null : TOP;
+    if (!narrated && !isDefaultYouTubeMoveV2(state)) {
       const resolved = resolveYouTubePresentationV2(state, await options.readTiming(authored, rowId, payloadId, signal));
       framing = resolved.status === "ready" ? youTubeStillFraming(resolved.input) : null;
     }
@@ -148,8 +154,8 @@ export async function prepareYouTubePageComposites(authored: ScriptDocumentV2,
     youtubePages.push({ payloadId, capture: { ...state.capture }, raster: picture.raster, clip: { ...clip.size },
       ...(framing ? { framing } : {}) });
     pages.push({ rowId, payloadId, rasterPath: still.path,
-      status: !framing ? "review_required" : still.reused ? "reused" : "ready",
-      reason: framing ? null : "The camera moves, a highlight shows, or the saved words need review." });
+      status: narrated ? "timing_pending" : !framing ? "review_required" : still.reused ? "reused" : "ready",
+      reason: narrated ? "Narration timing is resolved by the frozen Build compiler." : framing ? null : "The camera moves, a highlight shows, or the saved words need review." });
   }
   return { document, youtubePages, pages };
 }

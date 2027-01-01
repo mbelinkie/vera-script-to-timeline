@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { request as nodeRequest } from "node:http";
+import { request as nodeRequest, Server } from "node:http";
+import { createConnection } from "node:net";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -28,7 +30,7 @@ async function listener(handler: (request: Request) => Promise<Response>,
   const port = await unusedLoopbackPort();
   const server = await listenQaHttp("127.0.0.1", port, handler, undefined, canReadLargeBody);
   closers.push(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
-  return { port, base: `http://127.0.0.1:${port}` };
+  return { port, server, base: `http://127.0.0.1:${port}` };
 }
 
 async function rawRequest(port: number, path: string, chunks: readonly Buffer[] = [],
@@ -51,6 +53,52 @@ async function rawRequest(port: number, path: string, chunks: readonly Buffer[] 
   );
 }
 afterEach(async () => { for (const close of closers.splice(0)) await close(); });
+
+it("reports a request timeout when a valid request arrives on an expired idle connection", async () => {
+  const handler = vi.fn(() => Promise.resolve(new Response("ok")));
+  const listen = Reflect.get(Server.prototype, "listen") as Server["listen"];
+  // Node schedules its timeout scan when the server starts listening.
+  const configure = vi.spyOn(Server.prototype, "listen").mockImplementation(function (this: Server, ...args: unknown[]) {
+    Object.assign(this, { connectionsCheckingInterval: 20 });
+    return Reflect.apply(listen, this, args) as Server;
+  });
+  const { port, server, base } = await listener(handler).finally(() => configure.mockRestore());
+  const headersTimeout = server.headersTimeout;
+  server.headersTimeout = 50;
+  const socket = createConnection({ host: "127.0.0.1", port, allowHalfOpen: true });
+  const signal = AbortSignal.timeout(3_000);
+  signal.addEventListener("abort", () => socket.destroy(), { once: true });
+  try {
+    await once(socket, "connect", { signal });
+    const errors: unknown[] = await once(server, "clientError", { signal });
+    expect(errors[0]).toHaveProperty("code", "ERR_HTTP_REQUEST_TIMEOUT");
+    socket.end(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\n\r\n`);
+    let response = "";
+    for await (const chunk of socket.setEncoding("ascii")) response += chunk;
+    expect(response).toMatch(/^HTTP\/1\.1 408 Request Timeout\r\n/u);
+    expect(handler).not.toHaveBeenCalled();
+    server.headersTimeout = headersTimeout;
+    expect(await (await fetch(base)).text()).toBe("ok");
+  } finally {
+    socket.destroy();
+  }
+});
+
+it("still refuses malformed HTTP with a 400", async () => {
+  const handler = vi.fn(() => Promise.resolve(new Response("ok")));
+  const { port } = await listener(handler);
+  const socket = createConnection({ host: "127.0.0.1", port });
+  try {
+    await once(socket, "connect");
+    socket.write("INVALID / HTTP/1.1\r\n\r\n");
+    let response = "";
+    for await (const chunk of socket.setEncoding("ascii")) response += chunk;
+    expect(response).toMatch(/^HTTP\/1\.1 400 Bad Request\r\n/u);
+    expect(handler).not.toHaveBeenCalled();
+  } finally {
+    socket.destroy();
+  }
+});
 
 describe("restricted Node HTTP to Web Request bridge: saved transitions", () => {
   let h: Awaited<ReturnType<typeof harness>>;
@@ -358,7 +406,9 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     const { sessionProof } = await enrollment.json() as { sessionProof: string };
     handler.mockClear();
     const oversized = Buffer.alloc(MAX_PROJECT_API_BODY_BYTES + 1);
-    for (const [method, path] of [["POST", "/authoring/command"], ["PUT", documentPath]] as const) {
+    for (const [method, path] of [
+      ["POST", "/authoring/command"], ["POST", "/authoring/research-insert"], ["PUT", documentPath],
+    ] as const) {
       for (const headers of [sameOrigin, { ...sameOrigin, "x-vera-session": "0".repeat(64) },
         { ...sameOrigin, "x-vera-session": sessionProof, origin: "http://127.0.0.1:1" }]) {
         expect(await rawRequest(port, path, [oversized], { ...headers, "Transfer-Encoding": "chunked" }, method))
@@ -373,8 +423,8 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     expect(handler).toHaveBeenCalledOnce();
   }, 120_000);
 
-  it.each([["POST", "/authoring/command"], ["PUT", documentPath]])(
-    "enforces the inclusive script save ceiling on %s %s before handler access", async (method, path) => {
+  it.each([["POST", "/authoring/command"], ["POST", "/authoring/research-insert"], ["PUT", documentPath]])(
+    "enforces the inclusive script document ceiling on %s %s before handler access", async (method, path) => {
       const handler = vi.fn(async (request: Request) =>
         Response.json({ bytes: (await request.arrayBuffer()).byteLength }));
       const { port } = await listener(handler, () => true);
@@ -415,6 +465,8 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       for (const headers of [declared, chunked]) {
         expect(await rawRequest(port, "/authoring/command", [payload], headers))
           .toMatchObject({ status: 503, text: '{"error":"service_unavailable"}' });
+        expect(await rawRequest(port, "/authoring/research-insert", [payload], headers))
+          .toMatchObject({ status: 503, text: '{"error":"service_unavailable"}' });
       }
       expect(handler).toHaveBeenCalledTimes(2);
       expect((await rawRequest(port, "/authoring/command", [Buffer.from("{}")],
@@ -428,6 +480,7 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       { ...declared, "x-test-fail": "1" })).status).toBe(503);
     expect((await rawRequest(port, documentPath, [payload], declared, "PUT")).status).toBe(200);
     expect((await rawRequest(port, "/authoring/command", [payload], chunked)).status).toBe(200);
+    expect((await rawRequest(port, "/authoring/research-insert", [payload], chunked)).status).toBe(200);
   }, 120_000);
 
   it("retains the default ceiling for all non-exact script save methods and targets", async () => {
@@ -441,6 +494,9 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       ["POST", "/authoring/command/"], ["POST", "/authoring/command?x=1"], ["POST", "/authoring/command?"],
       ["POST", "/authoring/command-extra"], ["POST", "/authoring/%63ommand"], ["POST", "/authoring/Command"],
       ["PUT", "/authoring/command"], ["POST", documentPath], ["PATCH", documentPath],
+      ["PUT", "/authoring/research-insert"], ["POST", "/authoring/research-insert?x=1"],
+      ["POST", "/authoring/research-insert/"], ["POST", "/authoring/research-insert-extra"],
+      ["POST", "/authoring/research-still-insert"],
       ["PUT", documentPath + "/extras"], ["PUT", documentPath + "?x=1"], ["PUT", documentPath + "/"],
       ["PUT", "/authoring/projects/not-a-uuid/document"],
       ...["", "/analyses/", "/analyses?x=1", "/analyses/" + projectId, "/readings"].map((end) =>

@@ -1,5 +1,6 @@
 import { caretOffset, placeCaret } from "./z50-typing.js";
 import { createPreviewPanel } from "./script-preview-panel.js";
+import { showsPrompter } from "./sidebar-navigation.js";
 
 // #1921: the script preview. ▶ Preview in the footer opens a panel under the sidebar's open tab, or in the page's corner
 // while the sidebar is closed. Opening, playing and closing never change the script.
@@ -32,7 +33,7 @@ export default {
     const rowNode = id => id && document.querySelector(`#z20-script [data-z20-block="${view.CSS.escape(id)}"]`);
     const script = () => {
       const state = ctx.edits?.state();
-      return state ? { document: state.document, revision: state.revision, digest: state.digest, saved: state.save === "saved" && state.settled !== false }
+      return state ? { document: state.document, revision: state.revision, digest: state.digest, gapPreparation: state.gapPreparation, saved: state.save === "saved" && state.settled !== false }
         : { ...saved.head, saved: true };
     };
 
@@ -46,6 +47,7 @@ export default {
       frame.style.setProperty("--preview-width", width + "px");
       frame.style.setProperty("--preview-room", (body()?.getBoundingClientRect().height ?? 0) + "px");
       frame.dataset.preview = large ? "large" : open ? "docked" : "floating";
+      panel.root.dataset.youtubeWindow = String(large || !open);
       // What the enlarged picture covers cannot be reached by keyboard either.
       if (body()) body().inert = large;
     }
@@ -157,6 +159,7 @@ export default {
     listen(document, "mousedown", () => { onButton = false; }, true);
     listen(frame, "mousedown", event => { if (onToggle(event)) event.preventDefault(); });
     listen(frame, "click", event => {
+      if (event.target.closest?.("[data-takesbtn]")) { close(); return; }
       if (onToggle(event)) { if (panel) close(); else open(); return; }
       const row = rowOf(event.target);
       if (!row || event.target.closest(controls)) return;
@@ -209,8 +212,8 @@ export default {
       // The footer is drawn again with the script; whoever was on this button still is.
       if (onButton && (!document.activeElement || document.activeElement === document.body)) toggle()?.focus({ preventScroll: true });
       if (!panel) return;
-      // Sorting replaces the script and hides the footer, so there is nothing to follow or to close it with.
-      if (document.getElementById("next-sort-toolbar")) { close(); return; }
+      // Sorting and the Prompter page replace the script and hide the footer, so there is nothing to follow or to close it with.
+      if (document.getElementById("next-sort-toolbar") || showsPrompter(ctx.params)) { close(); return; }
       watch();
       const row = shown?.getAttribute("data-z20-block");
       if (row && !shown.isConnected) { shown = rowNode(row) ?? null; shown?.setAttribute("data-preview-row", ""); }

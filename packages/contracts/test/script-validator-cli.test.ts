@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "../src/research-plain-clip.js";
 import type { ScriptDocumentV1 } from "../src/generated/contracts.js";
 import { insertLoggedResearchClipV2 } from "../src/research-clip-commands.js";
 import { researchCandidate, researchId, researchNote, researchStashFixture } from "./issue-367-fixture.js";
@@ -73,8 +74,9 @@ describe("script validator CLI subprocess", () => {
 
     const broken = structuredClone(inserted);
     const clip = broken.activeDraft.blocks[1];
-    if (clip?.type !== "visual_only" || !clip.researchClip) throw new Error("Missing snapshot");
-    clip.researchClip.loggedSelection.exportEndMs = 100;
+    const pin = clip?.type === "visual_only" ? transcriptResearchClipV2(clip.researchClip) : undefined;
+    if (!pin) throw new Error("Missing snapshot");
+    pin.loggedSelection.exportEndMs = 100;
     const badPath = temporaryFile("invalid-research-v2.json", JSON.stringify(broken));
     const refused = run(badPath);
     expect(refused.status).toBe(1);

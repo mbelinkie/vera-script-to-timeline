@@ -1,6 +1,7 @@
 /* r36 excerptStyle clamps narrated headlines to two lines. The lift records
    display: flow-root but omits the clamp; restore it for both roles. Visual-only
-   footage instead shows the full transcript, so leave those variants alone. */
+   footage instead shows the full transcript, so leave those variants alone.
+   Sorting's expanded read-only row also shows the full headline. */
 #z20-script [data-z31-footage][data-df-lift="z31-footage-narrated"] [data-df-node="0.1.1.0"],
 #z20-script [data-z31-footage][data-df-lift="z31-footage-viewer-narrated"] [data-df-node="0.1.1.0"] {
   display: -webkit-box;
@@ -11,7 +12,7 @@
 
 /* r36 cardStyle indents only a cutaway (30 px, or 22 px at 1024 x 768). The narrated
    lifts were captured from one, so every other footage card drops that margin. */
-#z20-script [data-z31-footage]:not([data-z31-cutaway]) {
+:is(#z20-script, [data-z56-detail]) [data-z31-footage]:not([data-z31-cutaway]) {
   margin-left: 0;
 }
 
@@ -106,4 +107,11 @@
 /* One tip at a time: the approximate-times mark's own sentence (#1984) wins over the card's note. */
 #z20-script [data-z31-footage][data-z31-unwired][data-z31-row]:has([data-approximate-times][tabindex]:is(:hover, :focus))::after {
   display: none;
+}
+
+/* #2570: the standalone writer/viewer and comment lifts share the narrated sound typography. */
+#z20-script [data-z31-footage] [data-z31-sound] {
+  display: block;
+  color: #5b626c;
+  font: 400 11.5px/1.35 ui-monospace, Menlo, monospace;
 }

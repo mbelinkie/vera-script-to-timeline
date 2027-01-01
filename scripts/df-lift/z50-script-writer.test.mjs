@@ -3,16 +3,61 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
-import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
+import { captureStillCredit, stillCreditFor } from "../../packages/project-service-host/browser/next/z32-still-credit.js";
+import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop, captureLibraryGap } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
-import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
+import { captureSavedPlacement, captureStashGroupPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { captureSelection, captureRowTransform, captureStashSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { captureGap } from "../../packages/project-service-host/browser/next/z20-gap-model.js";
 import { subscribePresentation, paintPresentationControls } from "../../packages/project-service-host/browser/next/youtube-footage-entry.js";
 
 const projectId = "11111111-2222-4333-8444-555555555555";
 const row = (id, text) => ({ id, type: "narration", state: "active", text });
 const doc = (...rows) => ({ projectId, activeDraft: { blocks: rows } });
+
+test("#2519 credit rebases only across this writer's exact typing with unchanged occurrence", async () => {
+  for (const scenario of ["typing", "non-typing", "changed payload", "changed placement", "wrong draft"]) {
+    const slot = { id: "slot", kind: "content", version: 1, relation: { kind: "sequential" },
+      payload: { kind: "visual", pictureKind: "image", payloadId: "still", researchStill: { credit: "Archive" } } };
+    const mounted = { projectId, id: "document", activeDraft: { id: "draft", blocks: [
+      { ...row("r1", "Before"), version: 1, primaryVisualSequence: { id: "sequence", version: 1, slots: [slot] } },
+    ] } };
+    const basis = captureStillCredit(mounted, "r1", "slot", "still");
+    const fake = host();
+    const w = createScriptWriter({ projectId, head: { document: mounted, revision: 4, digest: "initial" },
+      headers: {}, newId: () => "mutation", request: async (path, init) => {
+        if (path !== "/authoring/command") return fake.request(path, init);
+        const body = JSON.parse(init.body);
+        const next = structuredClone(body.document), nextRow = next.activeDraft.blocks[0];
+        assert.equal(body.command.kind, "edit_narration_text");
+        nextRow.text = "Before!";
+        nextRow.version++;
+        nextRow.primaryVisualSequence.version++;
+        nextRow.primaryVisualSequence.slots[0].version++;
+        if (scenario === "changed payload") nextRow.primaryVisualSequence.slots[0].payload.researchStill.title = "Different";
+        if (scenario === "changed placement") {
+          nextRow.unattachedVisuals = [{ slotId: "slot", version: 2, payload: slot.payload }];
+          nextRow.primaryVisualSequence.slots = [];
+        }
+        if (scenario === "wrong draft") next.activeDraft.id = "other";
+        return { ok: true, json: async () => ({ ok: true, document: next }) };
+      } });
+    assert.equal((await w.edit("r1", "Before", "Before!", { typing: scenario !== "non-typing" })).ok, true);
+    await w.settled();
+    const current = w.read().document;
+    assert.equal(stillCreditFor(current, basis, true), null, scenario);
+    const refreshed = await w.stillCreditBasis(mounted, basis, true);
+    if (scenario === "typing") {
+      assert.deepEqual(refreshed, captureStillCredit(current, "r1", "slot", "still"));
+      assert.equal(refreshed.sequenceVersion, 2);
+      assert.deepEqual(stillCreditFor(current, refreshed, true),
+        { kind: "set_research_still_credit", blockId: "r1", slotId: "slot", payloadId: "still", show: true });
+      assert.equal(await w.stillCreditBasis(mounted, { ...basis, slotVersion: 99 }, true), null);
+    } else assert.equal(refreshed, null, scenario);
+    assert.equal(fake.calls.length, 1, "basis capture must not write anything");
+  }
+});
 
 // A fake Authoring host: /authoring/command splices the row text exactly as
 // edit_narration_text does for plain words; PUT /document stores and counts.
@@ -245,7 +290,7 @@ const dragId = n => "aaaaaaaa-bbbb-4ccc-8ddd-" + String(n).padStart(12, "0");
 const dragPicture = n => ({ kind: "visual", payloadId: dragId(n), pictureKind: "footage",
   source: { kind: "test", name: "real picture" }, selectedSourceRange: { startFrame: 12, endFrame: 45 } });
 const dragRow = n => ({ id: dragId(n), type: "narration", state: "active", version: 4, text: "alpha alpha",
-  tokens: [{ id: dragId(n + 10), startOffset: 0, endOffset: 5 }, { id: dragId(n + 20), startOffset: 6, endOffset: 11 }],
+  tokens: [{ id: dragId(n + 10), value: "alpha", startOffset: 0, endOffset: 5 }, { id: dragId(n + 20), value: "alpha", startOffset: 6, endOffset: 11 }],
   primaryVisualSequence: { id: dragId(n + 30), version: 7, slots: [] } });
 function dragFixture() {
   const a = dragRow(1), b = dragRow(2);
@@ -356,14 +401,46 @@ test("DF-53 revalidates a drop after a queued edit advances its destination", as
   assert.equal(calls.length, 2); // typing only
   assert.equal(w.read().undo.length, 1);
 });
+test("Library gap picker prepares once, saves once, and refuses an obsolete confirmation", async () => {
+  const f = dragFixture(), destination = { sectionId: null, afterRowId: f.a.id, beforeRowId: f.b.id };
+  const intent = { kind: "library-gap", source: f.copy.source, target: captureLibraryGap(f.document, destination) };
+  let current = true;
+  const { w, calls } = dragWriter(f, (body, path) => {
+    assert.equal(path, "/authoring/research-insert");
+    assert.deepEqual(body.placement, { kind: "gap", destination });
+    const next = structuredClone(body.document);
+    next.activeDraft.blocks.splice(1, 0, { id: dragId(130), type: "visual_only", payload: dragPicture(131),
+      researchClip: { researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: f.item.clipVersion } });
+    next.rowEditRevision++;
+    return success(next);
+  });
+  current = false;
+  assert.equal((await w.drag(intent, null, { current: () => current })).ok, false);
+  assert.equal(calls.length, 0);
+  current = true;
+  const result = await w.drag(intent, null, { current: () => current });
+  assert.equal(result.ok, true);
+  assert.equal(result.use.placementId, dragId(130));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(w.read().undo, [{ label: "Add footage" }]);
+  assert.equal((await w.drag(intent)).ok, false); // the first insertion split the gap
+  assert.equal(calls.length, 2);
+  await w.undo(); await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+});
+
 test("DF-53 selected and waiting Library copies send only exact authorized identity, one save and independent history", async () => {
   for (const kind of ["copy", "unattached"]) {
     const f = dragFixture();
     const { w, calls } = dragWriter(f, (body, path) => {
       assert.equal(path, "/authoring/research-insert");
       const next = structuredClone(body.document), b = next.activeDraft.blocks[1];
-      b.unattachedVisuals = [{ slotId: dragId(120), payload: { ...dragPicture(121),
-        researchClip: { researchProjectId: body.researchProjectId, clipId: body.clipId, clipVersion: body.clipVersion } } }];
+      const payload = { ...dragPicture(121), researchClip: { researchProjectId: body.researchProjectId, clipId: body.clipId, clipVersion: body.clipVersion } };
+      if (kind === "unattached") b.unattachedVisuals = [{ slotId: dragId(120), payload }];
+      else b.primaryVisualSequence.slots = [
+        { id: dragId(122), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval", payload: { kind: "on_camera" } },
+        { id: dragId(120), kind: "content", relation: { kind: "sequential" }, boundaryBefore: { kind: "spoken_word", anchor: { blockId: b.id, tokenId: dragId(22), affinity: "before", quotedWord: "alpha" } }, playoutPolicy: "match_structural_interval", payload },
+      ];
       b.version++; next.rowEditRevision++;
       return success(next);
     });
@@ -673,11 +750,16 @@ const placementBefore = { projectId, id: "script-1", schemaVersion: "script-docu
 const placementGap = { sectionId: null, afterRowId: "r1", beforeRowId: "r2" };
 const placementFocus = { undoFocus: { selector: "#saved-more" }, redoFocus: { selector: "#undo" } };
 
-function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings } = {}) {
+function placementWriter({ mode = "ok", copy = false, delay, saveFails = false, warnings, group = false } = {}) {
   const before = structuredClone(placementBefore);
+  if (group) {
+    before.stash[0].rows.push(row("saved2", "second saved row"));
+    before.stashGroups = [{ id: "group-1", rowIds: ["saved", "saved2"] }];
+  }
   const after = structuredClone(before);
-  after.activeDraft.blocks.splice(1, 0, { ...before.stash[0].rows[0], id: copy ? "server-copy" : "saved" });
+  after.activeDraft.blocks.splice(1, 0, ...before.stash[0].rows.map(item => ({ ...item, id: copy ? "server-copy" : item.id })));
   if (!copy) after.stash = [];
+  if (group) delete after.stashGroups;
   const calls = [];
   let serverRevision = 4, serverDocument = before;
   const reply = (status, value) => ({ ok: status >= 200 && status < 300, status, json: async () => value });
@@ -888,7 +970,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, measuredComment, primary = false, onChange, onPresentation, onAcquisition, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -959,10 +1041,14 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
     assert.equal(command.payloadId, payload(r).payloadId);
     assert.equal(command.expectedSlotVersion, r.primaryVisualSequence?.slots[0].version ?? null);
     assert.equal(command.expectedSequenceVersion, r.primaryVisualSequence?.version ?? null);
+    if (body.acquisition && onAcquisition) {
+      const observation = await onAcquisition(body, init.signal);
+      if (observation) return response(observation);
+    }
     const previous = state(saved, r.id) ?? { capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
     payload(r).youtubePresentation = command.edit.kind === "set_authored"
       ? { ...previous, frames: command.edit.frames, groups: command.edit.groups }
-      : { ...previous, enabled: command.edit.enabled };
+      : { ...previous, enabled: command.edit.enabled, ...(command.edit.enabled && measuredComment && { topComment: measuredComment }) };
     if (r.primaryVisualSequence) { r.primaryVisualSequence.version++; r.primaryVisualSequence.slots[0].version++; }
     else r.version++;
     saved.rowEditRevision++; revision++;
@@ -1102,6 +1188,176 @@ test("unavailable projection is not retried on the same head and a removed owner
   } finally { s.dispose(); }
 });
 
+const acquisitionProjection = value => value.saved ? value : { ...value, canEnable: false, canAcquireCapture: true,
+  captureStatus: "selection_unavailable" };
+const captureJob = "capture-job";
+const captureCalls = calls => calls.filter(call => call.path === "/authoring/youtube-presentation");
+
+test("explicit watch capture is pending outside the writer queue, saves once when ready and has ordinary Undo/Redo", async () => {
+  const stages = [];
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return { status: "pending", jobId: captureJob };
+      if (body.acquisition.kind === "status") return { status: "ready", jobId: captureJob, warningCodes: [] };
+      assert.deepEqual(body.acquisition, { kind: "finalize", jobId: captureJob, acknowledgeWarnings: false });
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal(captureCalls(calls).length, 0);
+  const initial = structuredClone(w.read().document);
+  const result = w.togglePresentation(c, projection, true, null, { onProgress: stage => stages.push(stage) });
+  await flushPresentation();
+  // A pending capture must not even enter the writer queue.
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.deepEqual(w.read().document, initial);
+  assert.deepEqual(w.read().undo, []);
+  assert.deepEqual(stages, ["pending"]);
+  assert.equal((await result).ok, true);
+  assert.deepEqual(stages, ["pending", "saving"]);
+  const writes = captureCalls(calls);
+  assert.deepEqual(writes.map(call => call.body.acquisition.kind), ["begin", "status", "finalize"]);
+  for (const { body } of writes) {
+    const { acquisition: _step, ...basis } = body;
+    const { acquisition: _first, ...original } = writes[0].body;
+    assert.deepEqual(basis, original);
+  }
+  assert.equal(state("v1").enabled, true);
+  assert.equal(state("v2"), undefined);
+  assert.equal(w.read().undo.length, 1);
+  assert.deepEqual(w.read().document.activeDraft.blocks[2], initial.activeDraft.blocks[2]);
+  assert.equal((await w.undo()).ok, true);
+  assert.equal(state("v1").enabled, false);
+  assert.equal((await w.redo()).ok, true);
+  assert.equal(state("v1").enabled, true);
+  assert.equal(captureCalls(calls).filter(c => c.body.acquisition).length, 3);
+  assert.equal(calls.filter(c => c.method === "PUT").length, 0);
+});
+
+test("named refusal leaves plain footage and a new explicit retry gets a fresh gesture", async () => {
+  let failed = true;
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return failed
+        ? { status: "failed", jobId: captureJob, reason: "youtube_consent_required" }
+        : { status: "ready", jobId: "retry-job", warningCodes: [] };
+    } });
+  const c = card("v1"), projection = await w.presentation(c), initial = structuredClone(w.read().document);
+  const refused = await w.togglePresentation(c, projection, true);
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /consent.*Footage is unchanged.*try again/);
+  assert.deepEqual(w.read().document, initial);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(captureCalls(calls).length, 1);
+  failed = false;
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, true);
+  const writes = captureCalls(calls);
+  assert.notEqual(writes[0].body.clientMutationId, writes[1].body.clientMutationId);
+  assert.equal(writes[1].body.clientMutationId, writes[2].body.clientMutationId);
+  assert.equal(state("v1").enabled, true);
+});
+
+test("a disposed, edited or superseded capture cannot finalize a late ready response", async () => {
+  for (const cause of ["disposed", "edited", "superseded"]) {
+    let finish, current = true;
+    const controller = new AbortController();
+    const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+      onAcquisition: body => {
+        assert.equal(body.acquisition.kind, "begin", "a cancelled capture must not issue a follow-up request");
+        assert.equal(finish, undefined, "only one pending acquisition is allowed");
+        return new Promise(resolve => { finish = resolve; });
+      } });
+    const c = card("v1"), projection = await w.presentation(c);
+    const result = w.togglePresentation(c, projection, true, null, { signal: controller.signal, current: () => current });
+    await flushPresentation();
+    assert.equal(typeof finish, "function");
+    if (cause === "disposed") controller.abort();
+    else if (cause === "superseded") current = false;
+    else {
+      await w.edit("r1", "before", "after");
+      await w.settled();
+      assert.equal(w.read().document.activeDraft.blocks[0].text, "after");
+    }
+    finish({ status: "ready", jobId: captureJob, warningCodes: [] });
+    assert.equal((await result).ok, false);
+    assert.equal(captureCalls(calls).length, 1);
+    assert.equal(state("v1"), undefined);
+    assert.equal(state("v2"), undefined);
+    assert.equal(w.read().undo.length, cause === "edited" ? 1 : 0);
+  }
+});
+
+test("closing the footage through edits invalidates a pending acquisition", async () => {
+  let finish;
+  const s = await livePresentation({ onPresentation: acquisitionProjection,
+    onAcquisition: body => {
+        assert.equal(body.acquisition.kind, "begin", "a cancelled capture must not issue a follow-up request");
+        assert.equal(finish, undefined, "only one pending acquisition is allowed");
+        return new Promise(resolve => { finish = resolve; });
+      } });
+  try {
+    await flushPresentation();
+    const c = s.card("v1");
+    const result = s.edits.togglePresentation(c, await s.w.presentation(c), true);
+    await flushPresentation();
+    assert.equal(typeof finish, "function");
+    s.edits.closeFootage();
+    finish({ status: "ready", jobId: captureJob, warningCodes: [] });
+    assert.equal((await result).ok, false);
+    assert.equal(captureCalls(s.calls).length, 1);
+    assert.equal(s.state("v1"), undefined);
+    assert.deepEqual(s.w.read().undo, []);
+  } finally { s.dispose(); }
+});
+
+test("capture save refuses a corrupt sibling receipt and creates no undo step", async () => {
+  const { w, card, state } = presentationFixture({ onPresentation: acquisitionProjection, corruptReceipt: "sibling",
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return { status: "ready", jobId: captureJob };
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, false);
+  assert.equal(state("v1"), undefined);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(w.read().writable, false);
+});
+
+test("review-required capture requires explicit acknowledgement; reusable capture uses ordinary save", async () => {
+  let mode = "review_required";
+  const { w, calls, card, state } = presentationFixture({ onPresentation: acquisitionProjection,
+    onAcquisition(body) {
+      if (body.acquisition.kind === "begin") return mode === "reusable" ? { status: mode } :
+        { status: mode, jobId: captureJob, warningCodes: ["blocked_requests"], preview: { mimeType: "image/png", base64: "AA==" } };
+      assert.equal(body.acquisition.acknowledgeWarnings, true);
+    } });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal((await w.togglePresentation(c, projection, true)).ok, false);
+  assert.equal(state("v1"), undefined);
+  assert.equal(captureCalls(calls).length, 1);
+  assert.equal((await w.togglePresentation(c, projection, true, null, { review: async value => {
+    assert.deepEqual(value.warningCodes, ["blocked_requests"]);
+    return true;
+  } })).ok, true);
+  assert.equal(state("v1").enabled, true);
+  assert.equal((await w.undo()).ok, true);
+  mode = "reusable";
+  const second = card("v2");
+  assert.equal((await w.togglePresentation(second, await w.presentation(second), true)).ok, true);
+  assert.equal(state("v2").enabled, true);
+  assert.equal(captureCalls(calls).at(-1).body.acquisition, undefined);
+});
+
+test("projection enables the explicit checkbox without initiating acquisition", async () => {
+  const s = await livePresentation({ onPresentation: acquisitionProjection });
+  try {
+    await flushPresentation();
+    assert.equal(s.controls.toggle.disabled, false);
+    assert.equal(s.controls.toggle.checked, false);
+    assert.equal(s.controls.edit.disabled, true);
+    assert.match(s.controls.summary.textContent, /Check to capture page/);
+    assert.equal(captureCalls(s.calls).length, 0);
+  } finally { s.dispose(); }
+});
+
 test("trusted toggle is one dedicated save and mixed typing Undo/Redo retains initialized pins", async () => {
   const { w, calls, card, state } = presentationFixture();
   await w.edit("r1", "before", "before!");
@@ -1198,6 +1454,28 @@ test("saved authored data survives disable, deletion Undo and re-enable", async 
   assert.deepEqual(state("v1"), { ...initialState, enabled: false });
   assert.equal((await w.undo()).ok, true);
   assert.deepEqual(state("v1"), initialState);
+});
+
+test("Redo can turn off an older page that picked up a comment measurement during Undo", async () => {
+  const initialState = { enabled: true, capture: { revisionId: "capture-revision" }, template: { id: "template" },
+    frames: [{ id: "camera" }], groups: [{ id: "highlight" }] };
+  const topComment = { revisionId: "capture-revision", x: 32, y: 1750, width: 1200, height: 324, textRight: 968 };
+  const { w, card, state, calls } = presentationFixture({ initialState, measuredComment: topComment });
+  const target = card("v1");
+  const projection = await w.presentation(target);
+  assert.deepEqual(projection.saved, initialState);
+  assert.equal(calls.length, 1);
+  assert.equal((await w.togglePresentation(target, projection, false)).ok, true);
+  assert.deepEqual(state(), { ...initialState, enabled: false });
+  for (let cycle = 0; cycle < 2; cycle++) {
+    assert.equal((await w.undo()).ok, true);
+    assert.deepEqual(state(), { ...initialState, topComment });
+    const redo = await w.redo();
+    assert.equal(redo.ok, true, redo.message);
+    assert.deepEqual(state(), { ...initialState, topComment, enabled: false });
+  }
+  assert.equal(calls.filter(c => c.path === "/authoring/youtube-presentation").length, 5);
+  assert.equal(calls.filter(c => c.method === "PUT").length, 0);
 });
 
 test("real occurrence trim route uses exact basis and ordinary one-save history", async () => {
@@ -1618,7 +1896,7 @@ for (const failure of ["lost response", "invalid receipt"]) {
 }
 
 const quoteUuid = n => "00000000-0000-4000-8000-" + String(n).padStart(12,"0");
-function quoteWriter({ refusal, failSave = false, corrupt, hold, started } = {}) {
+function quoteWriter({ refusal, unavailableTemplate, failSave = false, corrupt, hold, started } = {}) {
   const r = { id: quoteUuid(1), type:"narration",state:"active",text:"First. Next.",
     version: 2, primaryVisualSequence:{id:quoteUuid(2),version:3},
     tokens:[{id:quoteUuid(3),value:"First.",startOffset:0,endOffset:6},
@@ -1642,6 +1920,7 @@ function quoteWriter({ refusal, failSave = false, corrupt, hold, started } = {})
       const body=JSON.parse(init.body); calls.push({path,body,method:init.method,headers:init.headers});
       if(init.method==="POST"){
         started?.(); if(hold) await hold;
+        if (unavailableTemplate) return {ok:false,status:409,json:async()=>({error:"quote_template_unavailable"})};
         return {ok:true,json:async()=>refusal?{ok:false,diagnostics:[{message:"Quote refused"}]}:{ok:true,document:next}};
       }
       if(failSave){failSave=false;return {ok:false,status:503};}
@@ -1945,7 +2224,7 @@ test("edits.action forwards guarded intent and publishes only a saved receipt", 
 const gapClip = (id, version = 1) => ({ id, version, type: "visual_only",
   payload: { kind: "visual", pictureKind: "clip", audioPolicy: "mute" } });
 const gapDestination = { sectionId: null, afterRowId: "a", beforeRowId: "b" };
-function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, saveReceipt } = {}) {
+function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, saveReceipt, projection } = {}) {
   const document = initial ?? { projectId, id: "doc-gap", schemaVersion: "script-document/v2",
     rowEditRevision: 17, activeDraft: { blocks: [gapClip("a", 2), gapClip("b", 3)], supportingItems: [] } };
   let saved = structuredClone(document), revision = 4, count = 0;
@@ -1965,6 +2244,11 @@ function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, s
         const receipt = { revision, digest: placementDigest(revision) };
         return { ok: true, json: async () => saveReceipt?.(receipt) ?? receipt };
       }
+      if (path === "/authoring/projection") {
+        assert.deepEqual(body.document, saved);
+        assert.equal(body.includeTransitionMenu, true);
+        return { ok: true, json: async () => structuredClone(projection) };
+      }
       assert.equal(path, "/authoring/command");
       const { command, document: prior } = body;
       await beforePost?.(command);
@@ -1983,6 +2267,15 @@ function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, s
         }
       } else if (command.kind === "fixture_change") {
         command.change === "version" ? blocks[0].version++ : blocks.splice(1, 0, gapClip("x"));
+      } else if (command.kind === "set_transition_menu") {
+        assert.deepEqual(prior, saved);
+        assert.equal(body.expectedRowEditRevision, prior.rowEditRevision ?? 0);
+        next.scriptSettings = { ...prior.scriptSettings, transitionMenu: command.menu };
+        const cuts = new Set(command.removals.flatMap(removal => removal.actions.map(action => action.transitionId)));
+        if (cuts.size) {
+          next.rowTransitions = next.rowTransitions.filter(intent => !cuts.has(intent.id));
+          if (!next.rowTransitions.length) delete next.rowTransitions;
+        }
       } else {
         assert.deepEqual(prior, saved, "transition must use acknowledged head");
         assert.equal(body.expectedRowEditRevision, prior.rowEditRevision ?? 0);
@@ -1990,8 +2283,10 @@ function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, s
         assert.equal(command.expectedToVersion, blocks.find(row => row.id === command.toRowId).version);
         if (command.kind === "add_row_transition") {
           (next.rowTransitions ??= []).push({ id: command.transitionId, fromRowId: command.fromRowId,
-            toRowId: command.toRowId, state: "active", effect: "Cross Dissolve",
-            settings: { durationFrames: 8, alignment: "center" } });
+            toRowId: command.toRowId, state: "active", effect: command.choice?.menuId === "resolve/native/simple/13" ? "Edge Wipe" : "Cross Dissolve",
+            settings: command.choice?.settings ?? { durationFrames: 8, alignment: "center" } });
+        } else if (command.kind === "edit_row_transition") {
+          next.rowTransitions.find(intent => intent.id === command.transitionId).settings = command.settings;
         } else {
           assert.equal(command.kind, "remove_row_transition");
           next.rowTransitions = next.rowTransitions.filter(intent => intent.id !== command.transitionId);
@@ -2334,4 +2629,737 @@ test("spelling correction uses the normal queued edit and exactly one isolated u
   assert.equal((await w.redo()).ok, true);
   await w.settled();
   assert.equal(w.read().document.activeDraft.blocks[0].text, "hello");
+});
+
+const s18Cross = "resolve/native/simple/cross-dissolve";
+const s18Wipe = "resolve/native/simple/13";
+const s18Settings = { durationFrames: 24, alignment: "center", angle: 180 };
+const s18Projection = { transitionMenuEditable: false, projectTransitions: { entries: [{ id: s18Wipe, startingDurationFrames: 24 }], defaults: {} }, transitionMenu: {
+  inMenu: [{ id: s18Wipe, descriptor: { effect: "Edge Wipe" }, choices: [
+    { placement: "adjacent", availability: { available: true }, settings: s18Settings },
+  ] }], outsideMenu: [{ id: s18Cross, descriptor: { effect: "Cross Dissolve" } }],
+} };
+
+test("S18 explicit chooser uses the projected ID, exact qualified Edge Wipe values, and one Undo", async () => {
+  const { w, calls, target, document } = gapWriter({ projection: s18Projection });
+  const capture = target(), review = await w.transitionContext(capture);
+  assert.ok(review);
+  assert.equal(calls.length, 1);
+  const id = calls[0].body.transitionDivider.transitionId;
+  const result = await w.gapAction(capture, "add_row_transition", { review, menuId: s18Wipe });
+  assert.equal(result.ok, true);
+  assert.equal(calls[1].body.command.transitionId, id);
+  assert.deepEqual(calls[1].body.command.choice, { menuId: s18Wipe, settings: s18Settings });
+  assert.deepEqual(w.read().document.rowTransitions[0].settings, s18Settings);
+  assert.equal(w.read().undo.length, 1);
+  await w.undoAction(result.undoToken); await w.settled();
+  assert.deepEqual(w.read().document, document);
+});
+
+test("S18 stale or unoffered choice never sends a command", async () => {
+  const { w, calls, target } = gapWriter({ projection: s18Projection });
+  const capture = target(), review = await w.transitionContext(capture);
+  assert.equal((await w.gapAction(capture, "add_row_transition", { review, menuId: s18Cross })).ok, false);
+  assert.equal(calls.length, 1);
+  await w.action({ kind: "fixture_change", change: "version" }, "Fixture edit");
+  await w.settled();
+  assert.equal((await w.gapAction(capture, "add_row_transition", { review, menuId: s18Wipe })).ok, false);
+  assert.equal(calls.length, 3);
+});
+
+test("S18 modern occurrence writer cannot initiate legacy project menu mutations", async () => {
+  const { w, calls } = gapWriter({ projection: s18Projection });
+  assert.equal(w.transitionMenuAction, undefined);
+  assert.equal(calls.length, 0);
+});
+
+test("S18 occurrence edit rejects an unrelated receipt mutation, then saves exact reviewed values", async () => {
+  const initial = { projectId, id: "doc-gap", schemaVersion: "script-document/v2", rowEditRevision: 17,
+    activeDraft: { blocks: [gapClip("a", 2), gapClip("b", 3)], supportingItems: [] },
+    rowTransitions: [{ id: "one", fromRowId: "a", toRowId: "b", effect: "Cross Dissolve", state: "active",
+      settings: { durationFrames: 12, alignment: "center" } }] };
+  const settings = { durationFrames: 10, alignment: "center" };
+  const projection = { transitionMenuEditable: false, transitionEditSettings: initial.rowTransitions[0].settings,
+    transitionMenu: { inMenu: [{ id: s18Cross, recoveries: [settings] }], outsideMenu: [] } };
+  for (const corrupt of [true, false]) {
+    const { w, calls, target } = gapWriter({ initial, projection, mutate: next => {
+      if (corrupt) next.activeDraft.blocks[0].version++;
+    } });
+    const capture = target(), review = await w.transitionContext(capture);
+    const result = await w.gapAction(capture, "edit_row_transition", { review, settings });
+    assert.equal(result.ok, !corrupt);
+    if (corrupt) {
+      assert.equal(calls.length, 2);
+      assert.deepEqual(w.read().document, initial);
+      assert.equal(w.read().undo.length, 0);
+    } else {
+      assert.deepEqual(w.read().document.rowTransitions[0].settings, settings);
+      await w.undoAction(result.undoToken); await w.settled();
+      assert.deepEqual(w.read().document, initial);
+    }
+  }
+});
+
+test("#2251 selected row transform uses the queued canonical command, one saved Undo/Redo, and refuses stale or read-only work", async () => {
+  const f = dragFixture();
+  const source = f.a, target = f.b;
+  const snapshot = captureSelection(f.document, { rowId: source.id, text: source.text, selection: { start: 6, end: 11 } });
+  const intent = captureRowTransform(f.document, snapshot, "joinnext");
+  const candidate = structuredClone(f.document);
+  const [a, b] = candidate.activeDraft.blocks;
+  const moved = a.tokens.pop();
+  a.text = "alpha";
+  b.text = "alpha alpha alpha";
+  b.tokens = [{ ...moved, startOffset: 0, endOffset: 5 },
+    ...b.tokens.map(token => ({ ...token, startOffset: token.startOffset + 6, endOffset: token.endOffset + 6 }))];
+  a.version++; b.version++;
+  const { w, calls } = dragWriter(f, body => {
+    assert.deepEqual(body.command, { kind: "join_rows", rowId: source.id, direction: "next",
+      destinationRowId: target.id, words: { startTokenId: moved.id, endTokenId: moved.id } });
+    return success(candidate);
+  });
+  const result = await w.selectedRowTransform(intent);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.focus, { rowId: target.id, offset: 0 });
+  assert.equal(calls[0].path, "/authoring/command");
+  assert.equal(calls[1].method, "PUT");
+  assert.deepEqual(w.read().document, candidate);
+  assert.deepEqual(w.read().undo, [{ label: "Join to next row" }]);
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.deepEqual(w.read().document, candidate);
+  const count = calls.length;
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls.length, count, "a stale range sends no command");
+  w.dispose();
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls.length, count, "a closed writer sends no command");
+
+  const stale = dragFixture();
+  stale.b.version++;
+  const blocked = dragWriter(stale, () => { throw new Error("must not prepare a command"); });
+  assert.equal((await blocked.w.selectedRowTransform(intent)).ok, false);
+  assert.equal(blocked.calls.length, 0, "changed destination is refused before preparation");
+
+  const refusal = dragWriter(f, () => ({ ok: false, diagnostics: [{ message: "A transition is between these rows." }] }));
+  assert.equal((await refusal.w.selectedRowTransform(intent)).message, "A transition is between these rows.");
+  assert.equal(refusal.calls.length, 1);
+  assert.deepEqual(refusal.w.read().document, f.document);
+  assert.deepEqual(refusal.w.read().undo, []);
+});
+
+test("#2251 live role refusal prevents preparation or commit even if access changes during preparation", async () => {
+  const f = dragFixture();
+  const snapshot = captureSelection(f.document, { rowId: f.a.id, text: f.a.text, selection: { start: 6, end: 11 } });
+  const intent = captureRowTransform(f.document, snapshot, "joinnext");
+  const head = { document: f.document, revision: 4, digest: "initial" };
+  let writable = false, calls = 0, commits = 0;
+  const live = {
+    state: () => ({ writable, save: "saved", settled: true, revision: head.revision, digest: head.digest }),
+    document: () => head.document, labels: () => [], acknowledged: async () => true,
+    commit: () => { commits++; return true; },
+  };
+  const w = createScriptWriter({ projectId, head, live, headers: {}, request: async () => {
+    calls++;
+    writable = false;
+    const next = structuredClone(head.document);
+    next.activeDraft.blocks[0].version++;
+    return { ok: true, json: async () => success(next) };
+  } });
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls, 0);
+  writable = true;
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls, 1);
+  assert.equal(commits, 0);
+  assert.deepEqual(w.read().document, f.document);
+  assert.deepEqual(w.read().undo, []);
+});
+
+test("direct group Restore uses one atomic group command and one verified Undo/Redo step", async () => {
+  const { w, before, after, calls } = placementWriter({ group: true });
+  const intent = { ...captureStashGroupPlacement(before, "group-1", placementGap), kind: "place_stash_group" };
+  assert.deepEqual(intent.rowIds, ["saved", "saved2"]);
+  const partial = { ...intent, rowIds: ["saved"] };
+  assert.equal((await w.placement(partial, "Restore group", placementFocus)).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal((await w.placement(intent, "Restore group", placementFocus)).ok, true);
+  assert.deepEqual(calls[0].body.operation, { kind: "place_stash_group", groupId: "group-1", destination: placementGap });
+  assert.deepEqual(w.read().document, after);
+  assert.deepEqual(w.read().undo, [{ label: "Restore group" }]);
+  assert.deepEqual((await w.undo()).focus, placementFocus.undoFocus);
+  await w.settled();
+  assert.deepEqual(w.read().document, before);
+  assert.deepEqual((await w.redo()).focus, placementFocus.redoFocus);
+  await w.settled();
+  assert.deepEqual(w.read().document, after);
+});
+
+test("direct Restore cannot write during the history restore lock", async () => {
+  const { w, before, calls } = placementWriter();
+  const intent = captureSavedPlacement(before, "restore_stash_rows", ["saved"], placementGap);
+  assert.equal(w.beginRestore({ projectId, documentId: before.id, revision: 4, digest: placementDigest(4) }, {}), true);
+  assert.equal((await w.placement(intent, "Restore saved")).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal(w.read().undo.length, 0);
+});
+
+test("#2249 an unavailable configured quote template has a specific refusal and cannot save", async () => {
+  const { w, card, calls, target, document } = quoteWriter({ unavailableTemplate: true });
+  const result = await w.placeQuote(card, await target());
+  assert.equal(result.ok, false);
+  assert.equal(result.message, "The saved quote template is unavailable. New quotes cannot use it.");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(w.read().document, document);
+  assert.equal(w.read().undo.length, 0);
+});
+
+test("#2252 the writer sends one exact word cut and one save, Undo restores both, stale/refused cuts never save", async () => {
+  const f = dragFixture();
+  const snapshot = captureSelection(f.document, { rowId: f.a.id, text: f.a.text, selection: { start: 6, end: 11 } });
+  const intent = captureStashSelection(f.document, snapshot);
+  const candidate = structuredClone(f.document);
+  const a = candidate.activeDraft.blocks[0], moved = a.tokens.pop();
+  a.text = "alpha"; a.version++;
+  candidate.stash = [{ id: dragId(101), rows: [{ ...a, id: dragId(102), text: "alpha",
+    tokens: [{ ...moved, startOffset: 0, endOffset: 5 }] }], supportingItems: [] }];
+  const { w, calls } = dragWriter(f, body => {
+    assert.deepEqual(body.command, { kind: "stash_selected_words", rowId: f.a.id,
+      words: { startTokenId: moved.id, endTokenId: moved.id }, bundleId: dragId(101), stashRowId: dragId(102) });
+    return success(candidate);
+  });
+  assert.equal((await w.selectedRowTransform(intent)).ok, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].method, "PUT");
+  assert.deepEqual(calls[1].body.document, candidate);
+  assert.deepEqual(w.read().undo, [{ label: "Stash words" }]);
+  assert.equal((await w.selectedRowTransform(intent)).ok, false);
+  assert.equal(calls.length, 2, "stale selected words never prepare or save again");
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+  assert.equal(calls.length, 3);
+  const refused = dragWriter(f, () => ({ ok: false, diagnostics: [{ message: "An anchor crosses the cut." }] }));
+  assert.equal((await refused.w.selectedRowTransform(intent)).message, "An anchor crosses the cut.");
+  assert.equal(refused.calls.length, 1);
+  assert.deepEqual(refused.w.read().undo, []);
+  assert.deepEqual(refused.w.read().document, f.document);
+  w.dispose(); refused.w.dispose();
+});
+
+test("article presentation uses exact saved word witnesses and one queued Page write with Undo and Redo", async () => {
+  const card = { rowId: "r", occurrenceId: "slot", payloadId: "p" };
+  const pin = { captureId: "capture", revisionId: "capture-revision", rasterDigest: "sha256:raster" };
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "capture",
+    source: { kind: "capture_revision", captureId: pin.captureId, revisionId: pin.revisionId,
+      identity: { rasterDigest: pin.rasterDigest } } };
+  const document = { ...doc({ ...row("r", "The light"), version: 1,
+    primaryVisualSequence: { slots: [{ id: "slot", kind: "content", payload }] } }), id: "document", rowEditRevision: 0 };
+  const digestFor = r => "sha256:" + String(r).repeat(64);
+  let head = { revision: 4, digest: digestFor(4), document };
+  const anchor = { blockId: "r", tokenId: "word", quotedWord: "The", affinity: "before", anchorVersion: 1 };
+  const ref = { tokenId: "word", transcriptVersionId: "document", trackId: "r", trackVersion: 1 };
+  const word = { ordinal: 0, text: "The", ref };
+  const frame = { id: "frame", first: word, last: word, crop: { x: 0, y: 0, width: 1920 }, outgoing: "ease" };
+  const project = () => ({ kind: "article", anchors: [anchor],
+    identity: { projectId, documentId: "document", rowId: "r", rowVersion: 1, payloadId: "p", placementId: "p",
+      revision: head.revision, digest: head.digest, rowEditRevision: head.document.rowEditRevision },
+    saved: { capture: pin, frames: [frame], groups: [] }, capture: { pin },
+    timing: { status: "word", sourceBasis: { holds: [{ text: "The", ref }] } }, resolution: { status: "ready" } });
+  const writes = [];
+  const request = async (path, init) => {
+    if (init.method === "GET") return { ok: true, json: async () => head };
+    const body = JSON.parse(init.body);
+    assert.equal(body.expectedRevision, head.revision);
+    assert.equal(body.expectedDigest, head.digest);
+    assert.equal(body.occurrenceId, "p");
+    if (path.endsWith("/article-presentation")) return { ok: true, json: async () => project() };
+    assert.ok(path.endsWith("/operations"));
+    writes.push(body);
+    const next = structuredClone(head.document);
+    next.rowEditRevision++;
+    const p = next.activeDraft.blocks[0].primaryVisualSequence.slots[0].payload;
+    if (body.command.kind === "undo") delete p.articlePresentation;
+    else p.articlePresentation = body.command.presentation;
+    head = { revision: head.revision + 1, digest: digestFor(head.revision + 1), document: next };
+    return { ok: true, json: async () => ({ revision: head.revision, digest: head.digest }) };
+  };
+  const writer = createScriptWriter({ projectId, head, request, headers: {} });
+  const basis = await writer.articlePresentation(card);
+  assert.ok(basis);
+  const bad = { ...frame, first: { ...word, text: "different" } };
+  assert.equal((await writer.setArticlePresentation(card, basis, [bad], [], "Framing")).ok, false);
+  assert.equal(writes.length, 0);
+  assert.equal((await writer.setArticlePresentation(card, basis, [frame], [], "Framing")).ok, true);
+  assert.deepEqual(writes[0].command.presentation.frames[0].first, anchor);
+  assert.equal(writes[0].command.presentation.captureVersion, pin.revisionId);
+  assert.equal((await writer.setArticlePresentation(card, basis, [frame], [], "Framing")).ok, false);
+  assert.equal(writes.length, 1);
+  assert.equal(writer.articleHistoryAvailable(card, "undo"), true);
+  assert.equal((await writer.undo()).ok, true);
+  assert.equal(writes[1].command.kind, "undo");
+  assert.equal(writer.articleHistoryAvailable(card, "redo"), true);
+  assert.equal((await writer.redo()).ok, true);
+  assert.deepEqual(writes[2].command, writes[0].command);
+});
+
+test("article projection refuses an independently stale head, owner or raster witness", async () => {
+  const { articleProjectionMatches } = await import("../../packages/project-service-host/browser/next/article-presentation-model.js");
+  const pin = { captureId: "capture", revisionId: "saved-revision", rasterDigest: "sha256:raster" };
+  const card = { rowId: "r", occurrenceId: "slot", payloadId: "p" };
+  const payload = { kind: "visual", payloadId: "p", pictureKind: "capture",
+    source: { kind: "capture_revision", captureId: pin.captureId, revisionId: pin.revisionId,
+      identity: { rasterDigest: pin.rasterDigest } } };
+  const document = { ...doc({ ...row("r", "The light"), version: 2,
+    primaryVisualSequence: { slots: [{ id: "slot", kind: "content", payload }] } }), id: "document", rowEditRevision: 3 };
+  const head = { revision: 4, digest: "sha256:" + "4".repeat(64), document };
+  const projection = { kind: "article", identity: { projectId, documentId: document.id, rowId: "r", rowVersion: 2,
+    payloadId: "p", placementId: "p", revision: head.revision, digest: head.digest, rowEditRevision: 3 },
+    saved: { capture: pin }, capture: { pin } };
+  const matches = (candidate, target = card) => articleProjectionMatches(head, projectId, target, candidate);
+  assert.equal(matches(projection), true);
+  for (const [key, value] of Object.entries({ revision: 3, digest: "sha256:" + "3".repeat(64),
+    projectId: "other-project", documentId: "other-document", rowId: "other-row",
+    rowVersion: 1, rowEditRevision: 2, payloadId: "other-payload", placementId: "other-placement" })) {
+    assert.equal(matches({ ...projection, identity: { ...projection.identity, [key]: value } }), false, key);
+  }
+  for (const [key, value] of Object.entries({ captureId: "other-capture", revisionId: "other-revision", rasterDigest: "sha256:other" })) {
+    const wrong = { ...pin, [key]: value };
+    assert.equal(matches({ ...projection, saved: { capture: wrong } }), false, "saved " + key);
+    assert.equal(matches({ ...projection, capture: { pin: wrong } }), false, "picture " + key);
+  }
+  assert.equal(matches(projection, { ...card, occurrenceId: "other-slot" }), false);
+});
+
+test("article shot preview samples eased motion, cuts and early highlight fade-out", async () => {
+  const { sampleArticle } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  const input = { page: { width: 1280 }, use: { startSeconds: 0, endSeconds: 5 },
+    frames: [
+      { crop: { x: -160, y: 0, width: 1600 }, hold: { startSeconds: 0, endSeconds: 1 }, outgoing: "ease" },
+      { crop: { x: 100, y: 50, width: 1000 }, hold: { startSeconds: 3, endSeconds: 5 } },
+    ], groups: [{ onSeconds: 1, offSeconds: 1.2, fadeInSeconds: .4, fadeOutSeconds: .4, boxes: [] }] };
+  assert.deepEqual(sampleArticle(input, 0).crop, input.frames[0].crop);
+  assert.deepEqual(sampleArticle(input, 2).crop, { x: -30, y: 25, width: 1300 });
+  assert.equal(sampleArticle(input, 1.5).crop.width, 1506.25);
+  assert.ok(Math.abs(sampleArticle(input, 1.4).groups[0].opacity - .25) < 1e-9);
+  assert.equal(sampleArticle(input, 2).dimOpacity, 0);
+  input.frames[0].outgoing = "cut";
+  assert.deepEqual(sampleArticle(input, 2).crop, input.frames[0].crop);
+  assert.deepEqual(sampleArticle(input, 3).crop, input.frames[1].crop);
+});
+
+test("article shared controller sends one matched framing and imports a Research highlight", async () => {
+  const { createPresentationEditorController } = await import("../../packages/project-service-host/browser/next/youtube-presentation-editor.js");
+  const track = { transcriptVersionId: "doc", trackId: "row", trackVersion: 1 };
+  const words = [0,1,2,3].map(i => ({ id: "word"+i, text: "word"+i, startSeconds: i, endSeconds: i+1 }));
+  const holds = words.map((word,i) => ({ ref: { ...track, tokenId: word.id }, text: word.text,
+    playerOnset: { numerator: i, denominator: 1 } }));
+  const anchor = i => ({ ref: holds[i].ref, text: holds[i].text, ordinal: i });
+  const pin = { captureId: "capture", revisionId: "version", rasterDigest: "hash" };
+  const frame = { id: "frame", first: anchor(0), last: anchor(0), crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease", preset: "wide", automatic: true };
+  const group = { id: "group", on: anchor(1), boxes: [{ id: "box", x: 10, y: 20, width: 50, height: 40 }], fadeInSeconds: .3, fadeOutSeconds: .3 };
+  const fit = { x: 0, y: 10, width: 640 }, use = { startSeconds: 0, endSeconds: 4 };
+  const projection = { kind: "article", identity: { revision: 1, rowEditRevision: 0 },
+    saved: { enabled: true, capture: pin, template: null, frames: [frame], groups: [group] },
+    capture: { pin, width: 1280, height: 1600 }, captureStatus: "ready", pageWidth: 1280, pageHeight: 1600,
+    timing: { status: "word", sourceBasis: { track, holds } },
+    resolution: { status: "ready", frames: [{ id: frame.id, label: "1", status: "active" }], groups: [{ id: group.id, label: "1", status: "active" }] },
+    timeline: { use, footage: use, words, holds: [{ id: frame.id, startSeconds: 0, endSeconds: 1 }],
+      highlights: [{ id: group.id, startSeconds: 1, endSeconds: 4, status: "active" }] },
+    matchFramings: [{ id: group.id, label: "Highlight 1", crop: fit, groupIds: [group.id] }],
+    savedHighlights: [{ id: "research", name: "Saved", boxes: group.boxes }], framings: [] };
+  const writes = [];
+  let nextId = 0;
+  const controller = createPresentationEditorController({ projection, current: () => true, publish: () => {}, intent: () => {}, close: () => {},
+    newId: () => "new-" + ++nextId,
+    commit: async (before, frames, groups, label) => {
+      writes.push({ frames, groups, label });
+      const next = { ...before, identity: { revision: before.identity.revision + 1, rowEditRevision: before.identity.rowEditRevision + 1 },
+        saved: { ...before.saved, frames, groups }, resolution: { ...before.resolution,
+          groups: groups.map(g => ({ id: g.id, label: "1", status: "active" })) },
+        timeline: { ...before.timeline, highlights: groups.map(g => ({ id: g.id, startSeconds: g.on.ordinal, endSeconds: 4, status: "active" })) } };
+      return { ok: true, projection: next };
+    } });
+  controller.capture("blob:synthetic");
+  controller.viewportCallbacks.onSelect({ kind: "frame", id: "frame" });
+  controller.matchFraming("group");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0].frames[0].crop, fit);
+  assert.deepEqual(writes[0].frames[0].matchedGroupIds, ["group"]);
+  assert.equal(writes[0].frames[0].preset, undefined);
+  controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: "word2" });
+  controller.importHighlight("research");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 2);
+  const imported = writes[1].groups[1];
+  assert.deepEqual(imported.on, anchor(2));
+  assert.notEqual(imported.boxes[0].id, group.boxes[0].id);
+  assert.equal(imported.boxes[0].width, group.boxes[0].width);
+});
+
+test("article estimated preview clock seeks, pauses, resumes and clamps to the requested end", async () => {
+  const { createArticlePreviewClock } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  assert.equal(createArticlePreviewClock({ startSeconds: 2, endSeconds: 2 }), null);
+  const clock = createArticlePreviewClock({ startSeconds: 2, endSeconds: 7 });
+  assert.equal(clock.time, 2);
+  clock.seek(4);
+  clock.play(clock.time, 6);
+  clock.advance(100);
+  clock.advance(600);
+  assert.equal(clock.time, 4.5);
+  clock.pause();
+  clock.advance(1600);
+  assert.equal(clock.time, 4.5);
+  clock.play(clock.time, 6);
+  clock.advance(2000);
+  clock.advance(4000);
+  assert.equal(clock.time, 6);
+  assert.equal(clock.playing, false);
+  clock.seek(100);
+  assert.equal(clock.time, 7);
+  clock.seek(-1);
+  assert.equal(clock.time, 2);
+  clock.play(7, 7);
+  assert.equal(clock.playing, false);
+  clock.seek(NaN);
+  assert.equal(clock.time, 2);
+});
+
+test("article preview painter reuses sampled crop and repaints strongest overlapping highlights last", async () => {
+  const { paintArticleFrame } = await import("../../packages/project-service-host/browser/next/article-presentation-player.js");
+  const calls = [], image = {};
+  const ctx = {
+    fillRect(...args) { calls.push(["fill", this.fillStyle, ...args]); },
+    drawImage(...args) { calls.push(["image", ...args]); },
+    save() { calls.push(["save"]); }, beginPath() {},
+    rect(...args) { calls.push(["rect", ...args]); }, clip() {},
+    restore() { calls.push(["restore"]); },
+  };
+  const input = { page: { width: 1000, height: 1200 },
+    frames: [{ crop: { x: -100, y: 20, width: 1000 }, hold: { startSeconds: 0, endSeconds: 5 } }],
+    groups: [
+      { boxes: [{ x: 50, y: 40, width: 100, height: 20 }], onSeconds: 0, fadeInSeconds: 1 },
+      { boxes: [{ x: 100, y: 40, width: 100, height: 20 }], onSeconds: 0, fadeInSeconds: 2 },
+    ] };
+  paintArticleFrame(ctx, image, input, 1, 1000, 562.5);
+  assert.deepEqual(calls.filter(c => c[0] === "image"), Array(3).fill(["image", image, 100, -20, 1000, 1200]));
+  assert.deepEqual(calls.filter(c => c[0] === "rect"), [["rect", 200, 20, 100, 20], ["rect", 150, 20, 100, 20]]);
+  assert.deepEqual(calls.filter(c => c[0] === "fill" && c[1].startsWith("rgba")).map(c => c[1]), ["rgba(0,0,0,0.55)", "rgba(0,0,0,0.275)", "rgba(0,0,0,0)"]);
+});
+
+function automaticGapFixture({ fail = false, sharedMode = false, staleAttempts = 0,
+  placementRace = null, undoRace = false } = {}) {
+  const f = dragFixture();
+  const rowId = dragId(130), payloadId = dragId(131), mediaReferenceId = dragId(132);
+  const pending = { id: rowId, type: "visual_only", version: 1, researchGapAudioDefaultPending: true,
+    researchClip: { researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: f.item.clipVersion },
+    payload: { kind: "visual", payloadId, pictureKind: "unresolved_visual",
+      source: { kind: "unresolved_visual", description: "Research clip" }, audioPolicy: "mute" },
+    visualOnlyTiming: { kind: "visual_only" } };
+  const destination = { sectionId: null, afterRowId: f.a.id, beforeRowId: f.b.id };
+  const intent = { kind: "library-gap", source: f.copy.source, target: captureLibraryGap(f.document, destination) };
+  const digestFor = rev => "sha256:" + rev.toString(16).padStart(64, "0");
+  let head = { document: f.document, revision: 4, digest: digestFor(4) };
+  const advance = document => { const revision = head.revision + 1; head = { document: structuredClone(document), revision, digest: digestFor(revision) }; };
+  const calls = [], states = [], history = [], inserts = [], puts = [];
+  let mutation = 150, attemptedReceipt;
+  const peerEdit = () => {
+    const typed = structuredClone(head.document);
+    typed.activeDraft.blocks[0].text = "Peer words during placement";
+    typed.rowEditRevision++;
+    advance(typed);
+  };
+  let release, started;
+  const gate = new Promise(resolve => { release = resolve; });
+  const began = new Promise(resolve => { started = resolve; });
+  const response = (value, status = 200) => ({ ok: status === 200, status, json: async () => value });
+  const live = sharedMode ? {
+    state: () => ({ ...head, settled: true, save: "saved", writable: true }),
+    document: () => head.document, labels: () => [], acknowledged: async () => true,
+    commit: (_entry, next) => { advance(next); return true; },
+    settledHead: async () => head, shownHead: async () => head, arrived: async revision => head.revision >= revision, close() {},
+    recordSaved: (label, entry) => history.push({ label, ...entry }),
+  } : undefined;
+  const w = createScriptWriter({ projectId, head, live, headers: {}, libraryCatalog: f.catalog,
+    newId: () => dragId(mutation++), onChange: state => states.push(state),
+    request: async (path, init) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      if (path === "/authoring/research-insert") {
+        inserts.push(body);
+        if (placementRace === "prepare") { placementRace = null; peerEdit(); }
+        const next = structuredClone(body.document);
+        next.activeDraft.blocks.splice(1, 0, structuredClone(pending));
+        next.rowEditRevision++;
+        return response(success(next));
+      }
+      if (path === "/authoring/command") {
+        const { command } = body;
+        assert.equal(command.kind, "set_visual_only_clip_audio_policy");
+        assert.equal(body.expectedRowEditRevision, head.document.rowEditRevision);
+        const next = structuredClone(body.document);
+        const row = next.activeDraft.blocks.find(block => block.id === command.rowId);
+        assert.equal(row.payload.payloadId, command.payloadId);
+        assert.equal(row.payload.audioPolicy, command.expectedPolicy);
+        assert.equal(row.version, command.expectedRowVersion);
+        row.payload.audioPolicy = command.policy;
+        row.version++;
+        next.rowEditRevision++;
+        return response(success(next));
+      }
+      if (init.method === "PUT") {
+        puts.push(body);
+        if (placementRace === "put") { placementRace = null; peerEdit(); return response({ error: "version_conflict" }, 409); }
+        if (undoRace && !body.document.activeDraft.blocks.some(row => row.id === rowId)) {
+          undoRace = false;
+          peerEdit();
+          return response({ error: "version_conflict" }, 409);
+        }
+
+        if (placementRace === "unknown" || placementRace === "lost") {
+          if (placementRace === "lost") {
+            advance(body.document);
+            attemptedReceipt = { ...head, projectId, attribution: { clientMutationId: body.clientMutationId } };
+          }
+          placementRace = "redelivery";
+          throw Error("Lost reply");
+        }
+        if (placementRace === "redelivery") { placementRace = null; return response({ error: "version_conflict" }, 409); }
+        assert.equal(body.expectedRevision, head.revision);
+        advance(body.document);
+        return response({ projectId, clientMutationId: body.clientMutationId, revision: head.revision, digest: head.digest });
+      }
+      if (init.method === "GET") return path.includes("/history/") ?
+        (attemptedReceipt ? response(attemptedReceipt) : response({}, 404)) : response(head);
+      assert.equal(path, "/authoring/research-media");
+      calls.push(body);
+      started(init.signal);
+      await gate;
+      if (fail) return response({ error: "unavailable" }, fail === true ? 422 : fail);
+      if (staleAttempts > 0) {
+        staleAttempts--;
+        const typed = structuredClone(head.document);
+        typed.activeDraft.blocks[0].text = "Edit " + staleAttempts;
+        typed.rowEditRevision++;
+        advance(typed);
+        return response({ error: "research_media_stale" }, 409);
+      }
+      if (init.signal.aborted || body.expectedRevision !== head.revision) return response({ error: "research_media_stale" }, 409);
+      const next = structuredClone(head.document), row = next.activeDraft.blocks.find(block => block.id === rowId);
+      assert.deepEqual(row, pending);
+      row.frameBinding = { clipId: f.item.clipId, clipVersion: f.item.clipVersion, mediaReferenceId };
+      row.payload = { ...row.payload, pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId }, audioPolicy: "full" };
+      row.visualOnlyTiming.selectedSourceRange = { startFrame: 0, durationFrames: 111 };
+      delete row.researchGapAudioDefaultPending;
+      row.version++; next.rowEditRevision++;
+      advance(next);
+      return response({ projectId, revision: head.revision, digest: head.digest });
+    } });
+  return { w, intent, rowId, payloadId, calls, states, history, inserts, puts, began, release, advance, getHead: () => head };
+}
+
+test("#2569 acknowledged new gap binds exact saved owner once, refreshes, and is one undo", async () => {
+  const f = automaticGapFixture();
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  assert.deepEqual(f.w.read().gapPreparation, [{ rowId: f.rowId, payloadId: f.payloadId, status: "pending" }]);
+  const joined = f.w.bindFootage(f.w.read(), { clipRowId: f.rowId });
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal((await joined).ok, true);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].expectedRevision, 5);
+  assert.equal(f.calls[0].expectedRowEditRevision, 14);
+  assert.equal(f.calls[0].clipRowId, f.rowId);
+  assert.equal(f.w.read().revision, 6);
+  assert.deepEqual(f.w.read().gapPreparation, []);
+  const bound = f.w.read().document;
+  assert.equal(bound.activeDraft.blocks[1].payload.audioPolicy, "full");
+  assert.ok(f.states.some(state => state.revision === 6 && state.document.activeDraft.blocks[1].payload.audioPolicy === "full"));
+  assert.deepEqual(f.w.read().undo, [{ label: "Add footage" }]);
+  await f.w.undo(); await f.w.settled();
+  assert.ok(!f.w.read().document.activeDraft.blocks.some(row => row.id === f.rowId));
+  await f.w.redo(); await f.w.settled();
+  assert.deepEqual(f.w.read().document, bound);
+  assert.equal(f.calls.length, 1);
+});
+
+test("#2569 failure keeps the saved row muted and reports actionable preparation failure", async () => {
+  const f = automaticGapFixture({ fail: true });
+  const placed = await f.w.drag(f.intent);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, false);
+  assert.deepEqual(f.w.read().gapPreparation, [{ rowId: f.rowId, payloadId: f.payloadId, status: "failed" }]);
+  assert.equal(f.w.read().document.activeDraft.blocks[1].payload.audioPolicy, "mute");
+  assert.equal(f.w.read().revision, 5);
+  assert.equal(f.calls.length, 1);
+});
+
+test("#2569 a shared owner removed while preparation runs cancels and never retries", async () => {
+  const f = automaticGapFixture({ sharedMode: true });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  const signal = await f.began;
+  const next = structuredClone(f.getHead().document);
+  next.activeDraft.blocks = next.activeDraft.blocks.filter(row => row.id !== f.rowId);
+  next.rowEditRevision++;
+  f.advance(next);
+  f.w.refresh();
+  assert.equal(signal.aborted, true);
+  f.release();
+  assert.equal((await placed.preparation).ok, false);
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.w.read().gapPreparation, []);
+  assert.deepEqual(f.w.read().document, next);
+});
+
+test("#2569 shared stale-head refusal retries only the same unchanged owner once", async () => {
+  const f = automaticGapFixture({ sharedMode: true });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  const next = structuredClone(f.getHead().document);
+  next.activeDraft.blocks[0].text = "A concurrent edit";
+  next.rowEditRevision++;
+  f.advance(next);
+  f.w.refresh();
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.calls.map(call => [call.clipRowId, call.expectedRevision]), [[f.rowId, 5], [f.rowId, 6]]);
+  assert.equal(f.w.read().document.activeDraft.blocks[0].text, "A concurrent edit");
+  assert.equal(f.w.read().document.activeDraft.blocks[1].payload.audioPolicy, "full");
+  assert.deepEqual(f.w.read().gapPreparation, []);
+});
+
+test("#2569 continued typing through several saved revisions still binds and Undo preserves the words", async () => {
+  const f = automaticGapFixture({ sharedMode: true, staleAttempts: 3 });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal(f.calls.length, 4);
+  const bound = structuredClone(f.getHead().document.activeDraft.blocks[1]);
+  assert.equal(bound.payload.audioPolicy, "full");
+  assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Edit 0");
+  assert.equal(f.history.length, 1);
+  assert.equal((await f.history[0].replay("undo")).ok, true);
+  assert.ok(!f.getHead().document.activeDraft.blocks.some(row => row.id === f.rowId));
+  assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Edit 0");
+  assert.equal((await f.history[0].replay("redo")).ok, true);
+  assert.deepEqual(f.getHead().document.activeDraft.blocks[1], bound);
+  assert.equal(f.calls.length, 4);
+});
+
+test("#2569 retries placement Undo on a newer saved head without losing concurrent narration", async () => {
+  const f = automaticGapFixture({ sharedMode: true, undoRace: true });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal((await f.history[0].replay("undo")).ok, true);
+  assert.ok(!f.getHead().document.activeDraft.blocks.some(row => row.id === f.rowId));
+  assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer words during placement");
+  assert.deepEqual(f.puts.map(write => write.expectedRevision), [4, 6, 7]);
+});
+
+test("#2569 Undo sound, then Undo and Redo placement, keep another writer's words", async () => {
+  const f = automaticGapFixture({ sharedMode: true });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  const rowNow = () => f.getHead().document.activeDraft.blocks.find(row => row.id === f.rowId);
+  const bound = rowNow();
+  assert.equal(bound.payload.audioPolicy, "full");
+  assert.equal((await f.w.visual(bound.id, { kind: "set_visual_only_clip_audio_policy",
+    rowId: bound.id, payloadId: bound.payload.payloadId, expectedRowVersion: bound.version,
+    expectedPolicy: "full", policy: "mute" }, "Change clip sound")).ok, true);
+  assert.equal(rowNow().payload.audioPolicy, "mute");
+
+  const peerDocument = structuredClone(f.getHead().document);
+  peerDocument.activeDraft.blocks[0].text = "Peer narration remains";
+  peerDocument.rowEditRevision++;
+  f.advance(peerDocument);
+  assert.deepEqual(f.history.map(({ label }) => label), ["Add footage", "Change clip sound"]);
+  assert.equal((await f.history[1].replay("undo")).ok, true);
+  assert.equal(rowNow().payload.audioPolicy, "full");
+  assert.equal(rowNow().version, bound.version + 2);
+  const restoredSound = rowNow();
+
+  assert.equal((await f.history[0].replay("undo")).ok, true);
+  assert.equal(rowNow(), undefined);
+  assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer narration remains");
+  assert.equal((await f.history[0].replay("redo")).ok, true);
+  assert.deepEqual(rowNow(), restoredSound);
+  assert.equal((await f.history[1].replay("redo")).ok, true);
+  assert.equal(rowNow().payload.audioPolicy, "mute");
+  assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer narration remains");
+});
+
+test("#2569 local stale or failed automatic attachment leaves an unchanged saved editor writable", async () => {
+  for (const fail of [409, 500]) {
+    const f = automaticGapFixture({ fail });
+    const placed = await f.w.drag(f.intent);
+    await f.began;
+    f.release();
+    assert.equal((await placed.preparation).ok, false);
+    assert.equal(f.w.read().writable, true);
+    assert.equal(f.w.read().save, "saved");
+    assert.deepEqual(f.w.read().gapPreparation, [{ rowId: f.rowId, payloadId: f.payloadId, status: "failed" }]);
+  }
+});
+
+for (const placementRace of ["prepare", "put"]) {
+  test(`#2569 shared gap re-prepares on peer typing during ${placementRace}`, async () => {
+    const f = automaticGapFixture({ sharedMode: true, placementRace });
+    const placed = await f.w.drag(f.intent);
+    assert.equal(placed.ok, true);
+    await f.began;
+    f.release();
+    assert.equal((await placed.preparation).ok, true);
+    assert.equal(f.inserts.length, 2);
+    assert.equal(f.puts.length, placementRace === "put" ? 2 : 1);
+    assert.equal(f.inserts[1].document.activeDraft.blocks[0].text, "Peer words during placement");
+    assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer words during placement");
+    assert.equal(f.getHead().document.activeDraft.blocks.filter(row => row.id === f.rowId).length, 1);
+    assert.equal(f.history.length, 1);
+    assert.equal((await f.history[0].replay("undo")).ok, true);
+    assert.ok(!f.getHead().document.activeDraft.blocks.some(row => row.id === f.rowId));
+    assert.equal(f.getHead().document.activeDraft.blocks[0].text, "Peer words during placement");
+  });
+}
+
+test("#2569 gap retry never submits another mutation when the earlier save is unconfirmed", async () => {
+  const f = automaticGapFixture({ sharedMode: true, placementRace: "unknown" });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, false);
+  assert.match(placed.message, /could not be confirmed/);
+  assert.equal(f.inserts.length, 1);
+  assert.equal(f.puts.length, 2);
+  assert.deepEqual(f.puts[0], f.puts[1]);
+  assert.equal(f.history.length, 0);
+  assert.equal(f.calls.length, 0);
+});
+
+test("#2569 gap retry recognizes its own saved receipt after a lost reply, without duplicate placement", async () => {
+  const f = automaticGapFixture({ sharedMode: true, placementRace: "lost" });
+  const placed = await f.w.drag(f.intent);
+  assert.equal(placed.ok, true);
+  await f.began;
+  f.release();
+  assert.equal((await placed.preparation).ok, true);
+  assert.equal(f.inserts.length, 1);
+  assert.equal(f.puts.length, 2);
+  assert.deepEqual(f.puts[0], f.puts[1]);
+  assert.equal(f.history.length, 1);
+  assert.equal(f.getHead().document.activeDraft.blocks.filter(row => row.id === f.rowId).length, 1);
 });

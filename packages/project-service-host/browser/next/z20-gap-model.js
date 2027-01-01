@@ -1,11 +1,12 @@
 // #1853: one section-local insertion gap and its exact two-sided picture
 // boundary. The host, not this structural mirror, qualifies timing/handles.
-import { rowGaps, rowSections, transitionClipRow } from "../row-model.js";
+import { onCameraRow, rowGaps, rowSections, transitionClipRow } from "../row-model.js";
 
 const sameGap = (a, b) => !!a && !!b && a.sectionId === b.sectionId &&
   a.afterRowId === b.afterRowId && a.beforeRowId === b.beforeRowId;
 const samePair = (intent, from, to) =>
   intent.fromRowId === from.id && intent.toRowId === to.id;
+const transitionRow = row => transitionClipRow(row) || onCameraRow(row);
 const validVersion = value => Number.isSafeInteger(value) && value > 0;
 
 // Only the incoming row owns the boundary, even across empty headings.
@@ -27,8 +28,16 @@ export function gapBoundary(document, requested) {
   const occupied = intents.some(intent => samePair(intent, from, to) ||
     (intent.fromRowId !== undefined && intent.state === "active" &&
       [intent.fromRowId, intent.toRowId].some(id => id === from.id || id === to.id)));
+  // The Intro's row has no words, and still swishes out (#2558).
+  const introRow = !!document.introOutro?.some(item => item.kind === "intro" && item.rowId === from.id);
+  const full = row => row.type === "visual_only" && transitionClipRow(row, "full");
+  const soundBlocked = !occupied && (full(from) || full(to)) &&
+    (introRow || transitionRow(from) || full(from)) && (transitionRow(to) || full(to));
   return { gap, from, to, saved: saved ?? null,
-    canAdd: !occupied && transitionClipRow(from) && transitionClipRow(to) };
+    ...(soundBlocked ? { transitionUnavailableReason: "Switch this clip to No sound to add a transition." } : {}),
+    // The Swish that came with the Intro (#2558). It is an ordinary transition, drawn as the Intro's own.
+    introSwish: saved?.effect === "Swish" && introRow,
+    canAdd: !occupied && (introRow || transitionRow(from)) && transitionRow(to) };
 }
 
 export function captureGap(document, destination) {
@@ -56,18 +65,24 @@ export function resolveGap(document, capture) {
 // Resolve fresh versions for the original pair only; no choice, duration,
 // alignment or source evidence is manufactured here. Removal remains
 // available for the exact saved active intent even if shape has changed.
-export function gapTransitionCommand(document, capture, kind, newId) {
+export function gapTransitionCommand(document, capture, kind, newId, selection) {
   const bound = resolveGap(document, capture);
   if (!bound || !validVersion(bound.from.version) || !validVersion(bound.to.version)) return null;
   let transitionId;
   if (kind === "add_row_transition") {
     if (capture.transitionId !== null || !bound.canAdd) return null;
-    transitionId = newId();
+    transitionId = selection?.transitionId ?? newId();
+  } else if (kind === "edit_row_transition") {
+    if (!selection?.settings || !capture.transitionId || bound.saved?.id !== capture.transitionId ||
+        !["Cross Dissolve", "Swish"].includes(bound.saved.effect)) return null;
+    transitionId = capture.transitionId;
   } else if (kind === "remove_row_transition") {
     if (!capture.transitionId || bound.saved?.id !== capture.transitionId) return null;
     transitionId = capture.transitionId;
   } else return null;
   return { kind, transitionId, fromRowId: bound.from.id,
     expectedFromVersion: bound.from.version, toRowId: bound.to.id,
-    expectedToVersion: bound.to.version };
+    expectedToVersion: bound.to.version,
+    ...(kind === "add_row_transition" && selection?.choice ? { choice: structuredClone(selection.choice) } : {}),
+    ...(kind === "edit_row_transition" ? { settings: structuredClone(selection.settings) } : {}) };
 }

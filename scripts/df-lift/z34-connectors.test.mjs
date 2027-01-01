@@ -4,9 +4,12 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { createNarrationRow, locateWord } from "../../packages/project-service-host/browser/next/narration-region.js";
 import { mountAnnotations } from "../../packages/project-service-host/browser/next/z22-annotations.js";
+import { cssZoom } from "../../packages/project-service-host/browser/next/css-zoom.js";
 import {
-  alignOffsets, connectorTargets, cssZoom, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
+  alignOffsets, connectorTargets, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
 } from "../../packages/project-service-host/browser/next/z34-connectors.js";
+import connectorRegion from "../../packages/project-service-host/browser/next/84-z34-connectors.region.js";
+import { createViewPreferences } from "../../packages/project-service-host/browser/next/view-preferences.js";
 import { connectorRow, savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
 
 // Minimal DOM for identity, placement, ownership and rollback. Real layout and
@@ -64,6 +67,7 @@ class Node {
       ...(attrs.some(attr => node.attrs.has(attr)) ? [node] : []), ...node.querySelectorAll(selector),
     ]);
   }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   getBoundingClientRect() {
     const box = this.box ?? zero;
     return { ...box, bottom: box.top + box.height, right: box.left + box.width };
@@ -381,9 +385,46 @@ test("#1876 every row is measured before any row is written, so rows never resty
   dom.createElement = tag => { const node = new Node(tag); node.style = new Proxy({}, { set(o, k, v) { dirty = true; o[k] = v; return true; } }); return node; };
   try {
     const mounted = mountConnectors(root, script, "1280x800", "editor");
-    assert.equal(root.querySelectorAll("[data-z34-lane]").length, cells.length * 2);
-    assert.equal(flushes, 2, "one layout for the cards, one after they move");
-    mounted.dispose();
+    const allLanes = () => root.querySelectorAll("[data-z34-lane]");
+    const allOffsets = () => root.querySelectorAll("[data-z34-offset]");
+    const allCaps = () => root.querySelectorAll("[data-z34-cap]");
+    const expected = cells.flatMap(cell => cell.ranges.map(range => [range.occurrenceId, range.rowId,
+      range.startTokenId, range.lastTokenId, range.payloadId, String(range.start)]));
+    const identity = node => ["lane", "row", "start", "last", "payload", "appearance"]
+      .map(key => node.getAttribute("data-z34-" + key));
+    const snapshot = () => ({
+      lanes: allLanes().map(node => [identity(node), { ...node.style }, node.children.map(part => ({ ...part.style }))]),
+      offsets: allOffsets().map(node => [node.getAttribute("data-z34-offset"), node.style.height]),
+    });
+    const capCount = allCaps().length;
+    const check = size => {
+      assert.equal(flushes, 2, "one layout for the cards, one after they move");
+      assert.equal(allLanes().length, 24);
+      assert.equal(new Set(allLanes().map(node => identity(node)[0])).size, 24);
+      assert.deepEqual(allLanes().map(identity).sort(), expected.sort());
+      assert.equal(allOffsets().length, 24);
+      assert.equal(allCaps().length, capCount);
+      assert.ok(allLanes().every(node => node.children.length === 6 && node.getAttribute("data-df-variant") === size));
+    };
+    try {
+      check("1280x800");
+      const original = snapshot();
+      for (const size of ["1280x800", "1024x768", "1280x800"]) {
+        flushes = 0;
+        dirty = false;
+        mounted.resize(size);
+        check(size);
+        // The fixed-box fake only compares like-for-like paint. The seeded
+        // browser check owns real compact viewport geometry.
+        if (size === "1280x800") assert.deepEqual(snapshot(), original);
+      }
+    } finally {
+      mounted.dispose();
+    }
+    assert.equal(allLanes().length, 0);
+    assert.equal(allOffsets().length, 0);
+    assert.equal(allCaps().length, 0);
+    assert.ok(cells.every(cell => cell.prose.textContent === cell.text && cell.cards.every(card => card.parentElement === cell.right)));
   } finally {
     Object.assign(Node.prototype, { getBoundingClientRect: read, insert, append });
     dom.createElement = create;
@@ -432,4 +473,103 @@ test("transient cross-line cap movement reanchors existing row lanes and restore
   mounted.dispose();
   refreshConnectorRow(f.root, f.block.id);
   assert.equal(lanes(f).length, 0);
+});
+
+test("Sorting inspection only annotates and connects its exact read-only row", () => {
+  const f = fixture({ role: "viewer" });
+  f.annotations.dispose();
+  f.root.removeAttribute("id");
+  f.root.setAttribute("data-z56-detail", f.block.id);
+  // A second real narration row has no mounted prose in the inspection.
+  const other = { ...structuredClone(f.block), id: "other-row", primaryVisualSequence: { slots: [] }, overlayEvents: [] };
+  f.saved.activeDraft.blocks.push(other);
+  const receipt = { head: { document: f.saved }, headerContext: { role: "viewer" } };
+  const options = { inspectionRowId: f.block.id };
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800"), /saved prose mismatch/);
+  assert.throws(() => mountAnnotations(f.root, { ...receipt, headerContext: { role: "editor" } }, "1280x800", options),
+    /Invalid inspection annotation root/);
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", { inspectionRowId: other.id }),
+    /Invalid inspection annotation root/);
+  // Independently corrupt each identity boundary while leaving the other correct.
+  f.root.setAttribute("data-z56-detail", other.id);
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", options), /Invalid inspection annotation root/);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "viewer", options), /Invalid or populated/);
+  f.root.setAttribute("data-z56-detail", f.block.id);
+  f.root.firstElementChild.setAttribute("data-z20-block", other.id);
+  assert.throws(() => mountAnnotations(f.root, receipt, "1280x800", options), /Invalid inspection annotation root/);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "viewer", options), /Invalid or populated/);
+  f.root.firstElementChild.setAttribute("data-z20-block", f.block.id);
+  const annotations = mountAnnotations(f.root, receipt, "1280x800", options);
+  for (const cap of f.root.querySelectorAll("[data-z22-cap]")) cap.box = { left: 20, top: 20, width: 22, height: 14 };
+  assert.equal(f.prose.textContent, f.text);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "editor", options), /Invalid or populated/);
+  assert.throws(() => mountConnectors(f.root, f.saved, "1280x800", "viewer", { inspectionRowId: other.id }),
+    /Invalid or populated/);
+  const connectors = mountConnectors(f.root, f.saved, "1280x800", "viewer", options);
+  assert.ok(lanes(f).length > 0);
+  assert.ok(caps(f).every(cap => cap.getAttribute("data-df-lift").endsWith("-role-viewer")));
+  connectors.dispose();
+  annotations.dispose();
+  assert.equal(lanes(f).length, 0);
+  assert.equal(f.prose.textContent, f.text);
+});
+
+test("view size changes coalesce connector geometry refresh and disposal cancels it", async () => {
+  const f = fixture(), preferences = createViewPreferences();
+  const frames = new Map(), listeners = new Map(), slots = new Map(), cleanup = [];
+  let serial = 0;
+  const view = {
+    requestAnimationFrame(fn) { frames.set(++serial, fn); return serial; },
+    cancelAnimationFrame(id) { frames.delete(id); },
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name, fn) {
+      assert.equal(listeners.get(name), fn);
+      listeners.delete(name);
+    },
+  };
+  const flush = () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    for (const fn of pending) fn();
+  };
+  connectorRegion.mount({
+    document: { defaultView: view, fonts: { ready: Promise.resolve() } },
+    savedProject: { head: { document: f.saved }, headerContext: { role: "editor" } },
+    requireSlot: name => { assert.equal(name, "z20Root"); return f.root; },
+    viewport: () => "1280x800",
+    defer: fn => cleanup.push(fn),
+    onResize() {},
+    viewPreferences: preferences,
+    slots,
+  });
+  await Promise.resolve();
+  assert.equal(frames.size, 1);
+  flush();
+  // A card that grew without a redraw (#2461) asks for the same measurement.
+  slots.get("measureConnectors")();
+  assert.equal(frames.size, 1);
+  flush();
+  const lane = () => lanes(f).find(node => node.getAttribute("data-z34-lane") === f.ranges[0].occurrenceId);
+  const initial = lane().style.top;
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side"), false);
+  f.right.box.width = 318;
+  const cap = f.prose.querySelectorAll("[data-z22-cap]")[0];
+  cap.box.top = 100;
+  preferences.set("size", 80);
+  preferences.set("size", 150);
+  preferences.set("thumbs", 0);
+  assert.equal(frames.size, 1);
+  assert.equal(lane().style.top, initial);
+  flush();
+  assert.equal(lane().style.top, "103px");
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side"), true);
+  assert.equal(f.root.hasAttribute("data-view-thumbnail-side-cutaway"), true);
+  preferences.set("size", 100);
+  assert.equal(frames.size, 1);
+  while (cleanup.length) cleanup.pop()();
+  assert.equal(frames.size, 0);
+  preferences.set("size", 125);
+  assert.equal(frames.size, 0);
+  assert.equal(lanes(f).length, 0);
+  assert.equal(listeners.size, 0);
 });

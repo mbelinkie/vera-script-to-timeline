@@ -1,15 +1,17 @@
 import * as header from "./z40-library-header.generated.js";
 import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { keepRecordingRead, recordingRead, startRecordingRead } from "./recording-read.js";
-import { closeExtrasAddress, rememberArrival, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { closeExtrasAddress, openRecordingPrompter, rememberArrival, row2Selected, row2Tab, showsPrompter, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { requestSortExit, sortingRequested } from "./z56-sorting.js";
-import { cssZoom } from "./z34-connectors.js";
+import { cssZoom } from "./css-zoom.js";
 import { createRecordingList, entryRange, lineBoxes } from "./z75-recording.js";
+import { filterEntries, recordingRangeKey } from "./z75-recording-model.js";
 
 const showing = ctx => Boolean(ctx.savedProject) &&
   row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "recording";
 /** How far below the header a row is brought to, as r6.3 draws it. */
 const ROW_TOP = 22;
+const EXPORT_CHECK_MS = 5000;
 
 export default {
   id: "z75-recording",
@@ -46,17 +48,53 @@ export default {
     const visible = () => { if (!document.hidden) void read.refresh(request); };
     document.addEventListener("visibilitychange", visible);
     ctx.defer(() => { clearTimeout(timer); document.removeEventListener("visibilitychange", visible); });
+    // A new export at the same revision can clear a visible count or update
+    // the open Prompter. In other views the usual status reads are sufficient.
+    let exportTimer, stopped = false;
+    const checkExports = async () => {
+      const status = read.status;
+      if (!document.hidden && status && read.wait !== null && (status.lastPrompter?.count || showsPrompter(ctx.params))) {
+        try {
+          const response = await request(`/authoring/projects/${saved.project.projectId}/presenter-recordings/export-sequence`);
+          if (response.ok) {
+            const { sequence } = await response.json();
+            if (!stopped && (sequence === null || typeof sequence === "string") &&
+                sequence !== (read.status?.prompterExportSequence ?? null)) await read.refresh(request);
+          }
+        } catch { /* The next check can pick up the shared export. */ }
+      }
+      if (!stopped) exportTimer = setTimeout(checkExports, EXPORT_CHECK_MS);
+    };
+    exportTimer = setTimeout(checkExports, EXPORT_CHECK_MS);
+    ctx.defer(() => { stopped = true; clearTimeout(exportTimer); });
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(follow));
     follow();
     ctx.defer(read.subscribe(follow));
     if (!showing(ctx)) return;
 
     const kept = ctx.carry?.(() => reader);
-    const reader = kept ?? { filters: {}, selected: null, place: null };
+    const filters = view.history.state?.recordingFilters ?? view.history.state?.recordingPrompter?.filters;
+    const reader = kept ?? { filters: { ...filters }, selected: null, place: null };
     const boxes = document.createElement("div");
     boxes.className = "z75-words";
     boxes.setAttribute("aria-hidden", "true");
     const list = createRecordingList(document, { read, view: reader, retry: () => void read.refresh(request), select: goTo });
+    const shortcut = document.createElement("button");
+    shortcut.type = "button";
+    shortcut.className = "z75-prompter";
+    const labelShortcut = () => {
+      shortcut.hidden = !read.status || sortingRequested(ctx.params);
+      shortcut.textContent = read.status?.nothingRecorded ? "Prompter script" : "Pickup script";
+    };
+    shortcut.addEventListener("click", () => {
+      const status = read.status;
+      if (!status || ctx.edits?.state()?.restoreLocked) return;
+      const filters = { ...reader.filters };
+      openRecordingPrompter(saved, view, status.nothingRecorded ? { mode: "full", filters } : {
+        mode: "pickups", filters, entries: filterEntries(status.entries, filters).map(recordingRangeKey),
+      });
+    });
+    labelShortcut();
     let title;
 
     /** r6.3 marks the words themselves only where the presenter's video is missing. */
@@ -108,6 +146,7 @@ export default {
       button.setAttribute("aria-label", "Close the sidebar.");
       button.setAttribute("data-z40-side-close", "1");
       button.addEventListener("click", close);
+      button.before(shortcut);
       title?.remove();
       title = next;
       const panel = ctx.requireSlot("sidePanel");
@@ -127,7 +166,7 @@ export default {
       boxes.remove();
     });
     ctx.onResize(render);
-    ctx.defer(read.subscribe(() => { list.render(); mark(); }));
+    ctx.defer(read.subscribe(() => { labelShortcut(); list.render(); mark(); }));
     ctx.onRedrawSettled?.(mark);
     // The words move with every edit above them and with the window.
     if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(mark));

@@ -1,3 +1,4 @@
+import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { pins as presentationPins } from "./youtube-presentation-fixture.js";
 import { execFile as execFileCallback } from "node:child_process";
@@ -27,7 +28,7 @@ import {
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
   applyProjectIdeasMigration,
-  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration,
+  applyProjectSubtitleCopiesMigration, applyProjectDictionaryMigration, applyProjectPresenterRecordingsMigration,
 } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright";
@@ -151,6 +152,7 @@ const migratePGlite: NonNullable<QaHostInfrastructure["migrate"]> = async (pool)
     await applyProjectHistoryMigration(db);
     await applyProjectIdeasMigration(db);
     await applyProjectSubtitleCopiesMigration(db);
+    await applyProjectPresenterRecordingsMigration(db);
     await applyProjectDictionaryMigration(db);
     await applyProjectBuildsMigration(db);
     await applyProjectCollaborationMigration(db);
@@ -971,12 +973,20 @@ describe("browser authoring over the local project service", () => {
       assertNoWrites();
       await page.unroute(countPattern);
 
-      // A synthetic Viewer access response overrides a requested hidden preview state.
+      // A synthetic Viewer access response decides what the page may show.
       observed.length = 0;
       const accessPattern = `**/authoring/projects/${projectId}/access`;
       await page.route(accessPattern, (route) => route.fulfill({ status: 200, contentType: "application/json",
         body: JSON.stringify({ actorId: randomUUID(), role: "viewer", membershipVersion: 1 }) }));
+      // #2229: a Viewer reads Stash, so its Library is hidden and only counted, as for an editor.
+      const viewerCount = page.waitForResponse((response) => new URL(response.url()).pathname === countPath);
       await page.goto(`${origin}/next/?project=${projectId}&panel=stash`);
+      await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
+      await viewerCount;
+      expect(researchPaths()).toEqual([countPath]);
+      expect(await page.locator("[data-cmt-stash]").count()).toBe(1);
+      observed.length = 0;
+      await page.goto(`${origin}/next/?project=${projectId}`);
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       await page.unroute(accessPattern);
       expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/clips`);
@@ -2554,7 +2564,7 @@ describe("browser authoring over the local project service", () => {
       expect(initial.slot?.frameBinding).toBeUndefined();
       const rootId = initial.root!.id;
       const slotId = initial.slot!.payloadId;
-      const selection = initial.root!.researchClip!.loggedSelection;
+      const selection = transcriptResearchClipV2(initial.root!.researchClip)!.loggedSelection;
       const transcriptVersionId = randomUUID();
       const transcriptClock = {
         schemaVersion: 1 as const, transcriptVersionId,
@@ -2567,7 +2577,7 @@ describe("browser authoring over the local project service", () => {
 
       const python = process.env.VERA_PROOF_PYTHON ?? join(REPOSITORY_ROOT, ".venv", "bin", "python");
       const media = await makeResearchBindingProofMedia(
-        directory, initial.root!.researchClip!, rootId, initial.root!.payload.payloadId, transcriptClock,
+        directory, transcriptResearchClipV2(initial.root!.researchClip)!, rootId, initial.root!.payload.payloadId, transcriptClock,
       );
       const mediaRoot = await realpath(directory);
       const exportRoot = join(mediaRoot, "exports");
@@ -2968,8 +2978,15 @@ describe("browser authoring over the local project service", () => {
       }
       const boundHead = await read();
       expect(row(boundHead).frameBinding).toEqual(media.binding);
-      row(boundHead).payload.audioPolicy = "full";
-      await saveDocumentFixture(page, projectId, boundHead.document);
+      const sound = await appRequest(page, "/authoring/command", "POST", {
+        document: boundHead.document, expectedRowEditRevision: boundHead.document.rowEditRevision ?? 0,
+        command: { kind: "set_visual_only_clip_audio_policy", rowId, payloadId,
+          expectedRowVersion: row(boundHead).version, expectedPolicy: row(boundHead).payload.audioPolicy, policy: "full" },
+      });
+      expect(sound.status, JSON.stringify(sound.body)).toBe(200);
+      const preparedSound = sound.body as { ok: boolean; document: ScriptDocumentV2 };
+      expect(preparedSound.ok, JSON.stringify(sound.body)).toBe(true);
+      await saveDocumentFixture(page, projectId, preparedSound.document);
       const project = async (head: SavedDocument) => {
         const response = await appRequest(page, "/authoring/research-media", "POST", { ...basis(head), rowId, payloadId, action: "presentation" });
         expect(response.status, JSON.stringify(response.body)).toBe(200);
@@ -3766,7 +3783,7 @@ describe("browser authoring over the local project service", () => {
         await page.locator(`[data-z31-row="${rowId}"]`).click();
         await page.getByRole("button", { name: "Edit presentation" }).click();
         await lane.locator(`[data-item-id="${b.id}"]`).click();
-        expect(await details.getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        expect(await editor.locator(".yt-editor__inspector").getByRole("button", { name: "Whole player", exact: true }).getAttribute("aria-pressed")).toBe("true");
         expect(await saved()).toEqual(linear);
         if (process.env.VERA_2004_SCREENSHOTS) await page.screenshot({ path: `${process.env.VERA_2004_SCREENSHOTS}/app-${viewport.width}.png` });
         for (const id of [a.id, b.id]) {
@@ -3827,7 +3844,7 @@ describe("browser authoring over the local project service", () => {
       expect(before.visualOnlyTiming.systemPreservedDefaultHold).toBe(true);
       expect(before.visualOnlyTiming.durationOverrideMs).toBeGreaterThan(0);
       const mediaRoot = await realpath(await mkdtemp(join(directory, "bind-hold-")));
-      const media = await makeResearchBindingProofMedia(mediaRoot, before.researchClip!, before.id, before.payload.payloadId);
+      const media = await makeResearchBindingProofMedia(mediaRoot, transcriptResearchClipV2(before.researchClip)!, before.id, before.payload.payloadId);
       const exportRoot = join(mediaRoot, "exports");
       await mkdir(exportRoot);
       await cp(dirname(media.path), join(exportRoot, loggedClip.id), { recursive: true });
@@ -4869,12 +4886,13 @@ describe("browser authoring over the local project service", () => {
           const place = page.getByRole("button", { name: "Place " + title + " on selected words", exact: true });
           await place.waitFor();
           if (count === 0) { await place.scrollIntoViewIfNeeded(); await shot("library"); }
-          await selectText(editor, 0, role === "effects" ? 5 : role === "music" ? 22 : 10);
+          await selectText(editor, role === "effects" ? 5 : 0, role === "effects" ? 5 : role === "music" ? 22 : 10);
           await place.click();
           await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(count + 1);
           const saved = await read();
           const cue = saved.document.rowAudioSpans?.at(-1);
           expect(cue?.role ?? "music").toBe(role);
+          if (role === "effects") expect(cue?.timing?.timelineIn).toMatchObject({ anchor: { quotedWord: "alpha" } });
           if (role === "dialogue") {
             expect(cue?.settings.overlapPolicy).toBe("allow_overlap");
             expect(cue?.settings.narrationOverlapAcknowledged).toBeUndefined();
@@ -5205,14 +5223,48 @@ describe("browser authoring over the local project service", () => {
         await page.getByRole("button", { name: /^Library/u }).first().click();
         const clip = page.getByRole("button", { name: "Place audio only", exact: true }).first();
         await clip.waitFor();
+        // #963: exercise the actual rebuilt Library action, including its
+        // status and the persisted document, before the ordinary success path.
+        page.removeAllListeners("dialog");
+        const preparePath = "**/authoring/research-clip-audio-prepare";
+        const unchanged = await read();
+        let insertRequests = 0;
+        await page.route("**/authoring/research-clip-audio-insert", async route => {
+          insertRequests++;
+          await route.continue();
+        });
+        const refusals = [
+          { status: 403, body: { error: "raw forbidden" }, message: "Permission to acquire logged clip audio was denied." },
+          { status: 409, body: { error: "raw stale", code: "stale-selection" }, message: "The selected words changed. Choose the words again." },
+          { status: 503, body: {}, message: "Logged clip audio is unavailable." },
+        ];
+        for (const refusal of refusals) {
+          let prepares = 0;
+          await page.route(preparePath, async route => {
+            prepares++;
+            await route.fulfill({ status: refusal.status, json: refusal.body });
+          });
+          try {
+            await selectText(editor, 11, 22);
+            page.once("dialog", dialog => void dialog.accept());
+            await clip.click();
+            await expect.poll(() => page.locator("[data-z71-placement-status]").textContent()).toBe(refusal.message);
+            expect(prepares).toBe(1);
+            expect(insertRequests).toBe(0);
+            expect(await read()).toEqual(unchanged);
+          } finally {
+            await page.unroute(preparePath);
+          }
+        }
         await selectText(editor, 11, 22);
         // Only the right to use a logged clip is asked about.
-        page.removeAllListeners("dialog");
         let asked = "";
         page.once("dialog", dialog => { asked = dialog.message(); void dialog.accept(); });
         await clip.click();
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(5);
         expect(asked).toContain("rights");
+        await expect.poll(() => page.locator("[data-cmt-toast]").textContent()).toContain("Audio placed.");
+        expect(insertRequests).toBe(1);
         const cue = (await read()).document.rowAudioSpans?.at(-1);
         expect(cue?.role).toBe("dialogue");
         expect(cue?.settings.overlapPolicy).toBe("allow_overlap");
@@ -5297,7 +5349,7 @@ describe("browser authoring over the local project service", () => {
         // The stale request must reach the host and be refused there; a Place
         // that exits before enqueueing cannot satisfy this.
         const staleResponse = page.waitForResponse(response =>
-          response.url().includes("research-audio-insert") && response.request().method() === "POST");
+          response.url().includes("research-audio-prepare") && response.request().method() === "POST");
         await stale.click();
         const staleReply = await staleResponse;
         expect(staleReply.status()).toBe(409);
@@ -5355,33 +5407,74 @@ describe("browser authoring over the local project service", () => {
         researchMedia = { ...researchMedia, python: worker, exportRoot: mediaRoot };
         await restartHostAndDatabase();
         await page.reload();
-        const openClipAudio = async () => {
-          await selectText(editor, 11, 22);
-          await page.keyboard.press("Control+Shift+F");
-          return page.getByRole("button", { name: /^Place audio only:/u });
-        };
         const beforeClip = await read();
-        const cancelClip = await openClipAudio();
+        const library = page.locator("#footage-panel");
+        const saveStatus = page.locator("#save-status");
+        const placeClip = page.getByRole("button", { name: /^Place audio only:/u });
+        const row = beforeClip.document.activeDraft.blocks.find(block => block.id === seeded.rowId);
+        if (row?.type !== "narration") throw new Error("Expected a narration row");
+        const preparePath = "**/authoring/research-clip-audio-prepare";
+        const prepareResponse = () => page.waitForResponse(response =>
+          response.url().endsWith("/research-clip-audio-prepare") && response.request().method() === "POST");
+        await selectText(editor, 0, 10);
+        await page.keyboard.press("Control+Shift+F");
         page.once("dialog", dialog => void dialog.dismiss());
-        await cancelClip.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
+        await placeClip.press("Enter");
+        await expect.poll(() => saveStatus.textContent()).toContain("Logged clip audio placement cancelled.");
+        expect(await library.isVisible()).toBe(true);
         expect(await read()).toEqual(beforeClip);
         await writeLoggedClipAudioWorker(worker, 4);
-        const unavailable = await openClipAudio();
+        await selectText(editor, 11, 22);
+        const unavailable = prepareResponse();
         page.once("dialog", dialog => void dialog.accept());
-        await unavailable.press("Enter");
-        await expect.poll(() => page.locator("#footage-panel").isVisible()).toBe(false);
-        await expect.poll(() => page.locator("#save-status").textContent()).toContain("the saved source window could not be verified");
+        await placeClip.click();
+        const refused = await unavailable;
+        expect(refused.status()).toBe(422);
+        expect(refused.request().postDataJSON()).toMatchObject({
+          placement: { startTokenId: row.tokens[2]!.id, endTokenId: row.tokens[3]!.id },
+        });
+        const { error } = await refused.json() as { error?: string };
+        expect(error).toContain("the saved source window could not be verified");
+        await expect.poll(() => saveStatus.textContent()).toContain("the saved source window could not be verified");
+        expect(await library.isVisible()).toBe(true);
+        expect(await read()).toEqual(beforeClip);
+        await page.route(preparePath, route => route.fulfill({
+          status: 409, json: { code: "stale-selection", error: "The selected words changed." },
+        }), { times: 1 });
+        await selectText(editor, 6, 16);
+        const staleSelection = prepareResponse();
+        page.once("dialog", dialog => void dialog.accept());
+        await placeClip.press("Enter");
+        expect((await staleSelection).request().postDataJSON()).toMatchObject({
+          placement: { startTokenId: row.tokens[1]!.id, endTokenId: row.tokens[2]!.id },
+        });
+        await expect.poll(() => saveStatus.textContent()).toContain("The selected words changed. Choose the words again.");
+        expect(await library.isVisible()).toBe(true);
         expect(await read()).toEqual(beforeClip);
         await writeLoggedClipAudioWorker(worker);
-        const addClip = await openClipAudio();
+        await selectText(editor, 11, 22);
+        // The subsequent save can replace the success text before the document read returns.
+        const successStatus = await saveStatus.evaluateHandle(element => {
+          const status = { reported: false };
+          const observer = new MutationObserver(records => {
+            status.reported = records.some(record => [...record.addedNodes]
+              .some(node => node.textContent === "Logged clip audio added without picture."));
+            if (status.reported) observer.disconnect();
+          });
+          observer.observe(element, { childList: true });
+          return status;
+        });
         let message = "";
         page.once("dialog", dialog => { message = dialog.message(); void dialog.accept(); });
-        await addClip.press("Enter");
+        await placeClip.press("Enter");
+        await expect.poll(() => successStatus.evaluate(status => status.reported)).toBe(true);
         expect(message).toContain("over the selected narration");
         await expect.poll(async () => (await read()).document.rowAudioSpans?.length).toBe(6);
+        await expect.poll(() => library.isVisible()).toBe(false);
         expect((await read()).document.rowAudioSpans?.at(-1)).toMatchObject({
           role: "dialogue", source: { researchClipAudio: { snapshot: { clipId: loggedClip.id, clipVersion: loggedClip.version } } },
+          timing: { timelineIn: { anchor: { tokenId: row.tokens[2]!.id } },
+            timelineOut: { anchor: { tokenId: row.tokens[3]!.id } } },
         });
         expect((await read()).document.activeDraft).toEqual(before.document.activeDraft);
       } finally {
@@ -6291,7 +6384,7 @@ describe("browser authoring over the local project service", () => {
       await drop(clip, card(slot.id), 422);
       expect(await read()).toEqual(before);
       await writeFile(audio, audioBytes);
-      const staleRequest = await drop(clip, card(slot.id), 200);
+      const replacementRequest = await drop(clip, card(slot.id), 200) as { clientMutationId: string };
       await expect.poll(async () => (await read()).revision).toBe(before.revision + 1);
       const replaced = await read();
       expect(await page.locator("html").getAttribute("data-replacement-cue")).toBe("solid");
@@ -6310,7 +6403,11 @@ describe("browser authoring over the local project service", () => {
         .toEqual(before.document.activeDraft.blocks.filter((item) => item.id !== row.id));
       expect((await appRequest(page, path, "PUT", { expectedRevision: replaced.revision,
         clientMutationId: randomUUID(), document: before.document })).status).toBe(409);
-      expect((await appRequest(page, replacePath, "POST", staleRequest)).status).toBe(409);
+      const replay = await appRequest(page, replacePath, "POST", replacementRequest);
+      expect(replay.status).toBe(200);
+      expect(replay.body).toMatchObject({ duplicateDelivery: true, digest: replaced.digest, undoProof: expect.any(String) as string });
+      expect((replay.body as { undoProof: string }).undoProof).toMatch(/^[a-f0-9]{64}$/u);
+      expect((await appRequest(page, replacePath, "POST", { ...replacementRequest, clientMutationId: randomUUID() })).status).toBe(409);
       await drop(clip, card(longHold.id), 422);
       const missing = page.getByRole("button", { name: "Choose footage: Unavailable footage" });
       await drop(missing, card(hold.id), 422);
@@ -6963,7 +7060,7 @@ describe("browser authoring over the local project service", () => {
     await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
     await page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card`, { has: page.locator('[data-visual-framing="tight"][aria-pressed="true"]') })
       .getByRole("button", { name: "Wide" }).click();
-    await expect.poll(stored).toEqual(["wide"]);
+    await expect.poll(stored).toEqual(["wide by VERA", "wide", "wide by VERA"]);
     await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
     await page.close();
   }, 90_000);
@@ -11281,6 +11378,22 @@ describe("browser authoring over the local project service", () => {
         expect(await opacity(addTransition)).toBe("1");
         expect(await addTransition.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe("none");
         await page.keyboard.press("Enter");
+        const panel = page.locator("[data-z74-transition-panel]");
+        const dissolve = panel.locator('[data-z74-choice="resolve/native/simple/cross-dissolve"]');
+        await dissolve.waitFor();
+        await focused(panel.getByRole("heading", { name: "Add transition", exact: true }));
+        // Closing without choosing saves nothing and returns to the divider, by key and by button.
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+        await focused(addTransition);
+        await page.keyboard.press("Enter");
+        await dissolve.waitFor();
+        await panel.getByRole("button", { name: "Close", exact: true }).click();
+        await focused(addTransition);
+        expect(await read()).toEqual(transitionBasis);
+        expect(puts).toBe(4);
+        await page.keyboard.press("Enter");
+        await dissolve.click();
         const applied = await waitRevision(before.revision + 5);
         const intent = applied.document.rowTransitions?.[0];
         expect(intent?.id).toEqual(expect.any(String));
@@ -11299,33 +11412,55 @@ describe("browser authoring over the local project service", () => {
         await redo();
         expect((await waitRevision(before.revision + 7)).document.rowTransitions).toEqual([intent]);
         await focused(remove);
+        // One occurrence's own length: opened, changed, undone, then saved values shown again on opening.
+        const edit = chosen.getByRole("button", { name: "Edit Cross Dissolve", exact: true });
+        const frames = panel.getByRole("textbox", { name: /^Duration in frames/u });
+        await refresh(await read());
+        await edit.click();
+        await expect.poll(() => frames.inputValue()).toBe("12");
+        expect(await panel.getByRole("button", { name: "Centered", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        await frames.fill("7");
+        await frames.press("Enter");
+        await expect.poll(() => panel.getByRole("alert").textContent()).toBe("Use an even number of frames.");
+        expect(puts).toBe(7);
+        await frames.fill("16");
+        await frames.press("Enter");
+        const changed = await waitRevision(before.revision + 8);
+        expect(changed.document.rowTransitions).toEqual([{ ...intent, settings: { durationFrames: 16, alignment: "center" } }]);
+        await focused(edit);
+        await undo();
+        expect((await waitRevision(before.revision + 9)).document.rowTransitions).toEqual([intent]);
+        await focused(edit);
         await page.reload();
         await ready();
         await remove.waitFor();
         expect(await chosen.locator("[data-z20-transition-id]").textContent()).toContain("Cross Dissolve");
         expect(await chosen.locator("[data-z20-transition-id]").getAttribute("data-z20-transition-id")).toBe(intent?.id);
         await remove.click();
-        expect((await waitRevision(before.revision + 8)).document.rowTransitions ?? []).toEqual([]);
+        expect((await waitRevision(before.revision + 10)).document.rowTransitions ?? []).toEqual([]);
         await focused(addTransition);
         await undo();
-        expect((await waitRevision(before.revision + 9)).document.rowTransitions).toEqual([intent]);
+        expect((await waitRevision(before.revision + 11)).document.rowTransitions).toEqual([intent]);
         await focused(remove);
         // A genuine unrelated structural edit makes the earlier trusted
         // evidence stale. The other exact clip pair must not acquire an intent.
         await divider(3).getByRole("button", { name: "Add row", exact: true }).click();
-        const staleBasis = await waitRevision(before.revision + 10);
+        const staleBasis = await waitRevision(before.revision + 12);
         const secondBlank = staleBasis.document.activeDraft.blocks.find(block => !oldIds.includes(block.id));
         expect(secondBlank).toMatchObject({ type: "narration", text: "" });
         await focused(page.locator(`[data-prose="${secondBlank?.id}"]`));
         await other.waitFor();
         await other.click();
-        await expect.poll(() => page.locator("#next-status").textContent()).toContain("Prepare current project timing and source evidence");
+        await expect.poll(() => panel.textContent()).toContain("Prepare current project timing and source evidence");
+        expect(await dissolve.getAttribute("aria-disabled")).toBe("true");
+        await dissolve.click({ force: true });
+        await panel.getByRole("button", { name: "Done", exact: true }).click();
         expect(await read()).toEqual(staleBasis);
-        expect(puts).toBe(10);
+        expect(puts).toBe(12);
         // The refused action did not create an Undo entry: the last real
         // insertion, not a transition, is the next thing Undo removes.
         await undo();
-        const afterRefusal = await waitRevision(before.revision + 11);
+        const afterRefusal = await waitRevision(before.revision + 13);
         expect(afterRefusal.document.activeDraft).toEqual(applied.document.activeDraft);
         expect(afterRefusal.document.rowTransitions).toEqual([intent]);
         const accessPattern = `**/authoring/projects/${projectId}/access`;
@@ -11334,7 +11469,7 @@ describe("browser authoring over the local project service", () => {
         await page.reload();
         await ready();
         expect(await page.locator("[data-z20-gap-action]").count()).toBe(0);
-        expect(puts).toBe(11);
+        expect(puts).toBe(13);
         expect(await read()).toEqual(afterRefusal);
       } finally {
         researchMedia = undefined;
@@ -11342,6 +11477,103 @@ describe("browser authoring over the local project service", () => {
         await restartHostAndDatabase();
       }
     }, 120_000);
+
+  // The normal host: prepared timing, and no Resolve target.
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#1178 a saved transition list keeps Cross Dissolve working, and one visit saves length and alignment at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const projectId = await createProject(page, origin, "Saved transition list fixture");
+      const seeded = multiNarrationDocumentFixture(projectId, ["First clip", "Second clip", "Third clip"]);
+      prepareTransitionFixture(seeded.document);
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const read = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body as SavedDocument;
+      try {
+        await installTransitionEvidence(await read());
+        const settings = () => expect.poll(async () => (await read()).document.rowTransitions?.[0]?.settings);
+        const frame = page.locator("#next-frame");
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await expect.poll(() => frame.getAttribute("data-state")).toBe("ready");
+        const list = page.locator('[data-set-body] [data-sub="trlist"]');
+        const openList = async () => {
+          await page.locator("[data-gear]").click();
+          await page.locator('[data-set-nav="video"]').click();
+        };
+        await openList();
+        const starting = list.getByRole("spinbutton", { name: "Cross Dissolve starting duration in frames" });
+        await expect.poll(() => starting.isEnabled()).toBe(true);
+        await starting.fill("16");
+        await starting.press("Tab");
+        await list.locator('[data-ps-saved="transitions"]').waitFor();
+        await page.keyboard.press("Escape");
+        const divider = page.locator(`[data-z20-gap-from="${seeded.rowIds[0]}"][data-z20-gap-to="${seeded.rowIds[1]}"]`);
+        const panel = page.locator("[data-z74-transition-panel]");
+        await divider.hover();
+        await divider.getByRole("button", { name: /^Add transition between /u }).click();
+        const dissolve = panel.locator('[data-z74-choice="resolve/native/simple/cross-dissolve"]');
+        await dissolve.waitFor();
+        expect(await dissolve.textContent()).toContain("16 frames · centered");
+        expect(await dissolve.getAttribute("aria-disabled")).not.toBe("true");
+        await dissolve.click();
+        await settings().toEqual({ durationFrames: 16, alignment: "center" });
+        await panel.waitFor({ state: "detached" });
+
+        const edit = divider.getByRole("button", { name: "Edit Cross Dissolve", exact: true });
+        const frames = panel.getByRole("textbox", { name: /^Duration in frames/u });
+        // A typed length and then an alignment: one visit, both saved.
+        await edit.click();
+        await frames.fill("8");
+        await panel.getByRole("button", { name: "Ends at cut", exact: true }).click();
+        await settings().toEqual({ durationFrames: 8, alignment: "left" });
+        await panel.waitFor({ state: "detached" });
+        // Done and Close keep a typed length too; Escape leaves it unsaved.
+        await edit.click();
+        await frames.fill("10");
+        await panel.locator(".z74-done").click();
+        await settings().toEqual({ durationFrames: 10, alignment: "left" });
+        await panel.waitFor({ state: "detached" });
+        await edit.click();
+        await frames.fill("12");
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+        // A length that can't be saved says why instead of losing the click.
+        await edit.click();
+        await expect.poll(() => frames.inputValue()).toBe("10");
+        await frames.fill("7");
+        await panel.getByRole("button", { name: "Centered", exact: true }).click();
+        await expect.poll(() => panel.getByRole("alert").textContent()).toBe("Use an even number of frames.");
+        await panel.getByRole("button", { name: "Close", exact: true }).click();
+        await panel.waitFor({ state: "detached" });
+        expect((await read()).document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 10, alignment: "left" });
+
+        // S18 4a: removing an effect in use lists each cut and its settings, and changes none of them.
+        await openList();
+        const removeEffect = list.getByRole("button", { name: "Remove Cross Dissolve", exact: true });
+        await expect.poll(() => removeEffect.isEnabled()).toBe(true);
+        await removeEffect.click();
+        const ask = list.locator("[data-ps-remove-ask]");
+        expect(await ask.locator(".ps-remove-head").textContent()).toBe("Cross Dissolve is used at 1 divider. It stays exactly as set.");
+        expect(await ask.locator(".ps-remove-use").allTextContents()).toEqual(["· First clip → Second clip · Cross Dissolve · 10 frames · ends at cut"]);
+        await expect.poll(() => ask.getByRole("button", { name: "Remove from list", exact: true })
+          .evaluate(node => node === document.activeElement)).toBe(true);
+        await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+        await ask.waitFor({ state: "detached" });
+        await expect.poll(() => removeEffect.evaluate(node => node === document.activeElement)).toBe(true);
+        await removeEffect.click();
+        await ask.getByRole("button", { name: "Remove from list", exact: true }).click();
+        const putBack = list.getByRole("button", { name: "Add Cross Dissolve", exact: true });
+        await putBack.waitFor();
+        expect((await read()).document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 10, alignment: "left" });
+        // Removing it isn't final, even though this host has no Resolve to ask.
+        await expect.poll(() => putBack.isEnabled()).toBe(true);
+        await putBack.click();
+        await expect.poll(() => removeEffect.isEnabled()).toBe(true);
+      } finally {
+        researchMedia = undefined;
+        await page.close();
+      }
+    }, 90_000);
 
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

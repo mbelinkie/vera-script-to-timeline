@@ -8,6 +8,8 @@ import type {
   ScriptDocumentV2,
   ResearchClipSnapshotV2,
   ResearchFrameBindingV2,
+  ResearchPlainClipSnapshotV2,
+  SourceFrameMapV1,
   VisualOnlyBlockV2,
 } from "./generated/contracts-v2.js";
 
@@ -139,28 +141,40 @@ export function inwardUseRangeV2(logged: FrameIntervalV2, selected: FrameInterva
   return { startFrame: selected.startFrame, durationFrames: selected.endFrame - selected.startFrame };
 }
 
-export interface ResearchClipOccurrenceInputV2 {
+export interface ResearchClipOccurrenceInputV2<Candidate = ResearchLoggedCandidateInputV2> {
   rowId: string;
   payloadId: string;
   orderKey: string;
-  candidate: ResearchLoggedCandidateInputV2;
+  candidate: Candidate;
   /** Caller-supplied evidence, never inferred from millisecond transcript/export bounds. */
   frameBinding?: ResearchFrameBindingV2;
   /** Optional occurrence-local in/out; only legal when frameBinding exists. */
   selectedRange?: FrameIntervalV2;
+  /** Set only by the authorized new Draft-gap insertion, never for legacy rows or Stash. */
+  defaultAudioOnVerifiedGapBind?: true;
 }
 
 /** Save an unresolved clip when no verified Timeline media/frame binding is available. */
-export function createResearchClipOccurrenceV2(input: ResearchClipOccurrenceInputV2): VisualOnlyBlockV2 {
+export function createResearchClipOccurrenceV2(input: ResearchClipOccurrenceInputV2):
+  VisualOnlyBlockV2 & { researchClip?: ResearchClipSnapshotV2 };
+export function createResearchClipOccurrenceV2(
+  input: ResearchClipOccurrenceInputV2<ResearchLoggedCandidateInputV2 | ResearchPlainClipSnapshotV2>,
+): VisualOnlyBlockV2;
+export function createResearchClipOccurrenceV2(
+  input: ResearchClipOccurrenceInputV2<ResearchLoggedCandidateInputV2 | ResearchPlainClipSnapshotV2>,
+): VisualOnlyBlockV2 {
   if (!goodId(input.rowId) || !goodId(input.payloadId) || input.rowId === input.payloadId ||
     !nonempty(input.orderKey)) throw new RangeError("Invalid occurrence identity");
-  const researchClip = snapshotResearchCandidateV2(input.candidate);
+  const researchClip = "transcriptEvidence" in input.candidate
+    ? structuredClone(input.candidate) : snapshotResearchCandidateV2(input.candidate);
   const binding = input.frameBinding;
   if (binding === undefined) {
     if (input.selectedRange !== undefined) throw new RangeError("Cannot select frames without a verified binding");
     return {
       type: "visual_only", id: input.rowId, orderKey: input.orderKey, version: 1,
       researchClip,
+      ...(input.defaultAudioOnVerifiedGapBind && !("transcriptEvidence" in researchClip)
+        ? { researchGapAudioDefaultPending: true as const } : {}),
       payload: {
         kind: "visual", payloadId: input.payloadId, pictureKind: "unresolved_visual",
         source: { kind: "unresolved_visual", description: "Research clip lacks verified Timeline media/frame binding" },
@@ -169,7 +183,7 @@ export function createResearchClipOccurrenceV2(input: ResearchClipOccurrenceInpu
       visualOnlyTiming: { kind: "visual_only" },
     };
   }
-  if (!goodId(binding.mediaReferenceId) || !goodId(binding.clipId) || !positive(binding.clipVersion) ||
+  if ("transcriptEvidence" in researchClip || !goodId(binding.mediaReferenceId) || !goodId(binding.clipId) || !positive(binding.clipVersion) ||
     binding.clipId !== researchClip.clipId || binding.clipVersion !== researchClip.clipVersion) {
     throw new RangeError("Frame binding is for a different Research clip revision");
   }
@@ -186,6 +200,31 @@ export function createResearchClipOccurrenceV2(input: ResearchClipOccurrenceInpu
     },
     visualOnlyTiming: { kind: "visual_only", selectedSourceRange: use },
   };
+}
+
+/** Only the original, unchanged single placement can consume the new gap default. */
+export function hasPendingResearchGapAudioDefaultV2(row: VisualOnlyBlockV2): boolean {
+  return row.researchGapAudioDefaultPending === true && row.version === 1 &&
+    !!row.researchClip && !("transcriptEvidence" in row.researchClip) && !row.frameBinding &&
+    !row.stashOrigin && !row.clearedNarration && !row.additionalVisuals?.length &&
+    row.payload.pictureKind === "unresolved_visual" && row.payload.source.kind === "unresolved_visual" &&
+    row.payload.audioPolicy === "mute" && !row.visualOnlyTiming.selectedSourceRange &&
+    !row.visualOnlyTiming.placementDuration && !row.visualOnlyTiming.matchAudioDuration &&
+    row.visualOnlyTiming.durationOverrideMs === undefined;
+}
+
+/** An empty verified stream list is silent; missing/malformed evidence is not a successful bind. */
+export function verifiedResearchGapAudioPolicyV2(
+  map: SourceFrameMapV1 | undefined,
+): "full" | "mute" | undefined {
+  const mappings = map?.sourceAudioStreamMappings;
+  if (!map || !/^sha256:[0-9a-f]{64}$/u.test(map.probeHash) ||
+    !Array.isArray(mappings) || !mappings.every(mapping =>
+    mapping && Number.isSafeInteger(mapping.streamIndex) && mapping.streamIndex >= 0 &&
+    Number.isSafeInteger(mapping.sampleRate) && mapping.sampleRate > 0 &&
+    /^sha256:[0-9a-f]{64}$/u.test(mapping.audioHash) &&
+    /^sha256:[0-9a-f]{64}$/u.test(mapping.probeHash) && mapping.probeHash === map.probeHash)) return undefined;
+  return mappings.length ? "full" : "mute";
 }
 
 /** Pure use-range change: clearing out restores logged end, never a guessed file end. */

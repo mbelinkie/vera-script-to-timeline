@@ -8,11 +8,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createProjectApiHandler } from "../src/api.js";
 import {
-  enumerateResearchOccurrences, updateResearchOccurrence, ResearchChoiceReadService, ResearchReadDeniedError,
+  assertFrozenResearchPinsOnPut, enumerateResearchOccurrences, updateResearchOccurrence, ResearchChoiceReadService, ResearchReadDeniedError,
   type ResearchAuthorizedReadPort,
 } from "../src/research-choices.js";
 import { documentFor, harness } from "./helpers.js";
-import { researchCandidate, researchId, researchNote, researchOccurrence,
+import { plainLibraryClip, plainOccurrence, researchCandidate, researchId, researchNote, researchOccurrence,
   researchNestedNote, researchMirroredNote } from "../../contracts/test/issue-367-fixture.js";
 import { attachVisualToWordsV2 } from "../../contracts/src/authoring-v2-visual-lifecycle.js";
 import { toNarratedPlacementV2 } from "../../contracts/src/authoring-v2-wordless.js";
@@ -115,6 +115,26 @@ describe("Research choices: independent authorized GET/compare", () => {
     expect(h.calls).toHaveLength(3); // no persistent Research cache
     expect(await h.service.getDocument(h.projectId, h.viewer)).toEqual(original);
     expect((await h.service.listDocumentRevisions(h.projectId, h.viewer)).revisions).toHaveLength(1);
+  });
+
+  it("keeps listing other clips beside one without transcript evidence, and keeps that pin frozen", async () => {
+    const h = await setup();
+    const document = structuredClone(h.document);
+    document.id = randomUUID();
+    document.projectId = randomUUID();
+    const plain = plainOccurrence(730400);
+    document.activeDraft.blocks.push(plain);
+    await h.service.createProject(h.owner, {
+      projectId: document.projectId, document, title: "Mixed clips", clientRequestId: randomUUID(),
+    });
+    const page = await h.api(request(`/${document.projectId}/research-choices`, "owner"));
+    expect(page.status).toBe(200);
+    expect(((await json(page)).occurrences as { occurrenceId: string }[]).map(({ occurrenceId }) => occurrenceId))
+      .toEqual([h.first.id, h.second.id, h.different.id]);
+    const changed = structuredClone(document);
+    changed.activeDraft.blocks[2] = { ...plain, researchClip: { ...plainLibraryClip(), clipVersion: 3 } };
+    expect(() => assertFrozenResearchPinsOnPut(document, structuredClone(document))).not.toThrow();
+    expect(() => assertFrozenResearchPinsOnPut(document, changed)).toThrow();
   });
 
   it("checks Timeline before Research, independently denies Research, and discloses no earlier clips", async () => {
@@ -673,6 +693,124 @@ describe("Research choices: explicit keep/update CAS", () => {
     }
     expect(h.calls).toHaveLength(0);
     expect((await h.service.getDocument(h.projectId, h.owner)).revision).toBe(0);
+  });
+});
+
+describe("#2229: Use current and what it was chosen for, in one saved revision", () => {
+  const use = (stashed: { id: string }, expectedRevision: number, followUp: unknown, more: Record<string, unknown> = {}) => ({
+    ...choice(stashed.id, "update", expectedRevision, randomUUID()), clipId: researchId(710009), followUp, ...more });
+  const place = (rowId: string, afterRowId: string | null, beforeRowId: string | null = null) => ({ kind: "command",
+    command: { kind: "place_stash_rows", rowIds: [rowId], destination: { sectionId: null, afterRowId, beforeRowId } } });
+  const pins = (rows: readonly { id: string }[]) => rows.map((row) =>
+    [row.id, (row as { researchClip?: { clipVersion: number } }).researchClip?.clipVersion]);
+
+  it("restores the updated clip as its own row, replays its receipt, and refuses what it must without a write", async () => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const post = async (body: Record<string, unknown>, who = "owner") => (await h.api(choiceRequest(h.projectId, body, who))).status;
+    const go = { choices: [], operations: [place(h.different.id, h.first.id, h.second.id)] };
+    // Not a member who can edit, a gap that is not there, a second clip whose version nobody reviewed, a Keep, and content.
+    expect(await post(use(h.different, 0, go), "viewer")).toBe(403);
+    expect(await post(use(h.different, 0, { choices: [], operations: [place(h.different.id, h.second.id, h.first.id)] }))).toBe(409);
+    expect(await post(use(h.different, 0, { ...go, choices: [{ occurrenceId: h.first.id, researchProjectId: h.first.researchClip!.researchProjectId,
+      clipId: h.first.researchClip!.clipId, expectedClipVersion: 3, expectedLatestVersion: 5 }] }))).toBe(409);
+    expect(await post({ ...choice(h.different.id, "keep"), clipId: researchId(710009), followUp: go })).toBe(400);
+    for (const command of [{ kind: "delete_rows", rowIds: [h.first.id] }, { kind: "create_row", row: h.first },
+      { ...place(h.different.id, null).command, note: "extra" }]) {
+      expect(await post(use(h.different, 0, { choices: [], operations: [{ kind: "command", command }] }))).toBe(400);
+    }
+    // #2239: the cutaways Restore puts back are word references only.
+    for (const restoreCutaways of [null, [{ startTokenId: "a" }], [{ startTokenId: "a", endTokenId: "b", text: "extra" }]]) {
+      expect(await post(use(h.different, 0, { choices: [], operations: [{ kind: "visual", expectedSequenceVersion: 1,
+        command: { kind: "attach_visual_to_words", blockId: h.first.id, slotId: "s", startTokenId: "a", endTokenId: "b", restoreCutaways } }] }))).toBe(400);
+    }
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(before);
+
+    const body = use(h.different, 0, { ...go, choices: [{ occurrenceId: h.first.id, researchProjectId: h.first.researchClip!.researchProjectId,
+      clipId: h.first.researchClip!.clipId, expectedClipVersion: 3, expectedLatestVersion: 4 }] });
+    expect(await post(body)).toBe(200);
+    const after = await h.service.getDocument(h.projectId, h.owner);
+    expect(after.revision).toBe(1);
+    expect(pins(after.document.activeDraft.blocks)).toEqual([[h.first.id, 4], [h.different.id, 4], [h.second.id, 3]]);
+    expect(after.document.stash ?? []).toEqual([]);
+    // A lost answer is asked for again: the same receipt, and nothing moves twice.
+    const again = await h.api(choiceRequest(h.projectId, body));
+    expect(await json(again)).toMatchObject({ revision: 1, digest: after.digest, duplicateDelivery: true });
+    expect(await post({ ...body, followUp: go })).toBe(409);
+    expect(await h.service.getDocument(h.projectId, h.owner)).toEqual(after);
+  });
+
+  it("undoes only its own change around later edits, and never over an edit to the same row or clip", async () => {
+    const h = await setup();
+    const before = await h.service.getDocument(h.projectId, h.owner);
+    const response = await h.api(choiceRequest(h.projectId, use(h.different, 0,
+      { choices: [{ occurrenceId: h.first.id, researchProjectId: h.first.researchClip!.researchProjectId,
+        clipId: h.first.researchClip!.clipId, expectedClipVersion: 3, expectedLatestVersion: 4 }],
+      operations: [place(h.different.id, h.first.id, h.second.id)] })));
+    expect(response.status).toBe(200);
+    const after = await h.service.getDocument(h.projectId, h.owner);
+    const undo = async (savedDigest?: string) => {
+      const head = await h.service.getDocument(h.projectId, h.owner);
+      return await h.service.saveFootageReplacement(h.projectId, h.owner, { expectedRevision: head.revision, expectedDigest: head.digest,
+        clientMutationId: randomUUID(), edit: { kind: "undo", originalRevision: 0, ...(savedDigest && { savedDigest }) } });
+    };
+    const put = async (change: (rows: typeof after.document.activeDraft.blocks) => void, from = after.document) => {
+      const head = await h.service.getDocument(h.projectId, h.owner), document = structuredClone(from);
+      change(document.activeDraft.blocks);
+      await h.service.putDocument(h.projectId, h.owner, { expectedRevision: head.revision, clientMutationId: randomUUID(), document });
+    };
+    const incompatible = { status: 409, metadata: { operationCode: "EXTRAS_HISTORY_INCOMPATIBLE" } };
+
+    // The same rows: new timing on the restored clip, then on the other clip it updated,
+    // which merged field by field would mix the old range with the new timing.
+    const timed = (id: string) => (rows: typeof after.document.activeDraft.blocks) => {
+      const row = rows.find((item) => item.id === id);
+      if (row?.type !== "visual_only") throw new Error("Expected a clip row");
+      row.visualOnlyTiming.durationOverrideMs = 1500;
+    };
+    for (const id of [h.different.id, h.first.id]) {
+      await put(timed(id));
+      await expect(undo(after.digest)).rejects.toMatchObject(incompatible);
+    }
+    // A change to the updated clip's row that the replay alone would have merged is refused too.
+    await put((rows) => {
+      const row = rows.find((item) => item.id === h.first.id);
+      if (row?.type !== "visual_only") throw new Error("Expected a clip row");
+      row.orderKey += "-moved";
+    });
+    await expect(undo(after.digest)).rejects.toMatchObject(incompatible);
+
+    // Another row: refused without the follow-up's own digest or with a wrong one, as #84's Undo always is.
+    await put(timed(h.second.id));
+    await expect(undo()).rejects.toMatchObject({ status: 409 });
+    await expect(undo(before.digest)).rejects.toMatchObject({ status: 409 });
+    const undone = (await undo(after.digest)).document;
+    const expected = structuredClone(before.document);
+    timed(h.second.id)(expected.activeDraft.blocks);
+    expect({ ...undone, rowEditRevision: 0 }).toEqual({ ...expected, rowEditRevision: 0 });
+  });
+
+  it("puts the updated clip on chosen words", async () => {
+    const h = await setup();
+    const head = await h.service.getDocument(h.projectId, h.owner);
+    const row = researchNote(790000);
+    delete row.plainDirection;
+    for (const token of row.tokens) token.spoken = true;
+    await h.service.putDocument(h.projectId, h.owner, { expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...head.document, activeDraft: { ...head.document.activeDraft, blocks: [row] } } });
+    const slotId = randomUUID();
+    const status = await h.api(choiceRequest(h.projectId, use(h.different, 1, { choices: [], operations: [
+      { kind: "command", command: { kind: "insert_stash_visual", stashRowId: h.different.id, destinationRowId: row.id, destinationSlotId: slotId } },
+      { kind: "visual", expectedSequenceVersion: row.primaryVisualSequence!.version + 1, command: { kind: "attach_visual_to_words",
+        blockId: row.id, slotId, startTokenId: row.tokens[0]!.id, endTokenId: row.tokens[0]!.id } },
+    ] })));
+    expect([status.status, await json(status)]).toMatchObject([200, { revision: 2 }]);
+    const after = await h.service.getDocument(h.projectId, h.owner);
+    const placed = after.document.activeDraft.blocks[0];
+    if (placed?.type !== "narration") throw new Error("Missing row");
+    const slot = placed.primaryVisualSequence!.slots.find((item) => item.kind === "content" && item.payload.kind === "visual");
+    expect(slot).toMatchObject({ payload: { researchClip: { clipVersion: 4 } } });
+    expect(after.document.stash ?? []).toEqual([]);
   });
 });
 

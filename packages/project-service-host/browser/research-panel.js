@@ -3,6 +3,7 @@ import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.j
 import { filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
 import { normalizeResearchStillPage } from "./research-still-panel.js";
 import { mountFootagePlayer, mountVerifiedFootagePlayer } from "./footage-player.js";
+import { plainResearchCard } from "./plain-research-card.js";
 
 const make = (doc, tag, className, content) => {
   const node = doc.createElement(tag);
@@ -191,6 +192,11 @@ export function researchStillUsage(model) {
     entry.scriptCount = entry.scriptUses.length;
   }
   for (const row of model?.activeDraft?.blocks ?? []) {
+    if (row.type === "visual_only") {
+      add(row.id, row.id, row.payload);
+      for (const visual of row.additionalVisuals ?? []) add(row.id, visual.payload?.payloadId, visual.payload);
+      continue;
+    }
     if (row.type !== "narration") continue;
     for (const slot of row.primaryVisualSequence?.slots ?? []) {
       if (slot.kind === "content") add(row.id, slot.id, slot.payload);
@@ -633,20 +639,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
       audioOnly.dataset.clipAudioPlace = clip.id;
       audioOnly.disabled = committing;
       audioOnly.setAttribute("aria-label", "Place audio only: " + titleText);
-      audioOnly.addEventListener("click", () => {
-        if (committing) return;
-        try {
-          const placement = typeof selection?.placement === "function"
-            ? selection.placement(getDocument()) : selection?.placement;
-          if (selection && placement?.kind !== "selected_words") {
-            onStatus("Select spoken words, then open Library from the selection to use clip audio.");
-            return;
-          }
-          void commitAudio(clip, selection?.placement ?? (audioTarget?.pointOnly ? null : audioTarget));
-        } catch {
-          onStatus("The selected words changed. Choose the words again.");
-        }
-      });
+      audioOnly.addEventListener("click", () => void commitAudio(clip));
       card.append(audioOnly);
       if (stashClipAudio) {
         const stash = make(doc, "button", "footage-item__preview", "Add audio only to Stash");
@@ -664,19 +657,31 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
     }
     results.append(card);
   };
-  const commitAudio = async (clip, placement) => {
+  const commitAudio = async (clip) => {
     if (committing) return;
     committing = true;
     const started = generation;
+    const researchProjectId = projects.value;
+    const timelineProjectId = getDocument()?.projectId;
+    const isCurrent = () => visible && generation === started && projects.value === researchProjectId &&
+      getDocument()?.projectId === timelineProjectId;
     render();
     try {
-      const result = await insertAudio(clip, placement);
-      if (generation === started) {
+      const result = await insertAudio(clip);
+      if (!isCurrent()) return;
+      if (result.ok) {
         close();
-        if (result.ok) onStatus("Logged clip audio added without picture.");
+        onStatus("Logged clip audio added without picture.");
+      } else {
+        onStatus({
+          cancelled: "Logged clip audio placement cancelled.",
+          denied: "Permission to acquire logged clip audio was denied.",
+          "stale-selection": "The selected words changed. Choose the words again.",
+          "unavailable-audio": result.detail || "Logged clip audio is unavailable.",
+        }[result.reason] ?? "Logged clip audio could not be added.");
       }
     } catch {
-      onStatus("Logged clip audio is unavailable or the script changed.");
+      if (isCurrent()) onStatus("Logged clip audio could not be added.");
     } finally {
       committing = false;
       render();
@@ -1450,12 +1455,21 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
 
 // Resolve the rendered card against the current document, never against a
 // catalog candidate. Resolve an attached mirror to its one authoritative owner.
-function occurrenceFor(model, rowId, placementId) {
+function occurrenceFor(model, rowId, placementId, stashed = false) {
+  if (stashed) {
+    const rows = (model?.stash ?? []).flatMap(bundle => bundle.rows);
+    const clip = rows.find(row => row.id === rowId) ??
+      rows.find(row => row.attachedFootage?.clip.id === rowId)?.attachedFootage.clip;
+    const snapshot = clip?.researchClip;
+    return plainResearchCard(snapshot)?.hasLocalPreview
+      ? { snapshot, selector: { stashClipRowId: rowId }, playbackOnly: true } : null;
+  }
   const row = model?.activeDraft?.blocks.find(item => item.id === rowId);
   if (row?.type === "visual_only") {
     if (row.id === placementId) return { snapshot: row.researchClip, owner: row };
     const visual = row.additionalVisuals?.find(item => item.payload.payloadId === placementId);
-    return visual && { snapshot: visual.researchClip };
+    return visual && { snapshot: visual.researchClip, owner: visual,
+      selector: { additionalPayloadId: visual.payload.payloadId }, playbackOnly: true };
   }
   if (row?.type !== "narration") return null;
   const slots = row.primaryVisualSequence?.slots ?? [];
@@ -1499,17 +1513,22 @@ function boundInterval(owner) {
   return { min: b.loggedStartFrame, max: b.loggedEndFrame, start: s.startFrame, end: s.startFrame + s.durationFrames };
 }
 
-const mediaUnavailable = error => {
+const mediaUnavailable = (error, plain = false) => {
   switch (error?.body?.error) {
+    case "relink_required": return "Relink the original in Research before use.";
     case "research_media_missing": return "Verified media is missing. Prepare media or restore the cut, then reopen this footage.";
     case "research_media_unconfigured": return "Verified media is unavailable for this project.";
-    case "research_media_changed":
-    case "research_pin_changed": return "The Research cut changed. Resolve the saved footage before playing it.";
+    case "research_pin_changed":
+      if (plain) return "This Research clip changed. Your placed version is still saved.";
+      return "The Research cut changed. Resolve the saved footage before playing it.";
+    case "research_media_changed": return "The Research cut changed. Resolve the saved footage before playing it.";
     case "research_media_stale": return "The saved script changed. Reopen this footage.";
     default: return error?.status === 403 ? "You do not have access to this footage."
       : "Verified playback is unavailable for this footage.";
   }
 };
+
+export const plainPreviewUnavailable = error => mediaUnavailable(error, true);
 
 export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt, findCard, onClose, onProposal, canTrim }) {
   const find = name => root.querySelector(`[data-occurrence-${name}]`);
@@ -1645,12 +1664,14 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   function position() {
     if (!selected || gesture || scrubbing) return;
-    const card = cardFor(selected)?.getBoundingClientRect();
+    const card = (selected.opener ?? cardFor(selected))?.getBoundingClientRect();
     if (!card) return;
     const edge = 12;
     const width = root.offsetWidth;
     const stageBottom = root.ownerDocument.querySelector(".script-stage")?.getBoundingClientRect().bottom ?? win.innerHeight;
-    const viewportBottom = Math.min(stageBottom, win.innerHeight) - edge;
+    // #793: its controls and the Show contributions bar's stay clear of each other.
+    const bar = root.ownerDocument.querySelector("[data-cxbar]")?.getBoundingClientRect();
+    const viewportBottom = Math.min(stageBottom, win.innerHeight, bar?.height ? bar.top : win.innerHeight) - edge;
     const left = card.left - width - edge;
     const preferredLeft = panelPosition?.left ?? (left >= edge ? left : card.right + edge);
     const editorTop = root.ownerDocument.querySelector(".app-bar")?.getBoundingClientRect().bottom ?? 0;
@@ -1700,13 +1721,14 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     root.style.removeProperty("max-width");
     root.hidden = true;
     if (!restoreFocus || !prior) return;
-    if (onClose) onClose(prior);
-    else cardFor(prior)?.querySelector("[data-inspect-footage]")?.focus();
+    if (prior.opener) prior.opener.focus();
+    else if (onClose) onClose(prior);
+    else cardFor(prior)?.querySelector("[data-inspect-footage], [data-preview-research-source]")?.focus();
   }
 
   const whole = () => interval?.start === interval?.min && interval?.end === interval?.max;
   const ready = () => Boolean(descriptor?.bound && interval && basis && !pending);
-  const trimReady = () => ready() && (!canTrim || canTrim(basis));
+  const trimReady = () => ready() && !occurrence?.playbackOnly && (!canTrim || canTrim(basis));
   const overlapsRange = (entry, start, end) => entry.startFrame < end && entry.endFrame > start;
   const overlapsSaved = entry => overlapsRange(entry, interval.start, interval.end);
   function writeCardTiming(card, timing, bounds) {
@@ -1742,6 +1764,13 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   function renderExcerpt() {
     const pin = occurrence.snapshot;
+    const plain = plainResearchCard(pin);
+    if (plain) {
+      fullTranscript.hidden = true;
+      transcript.textContent = plain.words;
+      timingNote.textContent = "";
+      return;
+    }
     const fullText = pin.englishText || pin.loggedSelection.text || "No saved transcript";
     const timing = descriptor?.transcriptTiming;
     fullTranscript.hidden = !timing || !interval || openTrim && timing.precision === "word";
@@ -1806,7 +1835,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   function renderTransport() {
     const enabled = ready();
-    play.disabled = !enabled;
+    const plain = plainResearchCard(occurrence?.snapshot);
+    play.disabled = plain ? !basis || !owner() || !plain.hasLocalPreview : !enabled;
     replay.hidden = !enabled;
     previous.setAttribute("aria-disabled", String(!enabled || frameRequest !== null || (playhead ?? interval?.min) <= interval?.min));
     next.setAttribute("aria-disabled", String(!enabled || frameRequest !== null || (playhead ?? interval?.min) >= interval?.max - 1));
@@ -1843,17 +1873,20 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   function render() {
     const editable = trimReady();
     const currentOwner = owner();
+    const plain = plainResearchCard(occurrence.snapshot);
     renderTransport();
     renderCardExcerpt();
     renderPlayLabel();
     toggle.textContent = openTrim ? "Hide trim" : "Trim";
-    find("preview-range").textContent = openTrim ? "Full logged cut" : "Saved occurrence";
-    rangeLabel.textContent = interval ?
+    find("preview-title").textContent = plain?.title ?? occurrence.snapshot.video.title;
+    find("preview-range").textContent = plain ? "Saved clip · " + plain.range : openTrim ? "Full logged cut" : "Saved occurrence";
+    rangeLabel.textContent = plain ? "" : interval ?
       `Frames ${interval.start}–${interval.end} (end exclusive) · Logged ${interval.min}–${interval.max}` :
       "This occurrence has no saved frame range.";
     controls.hidden = !openTrim || !interval;
-    toggle.disabled = !interval;
-    bindButton.hidden = !currentOwner || Boolean(interval) ||
+    toggle.hidden = !!plain || !!occurrence.playbackOnly;
+    toggle.disabled = !interval || toggle.hidden;
+    bindButton.hidden = !!occurrence.playbackOnly || !currentOwner || Boolean(interval) ||
       !(descriptor?.bindable || lookupError?.body?.bindable);
     bindButton.disabled = pending || !basis;
     inputIn.disabled = inputOut.disabled = !editable;
@@ -1864,7 +1897,18 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   }
 
   function renderPlayLabel() {
-    play.textContent = playing ? "Pause" : openTrim ? "Play logged cut" : "Play saved range";
+    play.textContent = playing ? "Pause" : plainResearchCard(occurrence?.snapshot) ? "Play source preview" :
+      openTrim ? "Play logged cut" : "Play saved range";
+  }
+
+  function preparePlayback() {
+    const plain = plainResearchCard(occurrence.snapshot);
+    if (plain) {
+      status.textContent = !plain.hasLocalPreview || !owner() ? "Playback unavailable here." :
+        basis ? "" : "Finish saving before opening the source preview.";
+    } else if (basis && owner()) void describe(basis);
+    else status.textContent = pending ? "" : owner() ?
+      "Finish saving before inspecting verified media." : "Verified playback is unavailable for this placement.";
   }
 
   async function describe(current) {
@@ -1894,7 +1938,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     if (current?.projectId !== model?.projectId) { close(false); return; }
     const nextBasis = getBasis();
     if (current !== model || basis?.revision !== nextBasis?.revision || basis?.digest !== nextBasis?.digest) {
-      const nextOccurrence = occurrenceFor(current, selected.rowId, selected.placementId);
+      const nextOccurrence = occurrenceFor(current, selected.rowId, selected.placementId, Boolean(selected.opener));
       if (!nextOccurrence?.snapshot) { close(false); return; }
       model = current;
       occurrence = nextOccurrence;
@@ -1908,30 +1952,25 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       basis = nextBasis;
       resetInputs();
       renderExcerpt();
-      if (basis && owner()) void describe(basis);
-      else status.textContent = pending ? "" : owner() ?
-        "Finish saving before inspecting verified media." : "Verified playback is unavailable for this placement.";
+      preparePlayback();
     }
     render();
   }
 
-  function show(rowId, placementId, trim = false) {
+  function show(rowId, placementId, trim = false, opener = null) {
     close(false);
     const current = getDocument();
-    occurrence = occurrenceFor(current, rowId, placementId);
+    occurrence = occurrenceFor(current, rowId, placementId, Boolean(opener));
     if (!occurrence?.snapshot) return;
-    openTrim = trim;
-    selected = { rowId, placementId };
+    openTrim = trim && !occurrence.playbackOnly && !plainResearchCard(occurrence.snapshot);
+    selected = { rowId, placementId, opener };
     root.hidden = false;
     toggle.setAttribute("aria-expanded", String(openTrim));
     feedback.textContent = "";
-    find("preview-title").textContent = occurrence.snapshot.video.title;
     model = current;
     interval = boundInterval(occurrence.owner);
     basis = getBasis();
-    status.textContent = !owner() ? "Verified playback is unavailable for this placement." :
-      "Finish saving before inspecting verified media.";
-    if (basis && owner()) void describe(basis);
+    preparePlayback();
     resetInputs();
     renderExcerpt();
     render();
@@ -1940,16 +1979,19 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   }
 
   async function playback(action, frame) {
-    if (!ready()) return;
+    const plain = plainResearchCard(occurrence?.snapshot);
+    if (plain ? action !== "saved" || !basis || !owner() || !plain.hasLocalPreview : !ready()) return;
     const target = selected;
     const savedBasis = basis;
-    const bounds = action === "saved" ? interval : { start: interval.min, end: interval.max };
+    const bounds = plain ? null : action === "saved" ? interval : { start: interval.min, end: interval.max };
     const stepping = action === "frame" ? Symbol() : null;
     frameRequest = stepping;
     try {
-      await player.load(action, bounds, descriptor.sourceFrameMap.decodedPackageFrameRate, frame);
+      await player.load(action, bounds, descriptor?.sourceFrameMap.decodedPackageFrameRate, frame);
     } catch (error) {
-      if (selected === target && basis === savedBasis) status.textContent = mediaUnavailable(error);
+      if (selected === target && basis === savedBasis) {
+        status.textContent = mediaUnavailable(error, Boolean(plain));
+      }
     } finally {
       if (stepping !== null && frameRequest === stepping) {
         frameRequest = null;
@@ -1983,6 +2025,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     }
   });
   toggle.addEventListener("click", () => {
+    if (occurrence?.playbackOnly) return;
     openTrim = !openTrim;
     gesture = null;
     wordDrag = wordKeyProposal = null;
@@ -2000,7 +2043,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   });
 
   bindButton.addEventListener("click", async () => {
-    if (!basis || pending || !owner()) return;
+    if (!basis || pending || !owner() || occurrence?.playbackOnly) return;
     const target = selected;
     pending = true;
     feedback.textContent = "Binding verified footage…";
@@ -2242,7 +2285,10 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       setAtPlayhead(event.key.toLowerCase() === "i" ? "in" : "out");
     }
   });
-  return { show, close, update, observeCards(editor) { observeCards(editor, true); }, dispose() {
+  return { show, close, update, position,
+    showStashed(rowId, opener) { show(rowId, rowId, false, opener); },
+    closeStashed() { if (selected?.opener) close(false); },
+    observeCards(editor) { observeCards(editor, true); }, dispose() {
     close(false); cardScope?.controller.abort(); cardObserver.disconnect();
     win.removeEventListener("resize", position);
   } };

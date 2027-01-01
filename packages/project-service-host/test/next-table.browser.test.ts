@@ -1,6 +1,8 @@
 // DF-73 (#1177): placing and editing a Table on the real page, saved by the real host.
+import { randomUUID } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { wordAnchor } from "../../contracts/test/support/generate-v2.js";
 import { actAndHold, caret, interceptable, prose, savedTexts, status, studio, type Studio } from "./next-live-studio.js";
 
 const panel = "[data-z73-panel]";
@@ -23,6 +25,74 @@ async function open(page: Page, row: string) {
   await page.locator('[data-z73-graphic-menu] [data-z51-action="select:table"]').click();
   await page.locator(panel).waitFor();
 }
+
+it("opens the exact saved Table card by mouse or keyboard, not another occurrence or a reader's card (#2247)", async () => {
+  await studio(["The jury and the public disagreed", "The second table has other words", "Another graphic has no editor"], async s => {
+    const unsupportedId = randomUUID();
+    const original = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
+    const document = structuredClone(original.document), row = document.activeDraft.blocks[2]!;
+    if (row.type !== "narration") throw Error("Expected a narration fixture");
+    row.overlayEvents.push({ id: unsupportedId, version: 1,
+      payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "graphic", source: { kind: "graphic_revision", graphicId: randomUUID(), revisionId: randomUUID() },
+        sourceUsage: null, framingPolicy: "native", audioPolicy: "mute" },
+      timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(row, 0) }, end: { kind: "audible_word_end", anchor: { ...wordAnchor(row, 2), affinity: "after" } } } });
+    await s.h.documents.putDocument(s.h.projectId, s.h.actors.owner!, { expectedRevision: original.revision, clientMutationId: randomUUID(), document });
+    const page = await s.open("editor");
+    for (const [index, rowId] of s.rows.slice(0, 2).entries()) {
+      await open(page, rowId);
+      await at(page, "title").fill(`Table ${index + 1}`);
+      await paste(page, sheet);
+      await at(page, "place").click();
+      await page.locator(panel).waitFor({ state: "detached" });
+    }
+    const cards = s.rows.slice(0, 2).map(rowId => page.locator(`[data-z73-row="${rowId}"]`));
+    const ids = await Promise.all(cards.map(card => card.getAttribute("data-z33-card")));
+    expect(ids[0]).not.toBe(ids[1]);
+    await cards[1]!.locator(".z73-card-summary").click();
+    await expect.poll(() => at(page, "title").inputValue()).toBe("Table 2");
+    expect(await cards[1]!.getAttribute("data-z73-selected")).toBe("");
+    expect(await cards[0]!.getAttribute("data-z73-selected")).toBeNull();
+    await page.keyboard.press("Escape");
+    await page.locator(panel).waitFor({ state: "detached" });
+    for (const key of ["Enter", "Space"]) {
+      await cards[0]!.focus();
+      await page.keyboard.press(key);
+      await expect.poll(() => at(page, "title").inputValue()).toBe("Table 1");
+      await page.keyboard.press("Escape");
+      await page.locator(panel).waitFor({ state: "detached" });
+      await expect.poll(() => cards[0]!.evaluate(node => node === node.ownerDocument.activeElement)).toBe(true);
+    }
+    // The original explicit Edit button still opens the same editor.
+    await cards[1]!.locator("[data-z73-edit]").click();
+    await expect.poll(() => at(page, "title").inputValue()).toBe("Table 2");
+    await page.keyboard.press("Escape");
+    const unsupported = page.locator(`[data-z33-card="${unsupportedId}"]`);
+    expect(await unsupported.getAttribute("data-z33-note")).toBe("This graphic has no fields to edit.");
+    await unsupported.click();
+    await unsupported.press("Enter");
+    expect(await page.locator(`${panel}, [data-z72-panel]`).count()).toBe(0);
+    expect(await unsupported.getAttribute("data-z33-note")).toBe("This graphic has no fields to edit.");
+    await s.h.addResearcher();
+    for (const role of ["viewer", "researcher"]) {
+      const reader = await s.open(role);
+      const card = reader.locator(`[data-z33-card="${ids[1]}"]`);
+      expect(await card.locator("[data-z73-edit]").count()).toBe(0);
+      expect(await card.getAttribute("data-z73-open")).toBeNull();
+      await card.locator(".z73-card-summary").click();
+      expect(await reader.locator(panel).count()).toBe(0);
+    }
+    // A real script lock turns the editor's card into a read-only card.
+    const locked = await s.h.request(`/authoring/projects/${s.h.projectId}/script-lock`, "owner", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ locked: true }) });
+    expect(locked.status).toBe(200);
+    await expect.poll(() => cards[1]!.getAttribute("data-z73-open")).toBeNull();
+    await cards[1]!.locator(".z73-card-summary").click();
+    expect(await page.locator(panel).count()).toBe(0);
+    expect(await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!).then(result =>
+      result.document.activeDraft.blocks.flatMap(row => row.type === "narration" ? row.overlayEvents.flatMap(event => event.table ? [[event.id, event.table.values.title]] : []) : [])))
+      .toEqual([[ids[0], "Table 1"], [ids[1], "Table 2"]]);
+  });
+}, 60_000);
 
 it("a Table is pasted, placed, edited and undone, and quick changes are not lost while one saves", async () => {
   await studio(["The jury and the public disagreed"], async (s) => {
@@ -53,6 +123,30 @@ it("a Table is pasted, placed, edited and undone, and quick changes are not lost
     await page.locator("[data-undo]").click();
     await expect.poll(() => saved(s)).toMatchObject([{ title: "The top three", highlightRows: [1, 2], layout: "auto" }]);
     await expect.poll(() => at(page, "layout-auto").getAttribute("aria-pressed")).toBe("true");
+
+    // #2549: the Table card has the same background row; each change saves and is its own Undo step.
+    const effect = async () => {
+      const block = (await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!)).document.activeDraft.blocks.find(({ id }) => id === s.rows[0]);
+      return block?.type === "narration" ? block.overlayEvents.find(event => event.table)?.backgroundEffect : undefined;
+    };
+    const blur = page.locator(panel).getByRole("checkbox", { name: "Blur and darken the background" });
+    // A new Table starts with it on, at the project's starting amounts.
+    expect(await effect()).toEqual({ enabled: true, blur: .015, darken: .4 });
+    expect(await blur.isChecked()).toBe(true);
+    await blur.uncheck();
+    await expect.poll(effect).toEqual({ enabled: false, blur: .015, darken: .4 });
+    await blur.check();
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
+    await page.locator(panel).getByRole("slider", { name: "Darken", exact: true }).fill("60");
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .6 });
+    await page.locator("[data-undo]").click();
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
+    await page.locator("[data-undo]").click();
+    await expect.poll(effect).toEqual({ enabled: false, blur: .015, darken: .4 });
+    await expect.poll(() => blur.isChecked()).toBe(false);
+    await page.locator("[data-undo]").click();
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
+    await expect.poll(() => blur.isChecked()).toBe(true);
 
     // The highlight word: from the script with the mouse, or from the panel with the keyboard.
     await at(page, "pick").click();
@@ -230,12 +324,13 @@ it("Tab goes on from a changed field, quick ticks all count, and Escape in the s
     await expect.poll(() => page.evaluate(() => (document.activeElement as HTMLElement).dataset.z73Key)).toBe("paste");
     await expect.poll(async () => (await saved(s))[0]?.title).toBe("Tabbed");
 
-    const first = await actAndHold(page, "command", "row 1", () => at(page, "row-1").check({ force: true }));
-    await at(page, "row-2").check({ force: true });
+    // Each tick can redraw the panel. Let Playwright wait for the current checkbox to be actionable.
+    const first = await actAndHold(page, "command", "row 1", () => at(page, "row-1").check());
+    await at(page, "row-2").check();
     const second = actAndHold(page, "command", "row 2", () => first.continue());
     const held = await second;
     expect(await at(page, "row-2").isChecked()).toBe(true);
-    await at(page, "row-3").check({ force: true });
+    await at(page, "row-3").check();
     await held.continue();
     await expect.poll(async () => (await saved(s))[0]?.highlightRows).toEqual([1, 2, 3]);
 

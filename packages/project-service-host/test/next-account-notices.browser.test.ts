@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, place, savedTexts, shows, status, studio, texts, type Fixture, type Studio } from "./next-live-studio.js";
+import { caret, place, prose, savedTexts, shows, status, studio, texts, type Fixture, type Studio } from "./next-live-studio.js";
 
 // #1184: the three account notices drawn in shell r3, on the ordinary editor with the real host.
 const names = { owner: "Mira Chen", editor: "Jonah Lind", viewer: "Dana Reyes" };
@@ -34,14 +34,18 @@ async function typeAway(page: Page, row: string, at: number, words: string) {
   await expect.poll(() => status(page)).toBe(unsaved);
 }
 /** What this browser holds for later, by account. Read as a test only: the page never reads another account's. */
-const held = (page: Page) => page.evaluate(() => new Promise<{ actorId: string; items: { text: string }[] }[]>((resolve, reject) => {
+const held = (page: Page) => page.evaluate(() => new Promise<{
+  actorId: string; items: { text: string }[]; unapplied?: string;
+}[]>((resolve, reject) => {
   const open = indexedDB.open("vera-authoring-waiting-edits");
   open.onerror = () => { reject(new Error("closed")); };
   open.onsuccess = () => {
     const db = open.result;
     if (!db.objectStoreNames.contains("edits")) { db.close(); resolve([]); return; }
     const all = db.transaction("edits").objectStore("edits").getAll();
-    all.onsuccess = () => { db.close(); resolve(all.result as { actorId: string; items: { text: string }[] }[]); };
+    all.onsuccess = () => { db.close(); resolve(all.result as {
+      actorId: string; items: { text: string }[]; unapplied?: string;
+    }[]); };
   };
 }));
 const heldWords = async (page: Page) => (await held(page)).flatMap(({ items }) => items.map(({ text }) => text));
@@ -55,6 +59,31 @@ async function load(h: Fixture, page: Page) {
 }
 /** Leaving with unsent words still brings up the browser's own warning; this person leaves anyway. */
 const leaves = (page: Page) => { page.on("dialog", dialog => { void dialog.accept(); }); };
+const setLock = async (h: Fixture, locked: boolean) => {
+  const response = await h.request(`/authoring/projects/${h.projectId}/script-lock`, "owner", {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ locked }),
+  });
+  expect(response.status).toBe(200);
+};
+const unapplied = (page: Page) => page.getByRole("alertdialog", { name: "A kept edit couldn’t be applied" });
+async function deleteLastRow(page: Page, row: string) {
+  await prose(page, row).hover();
+  await page.locator(`[data-rowmenu="${row}"]`).click();
+  await page.locator('[data-cmt-rm-item="delete"]').click();
+}
+async function clearLastRow(page: Page, row: string) {
+  await caret(page, row, 0, 10);
+  await page.keyboard.press("Delete");
+}
+async function keepRowEdit(page: Page, row: string, edit = deleteLastRow, beforeClose?: () => Promise<void>) {
+  leaves(page);
+  await cutOff(page);
+  await edit(page, row);
+  await expect.poll(() => status(page)).toBe(unsaved);
+  await expect.poll(() => held(page)).toEqual([expect.objectContaining({ items: [] })]);
+  await beforeClose?.();
+  await closeAway(page);
+}
 
 it("says who changed the role and keeps unsaved words to copy until they are discarded", async () => {
   await people(["one two", "three four"], async ({ h, rows, open }) => {
@@ -138,6 +167,67 @@ it("names nobody when the host cannot say who changed the role", async () => {
   });
 }, 60_000);
 
+it.each(["reconnect", "reload"])("#2501 offers the original offline line after a split on %s", async how => {
+  await people(["one two three", "next"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 13, " four");
+    await caret(b, rows[1]!, 0);
+    await caret(a, rows[0]!, 3);
+    await a.keyboard.press("Tab");
+    const split = ["one", "two three", "next"];
+    await expect.poll(() => savedTexts(h)).toEqual(split);
+    if (how === "reload") {
+      leaves(b);
+      await expect.poll(() => heldWords(b)).toEqual(["one two three four"]);
+      await closeAway(b);
+      await load(h, b);
+    } else await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toHaveLength(3);
+    await shows(b, split);
+    // A live refusal and an earlier visit's held edit use different copy prompts.
+    await expect.poll(() => status(b)).toBe(how === "reload"
+      ? "Input not applied; copy your pending text here: one two three four"
+      : "This change wasn’t saved. Copy it here: one two three four");
+    await shows(a, split);
+    expect(await savedTexts(h)).toEqual(split);
+  });
+}, 90_000);
+
+it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once after a %s drop", async drop => {
+  await people(["one two"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    let warned = false;
+    page.on("dialog", dialog => { warned = dialog.type() === "beforeunload"; void dialog.accept(); });
+    await caret(page, rows[0]!, 7);
+    // Cut only this document's connection. Page routes survive reload and can
+    // block the new document's first ticket or handshake before we reconnect.
+    await page.evaluate(mode => {
+      if (mode === "silent") {
+        WebSocket.prototype.send = () => undefined;
+        return;
+      }
+      const request = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if (typeof input === "string" && input.endsWith("/collaboration-ticket")) throw new TypeError("Failed to fetch");
+        return request(input, init);
+      };
+      window.dispatchEvent(new Event("test-cut-sockets"));
+    }, drop);
+    await page.keyboard.type(" three!");
+    await page.reload({ waitUntil: "commit" });
+    expect(warned).toBe(true);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(["one two three!"]);
+    await shows(page, ["one two three!"]);
+    await page.reload();
+    await shows(page, ["one two three!"]);
+    await expect.poll(() => held(page)).toEqual([]);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.activeDraft.blocks).toMatchObject([{ id: rows[0], text: "one two three!" }]);
+  });
+}, 60_000);
+
 it("saves waiting words after the page is opened again, and only then says so", async () => {
   await people(["one two", "three four"], async ({ h, rows, open }) => {
     let hold = false;
@@ -213,7 +303,156 @@ it("never takes the keys of someone still typing when the connection comes back"
   });
 }, 90_000);
 
-it("does not say saved when one waiting edit had no place left, and offers those words once", async () => {
+it("confirms a kept visual type change after the host saves it", async () => {
+  await people(["Camera passage"], async ({ h, open }) => {
+    const page = await open("editor");
+    const payload = async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = document.activeDraft.blocks[0];
+      const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots[0] : undefined;
+      return slot?.kind === "content" ? slot.payload : undefined;
+    };
+    leaves(page);
+    await cutOff(page);
+    const camera = page.locator("[data-z30-card]");
+    await camera.hover();
+    await camera.locator("[data-vmore]").click();
+    await page.locator('[data-menu-pop] [data-z51-action="type"]').click();
+    await page.locator('[data-menu-pop] [data-z51-action="change:placeholder"]').click();
+    await expect.poll(() => status(page)).toBe(unsaved);
+    await expect.poll(() => held(page)).toEqual([expect.objectContaining({ items: [] })]);
+    expect(await payload()).toMatchObject({ kind: "on_camera" });
+    await closeAway(page);
+
+    await load(h, page);
+    await expect.poll(payload).toMatchObject({ kind: "visual", pictureKind: "intentional_placeholder" });
+    await expect.poll(() => kind(page)).toBe("saved");
+    await page.getByRole("dialog", { name: "Your edits were saved" }).waitFor();
+    await expect.poll(() => held(page)).toEqual([]);
+  });
+}, 60_000);
+
+it("says when a kept edit without words cannot be applied", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    await keepRowEdit(page, rows[1]!, clearLastRow);
+    await setLock(h, true);
+    await load(h, page);
+    const refused = unapplied(page);
+    await refused.waitFor();
+    expect(await refused.locator("#tl-nb").innerText()).toBe("VERA couldn’t save a change kept in this browser. There are no words to copy from it.");
+    await refused.getByRole("button", { name: "OK" }).click();
+    await refused.waitFor({ state: "detached" });
+    await expect.poll(() => held(page)).toEqual([]);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 60_000);
+
+it("says the outcome of an older kept edit without words could not be confirmed", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    await keepRowEdit(page, rows[1]!, clearLastRow, () => page.evaluate(() => new Promise<void>((resolve, reject) => {
+      const db = indexedDB.open("vera-authoring-waiting-edits");
+      db.onerror = () => reject(new Error(db.error?.message ?? "Could not open the kept edits"));
+      db.onsuccess = () => {
+        const transaction = db.result.transaction("edits", "readwrite"), store = transaction.objectStore("edits");
+        const cursor = store.openCursor();
+        cursor.onsuccess = () => {
+          const entry = cursor.result;
+          if (!entry) return;
+          const record = entry.value as { wordlessRows?: unknown };
+          delete record.wordlessRows;
+          entry.update(record);
+        };
+        transaction.oncomplete = () => { db.result.close(); resolve(); };
+        transaction.onabort = () => {
+          db.result.close();
+          reject(new Error(transaction.error?.message ?? "Could not update the kept edit"));
+        };
+      };
+    })));
+    await setLock(h, true);
+    await load(h, page);
+    const unknown = page.getByRole("alertdialog", { name: "A kept edit couldn’t be confirmed" });
+    await unknown.waitFor();
+    expect(await unapplied(page).count()).toBe(0);
+    await unknown.getByRole("button", { name: "OK" }).click();
+    await expect.poll(() => held(page)).toEqual([]);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 60_000);
+
+it("does not call an offline deletion saved when the owner deleted and restored the same row first", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const editor = await open("editor");
+    await keepRowEdit(editor, rows[1]!);
+    const owner = await open("owner");
+    leaves(owner);
+    await deleteLastRow(owner, rows[1]!);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two"]);
+    await owner.locator("[data-undo]").click();
+    await expect.poll(() => savedTexts(h)).toEqual(["one two", "three four"]);
+    await load(h, editor);
+    await unapplied(editor).getByRole("button", { name: "OK" }).click();
+    await expect.poll(() => held(editor)).toEqual([]);
+    expect(await editor.getByRole("dialog", { name: "Your edits were saved" }).count()).toBe(0);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 60_000);
+
+it("checks a kept deletion against the saved script when the host's confirmation was lost before a lock", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    let loseConfirmation = false;
+    const editor = await open("editor", "", page => page.routeWebSocket(/collaboration/u, ws => {
+      const server = ws.connectToServer();
+      server.onMessage(message => { if (!loseConfirmation) ws.send(message); });
+    }));
+    leaves(editor);
+    loseConfirmation = true;
+    await deleteLastRow(editor, rows[1]!);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two"]);
+    await cutOff(editor);
+    await expect.poll(() => held(editor)).toEqual([expect.objectContaining({ items: [] })]);
+    await closeAway(editor);
+    await setLock(h, true);
+    loseConfirmation = false;
+    await load(h, editor);
+    await editor.getByRole("dialog", { name: "Your edits were saved" }).waitFor();
+    await expect.poll(() => held(editor)).toEqual([]);
+    expect(await unapplied(editor).count()).toBe(0);
+    expect(await savedTexts(h)).toEqual(["one two"]);
+  });
+}, 60_000);
+
+it("keeps a failed deletion until dismissed even if another account notice was first and the page reloads", async () => {
+  await people(["one two", "three four"], async ({ h, rows, open }) => {
+    const page = await open("editor");
+    await keepRowEdit(page, rows[1]!);
+    await signInAs(h, page, "owner");
+    await load(h, page);
+    const other = page.getByRole("alertdialog", { name: "Edits from another account weren’t sent" });
+    await other.getByRole("button", { name: "OK" }).click();
+    await cutOff(page);
+    await typeAway(page, rows[0]!, 7, " owner");
+    await expect.poll(() => heldWords(page)).toEqual(["one two owner"]);
+    await closeAway(page);
+    await setLock(h, true);
+    await signInAs(h, page, "editor");
+    await load(h, page);
+    await other.waitFor();
+    await expect.poll(async () => (await held(page)).find(edit => edit.actorId === h.actors.editor!.principalId))
+      .toMatchObject({ items: [], unapplied: "failed" });
+    await setLock(h, false);
+    await load(h, page);
+    await other.getByRole("button", { name: "OK" }).click();
+    await unapplied(page).getByRole("button", { name: "OK" }).click();
+    await expect.poll(() => heldWords(page)).toEqual(["one two owner"]);
+    await expect.poll(async () => (await held(page)).map(edit => edit.actorId)).toEqual([h.actors.owner!.principalId]);
+    expect(await savedTexts(h)).toEqual(["one two", "three four"]);
+  });
+}, 90_000);
+
+it("does not say saved when one waiting edit had no place left, and keeps those words until copied", async () => {
   await people(["zero", "one two", "three four"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     leaves(b);
@@ -224,6 +463,13 @@ it("does not say saved when one waiting edit had no place left, and offers those
       await a.locator('[data-cmt-rm-item="delete"]').click();
     };
     const offered = "Input not applied; copy your pending text here: ";
+    await b.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const copyNotice = async (words: string) => {
+      await b.locator("#next-status").evaluate(strip => document.getSelection()!.selectAllChildren(strip));
+      await b.keyboard.press("Control+c");
+      await expect.poll(() => b.evaluate(() => navigator.clipboard.readText())).toBe(offered + words);
+      await expect.poll(() => heldWords(b)).toEqual([]);
+    };
     // On the page that stayed open.
     await cutOff(b);
     await typeAway(b, rows[0]!, 4, " kept");
@@ -236,6 +482,7 @@ it("does not say saved when one waiting edit had no place left, and offers those
     await expect.poll(() => savedTexts(h)).toEqual(["zero kept", "three four"]);
     await b.waitForTimeout(500);
     expect(await notice(b).count()).toBe(0);
+    await copyNotice("one two lost");
     // And on one opened again.
     await load(h, b);
     await cutOff(b);
@@ -248,11 +495,14 @@ it("does not say saved when one waiting edit had no place left, and offers those
     await expect.poll(() => status(b)).toBe(offered + "three four gone");
     expect(await notice(b).count()).toBe(0);
     expect(await savedTexts(h)).toEqual(["zero kept"]);
-    // Offered again until they have really been asked about leaving them.
+    // Neither a reload nor a keypress dismisses the words.
     await load(h, b);
     await expect.poll(() => status(b)).toBe(offered + "three four gone");
     await caret(b, rows[0]!, 9);
     await b.keyboard.press("ArrowLeft");
+    await load(h, b);
+    await expect.poll(() => status(b)).toBe(offered + "three four gone");
+    await copyNotice("three four gone");
     await load(h, b);
     await b.waitForTimeout(500);
     expect([await status(b), await notice(b).count()]).toEqual(["", 0]);

@@ -1,8 +1,9 @@
 import { Buffer } from "node:buffer";
 
 import type { PrincipalRef } from "@vera/contracts";
-import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { validateScriptDocumentV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   canPerformProjectAction,
   ProjectAuthError,
@@ -15,6 +16,7 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
+  completeStashReturns,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -23,8 +25,10 @@ import {
 } from "@vera/project-documents";
 import * as Y from "yjs";
 
+import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
+
 import {
-  applyRootChange, characterKey, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
+  applyRootChange, characterKey, discardRepeatedJoin, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, checkRowRemovals, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -151,6 +155,16 @@ const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString("base6
 const fromBase64 = (text: string): Uint8Array => new Uint8Array(Buffer.from(text, "base64"));
 
 /** The collaboration-owned bookkeeping fields are not script content. */
+/** A row with words leaves Draft. Comments on them, and a returned Stash copy, are
+ * checked against its live characters, so save it before the head loses them. */
+function removesWords(previous: unknown, next: unknown): boolean {
+  const before = (previous as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
+  const after = (next as Partial<ScriptDocumentV2> | null)?.activeDraft?.blocks;
+  if (!Array.isArray(before) || !Array.isArray(after)) return false;
+  const kept = new Set(after.map(block => block?.id));
+  return before.some(block => block?.type === "narration" && !kept.has(block.id));
+}
+
 function withoutLiveFields(document: unknown): JsonObject {
   const copy = { ...(document as JsonObject) };
   for (const field of LIVE_FIELDS) delete copy[field];
@@ -204,6 +218,7 @@ export class ProjectCollaborationService {
   ) {
     this.delay = options.materializeDelayMs ?? 0;
     this.maxUpdateBytes = options.maxUpdateBytes ?? 1024 * 1024;
+    this.documents.setStashReturnSynchronizer((db, projectId) => this.foldStashReturn(db, projectId));
   }
 
   get sharedCatalog(): boolean { return this.auth.sharedCatalog; }
@@ -424,7 +439,7 @@ export class ProjectCollaborationService {
   }
 
   /** The room as stored, creating it from the saved script the first time. */
-  private async load(db: SqlClient, projectId: string, create: boolean): Promise<{ room: Room; created: boolean } | null> {
+  private async load(db: SqlClient, projectId: string, create: boolean, useCache = true): Promise<{ room: Room; created: boolean } | null> {
     const stored = await db.query<HeadRow>(
       "SELECT live_sequence::text,state_base64,document_revision::text,ideas_revision::text," +
         "materialized_sequence::text,materialization,diagnostics_json,last_actor_id," +
@@ -437,7 +452,7 @@ export class ProjectCollaborationService {
     const row = stored.rows[0];
     if (row) {
       const cached = this.rooms.get(projectId);
-      if (cached && cached.liveSequence === Number(row.live_sequence) &&
+      if (useCache && cached && cached.liveSequence === Number(row.live_sequence) &&
           cached.documentRevision === Number(row.document_revision) &&
           cached.ideasRevision === Number(row.ideas_revision) &&
           cached.materialization === row.materialization) {
@@ -487,6 +502,32 @@ export class ProjectCollaborationService {
     return { room, created: true };
   }
 
+  /** The document service has already locked the live row, then the saved
+   * head. Fold a verified return inside that save. Use a private room so a
+   * rollback cannot publish tentative characters through the process cache. */
+  private async foldStashReturn(db: SqlClient, projectId: string): Promise<void> {
+    const loaded = await this.load(db, projectId, false, false);
+    if (!loaded) return;
+    const { room } = loaded;
+    try {
+      await this.reconcile(db, projectId, room, []);
+      await this.save(db, projectId, room);
+    } finally {
+      room.doc.destroy();
+    }
+  }
+
+  private stashCapture(room: Room, projectId: string, documentRevision: number) {
+    return {
+      liveSequence: room.liveSequence,
+      materialized: room.materialization === "current",
+      capture: async (anchor: CommentAnchorV2, documentId: string) =>
+        commentDocument(room.doc).id === documentId
+          ? await captureLiveCommentAnchor(room.doc, { projectId, documentRevision, liveSequence: room.liveSequence }, anchor)
+          : null,
+    };
+  }
+
   /**
    * Fold in a script or Ideas save made outside this service (a whole-document
    * save, an Extras operation, a restore, an Idea promotion). Only what that
@@ -501,13 +542,19 @@ export class ProjectCollaborationService {
     const old = saved
       ? await this.documents.readLiveRevisions(db, projectId, room.documentRevision, room.ideasRevision)
       : undefined;
+    const restoreRevision = basis.documentRevision !== room.documentRevision
+      ? await this.readRestoreRevision(db, projectId, basis.documentRevision) : room.restoreRevision;
+    // A restore over an unstorable merge replaces the actual live script. A
+    // diff from the last saved revision would leave invalid live-only fields
+    // (e.g. a dangling Stash entry) in place. Ideas keep their ordinary merge.
+    const recovering = room.materialization === "unstorable" && restoreRevision !== room.restoreRevision;
     // A fresh Yjs client per save, so its characters are attributed to the saver alone.
     const fork = new Y.Doc();
     Y.applyUpdate(fork, Y.encodeStateAsUpdate(room.doc));
     const before = Y.encodeStateVector(fork);
     const changed = fork.transact(() => {
       if (!old) return upgradeRows(fork);
-      applyRootChange(fork, { document: old.document, ideas: old.ideas } as unknown as JsonObject,
+      applyRootChange(fork, { document: recovering ? readRoot(fork).document : old.document, ideas: old.ideas } as unknown as JsonObject,
         { document: basis.document, ideas: basis.ideas } as unknown as JsonObject);
       return true;
     });
@@ -520,9 +567,7 @@ export class ProjectCollaborationService {
       if (room.materialization === "current") room.materializedSequence = room.liveSequence;
       return;
     }
-    if (basis.documentRevision !== room.documentRevision) {
-      room.restoreRevision = await this.readRestoreRevision(db, projectId, basis.documentRevision);
-    }
+    room.restoreRevision = restoreRevision;
     room.documentRevision = basis.documentRevision;
     room.ideasRevision = basis.ideasRevision;
     const live = readRoot(room.doc);
@@ -534,16 +579,32 @@ export class ProjectCollaborationService {
     } else if (room.materialization === "current") {
       room.materialization = "pending";
     }
+    // Capture in the exact server-applied Yjs update, before any next edit.
+    await completeStashReturns(db, projectId, basis.documentUpdatedBy, {
+      ...this.stashCapture(room, projectId, room.documentRevision), documentRevision: room.documentRevision,
+    }, commentDocument(room.doc));
   }
 
-  /** Accept one client's Yjs update. Returns false when it changed nothing. */
+  /** Accept one client's Yjs update. Return the exact bytes to broadcast, including any join correction. */
   private async accept(
     db: SqlClient, projectId: string, room: Room, actor: string, update: Uint8Array, producer: boolean,
-  ): Promise<boolean> {
+  ): Promise<Uint8Array | undefined> {
     if (update.byteLength > this.maxUpdateBytes) throw new CollaborationError("update_too_large");
     let clients: number[];
+    let unguardedWriters: () => Set<number>;
+    const inserted: Y.ID[] = [];
+    let deleted: ReturnType<typeof Y.createDeleteSet>;
     try {
-      clients = [...new Set(Y.decodeUpdate(update).structs.map((struct) => struct.id.client))];
+      const decoded = Y.decodeUpdate(update);
+      if (lostAppendAnchor(room.doc, decoded)) throw new CollaborationError("update_refused");
+      unguardedWriters = checkRowRemovals(room.doc, decoded);
+      const { structs, ds } = decoded;
+      deleted = ds;
+      clients = [...new Set(structs.map((struct) => struct.id.client))];
+      if (ds.clients.size) for (const struct of structs) {
+        if (struct instanceof Y.Item && struct.content instanceof Y.ContentString &&
+            struct.id.clock >= Y.getState(room.doc.store, struct.id.client)) inserted.push(struct.id);
+      }
     } catch {
       throw new CollaborationError("update_refused");
     }
@@ -557,24 +618,48 @@ export class ProjectCollaborationService {
     }
     const previousDocument = readRoot(room.doc).document;
     let changed = false;
-    const onUpdate = (): void => { changed = true; };
+    const onUpdate = (bytes: Uint8Array, origin: unknown): void => {
+      changed = true;
+      if (origin === "join_correction") update = Y.mergeUpdates([update, bytes]);
+    };
     room.doc.on("update", onUpdate);
     try {
       Y.applyUpdate(room.doc, update, "client");
+      if (changed && inserted.length) room.doc.transact(() => {
+        for (const id of inserted) discardRepeatedJoin(room.doc, previousDocument, id, deleted);
+      }, "join_correction");
     } catch {
       throw new CollaborationError("update_refused");
     } finally {
       room.doc.off("update", onUpdate);
     }
-    if (!changed) return false;
+    if (!changed) return undefined;
+    for (const client of unguardedWriters()) {
+      const owner = await db.query<{ actor_id: string }>(
+        "SELECT actor_id FROM stt_live_clients WHERE project_id=$1 AND yjs_client_id=$2",
+        [projectId, client],
+      );
+      if (owner.rows[0]?.actor_id !== actor) throw new CollaborationError("update_refused");
+    }
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
     let cueChange: boolean;
     const nextDocument = readRoot(room.doc).document;
+    // A stale Undo or Redo can delete a row just moved to Stash by a peer.
+    // Reject the merge before it poisons the live head and blocks every save.
+    const script = nextDocument as unknown as ScriptDocumentV2;
+    if (script?.stashOutline?.length) {
+      const saved = new Set(script.stash?.flatMap(bundle => bundle.rows.map(row => row.id)));
+      if (script.stashOutline.some(entry => !saved.has(entry.rowId) ||
+          (entry.parentRowId !== null && !saved.has(entry.parentRowId)))) throw new CollaborationError("update_refused");
+    }
     try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, nextDocument); }
     catch { throw new CollaborationError("update_refused"); }
     if (producer && !sameJson(withoutLiveFields(previousDocument), withoutLiveFields(nextDocument))) {
-      await this.options.onProducerScriptEdit?.(db, projectId, actor);
+      if (this.options.onProducerScriptEdit) {
+        await this.options.onProducerScriptEdit(db, projectId, actor);
+        await this.readScriptLock(db, projectId, room);
+      }
     }
     await this.log(db, projectId, room, actor, "client", update, clients);
     room.lastActor = actor;
@@ -582,11 +667,11 @@ export class ProjectCollaborationService {
     // A cue delta advances its pin once. Persist each accepted delta so a
     // delayed batch cannot collapse multiple distinct pin advances into one
     // unverifiable saved transition (or lose the exact Undo basis).
-    if (cueChange) {
+    if (cueChange || removesWords(previousDocument, nextDocument)) {
       await this.materialize(db, projectId, room);
-      if (this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
+      if (cueChange && this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
     }
-    return true;
+    return update;
   }
 
   /** Write the merged text as the next saved script/Ideas revision, if it can be saved. */
@@ -617,7 +702,8 @@ export class ProjectCollaborationService {
           // The document service checks both the locked head and verified
           // history before writing anything. Use that same authoritative
           // decision here rather than a head-only duplicate of the guard.
-          const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped);
+          const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped,
+            this.stashCapture(room, projectId, room.documentRevision + 1));
           room.documentRevision = documentRevision = receipt.revision;
           room.documentDigest = receipt.digest;
         } catch (error) {
@@ -678,9 +764,12 @@ export class ProjectCollaborationService {
     projectId: string, room: Room, updates: Uint8Array[], changed: boolean,
     source?: unknown, sourceUpdate?: Uint8Array, acceptedEdit?: AcceptedEdit,
   ): LiveStatus {
+    const cached = this.rooms.get(projectId);
+    const durableAdvance = cached && cached !== room && cached.liveSequence < room.liveSequence;
+    if (durableAdvance) updates = [Y.encodeStateAsUpdate(room.doc, Y.encodeStateVector(cached.doc))];
     this.rooms.set(projectId, room);
     const status = this.statusOf(projectId, room);
-    if (changed) {
+    if (changed || durableAdvance) {
       this.emit(projectId, { status, updates,
         ...(source === undefined ? {} : { source }), ...(sourceUpdate ? { sourceUpdate } : {}),
         ...(acceptedEdit ? { acceptedEdit } : {}) });
@@ -836,11 +925,17 @@ export class ProjectCollaborationService {
         // this writer was in flight takes effect here, even before fan-out.
         const epochMismatch = restoreRevision !== (room.restoreRevision ?? 0);
         if (!epochMismatch) {
-          const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; });
+          let stashChanged = false;
+          const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; }, () => { stashChanged = true; });
           try {
-            if (await this.accept(db, projectId, room, actor, update, role === "producer")) updates.push(update);
+            const accepted = await this.accept(db, projectId, room, actor, update, role === "producer");
+            if (accepted) updates.push(accepted);
           } finally { stopObserving(); }
-          if (room.materialization === "pending" && this.delay <= 0) await this.materialize(db, projectId, room);
+          // Save a Stash transfer before save() replaces the locked pre-cut
+          // Yjs head. Subsequent typing can still use the ordinary debounce.
+          if (room.materialization === "pending" && (this.delay <= 0 || stashChanged)) {
+            await this.materialize(db, projectId, room);
+          }
         }
         const changed = this.stamp(room) !== before;
         if (changed) await this.save(db, projectId, room);
@@ -880,19 +975,21 @@ export class ProjectCollaborationService {
     }
   }
 
-  async assertSavedHead(db: SqlClient, basis: SavedHeadBasis): Promise<void> {
+  async assertSavedHead(db: SqlClient, basis: SavedHeadBasis, restoreBy?: PrincipalRef): Promise<void> {
     const projectId = requireUuid(basis.projectId);
     const loaded = await this.load(db, projectId, false);
     if (!loaded) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
     const room = loaded.room;
-    if (room.materialization !== "current") {
+    const recovering = room.materialization === "unstorable" && restoreBy &&
+      (await this.auth.authorizeInTransaction(db, projectId, restoreBy, "edit_document")).role === "producer";
+    if (room.materialization !== "current" && !recovering) {
       throw new ProjectDocumentError("version_conflict", 409, { liveHead: room.materialization });
     }
     const saved = await this.documents.readLiveBasis(db, projectId);
     if (saved.documentRevision !== basis.revision || saved.documentDigest !== basis.digest ||
         room.documentRevision !== basis.revision || room.ideasRevision !== saved.ideasRevision ||
         room.liveSequence !== basis.liveSequence ||
-        room.materializedSequence !== basis.liveSequence) {
+        (!recovering && room.materializedSequence !== basis.liveSequence)) {
       throw new ProjectDocumentError("version_conflict", 409, { liveHead: "conflict" });
     }
   }
@@ -951,6 +1048,17 @@ export class ProjectCollaborationService {
       }
       return status;
     }));
+  }
+
+  async refreshScriptLock(projectIdInput: string): Promise<void> {
+    const projectId = requireUuid(projectIdInput);
+    await this.serial(projectId, async () => {
+      const room = this.rooms.get(projectId);
+      if (!room) return;
+      const version = room.lockVersion;
+      await this.transaction(db => this.readScriptLock(db, projectId, room));
+      if (room.lockVersion !== version) this.emit(projectId, { status: this.statusOf(projectId, room), updates: [] });
+    });
   }
 
   /** True while this process holds live text that is not yet in the saved script. No database access. */

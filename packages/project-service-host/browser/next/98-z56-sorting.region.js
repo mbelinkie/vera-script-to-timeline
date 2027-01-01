@@ -1,5 +1,5 @@
 import { footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
-import { mountSortChrome, mountSorting, sortingRequested, z56Templates, createSortInteraction } from "./z56-sorting.js";
+import { mountSortChrome, mountSorting, sortingRequested, z56Templates, sortingDetailTemplates, createSortInteraction } from "./z56-sorting.js";
 import { canSort, trialBarDelta } from "./z56-sort-bar-model.js";
 import { sortBarStyles } from "./z56-sort-bar.js";
 import { measuredFonts } from "./z56-sort-model.js";
@@ -38,8 +38,8 @@ export default {
   styleOrder: 156,
   styles: ["z56-sort-head-base.generated.css", "z56-sort-row-base.generated.css", "z56-sort-word-base.generated.css",
     "z56-sort-tile-base.generated.css", "z56-sort-tabpanel.generated.css", "z56-sort-page.generated.css",
-    "z56-sort-body.generated.css", ...sortBarStyles, "z56-sorting.css"],
-  styleStates: ctx => active(ctx) ? z56Templates : [],
+    "z56-sort-body.generated.css", ...sortBarStyles, "z56-sorting.css", "z56-pending-stash.css"],
+  styleStates: ctx => active(ctx) ? [...z56Templates, ...sortingDetailTemplates(ctx.savedProject.head.document)] : [],
   mount(ctx) {
     if (!active(ctx)) return undefined;
     const saved = ctx.savedProject;
@@ -53,6 +53,7 @@ export default {
     const interaction = createSortInteraction(saved, document, () => render());
     const actions = trial ? {
       "data-omoveto": () => interaction.openRows(),
+      "data-ostashsel": () => interaction.stashRows(),
       "data-oundo": interaction.undo,
       "data-ostatusundo": interaction.undo,
       "data-odiscard": interaction.discard,
@@ -82,12 +83,13 @@ export default {
       const scroller = document.getElementById("next-page-scroller");
       const scroll = scroller?.scrollTop;
       const collapsed = mounted?.collapsed;
+      const previousWidth = mounted?.columnWidth();
       mounted?.dispose();
       mounted = undefined;
       chrome?.dispose();
       interaction.reconcile();
       chrome = mountSortChrome(document, ctx.viewport(), trialBarDelta(trial?.read(), interaction.selected()), actions);
-      if (measurable) mounted = mountSorting(document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed, interaction);
+      if (measurable) mounted = mountSorting(document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed, interaction, previousWidth);
       if (scroller && scroll !== undefined) scroller.scrollTop = scroll;
       if (focus) {
         const [marker, value] = focus;
@@ -106,7 +108,11 @@ export default {
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopImmediatePropagation();
-        interaction.clear();
+        const id = interaction.collapseSummary();
+        if (id) {
+          [...document.querySelectorAll("#next-sort-body [data-orow]")]
+            .find(node => node.getAttribute("data-orow") === id)?.focus({ preventScroll: true });
+        } else interaction.clear();
       }
     };
     if (trial) {

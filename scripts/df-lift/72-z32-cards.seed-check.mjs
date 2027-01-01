@@ -49,12 +49,12 @@ async function assertCards(next, expected, viewport, viewer = false) {
         block.getAttribute("data-z20-block") === row && block.parentElement.id === "z20-script" &&
         [...right.children].filter(node => node.getAttribute("data-rowstrip") === row).length === 1,
       variant: el.getAttribute("data-df-variant"), slot: el.getAttribute("data-slot"),
-      // Not wired yet: r36's semantics and focus order stay; every control is marked for the
-      // "Not available yet" note, and nothing is disabled, editable or linked.
+      // Unwired controls retain r36's semantics and unavailable note. The
+      // standalone Hold field may be wired when its saved timing permits.
       inert: !el.hasAttribute("aria-disabled") && el.tabIndex === 0 &&
         // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
-        [...el.querySelectorAll("button:not([data-vmore]):not([data-reselect]),input,select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
-        [...el.querySelectorAll("input")].every(node => node.readOnly) &&
+        [...el.querySelectorAll("button:not([data-vmore]):not([data-reselect]),input:not([data-holdin]):not([data-still-credit]),select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
+        [...el.querySelectorAll("input:not([data-still-credit])")].every(node => !node.disabled && node.readOnly === node.hasAttribute("data-z32-unwired")) &&
         [...el.querySelectorAll("button")].every(node => node.type === "button") &&
         !el.querySelector("[contenteditable],img,[href],[src]"),
       viewerStill: viewer && attr("kind") === "still" && attr("placement") !== "standalone"
@@ -213,10 +213,25 @@ export default {
     "hover targets the card, not a working control");
     assert.equal(await note(card), '"Not available yet"');
     assert.equal(await reselect.count(), 1);
+    // r36 hoverSlot and hoverRow (#1529): the hovered or focused card lights its own connector and its row.
+    const lit = () => card.evaluate(el => {
+      const lane = document.querySelector('[data-z34-lane="' + el.getAttribute("data-next-card-slot") + '"]');
+      return { dot: getComputedStyle(lane.lastElementChild).opacity,
+        others: document.querySelectorAll("[data-z34-lit]").length - Number(lane.hasAttribute("data-z34-lit")),
+        row: getComputedStyle(el.closest("[data-rowband]")).backgroundColor };
+    });
+    const lightUp = { dot: "1", others: 0, row: "rgb(253, 253, 252)" };
+    assert.deepEqual(await lit(), lightUp, "hovered card");
     await next.mouse.move(0, 0);
     assert.equal(await note(card), null);
+    assert.deepEqual(await lit(), { dot: "0.85", others: 0, row: "rgba(0, 0, 0, 0)" }, "resting card");
     await card.focus();
     assert.equal(await note(card), '"Not available yet"');
+    assert.deepEqual(await lit(), lightUp, "focused card");
+    assert.deepEqual(await reselect.locator("span").first().evaluate(el => {
+      const { fontSize, lineHeight } = getComputedStyle(el);
+      return [fontSize, lineHeight];
+    }), ["11.5px", "11.5px"], "Reselect range keeps r36's text size");
     assert.equal(await reselect.getAttribute("data-reselect"), await card.getAttribute("data-z32-occurrence"));
     assert.deepEqual(await menu.boundingBox(), header, "hover/focus leaves header in place");
     assert.equal(await reselect.getAttribute("data-z32-unwired"), null);

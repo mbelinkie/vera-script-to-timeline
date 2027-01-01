@@ -1,9 +1,15 @@
 import { createHash } from "node:crypto";
 
 import type { PrincipalRef } from "@vera/contracts";
+import type { ReplacedShotV2 } from "@vera/contracts/authoring-v2-comments";
 import {
+  MAX_COMMENT_TARGET_LABEL_UNITS,
   applyCommentOperationV2,
+  commentQuoteV2,
+  commentTextRangeV2,
+  isStashReturnCurrentV1,
   commentAnchorInDocumentV2,
+  commentCardOccurrenceV2,
   commentOperationCountV2,
   commentStatePartsV2,
   compactCommentStateV2,
@@ -11,15 +17,21 @@ import {
   deserializeCommentStateV2,
   isRedactedCommentOperationV2,
   redactCommentOperationV2,
+  reattachmentProofV2,
+  reattachmentHistoryProofV2,
+  removedRowProofV1,
   serializeCommentStateV2,
   type CommentAnchorCaptureV2,
+  type CommentAnchorV2,
   type CommentAttachmentV2,
   type CommentOperationV2,
   type CommentRecordV2,
   type CommentMessageV2,
   type CommentStateV2,
   type CommentThreadV2,
+  type StashWordPlacementV2,
 } from "@vera/contracts/authoring-v2";
+import { researchClipTitleV2 } from "@vera/contracts/research-plain-clip";
 import type { FrozenProductionNoteV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
@@ -73,8 +85,36 @@ export interface CommentLiveHead {
   liveSequence: number;
   materialized: boolean;
   matches(capture: CommentAnchorCaptureV2, documentId: string): Promise<boolean>;
+  /** Verify a selection against the locked head and saved tokens before a Stash transfer. */
+  matchesLockedRange?(capture: CommentAnchorCaptureV2, documentId: string,
+    expectedDocument: ScriptDocumentV2): Promise<boolean>;
+  capture?(anchor: CommentAnchorV2, documentId: string): Promise<CommentAnchorCaptureV2 | null>;
 }
-export type CommentAnchorResolver = (db: SqlClient, projectId: string) => Promise<CommentLiveHead | null>;
+export type CommentAnchorResolver = (db: SqlClient, projectId: string, lock?: "update") => Promise<CommentLiveHead | null>;
+
+export interface CommentDocumentRevisionContext {
+  /** Live head locked before the saved document head; absent means no live proof is granted. */
+  live?: CommentLiveHead | null;
+  /** Note IDs copied by the server's actual place_stash_rows command. */
+  stashNoteReturnsV1?: readonly string[];
+  reversibleStashCopyId?: string;
+  /** Occurrence verified against the saved document and the proposed replacement. */
+  replacedShot?: ReplacedShotV2;
+}
+
+function containsStashedAnchorRange(document: ScriptDocumentV2, attachment: CommentStateV2["threads"][number]["attachment"]): boolean {
+  const originalAnchor = attachment.anchor;
+  if (originalAnchor.kind !== "text") return false;
+  const selected = attachment.tokens.map(({ id, value }) => ({ id, value }));
+  return (document.stash ?? []).some((bundle) => bundle.rows.some((row) => {
+    if (row.type !== "narration") return false;
+    const anchor = { kind: "text" as const, blockId: row.id,
+      startTokenId: originalAnchor.startTokenId, endTokenId: originalAnchor.endTokenId };
+    const range = commentTextRangeV2(row, anchor);
+    return range !== null && JSON.stringify(range.tokens.map(({ id, value }) => ({ id, value }))) ===
+      JSON.stringify(selected) && commentQuoteV2(row, range.start, range.end) === attachment.quotedText;
+  }));
+}
 
 export interface CommentMentionPage {
   targets: { actorId: string }[];
@@ -88,10 +128,18 @@ export interface CommentView {
   threads: CommentThreadView[];
 }
 
-type CommentHistoryEntry = Pick<Extract<CommentOperationV2, { threadId: string }>, "kind" | "actorId">;
+type CommentHistoryEntry = Pick<
+  Exclude<Extract<CommentOperationV2, { threadId: string }>, { kind: "complete_stash_return" }>,
+  "kind" | "actorId"
+> & {
+  authorLabel?: string;
+  actedAt?: string;
+  targetLabel?: string;
+};
 /** Times are when the server saved each text. They come from its events, so they are never client-supplied. */
 export interface CommentVersionView { body: string; postedAt?: string }
 export type CommentMessageView = Omit<CommentMessageV2, "versions"> & {
+  authorLabel?: string;
   postedAt?: string;
   editedAt?: string;
   /** Earlier texts, newest first, for everyone who can see the thread. */
@@ -209,7 +257,8 @@ function receiptDigests(state: CommentStateV2): Map<number, string> {
   const before = state.compacted?.revision ?? 0;
   operations.forEach((json, i) => {
     hash.update((i ? "," : "") + json);
-    if ("threadId" in state.history[i]!) {
+    const op = state.history[i]!;
+    if ("threadId" in op && op.kind !== "complete_stash_return") {
       digests.set(before + i + 1, "sha256:" + hash.copy().update(tail).digest("hex"));
     }
   });
@@ -244,7 +293,7 @@ function storableState(state: CommentStateV2): CommentStateV2 {
     const digests = receiptDigests(state);
     // A comment already answered must keep its receipt's digest, so it is never left outside the fold.
     const edit = state.history.findLastIndex((op) => op.kind === "replace_document");
-    const answered = state.history.slice(edit + 1, -1).some((op) => "threadId" in op);
+    const answered = state.history.slice(edit + 1, -1).some((op) => "threadId" in op && op.kind !== "complete_stash_return");
     folded = compactCommentStateV2(state, !answered, digests);
     if (overLimit(folded)) folded = compactCommentStateV2(state, false, digests);
   } catch {
@@ -286,14 +335,52 @@ async function persistCommentState(
   return stored;
 }
 
+/** Store only exact addresses issued by the server's row command. These are
+ * consumed by the first save containing those IDs, under the document lock. */
+export async function rememberStashWordPlacements(
+  db: SqlClient, projectId: string, placements: StashWordPlacementV2[],
+): Promise<void> {
+  if (!placements.length) return;
+  await db.query("DELETE FROM stt_stash_word_placements WHERE project_id=$1 AND created_at < now() - interval '1 day'", [projectId]);
+  for (const placement of placements) {
+    await db.query(
+      "INSERT INTO stt_stash_word_placements(project_id,first_token_id,placement_json)" +
+      " SELECT $1,$2,$3 WHERE EXISTS (SELECT 1 FROM stt_comment_heads WHERE project_id=$1)" +
+      " ON CONFLICT DO NOTHING",
+      [projectId, placement.tokenIds[0], JSON.stringify(placement)],
+    );
+  }
+}
+
+async function consumeStashWordPlacements(
+  db: SqlClient, projectId: string, before: ScriptDocumentV2, after: ScriptDocumentV2,
+): Promise<StashWordPlacementV2[]> {
+  const tokens = (document: ScriptDocumentV2) => document.activeDraft.blocks.flatMap(row =>
+    row.type === "narration" ? row.tokens.map(({ id }) => id) : []);
+  const previous = new Set(tokens(before));
+  const current = new Set(tokens(after));
+  const introduced = [...current].filter(id => !previous.has(id));
+  const removed = [...previous].filter(id => !current.has(id));
+  if (!introduced.length && !removed.length) return [];
+  const { rows } = await db.query<{ placement_json: string }>(
+    "DELETE FROM stt_stash_word_placements WHERE project_id=$1 AND first_token_id=ANY($2::uuid[])" +
+    " RETURNING placement_json", [projectId, [...introduced, ...removed]],
+  );
+  return rows.map(({ placement_json }) => JSON.parse(placement_json) as StashWordPlacementV2)
+    .filter(proof => proof.reversibleCopyId
+      ? proof.tokenIds.every(id => previous.has(id) && !current.has(id))
+      : proof.tokenIds.every(id => current.has(id) && !previous.has(id)))
+    .sort((a, b) => a.tokenIds[0]!.localeCompare(b.tokenIds[0]!));
+}
+
 /** Called within the document PUT's authorized transaction, with its document head locked.
  * No event row is written for internal document changes.
  */
 export async function reconcileCommentsForDocumentRevision(
   db: SqlClient, projectIdInput: string, previousDocument: ScriptDocumentV2,
   previousDocumentRevision: number, nextDocument: ScriptDocumentV2,
-  nextDocumentRevision: number, trustedActorId: string,
-): Promise<void> {
+  nextDocumentRevision: number, trustedActorId: string, context: CommentDocumentRevisionContext = {},
+): Promise<boolean> {
   const projectId = requireUuid(projectIdInput);
   const actorId = requireUuid(trustedActorId);
   const previousRevision = requireRevision(previousDocumentRevision);
@@ -302,20 +389,57 @@ export async function reconcileCommentsForDocumentRevision(
   const oldDocument = checkedDocument(previousDocument, projectId).document;
   const newDocument = checkedDocument(nextDocument, projectId, oldDocument.id).document;
   const { state, row } = await readCommentState(db, projectId, oldDocument, previousRevision, "FOR UPDATE");
-  if (!row) return;
+  if (!row) return false;
   if (fingerprint(oldDocument) !== fingerprint(newDocument)) {
     const operation = { id: `document-revision:${nextRevision}`, actorId, document: newDocument };
+    const receipts = await consumeStashWordPlacements(db, projectId, oldDocument, newDocument);
+    const placements = receipts.flatMap(({ reversibleCopyId, ...proof }) => reversibleCopyId ? [] : [proof]);
+    const reversibleCopies = new Set(context.reversibleStashCopyId ? [context.reversibleStashCopyId] : []);
+    for (const receipt of receipts) {
+      if (receipt.reversibleCopyId) reversibleCopies.add(receipt.reversibleCopyId);
+    }
+    const liveStashParkThreadsV1: string[] = [];
+    const removedRowThreadsV1: string[] = [];
+    for (const { id, attachment } of state.threads) {
+      if (!attachment.anchorCapture && attachment.status === "attached" &&
+          removedRowProofV1(oldDocument, newDocument, attachment)) removedRowThreadsV1.push(id);
+    }
+    if (context.live && context.live.documentRevision === previousRevision &&
+        (context.live.materialized || context.live.matchesLockedRange)) {
+      for (const thread of state.threads) {
+        const capture = thread.attachment.anchorCapture;
+        const anchor = thread.attachment.anchor;
+        const reversibleReturn = anchor.kind === "text" && reversibleCopies.has(anchor.blockId);
+        const removed = !reversibleReturn && removedRowProofV1(oldDocument, newDocument, thread.attachment) !== null;
+        if (!capture || (!reversibleReturn && !removed && !containsStashedAnchorRange(newDocument, thread.attachment))) continue;
+        try {
+          const matches = !context.live.materialized && context.live.matchesLockedRange
+            ? await context.live.matchesLockedRange(capture, oldDocument.id, oldDocument)
+            : await context.live.matches(capture, oldDocument.id);
+          if (matches) (removed ? removedRowThreadsV1 : liveStashParkThreadsV1).push(thread.id);
+        } catch {
+          // A live-head verification failure must fail closed without blocking the document save.
+        }
+      }
+    }
     const lastEdit = state.history.findLast((item) => item.kind === "replace_document" || item.kind === "undo_document");
     // Only the contract can verify the latest edit's exact preimage and next
-    // row-edit revision. Every other save retains ordinary replacement semantics.
-    const undo = lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
+    // row-edit revision. Every other new save opts in to exact Stash return.
+    const undo = !context.replacedShot && reversibleCopies.size === 0 && lastEdit?.kind === "replace_document" ? applyCommentOperationV2(state, state.revision, {
       ...operation, kind: "undo_document", undoOfOperationId: lastEdit.id,
     }) : undefined;
     const result = undo?.ok ? undo : applyCommentOperationV2(state, state.revision, {
-      ...operation, kind: "replace_document",
+      ...operation, kind: "replace_document", stashReturnV1: true,
+      ...(context.replacedShot && { replacedShot: context.replacedShot }),
+      ...(placements.length ? { stashWordPlacementsV2: placements } : {}),
+      ...(reversibleCopies.size ? { reversibleStashCopyIdsV2: [...reversibleCopies].sort() } : {}),
+      ...(context.stashNoteReturnsV1?.length ? { stashNoteReturnsV1: [...context.stashNoteReturnsV1] } : {}),
+      ...(liveStashParkThreadsV1.length ? { liveStashParkThreadsV1: liveStashParkThreadsV1.sort() } : {}),
+      ...(removedRowThreadsV1.length ? { removedRowThreadsV1: removedRowThreadsV1.sort() } : {}),
     });
     if (!result.ok) throw unavailable();
     await persistCommentState(db, projectId, oldDocument.id, nextRevision, row, result.state, actorId);
+    return result.state.threads.some(thread => thread.attachment.pendingStashReturnV1 !== undefined);
   } else {
     // A byte-identical document still increments its storage revision, but the
     // pure anchor engine deliberately rejects a no-op replace_document.
@@ -326,6 +450,44 @@ export async function reconcileCommentsForDocumentRevision(
     );
     if (!result.rows[0]) throw unavailable();
   }
+  return false;
+}
+
+/** Consume the placement proof during the exact collaboration save, before
+ * accepting another edit. Internal replayable operation, never a GET write. */
+export async function completeStashReturns(
+  db: SqlClient, projectId: string, actorId: string, live: Omit<CommentLiveHead, "matches">, merged?: ScriptDocumentV2,
+): Promise<void> {
+  const head = await checkedDocumentHead(db, projectId, "FOR SHARE");
+  if ((!live.materialized && !merged) || live.documentRevision !== head.revision || !live.capture) return;
+  const { state, row } = await readCommentState(db, projectId, head.document, head.revision, "FOR UPDATE");
+  if (!row) return;
+  let next = state;
+  for (const thread of state.threads) {
+    const attachment = thread.attachment;
+    const pending = attachment.pendingStashReturnV1;
+    if (!pending) continue;
+    // The originating operation ID remains in the replay-derived proof even
+    // when history compaction folds away the corresponding document edit.
+    let capture: CommentAnchorCaptureV2 | null = null;
+    if (pending.returnOperationId === `document-revision:${head.revision}` &&
+        isStashReturnCurrentV1(head.document, attachment) &&
+        (!merged || isStashReturnCurrentV1(merged, attachment))) {
+      capture = await live.capture(attachment.anchor, head.document.id);
+      if (!capture || capture.projectId !== projectId || capture.documentRevision !== head.revision ||
+          capture.liveSequence !== live.liveSequence ||
+          JSON.stringify(capture.anchor) !== JSON.stringify(attachment.anchor) ||
+          capture.liveText?.quote !== pending.raw) capture = null;
+    }
+    const result = applyCommentOperationV2(next, next.revision, {
+      kind: "complete_stash_return", id: `stash-return:${head.revision}:${thread.id}`,
+      actorId, threadId: thread.id, anchor: attachment.anchor,
+      ...(capture ? { anchorCapture: capture } : {}),
+    });
+    if (!result.ok) throw unavailable();
+    next = result.state;
+  }
+  if (next !== state) await persistCommentState(db, projectId, head.document.id, head.revision, row, next, actorId);
 }
 
 async function checkedDocumentHead(db: SqlClient, projectId: string, lock: "FOR UPDATE" | "FOR SHARE" | "") {
@@ -440,6 +602,56 @@ function messageView({ versions, ...message }: CommentMessageV2, times: (string 
     versions: versions.map(({ body }, index) => ({ body, ...at("postedAt", times[index]) })).reverse() }) };
 }
 
+function savedCardLabel(document: ScriptDocumentV2, { blockId, cardId }: Extract<CommentAnchorV2, { kind: "card" }>): string {
+  // Match the occurrence, including cards that share a source or payload.
+  const rows = document.activeDraft.blocks.filter(block => block.id === blockId);
+  const row = rows[0];
+  const match = rows.length === 1 && row ? commentCardOccurrenceV2(row, cardId) : undefined;
+  if (!match) throw anchorConflict();
+  const card = match.payload;
+  const clip = match.placement === "visual_only" ? match.researchClip : match.payload.kind === "visual" ? match.payload.researchClip : undefined;
+  const stillTitle = match.placement !== "visual_only" && match.payload.kind === "visual" ? match.payload.researchStill?.title : undefined;
+  if (card.kind === "on_camera") return "On Camera" + (card.framing ? (card.framing === "tight" ? " · Tight" : " · Wide") : "");
+  if (card.kind === "undefined") return card.description.trim() || "Visual";
+  const labels: Record<string, string> = { clip: "Footage", image: "Still Image", capture: "Web Capture", graphic: "Graphic" };
+  const description = card.source.kind === "unresolved_visual" ? card.source.description : undefined;
+  return [card.displayName, clip && researchClipTitleV2(clip), stillTitle, description, labels[card.pictureKind]]
+    .map(value => value?.trim()).find(Boolean) || "Visual";
+}
+
+function savedRowLabel(document: ScriptDocumentV2, rowId: string): string {
+  const row = document.activeDraft.blocks.find(block => block.id === rowId);
+  const words = (block: NonNullable<typeof row>) => ("text" in block && typeof block.text === "string" ? block.text : "")
+    .replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u).filter(Boolean);
+  const own = row ? words(row) : [];
+  if (!own.length) return row?.type === "section" ? row.title : "New empty row";
+  const phrase = (tokens: string[]) => tokens.join(" ").replace(/[.,;:]+$/u, "");
+  if (own.length <= 5) return phrase(own) || "New empty row";
+
+  // r36 uses the first differing words after the longest shared opening in Draft or Stash.
+  let shared = 0;
+  for (const other of [...document.activeDraft.blocks, ...(document.stash ?? []).flatMap(bundle => bundle.rows)]) {
+    if (other.id === rowId) continue;
+    const tokens = words(other);
+    let prefix = 0;
+    while (prefix < own.length && prefix < tokens.length && own[prefix] === tokens[prefix]) prefix++;
+    shared = Math.max(shared, prefix);
+  }
+  if (shared < 5 || shared === own.length) return phrase(own.slice(0, 5)) + "…";
+  return phrase(own.slice(0, 3)) + "… " + phrase(own.slice(shared, shared + 5)) + (own.length > shared + 5 ? "…" : "");
+}
+
+function savedReattachmentLabel(document: ScriptDocumentV2, { anchor, quotedText }: CommentAttachmentV2, cardLabel: string): string {
+  const quote = (text: string) => "“" + text + "”";
+  const rowLabel = anchor.kind === "card" ? "" :
+    quote(savedRowLabel(document, anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId));
+  const label = (anchor.kind === "card" ? quote(cardLabel) : anchor.kind === "text" ? quote(quotedText ?? "") + " in " + rowLabel :
+    anchor.kind === "between_blocks" ? "the gap before " + rowLabel : "the whole row " + rowLabel).replace(/\s+/gu, " ");
+  if (label.length <= MAX_COMMENT_TARGET_LABEL_UNITS) return label;
+  // r36 leaves room for an ellipsis. Keep the closing quote and the last complete character.
+  return label.slice(0, MAX_COMMENT_TARGET_LABEL_UNITS - 2).replace(/[\uD800-\uDBFF]$/u, "") + "…”";
+}
+
 /** Authenticated, SERIALIZABLE comment reads and mutations; no build-visible state. */
 export class ProjectCommentService {
   constructor(
@@ -468,17 +680,39 @@ export class ProjectCommentService {
           }
           const threads: CommentThreadView[] = structuredClone(state.threads).map(thread => ({ ...thread, history: [],
             messages: thread.messages.map(message => messageView(message, times.get(message.id) ?? [])) }));
+          const attributed: Pick<CommentMessageView, "actorId" | "authorLabel">[] =
+            threads.flatMap(thread => thread.messages.filter(message => !message.deleted));
           const historyByThread = new Map(threads.map(thread => [thread.id, thread.history]));
           // Project the replayed log without exposing document edits or selection evidence.
           const present = new Set(threads.flatMap(thread => thread.messages.map(({ id }) => id)));
-          for (const { operation } of saved) {
+          for (const { operation, revision } of saved) {
             // An edit is shown with its message, as its earlier versions. A deleted reply leaves no trace.
             if ("threadId" in operation && operation.kind !== "edit" && operation.kind !== "delete" &&
+                operation.kind !== "complete_stash_return" &&
                 !(operation.kind === "reply" && !present.has(operation.messageId))) {
-              historyByThread.get(operation.threadId)?.push({ kind: operation.kind, actorId: operation.actorId });
+              const history = historyByThread.get(operation.threadId);
+              if (!history) continue;
+              const entry: CommentHistoryEntry = { kind: operation.kind, actorId: operation.actorId };
+              if (operation.kind === "resolve" || operation.kind === "reopen" || operation.kind === "reattach") {
+                const actedAt = savedAt.get(revision);
+                if (actedAt !== undefined) entry.actedAt = actedAt;
+                attributed.push(entry);
+              }
+              if (operation.kind === "reattach" && operation.targetLabel !== undefined) {
+                entry.targetLabel = operation.targetLabel;
+              }
+              history.push(entry);
             }
           }
+          const names = await this.auth.historyAuthorNamesInTransaction(db, projectId, attributed.map(({ actorId }) => actorId));
+          for (const entry of attributed) {
+            const name = names.get(entry.actorId);
+            if (name !== undefined) entry.authorLabel = name;
+          }
           for (const { attachment } of threads) {
+            delete attachment.parkedStashRangeV1;
+            delete attachment.pendingStashReturnV1;
+            delete attachment.removedRowV1;
             attachment.status = await currentStatus(attachment, live, head.document.id, head.revision);
             delete attachment.anchorCapture;
           }
@@ -535,7 +769,7 @@ export class ProjectCommentService {
         const requestDigest = fingerprint({ expectedCommentRevision: expected, operation });
         try {
           const anchored = operation.kind === "create" || operation.kind === "reattach";
-          const live = anchored ? await this.resolveAnchors?.(db, projectId) ?? null : null;
+          const live = anchored || operation.kind === "reattach_history" ? await this.resolveAnchors?.(db, projectId) ?? null : null;
           // The already-existing document row is the deterministic first-writer
           // lock even when there is no comment head yet.
           const doc = await checkedDocumentHead(db, projectId, "FOR UPDATE");
@@ -552,9 +786,12 @@ export class ProjectCommentService {
             const revision = safeInt(event.comment_revision);
             const folded = state.compacted?.operations.find(entry => entry.revision === revision);
             const original = folded?.operation ?? state.history[revision - (state.compacted?.revision ?? 0) - 1];
+            // The event holds the public operation; the replay state retains the server-written fields.
+            const publicOriginal = original?.kind === "reattach"
+              ? Object.fromEntries(Object.entries(original).filter(([key]) => key !== "reattachHistory" && key !== "targetLabel")) : original;
             if (revision === 0 || safeInt(event.expected_comment_revision) !== expected ||
                 safeInt(event.document_revision) > doc.revision ||
-                JSON.stringify(original) !== event.operation_json || JSON.stringify(original) !== JSON.stringify(
+                JSON.stringify(publicOriginal) !== event.operation_json || JSON.stringify(publicOriginal) !== JSON.stringify(
                 original && isRedactedCommentOperationV2(original) && "body" in operation
                   ? redactCommentOperationV2(operation) : operation)) throw unavailable();
             // Reconstitute the exact original saved-state digest, not the
@@ -580,11 +817,18 @@ export class ProjectCommentService {
               throw new ProjectDocumentInputError("Comment anchor capture is not enabled.");
             }
           }
+          let cardLabel = "";
           if (operation.kind === "reattach") {
-            if (this.resolveAnchors && operation.anchor.kind !== "text") {
-              throw new ProjectDocumentInputError("Reattachment requires a word selection.");
+            if (this.resolveAnchors && !["text", "card"].includes(operation.anchor.kind)) {
+              throw new ProjectDocumentInputError("Reattachment requires words or a card.");
             }
-            const priorCapture = state.threads.find(({ id }) => id === operation.threadId)?.attachment.anchorCapture;
+            if (this.resolveAnchors && (!live || !operation.anchorCapture ||
+                operation.anchorCapture.liveSequence === undefined ||
+                operation.anchor.kind === "text" && !operation.anchorCapture.liveText)) throw anchorConflict();
+            const thread = state.threads.find(({ id }) => id === operation.threadId);
+            if (!thread || thread.resolved) throw new ProjectDocumentInputError("Only unresolved stale threads can be reattached.");
+            if (operation.anchor.kind === "card") cardLabel = savedCardLabel(doc.document, operation.anchor);
+            const priorCapture = thread.attachment.anchorCapture;
             if (priorCapture && (!this.resolveAnchors || !operation.anchorCapture ||
                 await isLiveAttachmentCurrent(priorCapture, live, doc.document.id, doc.revision))) {
               throw new ProjectDocumentInputError("Only stale threads can be reattached.");
@@ -600,7 +844,21 @@ export class ProjectCommentService {
             // The catalog locks everyone involved in one step, before the saved message can be read.
             else if (added.some(id => !checkedMentions.includes(id))) throw new UncheckedMentions(added);
           }
-          const result = applyCommentOperationV2(state, expected, operation);
+          let savedOperation: CommentOperationV2 = operation;
+          if (operation.kind === "reattach") {
+            const proof = reattachmentProofV2(state, operation);
+            if (!proof) throw new ProjectDocumentInputError("Missing reattachment evidence.");
+            savedOperation = { ...operation, reattachHistory: proof,
+              targetLabel: savedReattachmentLabel(doc.document, proof.after, cardLabel) };
+          } else if (operation.kind === "reattach_history") {
+            const proof = reattachmentHistoryProofV2(state, operation);
+            if (!proof || this.resolveAnchors && (!live?.materialized || live.documentRevision !== doc.revision) ||
+                await currentStatus(proof.before, live, doc.document.id, doc.revision) !== "stale" ||
+                await currentStatus(proof.after, live, doc.document.id, doc.revision) !== "attached") {
+              throw anchorConflict();
+            }
+          }
+          const result = applyCommentOperationV2(state, expected, savedOperation);
           if (!result.ok) throw new ProjectDocumentInputError(result.error);
           const stored = await persistCommentState(
             db, projectId, doc.document.id, doc.revision, row, result.state, actor,

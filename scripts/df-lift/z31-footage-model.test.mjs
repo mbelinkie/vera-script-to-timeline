@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
+import { footageOccurrences, standaloneSoundModel } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
 
 const pin = (clipId = "clip", researchProjectId = "research") => ({
   researchProjectId, clipId, clipVersion: 2, video: { title: "Saved footage" },
@@ -125,7 +125,7 @@ test("duplicate row or footage placement identities fail closed; stale cue uses 
 });
 
 test("the real Footage entry resolves card row, placement and payload independently of repeated clip", async () => {
-  const { footageCardForNode, footageSelector, summaryText } = await import("../../packages/project-service-host/browser/next/youtube-footage-entry.js");
+  const { footageCardForNode, footageSelector, footageTrimSelector, summaryText } = await import("../../packages/project-service-host/browser/next/youtube-footage-entry.js");
   const document = fixture();
   const cards = footageOccurrences(document);
   const node = card => ({ getAttribute: name => ({ "data-z31-row": card.rowId,
@@ -134,7 +134,48 @@ test("the real Footage entry resolves card row, placement and payload independen
   assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[2]))), { payloadId: "p-later" });
   assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[4]))), { clipRowId: "w" });
   assert.equal(footageSelector(footageCardForNode(document, node(cards[0]))), null);
-  assert.equal(footageSelector(footageCardForNode(document, node(cards[5]))), null);
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[5]))), { additionalPayloadId: "extra" });
+  assert.equal(footageTrimSelector(cards[5]), null);
+  assert.deepEqual(footageTrimSelector(cards[4]), { clipRowId: "w" });
+  const plainRow = { ...cards[4], transcriptEvidence: "none", plain: { hasLocalPreview: true } };
+  assert.deepEqual(footageSelector(plainRow), { clipRowId: "w" });
+  assert.equal(footageTrimSelector(plainRow), null);
+  assert.equal(footageSelector({ ...plainRow, plain: { hasLocalPreview: false } }), null);
+  assert.equal(footageSelector({ ...cards[5], clipId: null }), null);
+  assert.equal(footageSelector({ ...cards[5], transcriptEvidence: "none" }), null);
+  assert.deepEqual(footageSelector({ ...cards[5], transcriptEvidence: "none", plain: { hasLocalPreview: true } }),
+    { additionalPayloadId: "extra" });
+  assert.equal(footageSelector({ ...cards[5], placementId: "wrong" }), null);
+  assert.equal(footageSelector(footageCardForNode(document, node({ ...cards[5], rowId: "other" }))), null);
   assert.equal(footageCardForNode(document, node({ ...cards[1], payloadId: cards[2].payloadId })), null);
   assert.equal(summaryText({ saved: { enabled: false, frames: [{}], groups: [{}] }, durationSeconds: 4 }), "Kept · 2 items · 4.0 s");
+});
+
+test("#2570 sound eligibility follows the exact single bound Draft occurrence", () => {
+  const row = { ...wordless("clip"), version: 2 };
+  const doc = saved(row);
+  const model = (document = doc, slot = row.id, id = row.payload.payloadId) => standaloneSoundModel(document, row.id, slot, id);
+  assert.equal(model().policy, "quiet");
+  assert.equal(model().canCheck, true);
+  assert.equal(model().fullRefusal, "Verified clip audio is unavailable.");
+  assert.equal(model(doc, "other"), null);
+  assert.equal(model(doc, row.id, "other"), null);
+  for (const change of [
+    { frameBinding: undefined }, { frameBinding: { ...row.frameBinding, clipVersion: 999 } },
+    { researchGapAudioDefaultPending: true }, { clearedNarration: {} }, { additionalVisuals: [wordless("extra")] },
+    { visualOnlyTiming: { ...row.visualOnlyTiming, matchAudioDuration: {} } },
+    { visualOnlyTiming: { selectedSourceRange: { startFrame: 999, durationFrames: 2 } } },
+    { payload: { ...row.payload, pictureKind: "image" } }, { version: Number.MAX_SAFE_INTEGER },
+  ]) assert.equal(model(saved({ ...row, ...change })), null, JSON.stringify(change));
+  assert.equal(model({ ...doc, stashGroups: [{ rowIds: [row.id] }] }), null);
+  assert.equal(model(saved(row, row)), null);
+  assert.equal(model(saved({ ...row, type: "narration" })), null);
+  for (const edge of ["fromRowId", "toRowId"]) {
+    const transition = model({ ...doc, rowTransitions: [{ [edge]: row.id, state: "needs_review" }] });
+    assert.equal(transition.fullRefusal, "Remove the transition first.");
+    assert.equal(transition.canCheck, false);
+  }
+  const local = model(saved({ ...row, researchClip: undefined, frameBinding: undefined }));
+  assert.equal(local.canCheck, false);
+  assert.equal(local.fullRefusal, "Verified clip audio is unavailable.");
 });

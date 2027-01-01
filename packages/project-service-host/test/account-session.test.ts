@@ -4,6 +4,39 @@ import { CollaborationClient, connectCollaborationSocket } from "@vera/project-c
 import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
 
+it("still requires a write session for binding and other non-frame media POSTs (#2291)", async () => {
+  const h = await accountFixture();
+  try {
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    for (const action of ["bind", "describe"]) {
+      const response = await h.request("/authoring/research-media", "owner", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, timelineProjectId: h.projectId, clipRowId: randomUUID(),
+          expectedRevision: before.revision, expectedDigest: before.digest,
+          expectedRowEditRevision: before.document.rowEditRevision ?? 0 }),
+      });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "write_session_required" });
+    }
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("lets any member watch a Library clip without a write session, and nobody else (#793)", async () => {
+  const h = await accountFixture();
+  try {
+    const watch = (who: string) => h.request("/authoring/research-library-media", who, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "describe", timelineProjectId: h.projectId, researchProjectId: randomUUID(),
+        clipId: randomUUID(), clipVersion: 1 }),
+    });
+    // This host has no Research, so a member gets past the gate and finds nothing there.
+    for (const who of ["owner", "editor", "viewer"]) expect((await watch(who)).status, who).not.toBe(403);
+    const outsider = await watch("outsider");
+    expect(outsider.status).toBe(403);
+    expect(await outsider.json()).toEqual({ error: "action_not_allowed" });
+  } finally { await h.stop(); }
+}, 90_000);
+
 it("admits large account saves only with a verified session and CSRF, without bypassing edit authorization", async () => {
   const h = await accountFixture();
   try {

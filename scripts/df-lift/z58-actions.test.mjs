@@ -89,6 +89,11 @@ test("disposed authority cannot acquire or use a lease", async () => {
   f.capability.dispose();
   assert.equal((await postStatus(f.saved,"thread","resolve",{makeId})).changed,false);
   assert.equal(f.calls.length,0);
+  // A new comment or a changed one says that access ended, not that the comments changed (#2189).
+  const {postCreate, postOwn} = await import("../../packages/project-service-host/browser/next/z58-discussion-state.js");
+  assert.deepEqual(await postCreate(f.saved, null, "note"), {posted: false, denied: true});
+  assert.deepEqual(await postOwn(f.saved, () => assert.fail("nothing to send")), {saved: false, denied: true});
+  assert.equal(f.calls.length,0);
 });
 
 test("exact replay can confirm a lost status receipt, without modifying its CAS basis", async () => {
@@ -300,4 +305,141 @@ test("Researcher comment authority rechecks the exact actor, role and generation
   for (const membershipVersion of [0,-1,1.5,undefined]) {
     assert.equal(fixture({initialAccess:{...researcher,membershipVersion}}).capability,null);
   }
+});
+
+test("reattach uses editing lease, frozen card proof, exact duplicate retry and never rebases a refusal", async () => {
+  const {beginReattach} = await import("../../packages/project-service-host/browser/next/z58-discussion-model.js");
+  const {postReattach} = await import("../../packages/project-service-host/browser/next/z58-discussion-state.js");
+  const anchor = {kind:"card",blockId:"row",cardId:"placement"};
+  const capture = {projectId,documentRevision:4,liveSequence:7,anchor};
+  const stale = view();
+  stale.threads[0].attachment.status = "stale";
+  const currentHead = structuredClone(head);
+  currentHead.document.activeDraft.blocks[0].primaryVisualSequence = {slots:[{id:"placement",kind:"content",payload:{kind:"on_camera"}}]};
+  const intent = {...beginReattach(stale,currentHead,"thread"),mode:"card"};
+  const attached = structuredClone(stale);
+  attached.commentRevision = 10;
+  attached.threads[0].attachment = {anchor,status:"attached",tokens:[],quotedText:null};
+  const prepare = f => Object.assign(f.saved,{head:currentHead,commentDiscussions:{view:stale,openable:new Set(["thread"])}});
+  let attempts = 0;
+  const f = fixture({submit: input => {
+    if (++attempts === 1) throw Error("lost");
+    return response({projectId,clientMutationId:input.clientMutationId,commentRevision:10,
+      digest:"sha256:"+"b".repeat(64),duplicateDelivery:true});
+  },read:()=>response(attached)});
+  const page = prepare(f);
+  const lost = await postReattach(page,intent,capture,{makeId});
+  assert.equal(lost.changed,false);
+  assert.ok(lost.retry);
+  const duplicate = await postReattach(page,intent,capture,{retry:lost.retry});
+  assert.equal(duplicate.changed,true);
+  assert.equal(duplicate.receipt.duplicateDelivery,true);
+  const writes = f.calls.filter(c=>c.path.endsWith("/operations"));
+  assert.deepEqual(writes.map(c=>JSON.parse(c.options.body)),[lost.retry,lost.retry]);
+  assert.ok(writes.every(c=>c.options.headers["X-VERA-Write-Session"]===lease));
+  const refusal = fixture({submit:()=>response({error:"version_conflict",currentCommentRevision:10},409),read:()=>response(attached)});
+  const result = await postReattach(prepare(refusal),intent,capture,{makeId});
+  assert.equal(result.changed,false);
+  assert.equal(result.retry,undefined);
+  assert.equal(result.view.commentRevision,10);
+  assert.equal(refusal.calls.filter(c=>c.path.endsWith("/operations")).length,1);
+  const denied = fixture({initialAccess:{...access,role:"viewer"}});
+  assert.equal((await postReattach(prepare(denied),intent,capture,{makeId})).changed,false);
+  assert.equal(denied.calls.length,0);
+  const cancelled = fixture();
+  assert.equal((await postReattach(prepare(cancelled),null,capture,{makeId})).changed,false);
+  assert.equal(cancelled.calls.length,0);
+});
+
+// #2226 lets anyone who can comment start a discussion on a card, so a plain capture is no longer
+// refused. Moving an existing discussion still needs an Editor.
+test("capturing a card to move a discussion is never available to a Viewer or Researcher", async () => {
+  const anchor = {kind:"card",blockId:"row",cardId:"placement"};
+  const at = structuredClone(head);
+  at.document.activeDraft.blocks[0].primaryVisualSequence = {slots:[{id:"placement",kind:"content",
+    payload:{kind:"visual",payloadId:"picture",pictureKind:"clip"}}]};
+  for (const role of ["editor","viewer","researcher"]) {
+    const basis = {...access,role};
+    let captures = 0;
+    const cap = createCommentAccountCapability({mode:"account",projectId,access:basis,
+      headers:{"X-VERA-CSRF":"synthetic"},request:async()=>response(basis),
+      capture:async()=>{captures++;return {anchor};}});
+    assert.equal(await cap.capture(at,{...anchor,cardId:"absent"},{reattach:true}),null);
+    assert.equal(captures,0);
+    const result = await cap.capture(at,anchor,{reattach:true});
+    assert.equal(captures,role==="editor"?1:0);
+    assert.deepEqual(result,role==="editor"?{anchor}:null);
+    assert.deepEqual(await cap.capture(at,anchor),{anchor});
+    assert.equal(captures,role==="editor"?2:1);
+  }
+});
+
+test("inverse history retries identical delivery, obtains fresh CAS for Redo, and refuses known conflicts", async () => {
+  const {reattachReplay} = await import("../../packages/project-service-host/browser/next/z58-discussion-state.js");
+  let revision = 9, attempts = 0, ids = 0;
+  const original = "55555555-5555-4555-8555-555555555555", seen = [];
+  const f = fixture({read:()=>response(view(revision)),submit:input=>{
+    if (++attempts === 1) { revision++; throw Error("receipt lost"); }
+    if (attempts === 4) return response({error:"version_conflict"},409);
+    if (attempts === 3) revision++;
+    return response({projectId,clientMutationId:input.clientMutationId,
+      commentRevision:input.expectedCommentRevision+1,digest:"sha256:"+"a".repeat(64),duplicateDelivery:attempts===2});
+  }});
+  const replay = reattachReplay(f.capability,"thread",v=>seen.push(v.commentRevision),()=>mutation.slice(0,-1)+ ++ids);
+  assert.equal((await replay(original,"undo")).ok,false);
+  assert.equal((await replay(original,"undo")).ok,true);
+  assert.equal((await replay(original,"redo")).ok,true);
+  assert.deepEqual(await replay(original,"undo"),{ok:false,incompatible:true});
+  const writes = f.calls.filter(c=>c.path.endsWith("/operations")).map(c=>JSON.parse(c.options.body));
+  assert.deepEqual(writes[0],writes[1]);
+  assert.equal(writes[0].expectedCommentRevision,9);
+  assert.equal(writes[2].expectedCommentRevision,10);
+  assert.equal(writes[2].operation.direction,"redo");
+  assert.equal(writes[2].operation.originalOperationId,original);
+  assert.notEqual(writes[2].clientMutationId,writes[0].clientMutationId);
+  assert.equal(writes.length,4);
+  assert.deepEqual(seen,[9,10,10,11,11,11]);
+});
+
+test("whole-row capture and creation use verified comment access, never an edit lease or invented word range", async () => {
+  const {createRequest,newDiscussionView} = await import("../../packages/project-service-host/browser/next/z58-discussion-model.js");
+  const anchor = {kind:"block",blockId:"row"};
+  const capture = {projectId,documentRevision:4,liveSequence:7,anchor};
+  const input = createRequest(view(),capture," note ",makeId);
+  assert.deepEqual(input.operation.anchor,anchor);
+  assert.deepEqual(input.operation.anchorCapture,capture);
+  assert.ok(Object.isFrozen(input.operation.anchorCapture.anchor));
+  assert.equal(createRequest(view(),{...capture,liveText:{quote:"fake"}},"note",makeId),null);
+  assert.equal(createRequest(view(),{...capture,anchor:{...anchor,cardId:"other"}},"note",makeId),null);
+  assert.match(newDiscussionView(capture,head).kindLabel,/^Whole row · /u);
+  assert.match(newDiscussionView(capture,head).context,/hello/u);
+  for (const role of ["producer","editor","viewer","researcher"]) {
+    const initial = {...access,role};
+    let fresh = initial;
+    const calls = [];
+    const cap = createCommentAccountCapability({mode:"account",projectId,access:initial,
+      headers:{"X-VERA-CSRF":"synthetic"},
+      request:async (path,options)=>{
+        calls.push(path);
+        return path.endsWith("/access") ? response(fresh) : response({body:JSON.parse(options.body)});
+      },
+      capture:async (_access,basis,a)=>({...capture,documentRevision:basis.revision,anchor:a})});
+    assert.deepEqual(await cap.capture(head,anchor),capture);
+    assert.equal(await cap.capture(head,anchor,{reattach:true}),null);
+    assert.equal(await cap.capture(head,{kind:"block",blockId:"missing"}),null);
+    assert.equal(await cap.capture(head,{...anchor,cardId:"other"}),null);
+    await cap.create(input);
+    assert.equal(calls.filter(path=>path.endsWith("/operations")).length,1);
+    assert.ok(!calls.some(path=>path.endsWith("/write-session")));
+    fresh = {...initial,membershipVersion:3};
+    await assert.rejects(cap.capture(head,anchor),{status:403});
+    assert.equal(cap.active,false);
+    await assert.rejects(cap.capture(head,anchor),{status:403});
+    await assert.rejects(cap.create(input),{status:403});
+    assert.equal(calls.filter(path=>path.endsWith("/operations")).length,1);
+  }
+  const archived = createCommentAccountCapability({mode:"account",projectId,access:{...access,archived:true},
+    headers:{"X-VERA-CSRF":"synthetic"},request:()=>assert.fail("archived project must not request")});
+  assert.equal(await archived.capture(head,anchor),null);
+  await assert.rejects(archived.create(input),{status:403});
 });

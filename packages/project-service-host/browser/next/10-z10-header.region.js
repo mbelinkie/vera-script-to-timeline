@@ -37,7 +37,7 @@ export default {
     const host = ctx.requireSlot("header");
     ctx.defer(() => host.replaceChildren());
     ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact, ctx.savedProject.projectSettings, reportOpen =>
-      createViewSettings({ document: ctx.document, params: ctx.params, reportOpen }), ctx.edits));
+      createViewSettings({ document: ctx.document, params: ctx.params, preferences: ctx.viewPreferences, reportOpen }), ctx.edits, () => ctx.savedProject));
     const receipt = ctx.savedProject;
     const document = ctx.document;
     ctx.defer(mountScriptPresence(host, receipt, ctx.compact, async (fresh, current, signal) => {

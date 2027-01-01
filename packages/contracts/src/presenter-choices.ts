@@ -1,5 +1,6 @@
 import type { AuthoringDiagnosticV2 } from "./authoring-v2.js";
-import { derivedCoverageIdV2 } from "./authoring-v2-coverage.js";
+import { derivedCoverageIdV2, isCoverageRefusalV2, setOnCameraFramingRangeV2, type OnCameraFramingV2 } from "./authoring-v2-coverage.js";
+import { addVisualOnSelectionV2, deleteVisualV2 } from "./authoring-v2-visual-lifecycle.js";
 import { markStashOriginEditedV2 } from "./authoring-v2-stash-origin.js";
 import { inspectStageDirectionsV2 } from "./authoring-v2-stage-directions.js";
 import type {
@@ -334,6 +335,8 @@ export type PresenterChoiceChangeV2 =
   | { kind: "set_pickup"; rowId: string; id: string; words: WordRange; note: string }
   | { kind: "clear_pickup"; rowId: string; id: string }
   | { kind: "set_shortlist"; rowId: string; takeId: string; shortlisted: boolean }
+  | { kind: "frame_reading"; rowId: string; words: WordRange; framing: OnCameraFramingV2; by: "hand" | "vera" | "released" }
+  | { kind: "cover_cut"; rowId: string; id: string; at: CutPlace; words: WordRange; slotId: string; coverPayloadId: string }
   /** Flag, keep or cover one cut. A property left out stays as it is; null, false or null clears it. */
   | {
       kind: "set_cut"; rowId: string; id: string; at: CutPlace;
@@ -358,6 +361,10 @@ const has = (value: Fields, keys: readonly string[], optional: readonly string[]
 const isRange = (value: unknown): boolean =>
   isFields(value) && has(value, ["startTokenId", "endTokenId"]) && isId(value.startTokenId) && isId(value.endTokenId);
 
+const isCutPlace = (at: unknown): boolean => isFields(at) &&
+  has(at, ["tokenId", "fromReadingId", "toReadingId"]) && isId(at.tokenId) &&
+  (at.fromReadingId === null || isId(at.fromReadingId)) && (at.toReadingId === null || isId(at.toReadingId));
+
 function isChange(value: unknown): value is PresenterChoiceChangeV2 {
   if (!isFields(value) || !isId(value.rowId)) return false;
   switch (value.kind) {
@@ -377,11 +384,16 @@ function isChange(value: unknown): value is PresenterChoiceChangeV2 {
     case "discard_removed": return has(value, ["kind", "rowId", "id"]) && isId(value.id);
     case "set_shortlist":
       return has(value, ["kind", "rowId", "takeId", "shortlisted"]) && isId(value.takeId) && typeof value.shortlisted === "boolean";
+    case "frame_reading":
+      return has(value, ["kind", "rowId", "words", "framing", "by"]) && isRange(value.words) &&
+        (value.framing === "wide" || value.framing === "tight") && (value.by === "hand" || value.by === "vera" || value.by === "released");
+    case "cover_cut":
+      return has(value, ["kind", "rowId", "id", "at", "words", "slotId", "coverPayloadId"]) &&
+        isId(value.id) && isCutPlace(value.at) && isRange(value.words) && isId(value.slotId) && isId(value.coverPayloadId);
     case "set_cut": {
-      const { at, flag } = value;
+      const { flag } = value;
       return has(value, ["kind", "rowId", "id", "at"], ["flag", "keptJumpCut", "coverPayloadId"]) && isId(value.id) &&
-        Object.keys(value).length > 4 && isFields(at) && has(at, ["tokenId", "fromReadingId", "toReadingId"]) && isId(at.tokenId) &&
-        (at.fromReadingId === null || isId(at.fromReadingId)) && (at.toReadingId === null || isId(at.toReadingId)) &&
+        Object.keys(value).length > 4 && isCutPlace(value.at) &&
         (!Object.hasOwn(value, "flag") || flag === null || isFields(flag) && has(flag, ["note", "clearedTiming"]) &&
           isNote(flag.note) && typeof flag.clearedTiming === "boolean") &&
         (!Object.hasOwn(value, "keptJumpCut") || typeof value.keptJumpCut === "boolean") &&
@@ -448,16 +460,43 @@ function endChangedCuts(document: ScriptDocumentV2, changed: ReadonlySet<string>
   const places = spokenPlaces(document);
   const affected = new Set(places.flatMap((place, index) =>
     changed.has(place.tokenId) || index > 0 && changed.has(places[index - 1]!.tokenId) ? [place.tokenId] : []));
+  const endedCovers = new Set<string>();
   for (const row of document.activeDraft.blocks) {
     if (row.type !== "narration" || !row.presenterCuts) continue;
-    const kept = row.presenterCuts.filter((cut) => !affected.has(cut.at.tokenId) || cutApplies(places, cut.at));
+    const kept = row.presenterCuts.filter((cut) => {
+      if (!affected.has(cut.at.tokenId) || cutApplies(places, cut.at)) return true;
+      if (cut.coverPayloadId) endedCovers.add(cut.coverPayloadId);
+      return false;
+    });
     if (kept.length !== row.presenterCuts.length) writeLists(row, { presenterCuts: kept });
+  }
+  removeUnusedPresenterCovers(document, endedCovers);
+}
+
+function removeUnusedPresenterCovers(document: ScriptDocumentV2, endedCovers: Set<string>, replacing = false): Problem | undefined {
+  if (!endedCovers.size) return;
+  for (const row of document.activeDraft.blocks) {
+    if (row.type !== "narration") continue;
+    for (const cut of row.presenterCuts ?? []) if (cut.coverPayloadId) endedCovers.delete(cut.coverPayloadId);
+  }
+  for (const row of document.activeDraft.blocks) {
+    if (row.type !== "narration") continue;
+    for (const { slotId, payload } of [
+      ...(row.unattachedVisuals ?? []),
+      ...(row.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" ? [{ slotId: slot.id, payload: slot.payload }] : []),
+    ]) {
+      if (payload.kind !== "visual" || payload.source.kind !== "unresolved_visual" || !endedCovers.has(payload.payloadId)) continue;
+      const deleted = deleteVisualV2(row, slotId, true);
+      if (!isCoverageRefusalV2(deleted)) markStashOriginEditedV2(row);
+      else if (replacing) return problem(deleted.code, deleted.message, row.id, slotId);
+    }
   }
 }
 
 /** Apply every change to a working copy. A returned problem means the copy must be discarded. */
 export function applyPresenterChoicesV2(
   working: ScriptDocumentV2, command: PresenterChoicesCommandV2, reservedIds: ReadonlySet<string>,
+  pairedTakeIds?: ReadonlyMap<string, string>,
 ): Problem | null {
   const used = new Set(reservedIds);
   const claim = (id: string): boolean => {
@@ -475,7 +514,7 @@ export function applyPresenterChoicesV2(
     if (row?.type !== "narration" || row.plainDirection === true || inspectStageDirectionsV2(row).issues.length > 0) {
       return problem("PRESENTER_ROW_INVALID", "Choose a spoken narration row in the script.", change.rowId);
     }
-    if (change.kind === "set_cut") settleCuts();
+    if (change.kind === "set_cut" || change.kind === "cover_cut" || change.kind === "frame_reading") settleCuts();
     const lists = listsOf(row);
     switch (change.kind) {
       case "use_reading":
@@ -559,15 +598,32 @@ export function applyPresenterChoicesV2(
         break;
       }
       case "set_shortlist": {
-        const others = lists.presenterShortlist.filter((take) => take.id !== change.takeId);
+        const others = lists.presenterShortlist.filter((take) => take.id !== change.takeId &&
+          (change.shortlisted || pairedTakeIds?.get(take.id) !== change.takeId));
         const listed = others.length < lists.presenterShortlist.length;
         if (listed !== change.shortlisted) writeLists(row, { presenterShortlist: change.shortlisted ? [...others, { id: change.takeId }] : others });
         break;
       }
+      case "frame_reading": {
+        const sequence = row.primaryVisualSequence;
+        if (!sequence || sequence.version >= Number.MAX_SAFE_INTEGER || row.attachedFootage?.clip.payload.youtubePresentation) {
+          return problem("PRESENTER_FRAMING_UNAVAILABLE", "This row’s picture cannot be framed here.", row.id);
+        }
+        const result = setOnCameraFramingRangeV2(row, change.words.startTokenId, change.words.endTokenId,
+          change.framing, change.by === "hand" ? undefined : "vera", change.by === "released");
+        if (isCoverageRefusalV2(result)) return problem(result.code, result.message, row.id);
+        sequence.slots = result.slots;
+        sequence.version++;
+        break;
+      }
+      case "cover_cut":
       case "set_cut": {
+        const adding = change.kind === "cover_cut";
+        const flag = adding ? undefined : change.flag;
+        const keep = adding ? undefined : change.keptJumpCut;
         // A record whose cut has gone can still be cleared.
-        const clearing = !change.flag && !change.keptJumpCut && !change.coverPayloadId;
-        if (change.coverPayloadId && !visualPayloadIds(working).has(change.coverPayloadId)) {
+        const clearing = !flag && !keep && !change.coverPayloadId;
+        if (!adding && change.coverPayloadId && !visualPayloadIds(working).has(change.coverPayloadId)) {
           return problem("PRESENTER_COVER_NOT_FOUND", "Add the covering visual to the script first.", row.id, change.coverPayloadId);
         }
         // Two people can decide about one cut at the same instant; the records become one here.
@@ -579,14 +635,28 @@ export function applyPresenterChoicesV2(
           return problem("PRESENTER_CUT_STALE", "This cut changed. Choose it again.", row.id);
         }
         if (existing.length === 0 && !claim(change.id)) return taken(row, change.id);
+        if (adding) {
+          if (row.attachedFootage?.clip.payload.youtubePresentation || !claim(change.slotId) || !claim(change.coverPayloadId)) {
+            return problem("PRESENTER_COVER_UNAVAILABLE", "This cut cannot take the new card here.", row.id);
+          }
+          const tokens = row.tokens.map(token => token.id);
+          const first = tokens.indexOf(change.words.startTokenId), last = tokens.indexOf(change.words.endTokenId);
+          const boundary = tokens.indexOf(change.at.tokenId);
+          if (first < 0 || first > boundary || boundary > last) {
+            return problem("PRESENTER_COVER_RANGE", "Place the card over the cut.", row.id);
+          }
+          const placed = addVisualOnSelectionV2(row, change.slotId, change.coverPayloadId, change.words.startTokenId,
+            change.words.endTokenId, "need_to_find", "Cover the jump cut");
+          if (isCoverageRefusalV2(placed)) return problem(placed.code, placed.message, row.id);
+        }
         const cut: PresenterCutV2 = {
           ...existing.toReversed().reduce<Partial<PresenterCutV2>>((all, one) => ({ ...all, ...one }), {}),
           id: existing[0]?.id ?? change.id, at: { ...change.at },
         };
-        if (change.flag) cut.flag = { ...change.flag };
-        else if (change.flag === null) delete cut.flag;
-        if (change.keptJumpCut) cut.keptJumpCut = true;
-        else if (change.keptJumpCut === false) delete cut.keptJumpCut;
+        if (flag) cut.flag = { ...flag };
+        else if (flag === null) delete cut.flag;
+        if (keep) cut.keptJumpCut = true;
+        else if (keep === false) delete cut.keptJumpCut;
         if (change.coverPayloadId) cut.coverPayloadId = change.coverPayloadId;
         else if (change.coverPayloadId === null) delete cut.coverPayloadId;
         const decided = cut.flag !== undefined || cut.keptJumpCut !== undefined || cut.coverPayloadId !== undefined;
@@ -594,6 +664,11 @@ export function applyPresenterChoicesV2(
         const others = lists.presenterCuts.filter((item) => !same(item));
         if (decided) others.splice(at < 0 ? others.length : at, 0, cut);
         writeLists(row, { presenterCuts: others });
+        if (adding) {
+          const refused = removeUnusedPresenterCovers(working, new Set(existing.flatMap(item =>
+            item.coverPayloadId ? [item.coverPayloadId] : [])), true);
+          if (refused) return refused;
+        }
         break;
       }
     }

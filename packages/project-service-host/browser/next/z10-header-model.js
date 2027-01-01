@@ -22,14 +22,20 @@ export function headerModel(receipt) {
   const context = receipt.headerContext;
   // Never infer a role or grant membership from presentation data.
   const role = isAuthoringRole(context?.role) ? context.role : null;
+  const local = context?.mode === "local", signedIn = context?.mode === "account";
+  const accountName = signedIn ? context.accountName?.trim() : "";
+  const initials = accountName?.split(/\s+/u).slice(0, 2).map(part => [...part][0]).join("").toUpperCase();
   return {
     title: receipt.project.title,
     role,
     memberCount: role === "producer" && Number.isSafeInteger(context?.memberCount) &&
       context.memberCount > 0 ? context.memberCount : null,
-    account: context?.mode === "local" ? "Local browser" : context?.mode === "account" ? "Account" : "Account unavailable",
-    accountInitials: context?.mode === "local" ? "LB" : context?.mode === "account" ? "A" : "?",
+    account: local ? "Local browser" : signedIn ? accountName || "Account" : "Account unavailable",
+    accountEmail: signedIn ? context.accountEmail ?? "" : "",
+    downtimeEditorPath: signedIn ? context.downtimeEditorPath : undefined,
+    accountInitials: local ? "LB" : signedIn ? initials || "A" : "?",
     canSignOut: accountSignOutHeaders(receipt) !== null,
+    canOpenYourSettings: signedIn && receipt.youtubeCommentsSettings?.available() === true,
     saveStatus: isAuthoringReadOnly(role) ? "" : "Saved",
     presence: null,
   };

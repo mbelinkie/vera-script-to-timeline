@@ -15,6 +15,10 @@ export const PROJECT_COMMENT_DELETION_MIGRATION = "stt_comment_deletion_010";
 const COMMENT_DELETION_SQL = readFileSync(new URL("../migrations/010_stt_comment_deletion.sql", import.meta.url), "utf8");
 export const PROJECT_COMMENT_DELETION_MIGRATION_DIGEST = createHash("sha256").update(COMMENT_DELETION_SQL).digest("hex");
 
+export const STASH_WORD_PLACEMENTS_MIGRATION = "stt_stash_word_placements_011";
+const STASH_WORD_PLACEMENTS_SQL = readFileSync(new URL("../migrations/011_stt_stash_word_placements.sql", import.meta.url), "utf8");
+export const STASH_WORD_PLACEMENTS_DIGEST = createHash("sha256").update(STASH_WORD_PLACEMENTS_SQL).digest("hex");
+
 export const PROJECT_HISTORY_MIGRATION = "stt_project_history_003";
 const HISTORY_SQL = readFileSync(new URL("../migrations/003_stt_project_history.sql", import.meta.url), "utf8");
 export const PROJECT_HISTORY_MIGRATION_DIGEST = createHash("sha256").update(HISTORY_SQL).digest("hex");
@@ -34,6 +38,14 @@ export const PROJECT_PRESENTER_RECORDINGS_MIGRATION = "stt_presenter_recordings_
 const PRESENTER_RECORDINGS_SQL = readFileSync(new URL("../migrations/007_stt_presenter_recordings.sql", import.meta.url), "utf8");
 export const PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST = createHash("sha256")
   .update(PRESENTER_RECORDINGS_SQL).digest("hex");
+
+export const PROJECT_PROMPTER_EXPORTS_MIGRATION = "stt_prompter_exports_011";
+const PROMPTER_EXPORTS_SQL = readFileSync(new URL("../migrations/011_stt_prompter_exports.sql", import.meta.url), "utf8");
+export const PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST = createHash("sha256").update(PROMPTER_EXPORTS_SQL).digest("hex");
+
+export const PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION = "stt_prompter_export_receipts_012";
+const PROMPTER_EXPORT_RECEIPTS_SQL = readFileSync(new URL("../migrations/012_stt_prompter_export_receipts.sql", import.meta.url), "utf8");
+export const PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION_DIGEST = createHash("sha256").update(PROMPTER_EXPORT_RECEIPTS_SQL).digest("hex");
 
 /** Part of applyProjectDocumentsMigration, so no host can have the table without these columns. */
 export const PROJECT_VERSION_STORAGE_MIGRATION = "stt_version_storage_009";
@@ -120,6 +132,34 @@ export async function applyProjectCommentsMigration(db: SqlClient): Promise<void
     throw error;
   }
   await applyProjectCommentDeletionMigration(db);
+  await applyStashWordPlacementsMigration(db);
+}
+
+async function applyStashWordPlacementsMigration(db: SqlClient): Promise<void> {
+  await db.query("BEGIN");
+  try {
+    await db.query("SELECT pg_advisory_xact_lock($1)", [38_000_011]);
+    const old = await db.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1",
+      [STASH_WORD_PLACEMENTS_MIGRATION],
+    );
+    if (old.rows.length) {
+      if (old.rows[0]?.checksum !== STASH_WORD_PLACEMENTS_DIGEST || Number(old.rows[0]?.schema_version) !== 11) {
+        throw new Error("Stash word placements migration checksum mismatch");
+      }
+    } else {
+      if (db.exec) await db.exec(STASH_WORD_PLACEMENTS_SQL);
+      else await db.query(STASH_WORD_PLACEMENTS_SQL);
+      await db.query(
+        "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,11,decode($2,'hex'))",
+        [STASH_WORD_PLACEMENTS_MIGRATION, STASH_WORD_PLACEMENTS_DIGEST],
+      );
+    }
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Runs straight after 002 wherever comments are installed; 002 itself is never rewritten. */
@@ -238,7 +278,7 @@ export async function applyProjectSubtitleCopiesMigration(db: SqlClient): Promis
   }
 }
 
-/** Forward-only presenter catalogue; run after 001. Existing tables are untouched. */
+/** Forward-only presenter catalogue and prompter exports; run after 001. */
 export async function applyProjectPresenterRecordingsMigration(db: SqlClient): Promise<void> {
   await db.query("BEGIN");
   try {
@@ -259,6 +299,26 @@ export async function applyProjectPresenterRecordingsMigration(db: SqlClient): P
         "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,7,decode($2,'hex'))",
         [PROJECT_PRESENTER_RECORDINGS_MIGRATION, PROJECT_PRESENTER_RECORDINGS_MIGRATION_DIGEST],
       );
+    }
+    for (const [name, version, checksum, sql] of [
+      [PROJECT_PROMPTER_EXPORTS_MIGRATION, 11, PROJECT_PROMPTER_EXPORTS_MIGRATION_DIGEST, PROMPTER_EXPORTS_SQL],
+      [PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION, 12, PROJECT_PROMPTER_EXPORT_RECEIPTS_MIGRATION_DIGEST, PROMPTER_EXPORT_RECEIPTS_SQL],
+    ] as const) {
+      const { rows } = await db.query<{ checksum: string; schema_version: number }>(
+        "SELECT encode(checksum,'hex') AS checksum,schema_version FROM vera_schema_migrations WHERE migration_name=$1", [name],
+      );
+      if (rows[0]) {
+        if (rows[0].checksum !== checksum || Number(rows[0].schema_version) !== version) {
+          throw new Error("project prompter exports migration checksum mismatch");
+        }
+      } else {
+        if (db.exec) await db.exec(sql);
+        else await db.query(sql);
+        await db.query(
+          "INSERT INTO vera_schema_migrations(migration_name,schema_version,checksum) VALUES($1,$2,decode($3,'hex'))",
+          [name, version, checksum],
+        );
+      }
     }
     await db.query("COMMIT");
   } catch (error) {

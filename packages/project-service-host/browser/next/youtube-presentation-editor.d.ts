@@ -52,6 +52,7 @@ export function createPresentationEditorController(args: {
   publish: (snapshot: Snapshot) => void;
   intent: (intent: PresentationEditorIntent) => void;
   close: () => void;
+  leave?: () => void;
   preferred?: number;
   newId?: () => string;
 } & Editing): {
@@ -62,6 +63,7 @@ export function createPresentationEditorController(args: {
   setEdge(id: string, edge: CameraHoldEdge, position: number): void;
   setTransition(outgoing: CameraTransition): void;
   setPreset(key: string): void;
+  repairNarrationCue(id: string, firstOrdinal: number, lastOrdinal: number | null): void;
   deleteCamera(): void;
   timingEdit(groupId: string, action: HighlightTimingAction): void;
   addBox(): void;
@@ -72,6 +74,7 @@ export function createPresentationEditorController(args: {
   resize(available: number): number | null;
   setWidth(value: unknown): number;
   done(): void;
+  leave(): void;
   dispose(): void;
 };
 export function mountYouTubePresentationEditor(args: {
@@ -80,4 +83,14 @@ export function mountYouTubePresentationEditor(args: {
   projection: YouTubePresentationProjection;
   current: () => boolean;
   onDone: () => void;
+  /** Escape. Leaves without finishing; the same as onDone when absent. */
+  onLeave?: () => void;
+  /** Supplied only by the article card: its estimated, silent preview. */
+  articlePreview?: {
+    createClock: (use: { startSeconds: number; endSeconds: number } | undefined) => {
+      readonly time: number; readonly playing: boolean;
+      pause(): void; seek(value: number): void; play(start: number, stop: number): void; advance(at: number): void;
+    } | null;
+    paint: (ctx: CanvasRenderingContext2D, image: HTMLImageElement, input: unknown, t: number, width: number, height: number) => void;
+  };
 } & Editing): () => void;

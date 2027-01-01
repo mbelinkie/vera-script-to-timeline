@@ -18,7 +18,11 @@ export function isFootage(payload, pin = payload?.researchClip) {
 
 export function z32Kind(payload, pin = payload?.researchClip) {
   if (payload?.kind === "undefined") return "undefined";
-  if (payload?.kind !== "visual" || payload.researchQuotePicture || isFootage(payload, pin)) return null;
+  if (payload?.kind !== "visual" || isFootage(payload, pin)) return null;
+  // A retained quote picture now has an authorized thumbnail reader.
+  if (payload.researchQuotePicture && !validId(payload.researchQuotePicture.revisionId)) return null;
+  if (payload.pictureKind === "wall_of_text" && payload.source?.kind === "wall_of_text" &&
+      typeof payload.source.text === "string") return "wall-of-text";
   if (payload.pictureKind === "unresolved_visual" && payload.source?.kind === "unresolved_visual" &&
       payload.source.wantedPictureKind !== undefined) {
     return wanted.get(payload.source.wantedPictureKind) ?? null;

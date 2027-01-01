@@ -6,7 +6,7 @@ import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
 import { typeOf } from "./comment-types.js";
 export { discussionWork } from "./comment-work.js";
-import { deleteRequest, editRequest, replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
+import { deleteRequest, editRequest, replyRequest, statusRequest, createRequest, reattachRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
   const targets = commentTargets(view, head);
@@ -160,7 +160,8 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
 // rejected stale anchor on a new document or invent a successful thread.
 export async function postCreate(saved, capture, draft, {makeId, retry, type = "ordinary"} = {}) {
   const current = saved.commentDiscussions, cap = saved.commentAccount;
-  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
+  if (cap && !cap.active) return {posted:false, denied:true};
+  if (!cap || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
   const active = view => commentTargets(view,saved.head)?.find(({thread,attached}) =>
     attached && !thread.resolved && typeOf(thread) === (retry ? retry.operation.type ?? "ordinary" : type) &&
     sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
@@ -200,7 +201,7 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
   const thread = view.threads.find(t => t.id === body.operation.threadId);
   if (committed && (!thread || !next.openable.has(thread.id) ||
       !commentTargets(view,saved.head)?.find(t => t.thread.id === thread.id)?.attached ||
-      thread.attachment.quotedText !== capture.liveText.quote ||
+      thread.attachment.quotedText !== (capture.liveText?.quote ?? null) ||
       messageIn(view,body.operation)?.body !== body.operation.body ||
       typeOf(thread) !== (body.operation.type ?? "ordinary") ||
       !sameCommentAnchor(thread.attachment.anchor,body.operation.anchor)))
@@ -218,7 +219,8 @@ export async function postCreate(saved, capture, draft, {makeId, retry, type = "
  */
 export async function postOwn(saved, build, {retry} = {}) {
   const cap = saved.commentAccount, current = saved.commentDiscussions;
-  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {saved: false};
+  if (cap && !cap.active) return {saved: false, denied: true};
+  if (!cap || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {saved: false};
   async function submit(body, again) {
     if (!body) return {saved: false};
     let receipt, conflict;
@@ -253,3 +255,77 @@ export const deleteOwn = (saved, {threadId, messageId, retry}) => {
   const id = crypto.randomUUID();
   return postOwn(saved, view => deleteRequest(view, threadId, messageId, () => id), {retry});
 };
+
+/** A known refusal is never retried; an unknown delivery keeps the exact request. */
+export async function postReattach(saved, intent, capture, {makeId, retry} = {}) {
+  const current = saved.commentDiscussions, cap = saved.commentAccount;
+  if (!cap?.canStatus || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length ||
+      !intent || cap.projectId !== intent.projectId) return {changed:false};
+  const body = retry ?? reattachRequest(intent, current.view, saved.head, capture, makeId);
+  if (!body || body.operation.kind !== "reattach" || body.operation.threadId !== intent.threadId ||
+      body.expectedCommentRevision !== intent.expectedCommentRevision ||
+      body.operation.anchorCapture?.projectId !== cap.projectId ||
+      !sameCommentAnchor(body.operation.anchor, capture?.anchor)) return {changed:false};
+  let receipt, refused = false, minimum = 0;
+  try { receipt = await cap.status(body); }
+  catch (error) {
+    if (!cap.active || [401,403].includes(error?.status)) return {changed:false, denied:true};
+    if ([400,409,422].includes(error?.status)) {
+      refused = true;
+      if (Number.isSafeInteger(error.body?.currentCommentRevision)) minimum = error.body.currentCommentRevision;
+    }
+    else return {changed:false, retry:body};
+  }
+  const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
+  if (!committed && !refused) return {changed:false,retry:body};
+  const fresh = noted(saved, await cap.read().catch(() => null));
+  const next = discussions(fresh, saved.head);
+  if (!cap.active || !next || fresh.waiting ||
+      fresh.commentRevision < Math.max(current.view.commentRevision, minimum, committed ? receipt.commentRevision : 0))
+    return {changed:committed, refreshRequired:true, receipt:committed ? receipt : undefined};
+  if (committed && fresh.commentRevision === receipt.commentRevision &&
+      !commentTargets(fresh, saved.head)?.some(({thread, attached}) => attached &&
+        thread.id === intent.threadId && sameCommentAnchor(thread.attachment.anchor, body.operation.anchor)))
+    return {changed:true, refreshRequired:true, receipt};
+  return {changed:committed, view:fresh, discussions:next, panelView:commentPanelView(fresh,saved.head), receipt:committed ? receipt : undefined};
+}
+
+/** One external writer step. A fresh authenticated read supplies CAS, never a
+ * client attachment preimage. Unknown delivery retains the exact inverse request. */
+export function reattachReplay(cap, threadId, refresh, makeId = () => crypto.randomUUID()) {
+  let pending = null;
+  return async (originalOperationId, direction) => {
+    if (!cap?.canStatus) return {ok:false, incompatible:true};
+    const fresh = async minimum => {
+      const view = await cap.read().catch(() => null);
+      if (view?.projectId !== cap.projectId || !Number.isSafeInteger(view.commentRevision) ||
+          view.commentRevision < minimum || !Array.isArray(view.threads)) return null;
+      refresh(view);
+      return view;
+    };
+    if (!pending) {
+      const view = await fresh(0);
+      if (!view || !cap.canStatus) return {ok:false, message:"Couldn’t read the saved discussion. Try again."};
+      if (!view.threads.some(thread => thread.id === threadId && !thread.resolved)) return {ok:false, incompatible:true};
+      pending = {expectedCommentRevision:view.commentRevision, clientMutationId:makeId(),
+        operation:{kind:"reattach_history", threadId, originalOperationId, direction}};
+    }
+    if (pending.operation.direction !== direction || pending.operation.originalOperationId !== originalOperationId)
+      return {ok:false, incompatible:true};
+    let receipt;
+    try { receipt = await cap.status(pending); }
+    catch (error) {
+      if ([400,401,403,404,409,422].includes(error?.status) || !cap.active) {
+        pending = null;
+        await fresh(0);
+        return {ok:false, incompatible:true};
+      }
+      return {ok:false, message:"Couldn’t confirm discussion history. Try the same action again."};
+    }
+    if (!acceptsMutationReceipt(receipt, cap.projectId, pending))
+      return {ok:false, message:"Couldn’t confirm discussion history. Try the same action again."};
+    pending = null;
+    const view = await fresh(receipt.commentRevision);
+    return {ok:true, ...(!view && {notice:"Discussion history saved. Reload to see the latest comments."})};
+  };
+}

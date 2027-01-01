@@ -3,6 +3,37 @@
   display: contents;
 }
 
+#next-z11-row2 [data-takesbtn] {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #1c2028;
+  color: #e7e4dd;
+  font: 600 12.5px/1 var(--font-ui, Inter, sans-serif);
+  white-space: nowrap;
+  cursor: pointer;
+}
+#next-z11-row2 [data-takesbtn]:hover {
+  border-color: #5a616b;
+  background: #232833;
+}
+#next-z11-row2 [data-takesbtn]:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+#next-z11-row2 [data-takesbtn][aria-pressed="true"] {
+  border-color: #c49b50;
+  box-shadow: 0 0 0 1px #c49b50;
+}
+/* Keep the compact toolbar on one line with the takes and Recording buttons. */
+#next-z11-row2 [data-df-variant="1024x768"] [data-r33side] > button {
+  padding-inline: 4px;
+}
+#next-z11-row2 [data-df-variant="1024x768"] [data-takesbtn] {
+  padding-inline: 6px;
+}
 /* r36's style-hover and style-focus for row 2 (S03 Integrated Authoring r36.dc.html). */
 #next-z11-row2 [data-undo]:hover,
 #next-z11-row2 [data-otosort]:hover,
@@ -22,10 +53,34 @@
 }
 /* History and Build have no style-focus: r36's page-wide :focus-visible applies. */
 #next-z11-row2 [data-r32hist-btn]:focus-visible,
+#next-z11-row2 [data-prompter-btn]:focus-visible,
 #next-z11-row2 [data-r32build-btn]:focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 2px;
 }
+/* r3 picture 1 draws the pointer's outline over the button's own edge. */
+#next-z11-row2 [data-prompter-btn]:hover:not(:focus-visible) {
+  outline: 2px solid #c49b50;
+  outline-offset: -1px;
+}
+/* r3 picture 11. Keep the count in the toolbar flow and the explanation below it. */
+#next-z11-row2 [data-prompter-btn]:has([data-prompter-count]) { position: relative; }
+#next-z11-row2 [data-prompter-count] {
+  display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding-inline: 3px;
+  border-radius: 999px; background: #c17d1e; color: #17120a; font: 700 11px/1 Inter, sans-serif;
+}
+#next-z11-row2 [data-prompter-btn] [role=tooltip] {
+  display: none; position: absolute; z-index: 90; top: calc(100% + 8px); right: -57px;
+  width: 290px; box-sizing: border-box; padding: 11px 14px 13px;
+  border: 1px solid #292e38; border-radius: 9px; background: #161920;
+  box-shadow: 0 12px 28px rgb(0 0 0 / 30%); color: #c3c8d0;
+  text-align: left; white-space: normal; font: 400 12px/1.55 Inter, sans-serif; cursor: default;
+}
+#next-z11-row2 [data-prompter-btn] [role=tooltip]::before {
+  content: ""; position: absolute; inset: -9px 0 auto; height: 9px;
+}
+#next-z11-row2 [data-prompter-btn]:is(:hover, :focus-visible) [role=tooltip] { display: block; }
+#next-z11-row2 [data-prompter-btn] [role=tooltip] strong { display: block; margin-bottom: 3px; color: #f2efe8; font-size: 13px; }
 #next-z11-row2 [data-r33side] > button:focus-visible {
   outline: 2px solid #f4e1b9;
   outline-offset: -2px;
@@ -56,14 +111,29 @@
   display: block;
 }
 
-#next-z11-row2 :is([data-z11-viewer-comments], [data-z11-viewer-recording]) [data-foot-btn] {
-  background: transparent;
+#next-z11-row2 :is([data-z11-viewer-stash], [data-z11-viewer-comments], [data-z11-viewer-recording], [data-z11-viewer-closed]) [data-foot-btn] {
+  background: #1c2028;
   border-top-color: transparent;
+  box-shadow: none;
 }
+#next-z11-row2 :is([data-z11-viewer-stash], [data-z11-viewer-comments], [data-z11-viewer-recording], [data-z11-viewer-closed]) [data-foot-btn],
+#next-z11-row2 :is([data-z11-viewer-stash], [data-z11-viewer-comments], [data-z11-viewer-recording], [data-z11-viewer-closed]) [data-foot-btn] > :first-child {
+  color: #e7e4dd;
+}
+#next-z11-row2 [data-z11-viewer-stash] [data-stash-btn],
 #next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn],
 #next-z11-row2 [data-z11-viewer-recording] [data-rec-btn] {
   background: #2e2717;
   border-top-color: #f4e1b9;
+  box-shadow: inset 0 -2px 0 #c49b50;
+}
+#next-z11-row2 [data-z11-viewer-stash] [data-stash-btn],
+#next-z11-row2 [data-z11-viewer-stash] [data-stash-btn] > :first-child,
+#next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn],
+#next-z11-row2 [data-z11-viewer-comments] [data-cmt-view-btn] > :first-child,
+#next-z11-row2 [data-z11-viewer-recording] [data-rec-btn],
+#next-z11-row2 [data-z11-viewer-recording] [data-rec-btn] > :first-child {
+  color: #f4e1b9;
 }
 
 /* Closed reuses the Stash template's geometry. Match the inactive Stash

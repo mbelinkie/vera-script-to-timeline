@@ -1,5 +1,6 @@
 import type { ContentSlot, NarratedVisualPayloadV2 } from "./generated/contracts-v2.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
+import { researchClipTitleV2 } from "./research-plain-clip.js";
 import type { DroppedVisualDetailV2, VisualTypeChangeV2 } from "./authoring-v2.js";
 
 /**
@@ -58,10 +59,35 @@ function describeSource(source: VisualPayload["source"]): string {
   }
 }
 
+export function droppedVisualDetailsV2(
+  previous: VisualPayload, to: VisualTypeChangeV2, next: VisualPayload | null = null,
+  sourceKept = false, textKept = false, trimKept = false,
+): DroppedVisualDetailV2[] {
+  const dropped: DroppedVisualDetailV2[] = [];
+  const label = TYPE_LABEL[to.type];
+  if (!sourceKept && !textKept) {
+    const why = "source" in to && to.source ? "replaced by the new one" : `because ${label} does not use it`;
+    dropped.push({ what: "source", message: `${describeSource(previous.source)}, ${why}.` });
+  }
+  const hadTrim = previous.selectedSourceRange !== undefined || (previous.sourceUsage?.sourceInFrame ?? 0) > 0;
+  if (hadTrim && !trimKept) {
+    dropped.push({ what: "trim", message: "The trim (in and out points) was dropped with the footage it belonged to." });
+  }
+  if (previous.researchClip && !next?.researchClip) {
+    dropped.push({ what: "research_clip", message: `The link to the logged Research clip "${researchClipTitleV2(previous.researchClip)}" was dropped.` });
+  }
+  if (previous.imageMotion && !next?.imageMotion) {
+    dropped.push({ what: "image_motion", message: `The picture's zoom move was dropped, because a ${label} cannot hold one.` });
+  }
+  if (previous.audioPolicy === "quiet" && next?.audioPolicy !== "quiet") {
+    dropped.push({ what: "source_audio", message: "The quiet source sound was dropped, because only footage carries sound." });
+  }
+  return dropped;
+}
+
 export function retypeVisualPayloadV2(old: RetypablePayload, to: RetypeTarget): RetypeResultV2 {
   if (!Object.hasOwn(TYPE_LABEL, to.type)) return { ok: false, code: "CHANGE_TYPE_INVALID", message: "Choose an available narrated visual type." };
   const label = TYPE_LABEL[to.type];
-  const dropped: DroppedVisualDetailV2[] = [];
   const previous = old.kind === "visual" ? old : null;
   const framingPolicy = previous?.framingPolicy ?? "contain";
   let sourceKept = false;
@@ -136,23 +162,6 @@ export function retypeVisualPayloadV2(old: RetypablePayload, to: RetypeTarget): 
     // Still Image, Web Capture and Graphic all support a slow move across the picture; keep it between them.
     const holdsMotion = next !== null && ["image", "capture", "graphic"].includes(next.pictureKind);
     if (previous.imageMotion && holdsMotion) next.imageMotion = previous.imageMotion;
-    if (!sourceKept && !textKept) {
-      const why = "source" in to && to.source ? "replaced by the new one" : `because ${label} does not use it`;
-      dropped.push({ what: "source", message: `${describeSource(previous.source)}, ${why}.` });
-    }
-    const hadTrim = previous.selectedSourceRange !== undefined || (previous.sourceUsage?.sourceInFrame ?? 0) > 0;
-    if (hadTrim && !trimKept) {
-      dropped.push({ what: "trim", message: "The trim (in and out points) was dropped with the footage it belonged to." });
-    }
-    if (previous.researchClip && !next?.researchClip) {
-      dropped.push({ what: "research_clip", message: `The link to the logged Research clip "${previous.researchClip.video.title}" was dropped.` });
-    }
-    if (previous.imageMotion && !next?.imageMotion) {
-      dropped.push({ what: "image_motion", message: `The picture's zoom move was dropped, because a ${label} cannot hold one.` });
-    }
-    if (previous.audioPolicy === "quiet" && next?.audioPolicy !== "quiet") {
-      dropped.push({ what: "source_audio", message: "The quiet source sound was dropped, because only footage carries sound." });
-    }
   }
   // A name describes this placement of a particular source, not an arbitrary
   // future choice. Keep it through source-preserving retypes (including trims).
@@ -161,7 +170,9 @@ export function retypeVisualPayloadV2(old: RetypablePayload, to: RetypeTarget): 
     payload.displayName = previous.displayName;
   }
   if (sameAuthoringJsonV2(payload, old)) return unchanged(label);
-  return { ok: true, payload, dropped };
+  return { ok: true, payload, dropped: previous
+    ? droppedVisualDetailsV2(previous, to, payload.kind === "visual" ? payload : null, sourceKept, textKept, trimKept)
+    : [] };
 }
 
 function unchanged(label: string): RetypeResultV2 {

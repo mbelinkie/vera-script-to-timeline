@@ -4,15 +4,16 @@ import { compareTrimProjections, normalizedSupport, previewTrim, proposedInterva
   trimItems, trimSnapshot } from "../browser/next/youtube-trim-projection.js";
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { describe, expect, it, vi } from "vitest";
-import { createResearchClipOccurrenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, findYouTubePresentationOwnerV2, createResearchClipOccurrenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { presentationTimeBase, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type { ResearchWordEvidence } from "@vera/contracts/research-clip-client";
 import type { YouTubePresentationV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
+import { boundPrimaryFixture, researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
   viewportSelection, selectionFromTimeline, reconcileSelection, remeasured, presentationReadBody,
-  matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
+  matchesPresentationProjection, narrationAuthored, narrationEditorProjection, timingPending, toggleBody, setAuthoredBody, acquisitionBody, captureFailureMessage, captureWarningText } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
   highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
@@ -74,6 +75,49 @@ function fixture(selectedRange = { startFrame: 24, endFrame: 60 }) {
 }
 
 describe("YouTube presentation editor placement projection", () => {
+  it("advertises only explicit acquisition and enables the untimed default camera without word cues", () => {
+    const { head, card } = fixture();
+    const untimed: PresentationEvidence = { timing: { status: "cue_only" }, footage: null, durationSeconds: 1.5 };
+    const project = (selected?: ReturnType<typeof pins>, enabled = false) =>
+      projectYouTubePresentation(head, card.rowId, card.payloadId, untimed, selected, undefined, undefined, enabled)!;
+    expect(project()).toMatchObject({ canEnable: false, canAcquireCapture: false, timeline: null });
+    expect(project(undefined, true)).toMatchObject({ canEnable: false, canAcquireCapture: true, timeline: null });
+    expect(project(pins())).toMatchObject({ canEnable: true, canAcquireCapture: false, timeline: null,
+      staticPreview: { crop: { x: 0, y: 0, width: 1280 } } });
+    for (const reason of ["unbound_range", "invalid_range"] as const) {
+      const invalid: PresentationEvidence = { timing: { status: "unavailable", reason }, footage: null, durationSeconds: 1.5 };
+      expect(projectYouTubePresentation(head, card.rowId, card.payloadId, invalid, undefined, undefined, undefined, true))
+        .toMatchObject({ canEnable: false, canAcquireCapture: false });
+      expect(projectYouTubePresentation(head, card.rowId, card.payloadId, invalid, pins()))
+        .toMatchObject({ canEnable: false, canAcquireCapture: false });
+    }
+    expect(projectYouTubePresentation(head, card.rowId, card.payloadId,
+      { timing: untimed.timing, footage: null }, undefined, undefined, undefined, true))
+      .toMatchObject({ canAcquireCapture: false });
+  });
+  it("builds acquisition only on the exact eligible saved head, without enabling ordinary save or changing footage", () => {
+    const { head, row, card } = fixture();
+    const before = structuredClone(row);
+    const id = researchId(990500);
+    const available = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, undefined, undefined, true)!;
+    expect(toggleBody(head.document.projectId, head, card, available, true, id)).toBeNull();
+    expect(acquisitionBody(head.document.projectId, head, card, available, id)).toMatchObject({
+      expectedRevision: head.revision, expectedDigest: head.digest, clientMutationId: id,
+      command: { rowId: card.rowId, payloadId: card.payloadId, edit: { kind: "set_enabled", enabled: true } },
+      acquisition: { kind: "begin" },
+    });
+    expect(acquisitionBody(head.document.projectId, { ...head, revision: 5 }, card, available, id)).toBeNull();
+    expect(acquisitionBody(head.document.projectId, head, { ...card, payloadId: researchId(111) }, available, id)).toBeNull();
+    expect(acquisitionBody(head.document.projectId, head, card, { ...available, canAcquireCapture: false }, id)).toBeNull();
+    expect(acquisitionBody(head.document.projectId, head, card, { ...available, canEnable: true }, id)).toBeNull();
+    expect(row).toEqual(before);
+    expect(captureFailureMessage("youtube_consent_required")).toContain("requires consent");
+    expect(captureFailureMessage("origin_capture_refused")).toContain("refused");
+    expect(captureFailureMessage("youtube_top_comment_unavailable")).toContain("top YouTube comment");
+    expect(captureFailureMessage("untrusted provider diagnostic")).not.toContain("untrusted provider diagnostic");
+    expect(captureWarningText(["allowed_provider_read_post"])).toContain("its own data, such as the top comment");
+    expect(captureWarningText(["blocked_popup", "blocked_web_socket"])).not.toMatch(/_|popup|socket/u);
+  });
   it("distinguishes legacy, selected pins without bytes, empty, kept and review", () => {
     const { head, row, card } = fixture();
     expect(validateScriptDocumentV2(head.document).valid).toBe(true);
@@ -102,6 +146,36 @@ describe("YouTube presentation editor placement projection", () => {
     expect(review.timeline).toBeNull();
     expect(placementSummary(review.saved, review.resolution, review.durationSeconds)).toMatchObject({ state: "review", total: 3 });
     expect(review.canDisable).toBe(true);
+  });
+
+  it("offers, previews and trims the default camera before the words are timed, and nothing else", () => {
+    const { head, row, card } = fixture();
+    const untimed: PresentationEvidence = { timing: { status: "unavailable", reason: "missing_clock" }, footage: null, durationSeconds: 1.5 };
+    const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, untimed, pins())!;
+    const range = { min: 0, max: 96, start: 24, end: 60, mediaReferenceId: researchId(710008) };
+    expect(project()).toMatchObject({ canEnable: true, timeline: null, cameraSamples: {}, trimRange: range,
+      staticPreview: { crop: { x: 0, y: 0, width: 1280 }, groups: [] } });
+    expect(timingPending(project())).toBe(true);
+    expect(projectYouTubePresentation(head, card.rowId, card.payloadId, untimed)).toMatchObject({ canEnable: false, staticPreview: null });
+    row.payload.youtubePresentation = { ...pins(), enabled: true, frames: [], groups: [] };
+    const on = project();
+    expect(on).toMatchObject({ canEnable: false, canDisable: true, timing: untimed.timing });
+    expect(placementSummary(on.saved, on.resolution, on.durationSeconds)).toEqual({ state: "empty", duration: "1.5 s",
+      frames: { active: 0, total: 0 }, groups: { active: 0, total: 0 } });
+    expect(previewTrim(on, on.trimRange!, { edge: "range", startFrame: 30, endFrame: 50 }))
+      .toEqual({ preview: { status: "unchanged", warning: false }, notice: null });
+    expect(compareTrimProjections(on, project())?.notice).toBeNull();
+    // Nothing to exclude is not permission to skip the saved range and its footage.
+    expect(previewTrim(on, { ...on.trimRange!, start: 25 }, { edge: "range", startFrame: 30, endFrame: 50 })).toBeNull();
+    for (const changed of [{ mediaReferenceId: "other" }, { max: 95 }]) {
+      expect(compareTrimProjections(on, { ...project(), trimRange: { ...range, ...changed } })).toBeNull();
+    }
+    // Saved camera moves are anchored to words, so they still wait for them.
+    row.payload.youtubePresentation = { ...state(), enabled: false };
+    expect(project()).toMatchObject({ canEnable: false, staticPreview: null, trimRange: null });
+    // Waiting only helps a cut that has no word clock at all.
+    expect(timingPending({ timing: { status: "cue_only" } })).toBe(false);
+    expect(timingPending({ timing })).toBe(false);
   });
 
   it("uses full logged source with leading silence, clipped words and original versioned token IDs", () => {
@@ -553,7 +627,8 @@ describe("mounted presentation parent controller", () => {
     expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "geometry",
       selection: { kind: "camera", id: frame.id }, sample });
     controller.cancel();
-    expect(intent.mock.lastCall?.[0]).toMatchObject({ type: "geometry", sample: { phase: "cancel" } });
+    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "geometry",
+      selection: { kind: "camera", id: frame.id }, sample: { ...sample, phase: "cancel" } });
     stale();
     const publications = publish.mock.calls.length, intents = intent.mock.calls.length;
     controller.capture("blob:late");
@@ -1260,5 +1335,76 @@ describe("placement-local manual highlight proposals", () => {
       card, projection, saved.frames, proposal.groups, id)).toBeNull();
     expect(setAuthoredBody(head.document.projectId, head, { ...card, placementId: groupId },
       projection, saved.frames, proposal.groups, id)).toBeNull();
+  });
+});
+
+describe("narrated YouTube presentation editor", () => {
+  it("authors exact repeated narration words on an untimed clip and explicitly repairs a stale cue", async () => {
+    const { doc, row, slot } = boundPrimaryFixture();
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
+    row.text = "same same then end";
+    row.tokens = ["same", "same", "then", "end"].map((value, i) => {
+      const startOffset = [0, 5, 10, 15][i]!;
+      return { id: researchId(879000 + i), value, startOffset, endOffset: startOffset + value.length, spoken: true };
+    });
+    const raster = captureFixture(pins().capture);
+    slot.payload.youtubePresentation = { ...pins(), capture: raster.pin, enabled: true, frames: [], groups: [] };
+    let head = { document: doc, revision: 4, digest: hash };
+    const card = { kind: "primary", rowId: row.id, placementId: slot.id, payloadId: slot.payload.payloadId };
+    const untimed: PresentationEvidence = { timing: { status: "unavailable", reason: "missing_clock" }, footage: null, durationSeconds: 1.5 };
+    const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, untimed, undefined, raster,
+      buildPreviewPlanV2({ document: head.document, frameRate: q(24), wordsPerMinute: 150, visualOnlyStillDurationMs: 3000 }))!;
+    const commit = vi.fn((before: NonNullable<ReturnType<typeof projectYouTubePresentation>>, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"]) => {
+      const edit = narrationAuthored(before, frames, groups)!;
+      expect(edit.kind).toBe("set_narration_authored");
+      const body = setAuthoredBody(doc.projectId, head, card, before, edit.frames, edit.groups, researchId(879099), edit.kind)!;
+      const owner = findYouTubePresentationOwnerV2(head.document, row.id, card.payloadId)!;
+      const result = applyRowEditV2(head.document, head.document.rowEditRevision ?? 0, body.command,
+        undefined, undefined, [], undefined, undefined, undefined, {
+          documentId: head.document.id, rowEditRevision: head.document.rowEditRevision ?? 0,
+          rowId: row.id, payloadId: card.payloadId, rowVersion: owner.row.version,
+          sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
+          researchClip: owner.researchClip, frameBinding: owner.frameBinding!, selectedSourceRange: owner.selectedSourceRange!,
+          capture: raster.pin, template: pins().template, timing: untimed.timing,
+        });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      head = { ...head, document: result.document, revision: head.revision + 1 };
+      return Promise.resolve({ ok: true as const, projection: project() });
+    });
+    expect(project().timing.status).toBe("unavailable");
+    expect(timingPending(project())).toBe(false);
+    expect(project().narrationClock?.plan?.timing).toBe("estimated");
+    expect(project().timeline?.words.map(word => word.id)).toEqual(row.tokens.map(token => token.id));
+    const controller = createPresentationEditorController({ projection: project(), current: () => true,
+      publish: vi.fn(), intent: vi.fn(), close: vi.fn(), commit, newId: () => researchId(879100) });
+    controller.capture("blob:synthetic");
+    controller.timelineCallbacks.onAdd({ kind: "camera", wordId: row.tokens[1]!.id });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(controller.snapshot().locked).toBe(false);
+    const saved = project().saved!;
+    expect(saved.frames).toEqual([]);
+    expect(saved.narration?.frames[0]?.first).toMatchObject({ blockId: row.id, tokenId: row.tokens[1]!.id, quotedWord: "same", affinity: "before" });
+    const changed = applyRowEditV2(head.document, head.document.rowEditRevision ?? 0, { kind: "edit_narration_text",
+      rowId: row.id, startOffset: 5, endOffset: 9, insertedText: "edit", editId: researchId(879101) });
+    expect(changed.ok).toBe(true);
+    head = { ...head, document: changed.document, revision: head.revision + 1 };
+    const review = project();
+    expect(review.resolution?.status).toBe("review");
+    expect(review.saved).toEqual(saved);
+    const stale = saved.narration!.frames[0]!;
+    expect(review.narrationClock?.staleIds).toContain(stale.id);
+    const adapted = narrationEditorProjection(review);
+    expect(adapted.saved?.frames[0]?.first.ordinal).toBe(-1);
+    expect(narrationAuthored(review, adapted.saved!.frames, [])!.frames[0]?.first).toEqual(stale.first);
+    const repair = createPresentationEditorController({ projection: review, current: () => true,
+      publish: vi.fn(), intent: vi.fn(), close: vi.fn(), commit });
+    repair.capture("blob:synthetic");
+    repair.repairNarrationCue(stale.id, 2, 2);
+    await vi.waitFor(() => expect(repair.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(repair.snapshot().locked).toBe(false);
+    expect(project().resolution?.status).toBe("ready");
+    expect(project().saved?.narration?.frames[0]?.first.tokenId).toBe(row.tokens[2]!.id);
   });
 });

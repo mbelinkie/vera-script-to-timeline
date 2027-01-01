@@ -4,6 +4,17 @@
   margin-block: 0;
   flex: 0 0 0;
 }
+#next-frame > .clip-breaker-status {
+  margin: 8px 16px;
+  font-size: 14px;
+}
+.clip-breaker-status p { margin: 0; }
+/* Keep the same type and hidden states as the original game. */
+.clip-breaker, .clip-breaker-offer {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.clip-breaker[open] { font-size: 14px; }
+.clip-breaker-status[hidden], .clip-breaker-status [hidden], .clip-breaker [hidden] { display: none; }
 /* While the script is on screen, a message lies over the script page's dark top margin
    instead of pushing the page down, so the caret and the scroll position stay where they
    are when it appears or clears (without the reserved band that push was 52 px). It stops
@@ -33,6 +44,17 @@
   #next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status:not(:empty) {
     margin-right: 305px;
   }
+}
+/* Refused words take their own space above the rows. Even a long unbroken
+   paste fits the visible width when the script itself is wider than the window. */
+#next-frame:has(> #next-body-row):not(:has(> #next-sort-toolbar)) > #next-status[data-copy]:not(:empty) {
+  flex-basis: auto;
+  margin-bottom: 0;
+  max-height: 25vh;
+  max-width: calc(100vw - 2px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 /* While a script loads, the logo's two sides take turns beside the words. Once the
    script is on screen the message is the 32 px strip above, with its words only. */
@@ -126,3 +148,39 @@
   font: 500 11.5px/1.3 Inter, sans-serif;
   white-space: nowrap;
 }
+
+/* #2230: focus on an exact original row or Stash item, distinct from the
+   attached-comment highlight. Inset avoids shifting the approved layout. */
+#next-frame [data-comment-destination][data-comment-destination] {
+  outline: 2px solid #c49b50;
+  outline-offset: -2px;
+}
+
+/* Completed-build warnings are separate from the transient typing/build status.
+   Keep the report bounded so its list cannot crowd out the script or footer. */
+#music-warning-panel {
+  flex: 0 0 auto;
+  margin: 4px 16px 6px;
+  padding: 6px 10px;
+  border: 1px solid #353a45;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+#music-warning-panel[hidden], #music-warning-list[hidden] { display: none; }
+#music-warning-heading {
+  font-size: inherit;
+  font-weight: 600;
+  display: inline;
+  margin: 0 8px 0 0;
+}
+#music-warning-status { display: inline; margin: 0; }
+#music-warning-list {
+  margin: 4px 0 0;
+  padding: 0 8px 0 20px;
+  max-height: 84px;
+  overflow-y: auto;
+}
+#music-warning-list strong { color: #e1b45e; }
+#music-warning-list:focus-visible { outline: 2px solid #e1b45e; outline-offset: 2px; }

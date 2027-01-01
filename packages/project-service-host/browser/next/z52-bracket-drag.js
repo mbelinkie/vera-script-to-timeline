@@ -122,7 +122,7 @@ export function mountBracketDrag(root, saved, edits, size) {
       for (const edge of ["start", "end"]) {
         const cap = caps[edge];
         const original = [...liftAttributes].map(name => [name, cap.getAttribute(name)]);
-        cap.setAttribute("contenteditable", "false");
+        if (cap.getAttribute("contenteditable") !== "false") cap.setAttribute("contenteditable", "false");
         cap.setAttribute("tabindex", "0");
         cap.dataset.z52Drag = "";
         const look = on => {

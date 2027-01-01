@@ -27,7 +27,7 @@ export function audioIntent(source, document, snapshot, cueId, confirmed) {
       version(source.itemVersion) && version(source.sourceVersion) &&
       Object.values(roles).includes(source.role)) {
     const { researchProjectId, itemId, itemVersion, sourceVersion, role } = source;
-    return { path: "research-audio-insert", body: { ...common, researchProjectId, itemId,
+    return { prepare: "research-audio-prepare", path: "research-audio-insert", body: { ...common, researchProjectId, itemId,
       itemVersion, sourceVersion, role, acknowledgeNarrationOverlap: false } };
   }
   if (source.kind === "clip" && uuid(source.researchProjectId) && uuid(source.clipId) &&
@@ -188,18 +188,31 @@ export function matchesAudioRemoval(prior, next, cueId) {
     same(next.activeDraft?.blocks?.map(({ id, text }) => [id, text ?? null]), prior.activeDraft.blocks.map(({ id, text }) => [id, text ?? null]));
 }
 
-/** A word pick uses the exact current narration token, never a substring search
- * or an inferred word at a gap. In fixed-length mode the other script pin floats. */
+function spokenWordAtCaret(row, target) {
+  const offset = target?.selection?.start;
+  if (row?.type !== "narration" || row.state !== "active" || row.plainDirection || row.text !== target.text ||
+      !whole(offset) || offset !== target.selection.end || offset > row.text.length) return null;
+  // Saved tokens are ordered. An exact end belongs to the word on its left.
+  return row.tokens?.find(token => token.spoken !== false && token.startOffset <= offset && offset <= token.endOffset);
+}
+
+export function audioPlacementTarget(document, target) {
+  if (!target || target.selection.start !== target.selection.end) return target;
+  const row = document?.activeDraft?.blocks.find(block => block.id === target.rowId);
+  const token = spokenWordAtCaret(row, target);
+  // A caret starts the sound at its word and lets it play to the end of the row (#1194).
+  if (!token) return null;
+  const last = row.tokens.findLast(item => item.spoken !== false);
+  return { ...target, selection: { start: token.startOffset, end: last.endOffset } };
+}
+
+/** A word pick uses the exact current narration token. In fixed-length mode
+ * the other script pin floats. */
 export function pickedAudioWord(document, edge, target) {
   if (!["timelineIn", "timelineOut"].includes(edge) || !target) return null;
   const row = document?.activeDraft?.blocks.find(block => block.id === target.rowId);
-  const offset = target.selection?.start;
-  if (row?.type !== "narration" || row.state !== "active" || row.plainDirection || row.text !== target.text ||
-      !whole(offset) || offset !== target.selection.end || offset > row.text.length) return null;
-  const tokens = (row.tokens ?? []).filter(token => token.spoken !== false && token.startOffset <= offset &&
-    (offset < token.endOffset || offset === row.text.length && offset === token.endOffset));
-  if (tokens.length !== 1) return null;
-  const token = tokens[0];
+  const token = spokenWordAtCaret(row, target);
+  if (!token) return null;
   return { kind: "word", anchor: { blockId: row.id, tokenId: token.id, quotedWord: token.value,
     anchorVersion: row.version, affinity: edge === "timelineIn" ? "before" : "after" } };
 }

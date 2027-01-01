@@ -176,6 +176,15 @@ test("saved active removal uses exactly the captured intent even after shape cha
   assert.equal(remove({ ...prior, activeDraft: { blocks: [clip("a"), clip("x"), clip("b")] } }, capture), null);
 });
 
+test("#2557 an On Camera row with words can take a transition, and an empty row can't", () => {
+  for (const [tokens, eligible] of [[[{ id: "w" }], true], [[], false], [[{ id: "w", spoken: false }], false]]) {
+    const row = { ...narration("a"), tokens };
+    row.primaryVisualSequence.slots[0].payload = { kind: "on_camera", presenterChoiceId: null };
+    const prior = document(row, clip("b"));
+    assert.equal(resolveGap(prior, captureGap(prior, gap)).canAdd, eligible);
+  }
+});
+
 test("#1854 section titles and menus follow r36 and the old editor", async () => {
   const { mountSectionControls, sectionMenuItems, sectionTitle } =
     await import("../../packages/project-service-host/browser/next/z20-section-controls.js");
@@ -189,4 +198,14 @@ test("#1854 section titles and menus follow r36 and the old editor", async () =>
   assert.deepEqual(sectionMenuItems(blocks.slice(1), "h2").map(item => item.key), ["rename", "delete"]);
   // Read-only sessions get no controls, listeners or lookups at all.
   for (const edits of [undefined, { writable: false }]) assert.doesNotThrow(() => mountSectionControls(null, null, edits)());
+});
+
+test("Full standalone sound explains an otherwise eligible transition without allowing it", () => {
+  const full = { ...clip("b"), payload: { ...payload(), audioPolicy: "full" } };
+  const d = document(clip("a"), full);
+  assert.equal(resolveGap(d, captureGap(d, gap)).transitionUnavailableReason, "Switch this clip to No sound to add a transition.");
+  assert.equal(add(d, captureGap(d, gap)), null);
+  const muted = document(clip("a"), clip("b"));
+  assert.equal(resolveGap(muted, captureGap(muted, gap)).transitionUnavailableReason, undefined);
+  assert.ok(add(muted, captureGap(muted, gap)));
 });
