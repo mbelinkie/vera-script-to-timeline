@@ -408,6 +408,10 @@ function researchInsertRequest(value: unknown): (ResearchClipBrowserInsertV2 & {
         !(placement.sectionId === null || uuid(placement.sectionId)) ||
         !(placement.noteRowId === null || uuid(placement.noteRowId)) ||
         typeof placement.replace !== "boolean") return null;
+  } else if (placement.kind === "stash_replacement") {
+    if (!exact(placement, ["kind", "rowId", "expectedRowVersion", "missingFileId"]) ||
+        !uuid(placement.rowId) || !uuid(placement.missingFileId) ||
+        !Number.isSafeInteger(placement.expectedRowVersion) || (placement.expectedRowVersion as number) < 0) return null;
   } else if (placement.kind === "unattached" || placement.kind === "selected_words") {
     if (!exact(placement, placement.kind === "unattached"
       ? ["kind", "rowId", "expectedRowVersion", "expectedSequenceVersion"]
@@ -2921,6 +2925,37 @@ export function createAuthoringHandler(
           if (error.status === 401 || error.status === 403) return researchResponse(403, { error: "research_project_forbidden" });
         }
         return researchResponse(503, { error: "research_unavailable" });
+      }
+      if (body.placement.kind === "stash_replacement") {
+        // The client cannot declare a source missing. Re-read the local host's authorized
+        // file inventory immediately before the replacement, and refuse remote sessions.
+        const path = `/projects/${body.timelineProjectId}/local-files`;
+        const evidence = trustedAccountBrowser ? null : await localFiles(new Request(origin + "/authoring" + path), path);
+        const status = evidence?.ok ? await evidence.json() as { available?: boolean; files?: { fileId: string; kind: string; original: string }[] } : null;
+        const { missingFileId: fileId, rowId } = body.placement;
+        if (!status?.available || !status.files?.some(file => file.fileId === fileId && file.kind === "video" && file.original === "missing")) {
+          return researchResponse(409, { error: "The original is no longer confirmed missing. Choose the item again." });
+        }
+        // The saved row, rather than a browser-provided missing-file claim, owns the edit.
+        try {
+          const saved = await readSavedHead(new Request(`${origin}/v1/projects/${body.timelineProjectId}/document`, {
+            headers: { authorization }, signal: request.signal,
+          }));
+          if (!saved.ok) return researchResponse(409, { error: "The saved Stash is unavailable. Nothing changed." });
+          const head = await saved.json() as { document: ScriptDocumentV2 };
+          const target = (doc: ScriptDocumentV2) => doc.stash?.flatMap(bundle => bundle.rows).find(row => row.id === rowId);
+          if (!head.document || head.document.id !== body.document.id || head.document.projectId !== body.timelineProjectId ||
+              !target(head.document) || !isDeepStrictEqual(target(head.document), target(body.document)) ||
+              !isDeepStrictEqual(head.document.stashOutline, body.document.stashOutline) ||
+              !isDeepStrictEqual(head.document.stashGroups, body.document.stashGroups)) {
+            return researchResponse(409, { error: "The saved Stash changed. Choose the item again." });
+          }
+          await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
+        }
+        catch (error) {
+          if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+          return researchResponse(503, { error: "timeline_authorization_unavailable" });
+        }
       }
       const result = insertResearchClipBrowserV2(body.document, candidate, body);
       if (result.ok) lastSplit = null;

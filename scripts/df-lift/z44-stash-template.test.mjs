@@ -299,7 +299,7 @@ test("only wired writable Stash triggers are connected; saved row provenance com
   }
 });
 
-test("Find and Replace stay unavailable in a writable Stash until #2271 connects them", () => {
+test("Find and Replace stay unavailable without an authorized recovery controller", () => {
   for (const writable of [true, false]) {
     const root = new Element("div");
     for (const marker of ["data-stfind", "data-streplace"]) {
@@ -310,9 +310,41 @@ test("Find and Replace stay unavailable in a writable Stash until #2271 connects
     z44Inert(root, writable);
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.hasAttribute("data-z44-unwired"), true);
-      assert.match(button.getAttribute("data-unavailable-control"), /^stash\.(find|replace)-source$/u);
+      assert.match(button.getAttribute("data-unavailable-condition"), /^stash\.(find|replace)-source\.unavailable$/u);
     }
   }
+});
+
+test("#2271 only confirmed missing standalone local clips expose the approved recovery controls", () => {
+  const clip = { type: "visual_only", id: "missing", version: 1,
+    payload: { pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId: "local" } },
+    visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: 12, durationFrames: 20 } } };
+  const other = structuredClone(clip); other.id = "other"; other.payload.source.mediaReferenceId = "other-file";
+  const saved = receipt([clip, other]);
+  saved.head.document.stashOutline = [clip, other].map(row => ({ rowId: row.id, kind: "clip", parentRowId: null, sectionId: null }));
+  const before = JSON.stringify(saved), actions = [];
+  const file = { fileId: "local", kind: "video", original: "missing" };
+  const recovery = { files: [file, { fileId: "other-file", kind: "video", original: "available" }],
+    find: (entry, original) => actions.push(["find", entry.rowId, original.fileId]),
+    replace: (entry, original) => actions.push(["replace", entry.rowId, original.fileId]) };
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, true, new Map(), undefined, null, null, null, null, recovery);
+    assert.equal(root.querySelectorAll("[data-unavail]").length, 1);
+    for (const marker of ["data-stfind", "data-streplace"]) {
+      const buttons = root.querySelectorAll("[" + marker + "]");
+      assert.equal(buttons.length, 1);
+      assert.equal(buttons[0].getAttribute(marker), "missing");
+      assert.equal(buttons[0].hasAttribute("data-z44-unwired"), false);
+      buttons[0].fire("click");
+    }
+    const readonly = renderZ44Shell(dom, viewport, saved, populated, false, new Map(), undefined, null, null, null, null, { files: recovery.files });
+    assert.ok(readonly.querySelectorAll("[data-stfind]")[0].hasAttribute("data-z44-unwired"));
+    const checking = renderZ44Shell(dom, viewport, saved, populated, true, new Map(), undefined, null, null, null, null,
+      { ...recovery, files: [{ ...file, original: "checking" }] });
+    assert.equal(checking.querySelectorAll("[data-stfind]").length, 0);
+  }
+  assert.deepEqual(actions, Array(2).fill([["find", "missing", "local"], ["replace", "missing", "local"]]).flat());
+  assert.equal(JSON.stringify(saved), before);
 });
 
 test("group folding is personal, retains focus and survives viewport redraw without editing the saved model", async () => {
