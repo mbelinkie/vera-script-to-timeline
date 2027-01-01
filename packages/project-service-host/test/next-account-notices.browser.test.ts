@@ -579,7 +579,7 @@ it("takes the words off a page left open when another account signs in, and save
       const response = await h.request("/authoring/account", "editor");
       sawRefusal(response.status);
       await deliverRefusal;
-      await route.fulfill({ status: response.status, json: await response.json() });
+      await route.fulfill({ status: response.status, contentType: "application/json", body: await response.text() });
     }, { times: 1 });
     try {
       await reconnect(b);
