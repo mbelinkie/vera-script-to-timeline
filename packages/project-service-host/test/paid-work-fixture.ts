@@ -35,12 +35,26 @@ export function paidCatalog() {
     providers: true, terms: 1, limit: 50_000_000 as number | null, limitVersion: 1,
     spent: { transcription: 11_620_000, translation: 0, narration: 380_000 },
     running: 1_100_000, rights: true, price: 1, requests: [] as PaidRequest[], started: [] as string[],
+    // Synthetic dispatch/charge ledger: only admission of a new job adds a record.
+    charges: [] as { batchId: string; sourceId: string; service: PaidService }[],
     /** "refuse": 503 before anything happens. "drop": it happens and the reply is lost. */
     fault: undefined as { path: RegExp; how: "refuse" | "drop" } | undefined,
   };
   const writes: { who: Who; path: string; body: Record<string, unknown> }[] = [];
   const keys = new Map<string, unknown>();
-  const batches = new Map<string, { state: string }>();
+  const batches = new Map<string, { state: string; blocksStart?: boolean }>();
+  const receipts = new Map<string, { id: string; batchId: string; catalogVideoId: string; service: PaidService; createdAt: string }>();
+  function lookup(sourceId: string, service: PaidService) {
+    const matching = [...receipts.values()].reverse().filter(item => item.catalogVideoId === sourceId && item.service === service);
+    const blocks = (item: typeof matching[number]) => {
+      const batch = batches.get(item.batchId)!;
+      return batch.blocksStart ?? !["failed", "blocked", "canceled"].includes(batch.state);
+    };
+    const item = matching.find(blocks) ?? matching[0];
+    if (!item) return { job: null, blocksStart: false };
+    const { id, batchId, catalogVideoId, createdAt } = item;
+    return { job: { id, batchId, catalogVideoId, createdAt, status: "ready", state: batches.get(batchId)!.state }, blocksStart: blocks(item) };
+  }
   const held = () => state.running + state.requests.filter(({ state }) => state === "approved").reduce((sum, { maximumMicros }) => sum + maximumMicros, 0);
   const spent = () => state.spent.transcription + state.spent.translation + state.spent.narration;
   const left = () => state.limit === null ? null : state.limit - spent() - held();
@@ -75,10 +89,12 @@ export function paidCatalog() {
   }
   const decided = (who: Who) => ({ decidedBy: { userId: ids[who], displayName: people[who].name }, decidedAt: now.toISOString() });
   const approval = (who: Who = "mira") => ({ state: "approved" as const, ...decided(who), expiresAt: monthEnd });
-  function begin(route: Route, status = 201) {
+  function begin(route: Route, sourceId: string, service: PaidService, status = 201) {
     const id = randomUUID();
     batches.set(id, { state: "queued" });
+    receipts.set(id, { id: randomUUID(), batchId: id, catalogVideoId: sourceId, service, createdAt: now.toISOString() });
     state.started.push(id);
+    state.charges.push({ batchId: id, sourceId, service });
     return { id, reply: () => route.fulfill({ status, json: { batch: { id }, items: [{ status: "ready", state: "queued" }] } }) };
   }
 
@@ -94,6 +110,13 @@ export function paidCatalog() {
       confirmedBy: { userId: ids.alex, displayName: people.alex.name }, confirmedAt: "2026-08-12T09:00:00.000Z" } : { projectId, state: "not_confirmed", version: 0, exportsCovered: 0 });
     if (path === "/settings/source-captions") return done({ preferred: true, version: 1 });
     if (path === "/videos") return done(videos);
+    if (method === "GET" && path === "/paid-service-jobs") {
+      const query = new URL(call.url()).searchParams, sourceId = query.get("sourceId"), service = query.get("service");
+      if (!videos.some(video => video.id === sourceId) || (service !== "transcription" && service !== "translation")) {
+        return refuse(route, 404, "not_found");
+      }
+      return done(lookup(sourceId!, service));
+    }
     const pending = state.requests.filter(({ state }) => state === "pending").length;
     const monthlyLimit = () => ({ limitMicros: state.limit, currency: "USD", version: state.limitVersion, canEdit: producer(who) });
     if (path === "/paid-services") {
@@ -131,7 +154,7 @@ export function paidCatalog() {
       const service = body.service as PaidService, current = estimate(body.sourceId, service);
       if (!["allowed", "approval_required"].includes(forYou(who, service))) return refuse(route, 403, "paid_service_not_allowed");
       if (current.estimateMicros! > Number(body.estimateMicros)) return refuse(route, 409, "paid_estimate_changed");
-      const row = request(who, service, videos.findIndex(({ id }) => id === body.sourceId), { message: (body.message as string | undefined) ?? null });
+      const row = request(who, service, videos.findIndex(({ id }) => id === body.sourceId), { message: (body.message as string | undefined) ?? null, createdAt: now.toISOString(), updatedAt: now.toISOString() });
       keys.set(String(body.idempotencyKey), row);
       return done(row, 201);
     }
@@ -139,11 +162,13 @@ export function paidCatalog() {
       const prior = keys.get(String(body.submissionId)) as string | undefined;
       if (prior) return done({ batch: { id: prior }, items: [{ status: "ready", state: batches.get(prior)!.state }] }, 201);
       const service = body.translationConsent ? "translation" : "transcription";
-      const current = estimate(videos.find(({ canonicalUrl }) => canonicalUrl === (body.inputs as string[])[0])!.id, service);
+      const sourceId = videos.find(({ canonicalUrl }) => canonicalUrl === (body.inputs as string[])[0])!.id;
+      const current = estimate(sourceId, service);
       if (forYou(who, service) !== "allowed") return refuse(route, 403, "paid_service_not_allowed");
       if (!state.rights) return refuse(route, 409, "rights_basis_required");
       if (current.estimateMicros! > Number(body.acceptedEstimateMicros)) return refuse(route, 409, "paid_estimate_changed");
-      const run = begin(route);
+      if (lookup(sourceId, service).blocksStart) return refuse(route, 409, "paid_job_already_exists");
+      const run = begin(route, sourceId, service);
       keys.set(String(body.submissionId), run.id);
       return lost ? route.abort() : run.reply();
     }
@@ -160,7 +185,7 @@ export function paidCatalog() {
         move(row, { state: "estimate_rose" });
         return refuse(route, 409, "paid_estimate_rose", { details: { estimateMicros: current.estimateMicros, maximumMicros: row.maximumMicros } });
       }
-      const run = begin(route);
+      const run = begin(route, row.source.id, row.service);
       move(row, { state: "started", batchId: run.id });
       return lost ? route.abort() : run.reply();
     }

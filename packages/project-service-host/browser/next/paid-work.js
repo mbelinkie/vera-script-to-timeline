@@ -2,7 +2,7 @@
 // approvals, this month's spending, and one source's estimate, request and Start.
 import { button, card, cardTitle, note, show } from "./settings-dom.js";
 import { about, directStart, lastMinute, length, money, month, paidJobs, paidRefusal, providerLine, readPaidProvider,
-  readPaidRun, readPaidSpending, refusedPaid, sentText, thisMonth, when, wholeMoney } from "./paid-requests.js";
+  readPaidJobLookup, readPaidRun, readPaidSpending, refusedPaid, sentText, thisMonth, when, wholeMoney } from "./paid-requests.js";
 import { uuid } from "./setting-controller.js";
 
 const roleNames = { owner: "Producer", administrator: "Producer", editor: "Editor", researcher: "Researcher", viewer: "Viewer" };
@@ -293,6 +293,8 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       h("div", "ps-formats", null, h("label", "ps-field", null, h("span", "ps-label", null, "Source"), sourceChoice),
         h("label", "ps-field", null, h("span", "ps-label", null, "What it needs"), serviceChoice)), readNote, place);
     let sources = null, reading = false, estimate = null, asked = "", stopEstimate, confirming = false, busy = false, problem = "", runs = new Map(), notice = "";
+    let lookupKey = "", lookup = null, stopLookup, uncertainStart = "";
+    const canStart = () => lookupKey === key() && lookup?.blocksStart === false;
     const usable = () => settings.archived ? [] : Object.keys(paidJobs).filter(service => {
       const entry = entries.get(service);
       return readPaidProvider(entry?.provider) && ["allowed", "approval_required"].includes(entry.forYou);
@@ -329,7 +331,10 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       if (signal.aborted) return;
       const offered = offers();
       show(panel, offered.length > 0, source);
-      if (!offered.length) return;
+      if (!offered.length) {
+        stopLookup?.abort(); lookupKey = ""; lookup = null;
+        return;
+      }
       void readSources();
       if (!offered.includes(chosen.service)) chosen.service = offered[0];
       if (sources && !sources.some(({ id }) => id === chosen.source)) chosen.source = "";
@@ -348,8 +353,32 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       // The estimate's fits result applies to the limit in force when it was read.
       const wanted = chosen.source && provider ? JSON.stringify([key(), provider.id, provider.disclosure.version, capped]) : "";
       if (wanted !== asked) { asked = wanted; void readEstimate(); }
+      const selected = chosen.source ? key() : "";
+      if (selected !== lookupKey) { lookupKey = selected; void readLookup(); }
       const run = latest()?.state === "started" ? latest().batchId : memory.runs.get(key())?.batchId;
       if (run && !runs.has(run)) void readRun(run);
+      draw();
+    }
+    async function readLookup() {
+      stopLookup?.abort();
+      lookup = null; confirming = false;
+      if (!lookupKey) return;
+      const at = lookupKey, sourceId = chosen.source, service = chosen.service;
+      const stopping = stopLookup = new AbortController();
+      let next;
+      try {
+        const query = new URLSearchParams({ sourceId, service });
+        next = readPaidJobLookup(await client.settings("/paid-service-jobs?" + query, AbortSignal.any([signal, stopping.signal])), sourceId);
+      } catch { next = { failed: true }; }
+      if (stopping.signal.aborted || signal.aborted || at !== lookupKey) return;
+      lookup = next;
+      if (next.blocksStart) {
+        if (memory.starting?.at === at) memory.starting = undefined;
+        if (uncertainStart === at) {
+          problem = ""; notice = "Recovered the existing job. Nothing was started again.";
+        }
+      }
+      if (!next.failed) uncertainStart = "";
       draw();
     }
     async function readEstimate() {
@@ -378,20 +407,23 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
     }
     for (const [field, name] of [[sourceChoice, "source"], [serviceChoice, "service"]]) field.addEventListener("change", () => {
       chosen[name] = field.value;
-      problem = notice = ""; confirming = false;
+      problem = notice = ""; confirming = false; uncertainStart = "";
       settle();
     });
-    async function act(action, after) {
+    async function act(action, after, starting = false) {
       if (busy) return;
       busy = true; problem = notice = "";
       draw();
       try { notice = await action() ?? ""; }
       catch (error) {
         problem = paidRefusal(error);
+        if (starting) uncertainStart = key();
         if (["paid_estimate_changed", "paid_estimate_rose"].includes(error?.code)) asked = "";
       }
       busy = false; confirming = false;
       if (signal.aborted) return;
+      // A successful or lost Start response (including a conflict) must be reconciled from the catalog.
+      lookupKey = "";
       settle();
       void readFigures();
       (after && place.querySelector(after) || place.querySelector("[data-paid-state]") || panel).focus({ preventScroll: true });
@@ -419,6 +451,7 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       }), from);
     }
     async function startDirectly() {
+      if (!canStart()) throw new Error("Existing paid job not checked");
       const at = key(), service = chosen.service, provider = readPaidProvider(entries.get(service).provider), shown = estimate;
       const video = sources.find(({ id }) => id === chosen.source);
       // Kept until the server answers for certain, so a second try joins the first instead of paying again.
@@ -460,31 +493,46 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       const terms = ["Terms", provider?.disclosure.summary + " Choosing Start accepts this."];
       const own = memory.runs.get(key()), openRequest = request && ["pending", "approved"].includes(request.state);
       const startedByRequest = request?.state === "started" && (!own || Date.parse(request.updatedAt) > Date.parse(own.at));
-      const batch = startedByRequest ? request.batchId : own?.batchId;
-      const run = !openRequest && batch && !memory.over.has(batch) ? runs.get(batch) ?? { phase: "reading" } : null;
-      const runAt = run && (startedByRequest ? request.updatedAt : own.at);
+      const durable = lookup?.job, blocksStart = lookup?.blocksStart === true;
+      // A blocking receipt wins over page memory, open requests, newer other-service jobs and month changes.
+      const recovered = durable && (blocksStart || durable.phase === "stopped" && !memory.over.has(durable.batchId));
+      const batch = recovered ? durable.batchId : startedByRequest ? request.batchId : own?.batchId;
+      const run = recovered ? durable : !openRequest && batch && !memory.over.has(batch) ? runs.get(batch) ?? { phase: "reading" } : null;
+      const runAt = run && (recovered ? durable.at : startedByRequest ? request.updatedAt : own.at);
       const closed = request && ["declined", "revoked", "released", "expired", "estimate_rose"].includes(request.state) && !allowed && thisMonth(request.updatedAt);
-      const running = run && !run.nothing && (run.phase !== "stopped" || thisMonth(runAt)) && (run.phase !== "done" || thisMonth(runAt));
+      // A new request's answer must not be hidden by an eligible stopped job.
+      // A blocking receipt still wins, and an older answer cannot hide newer work.
+      const newerAnswer = closed && !blocksStart && run?.phase === "stopped" &&
+        Date.parse(request.createdAt) >= Date.parse(runAt);
+      const running = !newerAnswer && (blocksStart || recovered || run && !run.nothing && (run.phase !== "stopped" || thisMonth(runAt)) && (run.phase !== "done" || thisMonth(runAt)));
       const rose = request?.state === "approved" && priced && estimate.estimateMicros > request.maximumMicros;
       const changedTerms = request?.state === "approved" && priced && estimate.disclosureVersion !== request.disclosureVersion;
       const most = request && money(request.maximumMicros), decider = nameOf(request?.decidedBy);
       const askButton = (label, isAgain) => act1(label, "ask", "", node => openAsk(node, isAgain), { "aria-haspopup": "dialog", disabled: busy || !priced });
       const back = "The " + most + " reserved for it is available to the project again. Nothing was sent or charged.";
       let mode, title, tone = "", why, rows = null, actions = [], aria = "What " + lower + " would do";
-      if (request?.state === "pending") {
+      const release = () => act1("Release approval", "release", "", () => void act(() => requests.release(request).then(() => "")), {
+        "aria-label": "Release the approval and its " + most + " reservation" });
+      const withdraw = () => act1("Withdraw request", "withdraw", "", () => void act(() => requests.withdraw(request).then(() => "You withdrew the request. Nothing was sent or charged.")));
+      const openAction = () => request?.state === "approved" ? [release()] : request?.state === "pending" ? [withdraw()] : [];
+      if (!lookup || lookup.failed) {
+        mode = lookup?.failed ? "lookup-error" : "checking-job";
+        title = lookup?.failed ? "Couldn’t check for an existing job" : "Checking for existing paid work…";
+        why = lookup?.failed ? "VERA can’t confirm that this source has no existing paid job. Check again before starting." : "";
+        actions = [...(lookup?.failed ? [act1("Try again", "lookup", "", () => { lookupKey = ""; settle(); })] : []), ...openAction()];
+      } else if (!blocksStart && request?.state === "pending") {
         mode = "waiting"; title = "Waiting for a Producer"; tone = "wait";
         why = "You asked " + when(request.createdAt) + " for " + lower + ", up to " + most + " (estimated " + about(request.estimateMicros) + "). " +
           (producers() || "Any Producer") + " can approve it, and you’ll see the answer here. Nothing is sent or charged yet.";
-        actions = [act1("Withdraw request", "withdraw", "", () => void act(() => requests.withdraw(request).then(() => "You withdrew the request. Nothing was sent or charged.")))];
-      } else if (request?.state === "approved") {
-        const release = act1("Release approval", "release", "", () => void act(() => requests.release(request).then(() => "")), {
-          "aria-label": "Release the approval and its " + most + " reservation" });
+        actions = [withdraw()];
+      } else if (!blocksStart && request?.state === "approved") {
+        const releaseButton = release();
         mode = "approved"; aria = "Approval";
         if (rose || changedTerms) {
           mode = "rose"; title = "Needs a new approval"; tone = "wait";
           why = rose ? decider + " approved up to " + most + ", but the estimate is now " + about(estimate.estimateMicros) + ". Release this approval, then ask again for the new amount." :
             "What this provider receives has changed since " + decider + " approved this. Release this approval, then ask again.";
-          actions = [release];
+          actions = [releaseButton];
         } else {
           title = "Approved · ready for you to start"; tone = "go";
           why = decider + " approved " + lower + " for this source. Nothing runs until you start it. If you no longer need it, release the approval so the reserved amount goes back to the project." +
@@ -492,22 +540,29 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
           rows = priced && [["Reserved", "Up to " + most + " of this project’s monthly limit, for this job only"],
             ["Expires", lastMinute(request.expiresAt) + " if it hasn’t started. Then the reservation is released."], ...about1, terms];
           actions = [act1(priced ? "Start · " + about(estimate.estimateMicros) : "Start", "start", " ps-btn-gold", () => void act(async () => {
+            if (!canStart()) throw new Error("Existing paid job not checked");
             const started = await requests.start(request, estimate);
             runs.set(started.batchId, started);
-          }), { disabled: busy || !priced || rights === "not_confirmed", ...(priced && { "aria-label": "Start " + lower + ", " + about(estimate.estimateMicros) }) }), release];
+          }, undefined, true), { disabled: busy || !canStart() || !priced || rights === "not_confirmed", ...(priced && { "aria-label": "Start " + lower + ", " + about(estimate.estimateMicros) }) }), releaseButton];
         }
       } else if (running) {
-        const from = startedByRequest ? { provider: request.provider.displayName, estimateMicros: request.estimateMicros } : own;
-        const began = "Started " + when(runAt).replace(/^(?:at|on) /u, "") + " · " + from.provider + " · " + about(from.estimateMicros);
+        const from = request?.state === "started" && request.batchId === batch ? { provider: request.provider.displayName, estimateMicros: request.estimateMicros } :
+          own?.batchId === batch ? own : null;
+        const began = "Started " + when(runAt).replace(/^(?:at|on) /u, "") +
+          (from ? " · " + from.provider + " · " + about(from.estimateMicros) : " · existing paid job");
         mode = run.phase; [title, tone, why] = {
           reading: [words.doing, "go", began + "."], unread: ["Started", "go", began + ". VERA couldn’t read how it’s going. Research shows the job."],
           running: [words.doing, "go", began + ", held against this month’s limit until it finishes."],
           language: ["Waiting for a language check", "wait", began + ". Confirm the source’s language in Research so it can go on."],
           done: [words.name + " finished", "go", began + ". The transcript is ready to review in Research."],
-          stopped: [words.name + " stopped", "wait", began + ". The job ended before it finished. Research shows why."],
+          stopped: [words.name + " stopped", "wait", began + (blocksStart ? ". Recover the existing paid work in Research; don’t start another job." : ". The job ended before it finished. Research shows why.")],
         }[run.phase];
-        if (run.phase === "stopped") actions = [allowed ? act1("See the estimate again…", "again", "", () => {
-          memory.over.add(batch); draw(); place.querySelector("[data-paid-state]")?.focus();
+        actions = openAction();
+        if (run.phase === "stopped" && !blocksStart && !openRequest) actions = [allowed ? act1("See the estimate again…", "again", "", () => {
+          memory.over.add(batch);
+          // An explicitly eligible stopped job may get a new submission ID, even after a lost receipt.
+          if (memory.starting?.at === key()) memory.starting = undefined;
+          draw(); place.querySelector("[data-paid-state]")?.focus();
         }) : askButton("Ask again…", true)];
       } else if (rights === "not_confirmed") {
         mode = "rights"; title = "Waiting for the rights basis"; tone = "wait";
@@ -543,7 +598,7 @@ export function mountPaidWork({ h, settings, drafts, readOnly, actorId, ask }, {
       } else if (confirming) {
         mode = "confirm"; title = "Before you start"; aria = "Before you start"; rows = [...about1, ["Monthly limit", limitText], terms];
         why = "Here’s what " + lower + " will do before you start it.";
-        actions = [act1("Start · " + about(estimate.estimateMicros), "start", " ps-btn-gold", () => void act(startDirectly)),
+        actions = [act1("Start · " + about(estimate.estimateMicros), "start", " ps-btn-gold", () => void act(startDirectly, undefined, true), { disabled: busy || !canStart() }),
           act1("Cancel", "cancel", "", () => { confirming = false; draw(); place.querySelector('[data-paid-act="online"]')?.focus(); })];
       } else {
         mode = "can"; title = run?.nothing ? "This source already has a transcript" : words.name + ": allowed for you";

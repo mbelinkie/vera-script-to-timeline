@@ -33,6 +33,7 @@ export function readPaidEstimate(value: unknown, job: { service: PaidService; pr
 export function readPaidProvider(value: unknown): { id: string; displayName: string; disclosure: { version: number; summary: string } } | null;
 export function readPaidSpending(value: unknown): { spentMicros: number; heldMicros: number; limitMicros: number | null; remainingMicros: number | null } | null;
 export function readPaidRun(value: unknown): PaidRun;
+export function readPaidJobLookup(value: unknown, sourceId: string): { blocksStart: boolean; job: (PaidRun & { at: string }) | null };
 export function money(micros: number): string;
 export function wholeMoney(micros: number): string;
 export function about(micros: number): string;
