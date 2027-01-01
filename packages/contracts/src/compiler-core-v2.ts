@@ -72,6 +72,7 @@ import { availableMusicFrames, planAnchoredMusicFrames, planMusicSpanFrames, res
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2, rowAudioOverlapProvenanceV2 } from "./row-audio-cue.js";
 import { applyRowAudioDucking } from "./row-audio-ducking.js";
 import { EV24_SETTING_HASH, EV24_MINIMUM_FRAMES } from "./ev24-identity.ts";
+import { EV24_TABLE_SETTING_HASH, EV24_TABLE_MINIMUM_FRAMES } from "./ev24-table.js";
 import { editMusicCueV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 
 export interface CompileDiagnosticV2 {
@@ -1086,16 +1087,25 @@ function lowerThirdTemplateDiagnostics(document: ScriptDocumentV2, dependencies:
   return diagnostics;
 }
 
-/** The Resolve build for the EV24 Table is a later ticket (#1055-#1057); a saved Table blocks the build visibly until then. */
-function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+function tableTemplateDiagnostics(document: ScriptDocumentV2, dependencies: CompilerDependenciesV2): BuildDiagnosticV2[] {
   const diagnostics: BuildDiagnosticV2[] = [];
   for (const block of document.activeDraft.blocks) {
     if (block.type !== "narration" || block.state !== "active") continue;
     for (const { id, table } of block.overlayEvents) {
       if (!table) continue;
-      diagnostics.push(diagnostic("TABLE_BUILD_UNAVAILABLE", "The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.", entity("overlay_event", id, "table"), undefined, ["repair_document"]));
+      const target = entity("overlay_event", id, "table/templateRevision");
+      if (dependencies.tableTemplateRevision == null) {
+        diagnostics.push(diagnostic("TABLE_TEMPLATE_MISSING", "Install the pinned EV24 Table in Resolve, then build again.", target));
+      } else if (dependencies.tableTemplateRevision !== EV24_TABLE_SETTING_HASH) {
+        diagnostics.push(diagnostic("TABLE_TEMPLATE_MISMATCH", "The installed EV24 Table differs from the pinned revision. Restore the approved template and build again.", target));
+      }
     }
   }
+  return diagnostics;
+}
+
+function introOutroBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] {
+  const diagnostics: BuildDiagnosticV2[] = [];
   // #2559 replaces this with the Resolve build of the version each script records.
   for (const kind of ["intro", "outro"] as const) {
     const item = introOutroItemV2(document, kind);
@@ -1104,8 +1114,8 @@ function tableBuildDiagnostics(document: ScriptDocumentV2): BuildDiagnosticV2[] 
   return diagnostics;
 }
 
-function tableCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
-  return tableBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: item.code === "INTRO_OUTRO_BUILD_UNAVAILABLE" ? "/introOutro" : `/overlayEvents/${item.entity.id ?? ""}/table`, ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
+function introOutroCompileDiagnostics(document: ScriptDocumentV2): CompileDiagnosticV2[] {
+  return introOutroBuildDiagnostics(document).map((item) => ({ code: item.code, message: item.message, jsonPath: "/introOutro", ...(item.entity.id ? { entityId: item.entity.id } : {}) }));
 }
 
 function malformedFrozenText(document: ScriptDocumentV2): CompileDiagnosticV2 | null {
@@ -2271,9 +2281,8 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       return result;
     };
     // Resolve picture overlays first for background checks and V4 collisions.
-    // A saved Table is reported by tableBuildDiagnostics until the Resolve build lands; it is never a picture.
     const pictureOverlays = block.overlayEvents.filter((overlay) => !overlay.quoteBox && !overlay.lowerThird && !overlay.table);
-    const titleOverlays = block.overlayEvents.filter((overlay) => overlay.quoteBox || overlay.lowerThird);
+    const titleOverlays = block.overlayEvents.filter((overlay) => overlay.quoteBox || overlay.lowerThird || overlay.table);
     const overlays = [...pictureOverlays, ...titleOverlays];
     // Resolve an overlay's event-edge dependencies first, depth first in resolveOverlay's own order and with the same
     // visiting set, so its recursion meets only cached results and a long chain cannot overflow the stack.
@@ -2314,9 +2323,10 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       recordEvidence(overlay.id, "independent_timing", fromWire(placement.interval.start)!, start, "unknown");
       recordEvidence(overlay.id, "independent_timing", fromWire(placement.interval.end)!, end, "unknown");
       const range = { startFrame: start, endFrame: end };
-      if (overlay.quoteBox || overlay.lowerThird) {
+      if (overlay.quoteBox || overlay.lowerThird || overlay.table) {
         const lowerThird = overlay.lowerThird;
-        const name = lowerThird ? "EV24 Lower Third" : "Quote box";
+        const table = overlay.table;
+        const name = table ? "EV24 Table" : lowerThird ? "EV24 Lower Third" : "Quote box";
         if (lowerThird && lowerThird.values.badgeOverrideAssetId !== null) {
           if (requirePrepared) diagnostics.push(diagnostic("LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE", "Custom badges are unavailable. Choose the built-in badge before building.", entity("overlay_event", overlay.id, "lowerThird/values/badgeOverrideAssetId"), undefined, ["repair_document"]));
           continue;
@@ -2325,12 +2335,18 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           if (requirePrepared) diagnostics.push(diagnostic("LOWER_THIRD_TOO_SHORT", `EV24 Lower Third spans ${end - start} frames. Select at least ${EV24_MINIMUM_FRAMES} frames of narration.`, entity("overlay_event", overlay.id, "timing"), undefined, ["repair_document"]));
           continue;
         }
+        if (table && end - start < EV24_TABLE_MINIMUM_FRAMES) {
+          if (requirePrepared) diagnostics.push(diagnostic("TABLE_TOO_SHORT", `EV24 Table spans ${end - start} frames. Select at least ${EV24_TABLE_MINIMUM_FRAMES} frames of narration.`, entity("overlay_event", overlay.id, "timing"), undefined, ["repair_document"]));
+          continue;
+        }
         if (!graphicsTrack) {
           if (requirePrepared) diagnostics.push(diagnostic("TRACK_ROLE_COLLISION", `${name} requires one configured V4 video track in overlayTrackIds.`, entity("overlay_event", overlay.id, "roles.overlayTrackIds")));
           continue;
         }
         if (lowerThird && requirePrepared && !wallCountdownPlanning &&
           lowerThirdTemplateMismatch(lowerThird.templateRevision, dependencies.lowerThirdTemplateRevision)) continue;
+        if (table && requirePrepared && !wallCountdownPlanning &&
+          dependencies.tableTemplateRevision !== EV24_TABLE_SETTING_HASH) continue;
         const placedEvents = [...events, ...rowEvents];
         const backgroundProblem = overlay.quoteBox
           ? quoteBoxBackgroundProblem(overlay.quoteBox, overlay.id, authoredPayloadById, descriptorByPayload, placedEvents, dependencies.tracks, graphicsTrack, range)
@@ -2361,7 +2377,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         };
         rowEvents.push({
           eventId,
-          kind: lowerThird ? "lower_third" : "quote_box",
+          kind: table ? "table" : lowerThird ? "lower_third" : "quote_box",
           trackId: graphicsTrack.id,
           trackRole: "overlay",
           recordRange: range,
@@ -2371,8 +2387,11 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           preparationBindingHash: null,
           audio: null,
           pictureTreatment: null,
-          ...(lowerThird ? { lowerThird: structuredClone(lowerThird) } : { quoteBox: structuredClone(overlay.quoteBox!) }),
+          ...(table ? { table: structuredClone(table) } : lowerThird ? { lowerThird: structuredClone(lowerThird) } : { quoteBox: structuredClone(overlay.quoteBox!) }),
         });
+        if (table?.values.highlightWord && requirePrepared && !wallCountdownPlanning) {
+          diagnostics.push(diagnostic("TABLE_HIGHLIGHT_WORD_UNAPPLIED", "The Table highlight word is not applied yet. Highlighted rows remain lit for the whole clip.", entity("overlay_event", overlay.id, "table/values/highlightWord"), undefined, ["none"], "warning"));
+        }
         continue;
       }
       const descriptor = descriptorByPayload.get(overlay.payload.payloadId);
@@ -3648,17 +3667,19 @@ function graphicBackgroundWarnings(document: ScriptDocumentV2): BuildDiagnosticV
 
 export function compileTimelineV2(documentInput: unknown, dependenciesInput: unknown): CompileTimelineResultV2 {
   const validated = validateFrozenCompilerInputs(documentInput, dependenciesInput);
-  // A saved Table stays visible beside any input or planning precondition that stops the build first.
-  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? tableCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
+  // A saved Intro or Outro stays visible beside any input precondition that stops the build first.
+  if (!validated.ok) return fail(...validated.diagnostics, ...(validateScriptDocumentV2(documentInput).valid ? introOutroCompileDiagnostics(documentInput as ScriptDocumentV2) : []));
   const { document, dependencies, documentDiagnostics } = validated;
-  // Every later refusal keeps the saved Table's blocker beside its own cause.
-  const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableCompileDiagnostics(document));
+  const refuse = (...diagnostics: CompileDiagnosticV2[]) => fail(...diagnostics, ...tableTemplateDiagnostics(document, dependencies).map(item => ({
+    code: item.code, message: item.message, jsonPath: `/overlayEvents/${item.entity.id ?? ""}/table/templateRevision`,
+    ...(item.entity.id ? { entityId: item.entity.id } : {}),
+  })), ...introOutroCompileDiagnostics(document));
   try {
     const frozenTransitions = freezeRowTransitions(document, dependencies);
     const resolved = resolvePlan(document, dependencies, true, frozenTransitions.handles);
     const walls = document.activeDraft.blocks.filter(block => block.type === "visual_only" && block.payload.pictureKind === "wall_of_text");
     const pictureBlocked = walls.length > 0 && dependencies.wallOfTextCountdown && countdownPictureBlockers(resolved).length > 0;
-    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableBuildDiagnostics(document), ...graphicBackgroundWarnings(document));
+    resolved.diagnostics.push(...quoteBoxTemplateDiagnostics(document, dependencies), ...lowerThirdTemplateDiagnostics(document, dependencies), ...tableTemplateDiagnostics(document, dependencies), ...introOutroBuildDiagnostics(document), ...graphicBackgroundWarnings(document));
     resolved.events.push(...stillCreditEvents(document, dependencies, resolved.events, resolved.diagnostics));
     attachYouTubePages(document, dependencies, resolved.timedRows, resolved.events, resolved.diagnostics);
     attachOrdinaryPdfPages(document, dependencies, resolved.events, resolved.diagnostics);
