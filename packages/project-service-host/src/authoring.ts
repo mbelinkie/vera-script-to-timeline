@@ -20,7 +20,7 @@ import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, snapshotResearchCandidateV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, snapshotResearchCandidateV2, validateScriptDocumentV2, verifiedResearchGapAudioPolicyV2,
   replayCoverCoverageV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand, validStandaloneClipSoundCommandV2, standaloneClipSoundOwnerV2, type TrustedStandaloneClipSoundV2 } from "@vera/contracts/authoring-v2-rows";
@@ -2969,6 +2969,8 @@ export function createAuthoringHandler(
         }
       }
       let binding: Awaited<ReturnType<typeof resolveResearchMedia>>["binding"] | undefined;
+      let gapAudio: "full" | "mute" | undefined;
+      let makeId: (() => string) | undefined;
       if (body.trim) {
         if ("transcriptEvidence" in candidate) {
           return researchResponse(422, { error: "Verified Library trim is unavailable for this clip." });
@@ -2981,11 +2983,29 @@ export function createAuthoringHandler(
           if (pin.clipId !== body.clipId || pin.clipVersion !== body.clipVersion || pin.researchProjectId !== body.researchProjectId) {
             return researchResponse(409, { error: "The logged clip changed." });
           }
-          const cut = await resolveResearchMedia(researchMedia, pin, randomUUID(), randomUUID(), false, false, request.signal);
+          const rowId = randomUUID(), payloadId = randomUUID();
+          const cut = await resolveResearchMedia(researchMedia, pin, rowId, payloadId, false, false, request.signal);
           binding = cut.binding;
           if (binding.mediaReferenceId !== body.trim.mediaReferenceId || binding.loggedStartFrame !== 0 ||
               cut.sourceFrameMap?.decodedPackageFrameCount !== binding.loggedEndFrame || body.trim.endFrame > binding.loggedEndFrame) {
             return researchResponse(409, { error: "The verified Library trim changed." });
+          }
+          if (body.placement.kind === "gap") {
+            const { descriptor, sourceFrameMap } = cut;
+            if (!descriptor || descriptor.owner?.kind !== "visual_only_block" || descriptor.owner.blockId !== rowId ||
+                descriptor.payloadId !== payloadId || descriptor.mediaReferenceId !== binding.mediaReferenceId ||
+                descriptor.sourceSnapshot?.system !== "research" || descriptor.sourceSnapshot.snapshotId !== pin.clipId ||
+                descriptor.sourceSnapshot.version !== pin.clipVersion || descriptor.sourceSnapshot.probeHash !== sourceFrameMap?.probeHash ||
+                binding.clipId !== pin.clipId || binding.clipVersion !== pin.clipVersion ||
+                !isDeepStrictEqual(descriptor.sourceFrameMap, sourceFrameMap)) {
+              return researchResponse(422, { error: "Verified Library audio is unavailable." });
+            }
+            gapAudio = verifiedResearchGapAudioPolicyV2(sourceFrameMap);
+            if (gapAudio === undefined) return researchResponse(422, { error: "Verified Library audio is unavailable." });
+            // The verified descriptor is scoped to the same fresh occurrence
+            // the pure insertion will create, never to browser-supplied IDs.
+            const ids = [rowId, payloadId];
+            makeId = () => ids.shift() ?? randomUUID();
           }
           await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
           const fresh = await authorizedResearchClip(research, body.researchProjectId, body.clipId);
@@ -2998,7 +3018,7 @@ export function createAuthoringHandler(
           return researchResponse(422, { error: "Verified Library trim is unavailable." });
         }
       }
-      const result = insertResearchClipBrowserV2(body.document, candidate, body, undefined, binding);
+      const result = insertResearchClipBrowserV2(body.document, candidate, body, makeId, binding, gapAudio);
       if (result.ok) lastSplit = null;
       return researchResponse(200, result);
     }

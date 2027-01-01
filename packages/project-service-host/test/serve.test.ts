@@ -3895,6 +3895,42 @@ process.stdin.on("end", () => {
     expect(h.projects).not.toHaveBeenCalled();
   });
 
+  it("#2476/#2569 preserves the verified audio default for a pretrimmed Draft gap, not a browser claim", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera-trimmed-gap-audio-"));
+    try {
+      const worker = join(root, "worker");
+      const mediaReferenceId = researchId(990888);
+      const hash = "sha256:" + "a".repeat(64);
+      const f = insertionFixture();
+      const original = structuredClone(f.document);
+      for (const mode of ["audible", "silent", "missing", "wrong owner", "wrong probe"] as const) {
+        await writeFile(worker, `#!/usr/bin/env node
+const { pin, rowId, payloadId } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const mode = ${JSON.stringify(mode)}, hash = ${JSON.stringify(hash)};
+const binding = { clipId: pin.clipId, clipVersion: pin.clipVersion, mediaReferenceId: ${JSON.stringify(mediaReferenceId)}, loggedStartFrame: 0, loggedEndFrame: 96 };
+const sourceFrameMap = { decodedPackageFrameCount: 96, probeHash: hash, sourceAudioStreamMappings: mode === "missing" ? undefined : mode === "silent" ? [] : [{ streamIndex: 1, sampleRate: 48000, audioHash: hash, probeHash: hash }] };
+const descriptor = { owner: { kind: "visual_only_block", blockId: mode === "wrong owner" ? payloadId : rowId }, payloadId, mediaReferenceId: binding.mediaReferenceId, sourceSnapshot: { system: "research", snapshotId: pin.clipId, version: pin.clipVersion, probeHash: mode === "wrong probe" ? "sha256:" + "b".repeat(64) : hash }, sourceFrameMap };
+console.log(JSON.stringify({ binding, sourceFrameMap, descriptor }));
+`, { mode: 0o700 });
+        const h = await researchBrowserRequests({ projectId: TIMELINE_PROJECT, cwd: root, mediaRoot: root, python: worker });
+        const body = { ...f.common, placement: f.gap, trim: { mediaReferenceId, startFrame: 12, endFrame: 72 } };
+        const post = (value: unknown) => h.read("research-insert", { method: "POST", body: value });
+        expect((await post({ ...body, gapAudio: "full" })).status).toBe(400);
+        const result = await post(body);
+        if (mode === "audible" || mode === "silent") {
+          expect(result.status, await result.clone().text()).toBe(200);
+          const placed = await result.json() as CommandResult;
+          expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+          expect(placed.document.activeDraft.blocks[1]).toMatchObject({ type: "visual_only", payload: { audioPolicy: mode === "audible" ? "full" : "mute" },
+            frameBinding: { mediaReferenceId }, visualOnlyTiming: { selectedSourceRange: { startFrame: 12, durationFrames: 60 } } });
+          expect(placed.document.activeDraft.blocks[1]).not.toHaveProperty("researchGapAudioDefaultPending");
+        } else expect(result.status, await result.clone().text()).toBe(422);
+        expect(h.projects).not.toHaveBeenCalled();
+        expect(f.document).toEqual(original);
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
+  });
+
   it("inserts exact supported catalog evidence from a mixed list but refuses direct player detail and insertion", async () => {
     const h = await researchBrowserRequests();
     const f = insertionFixture();

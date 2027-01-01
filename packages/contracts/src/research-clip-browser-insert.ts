@@ -48,6 +48,8 @@ export function insertResearchClipBrowserV2(
   request: ResearchClipBrowserInsertV2,
   makeId: () => string = randomUUID,
   verifiedBinding?: ResearchFrameBindingV2,
+  // Host-only audio evidence for an already bound new Draft-gap insertion.
+  verifiedGapAudio?: "full" | "mute",
 ): RowEditResultV2 & { rowCommands?: RowEditCommandV2[] } {
   const identity = candidate && ("transcriptEvidence" in candidate
     ? { projectId: candidate.researchProjectId, id: candidate.clipId, version: candidate.clipVersion, form: candidate.form }
@@ -73,6 +75,9 @@ export function insertResearchClipBrowserV2(
       trim.startFrame >= trim.endFrame ||
       (trim.anchor !== undefined && (trim.anchor !== "out" || placement?.kind !== "selected_words" ||
         trim.startFrame !== verifiedBinding.loggedStartFrame)))) return refused(document, "RESEARCH_TRIM_STALE", "The verified Library trim changed. Choose it again.");
+  if (trim && placement?.kind === "gap" && verifiedGapAudio !== "full" && verifiedGapAudio !== "mute") {
+    return refused(document, "RESEARCH_TRIM_STALE", "Verified audio evidence is unavailable for the trimmed gap clip.");
+  }
   if (!placement || !["gap", "stash", "stash_replacement", "unattached", "selected_words"].includes(placement.kind)) {
     return refused(document, "RESEARCH_PLACEMENT_INVALID", "Choose a current script gap or narration row.");
   }
@@ -128,6 +133,9 @@ export function insertResearchClipBrowserV2(
     }
 
     if (placement.kind === "gap") {
+      // #2569's pending default is consumed by binding. The #2476 trim path
+      // already has that binding, so apply the host-verified default atomically.
+      if (trim && verifiedGapAudio) occurrence.payload.audioPolicy = verifiedGapAudio;
       return applyRowEditV2(document, request.expectedDocumentRevision, {
         kind: "create_row", row: occurrence, destination: placement.destination,
       });

@@ -737,6 +737,38 @@ for (const edge of ["in", "out"] as const) {
   }, 120_000);
 }
 
+it("keeps verified standalone sound and the personal trim in a new Draft gap (#2476/#2569)", async () => {
+  await footage(true, async ({ h, open }) => {
+    const page = await open("owner", "&panel=library");
+    const card = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
+    const place = card.locator("[data-fplace]");
+    const documentNow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const before = await documentNow();
+    await card.locator("[data-ftitle]").click();
+    const player = page.getByRole("dialog", { name: "Clip player" });
+    await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+    await player.press("ArrowRight");
+    await expect.poll(() => player.getAttribute("data-z55-frame")).toBe("1");
+    await player.getByRole("button", { name: "Set in", exact: true }).click();
+    await expect.poll(() => player.getAttribute("data-z55-start-frame")).toBe("1");
+    await player.getByRole("button", { name: "Close the clip player" }).click();
+    await expect.poll(() => place.innerText()).toBe("Place in script…");
+    await place.click();
+    const dialog = page.getByRole("dialog", { name: "Place in script" });
+    await dialog.getByRole("radio", { name: /^After / }).first().check();
+    await dialog.locator("[data-placego]").click();
+    const inserted = async () => (await documentNow()).activeDraft.blocks.find(row => !before.activeDraft.blocks.some(old => old.id === row.id));
+    await expect.poll(inserted, { timeout: 20_000 }).toMatchObject({ type: "visual_only",
+      payload: { audioPolicy: "full", pictureKind: "clip" }, frameBinding: { loggedStartFrame: 0, loggedEndFrame: 8 },
+      visualOnlyTiming: { selectedSourceRange: { startFrame: 1, durationFrames: 7 } } });
+    expect(await inserted()).not.toHaveProperty("researchGapAudioDefaultPending");
+    const after = await documentNow();
+    expect(after.activeDraft.blocks[1]?.id).toBe((await inserted())?.id);
+    expect(after.activeDraft.blocks.filter(row => before.activeDraft.blocks.some(old => old.id === row.id)).map(row => row.id))
+      .toEqual(before.activeDraft.blocks.map(row => row.id));
+  });
+}, 120_000);
+
 it("warns before placing too-short footage without moving any Library controls (#2476)", async () => {
   const passage = "The entire passage is far longer than this logged clip even at the fastest available reading pace in the project.";
   await footage(true, async ({ h, rows, open }) => {

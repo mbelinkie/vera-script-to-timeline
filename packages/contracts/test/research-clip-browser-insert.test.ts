@@ -105,6 +105,27 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     expect(doc).toEqual(before);
   });
 
+  it("#2476/#2569 keeps verified gap audio while using an existing Library trim", () => {
+    const { doc, first, second } = fixture();
+    const candidate = researchCandidate();
+    const binding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: researchId(999888), loggedStartFrame: 0, loggedEndFrame: 96 };
+    const req = { ...request({ kind: "gap", destination: { sectionId: null, afterRowId: first.id, beforeRowId: second.id } }),
+      trim: { mediaReferenceId: binding.mediaReferenceId, startFrame: 12, endFrame: 72 } };
+    for (const policy of ["full", "mute"] as const) {
+      const result = insertResearchClipBrowserV2(doc, candidate, req, newIds(999000), binding, policy);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      const row = result.document.activeDraft.blocks[1];
+      expect(row).toMatchObject({ type: "visual_only", frameBinding: binding,
+        payload: { audioPolicy: policy }, visualOnlyTiming: { selectedSourceRange: { startFrame: 12, durationFrames: 60 } } });
+      expect(row).not.toHaveProperty("researchGapAudioDefaultPending");
+      expect(validateScriptDocumentV2(result.document).valid).toBe(true);
+    }
+    const refused = insertResearchClipBrowserV2(doc, candidate, req, newIds(999000), binding);
+    expect(refused.ok).toBe(false);
+    expect(refused.document).toBe(doc);
+  });
+
   it("#2271 replaces only the exact standalone missing-source row, with new Research provenance and no old trim", () => {
     const { doc, anchor, note, clip } = researchStashFixture();
     delete note.attachedFootage;
