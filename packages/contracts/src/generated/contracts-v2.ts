@@ -643,6 +643,7 @@ export type TimelineEventV2 = {
     text: string;
   };
   quoteBox?: QuoteBoxV2;
+  introBubble?: IntroBubbleV2;
   backgroundEffect?: GraphicBackgroundEffectV2;
   lowerThird?: LowerThirdV2;
   table?: TableV2;
@@ -2586,6 +2587,41 @@ export interface CompilerDependenciesV2 {
   pageSpotlights?: PageSpotlightInputV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
   /**
+   * The Intro and Outro whose show files Prep Media placed in this script. One it did not prepare blocks the Build.
+   */
+  introOutro?: {
+    /**
+     * @minItems 1
+     * @maxItems 2
+     */
+    items:
+      | [
+          {
+            kind: "intro" | "outro";
+            rowId: string;
+            version: IntroOutroVersionPinV2;
+          },
+        ]
+      | [
+          {
+            kind: "intro" | "outro";
+            rowId: string;
+            version: IntroOutroVersionPinV2;
+          },
+          {
+            kind: "intro" | "outro";
+            rowId: string;
+            version: IntroOutroVersionPinV2;
+          },
+        ];
+    bubble?: IntroBubbleV2;
+    outroMinimumFrames?: number;
+    /**
+     * The show's own music, delivered as the file is.
+     */
+    musicSpanIds: string[];
+  };
+  /**
    * Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.
    */
   wallOfTextCountdown?: {
@@ -2783,7 +2819,10 @@ export interface ReadyMusicBindingV2 {
   displayFilename: string;
   status: "ready";
   sampleRate: 48000;
-  channels: 1;
+  /**
+   * Mono, or the show's own stereo Intro and Outro music.
+   */
+  channels: 1 | 2;
   durationSamples: number;
 }
 export interface MissingMusicBindingV2 {
@@ -3097,6 +3136,25 @@ export interface PresenterAlignmentResolutionV1 {
   recognizedWord: {
     text: string;
   };
+}
+/**
+ * The installed title over the Intro's first shot, with the values its own controls take.
+ */
+export interface IntroBubbleV2 {
+  blockId: string;
+  title: string;
+  /**
+   * The show's own render, at its own rate.
+   */
+  animationHash: string;
+  animationRate: RationalRate;
+  animationFrames: number;
+  pictureHash: string;
+  size: number;
+  centerX: number;
+  centerY: number;
+  angle: number;
+  photoBoost: number;
 }
 export interface QuoteBoxTemplateBindingV2 {
   projectId: string;

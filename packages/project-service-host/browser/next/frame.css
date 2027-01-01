@@ -155,3 +155,32 @@
   outline: 2px solid #c49b50;
   outline-offset: -2px;
 }
+
+/* Completed-build warnings are separate from the transient typing/build status.
+   Keep the report bounded so its list cannot crowd out the script or footer. */
+#music-warning-panel {
+  flex: 0 0 auto;
+  margin: 4px 16px 6px;
+  padding: 6px 10px;
+  border: 1px solid #353a45;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+#music-warning-panel[hidden], #music-warning-list[hidden] { display: none; }
+#music-warning-heading {
+  font-size: inherit;
+  font-weight: 600;
+  display: inline;
+  margin: 0 8px 0 0;
+}
+#music-warning-status { display: inline; margin: 0; }
+#music-warning-list {
+  margin: 4px 0 0;
+  padding: 0 8px 0 20px;
+  max-height: 84px;
+  overflow-y: auto;
+}
+#music-warning-list strong { color: #e1b45e; }
+#music-warning-list:focus-visible { outline: 2px solid #e1b45e; outline-offset: 2px; }

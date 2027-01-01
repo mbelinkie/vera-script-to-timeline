@@ -354,8 +354,14 @@ def _verify_still_output(
     return output_hash, probe
 
 
-def _research_audio_index(descriptor: Json) -> int | None:
-    mappings = descriptor["sourceFrameMap"]["sourceAudioStreamMappings"]
+def _sound_stream(descriptor: Json) -> int | None:
+    """Legacy descriptors used stream 1; only a verified empty map is silent."""
+    frame_map = descriptor["sourceFrameMap"]
+    if "sourceAudioStreamMappings" not in frame_map:
+        return 1
+    mappings = frame_map["sourceAudioStreamMappings"]
+    if not isinstance(mappings, list):
+        raise ValueError("Unexpected Research audio stream mapping")
     if not mappings:
         return None
     if len(mappings) != 1 or mappings[0]["streamIndex"] != 1:
@@ -377,7 +383,7 @@ def _reuse_cut(
         "sourceSnapshot": descriptor["sourceSnapshot"],
         "sourceFrameMap": descriptor["sourceFrameMap"],
         "videoStreamIndex": 0,
-        "audioStreamIndex": _research_audio_index(descriptor),
+        "audioStreamIndex": _sound_stream(descriptor),
         "requestedRange": requested_range,
         "targetRate": target_rate,
     }
@@ -861,7 +867,7 @@ def prepare_cut_inputs(
                 target,
                 authorization=authorization,
                 video_stream_index=0,
-                audio_stream_index=_research_audio_index(descriptor),
+                audio_stream_index=_sound_stream(descriptor),
                 tools=tools,
             )
         binding = result.binding

@@ -203,6 +203,16 @@ background route. On 21.2.1 the admitted mix is pictures, mono narration
 and quote boxes. Music, row sound, native transitions, Tables and lower
 thirds alongside a background remain unqualified there.
 
+**#2559 and #2550 together.** Studio 21.2.1 build 7 with Local scripting
+reopened a fresh 1080p24 Build with a timed quote over one ordinary video,
+an Intro with two earlier Swishes, and an Outro with both music clips
+intact. A separate Outro-only Build also retained the linked background
+and music. The quote copy kept the original source trim and static
+framing. Keep the effect off bookend rows and skip the copy with a warning
+if an applied transition overlaps the quote or the Build falls outside
+these measured profiles. The compiler currently refuses an explicit
+Swish into a row containing an overlay. [Synthetic replay](verification/issue-2559-intro-outro.md#quote-background-replays).
+
 **#630 citation spans.** Studio 21.2 build 6 with Local scripting reopened
 the pinned EV24 Quote Box graph for both a generated MLA citation and an edit
 to its preceding text. The V4 controls selected *Café Nord* at 32–40 and
@@ -1082,6 +1092,14 @@ frames. Motion blur is off by default: in the comp's `GroupOperator` named
 survived save, close and reopen. With no spare frames Resolve returned nothing and
 did not shorten it. VERA offers even lengths from 6 to 16 frames. Untested: other
 versions, rates and directions, and a recorded On Camera take.
+
+**#2559 Intro and Outro.** Same version and rate, December 31, 2026. `InsertFusionTitleIntoTimeline` always puts
+an installed title on V1 and returns false if V1 is locked. `AddTrack("video", {"index": 1})` then slides an empty
+track in below it. A timeline with its own 30 fps setting, placed by `AppendToTimeline` in a 24 fps timeline, keeps
+real speed: 120 of its frames became 96, and a remainder rounds down. A Swish moves that whole timeline as one
+picture, using its spare frames. `AppendToTimeline` also places a stereo 24-bit WAV, and `SetProperties` and
+`SetFades` keep its level and fades after reopening, so music needs no OTIO import. Overlapping music on A5 and A6
+read back exactly. [Replay](verification/issue-2559-intro-outro.md).
 
 **#2557 read-back on 21.2.1 build 7, 24 fps.** VERA's own Build passed. Source end
 frames are exclusive: a clip using frames 24-95 reports 24 and 96, and its source
