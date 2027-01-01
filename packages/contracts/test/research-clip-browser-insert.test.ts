@@ -60,7 +60,7 @@ describe("Research clip browser insertion: one atomic script edit", () => {
     const candidate = researchCandidate();
     const result = insertResearchClipBrowserV2(doc, candidate, request(placement), newIds(990100));
     expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
-    const row = result.document.stash!.find(bundle => bundle.id === bundleId)!.rows[0]!;
+    const row = result.document.stash!.find(bundle => bundle.id === bundleId)!.rows[0];
     expect(row).toMatchObject({ id: clip.id, version: clip.version + 1, orderKey: clip.orderKey,
       researchClip: { clipId: candidate.id, clipVersion: candidate.version, loggedSelection: candidate.selection },
       payload: { payloadId: researchId(990101), pictureKind: "unresolved_visual" }, visualOnlyTiming: { kind: "visual_only" } });
