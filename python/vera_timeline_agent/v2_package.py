@@ -1380,7 +1380,8 @@ def _validate_manifest_semantics(
                     "backgroundEffect"
                 ):
                     raise _error(
-                        f"quote box {event_id} background differs from its authored overlay"
+                        f"quote box {event_id} background differs "
+                        "from its authored overlay"
                     )
             if event_kind == "lower_third":
                 owner = event["provenance"]

@@ -1,15 +1,14 @@
 from fractions import Fraction
 
 import pytest
-
 from vera_timeline_agent.graphic_background_native import (
     GraphicBackgroundError,
     composition,
     envelope,
     plan,
     select,
-    supports,
     source_trim,
+    supports,
     zoom_inputs,
 )
 from vera_timeline_agent.native_image_motion import DEFAULT_IMAGE_MOTION

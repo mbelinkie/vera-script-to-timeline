@@ -3577,7 +3577,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             background = getattr(self, "_v2_graphic_background", None)
             expected_tracks = (
                 _native_otio_transport_tracks(view)
-                if background is not None or getattr(self, "_native_otio_imported", False)
+                if background is not None
+                or getattr(self, "_native_otio_imported", False)
                 else view["tracks"]
             )
             actual_track_counts: dict[str, int] = {}
@@ -3619,7 +3620,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     actual_items = list(self.timeline.GetItemListInTrack(kind, index))
                     if copies:
                         actual_items = [
-                            item for item in actual_items if item.GetUniqueId() not in copies
+                            item
+                            for item in actual_items
+                            if item.GetUniqueId() not in copies
                         ]
                     if self._v2_transition_plans and kind == "video":
                         actual_items = [
@@ -5003,10 +5006,14 @@ def run_workflow_delivery_v2(
                 ),
             }
         )
-        if not result["nativeRateQualified"] and action == "build" and not (
-            is_2997
-            and external_scripting == "Local"
-            and graphic_background_native.enabled_graphics(view)
+        if (
+            not result["nativeRateQualified"]
+            and action == "build"
+            and not (
+                is_2997
+                and external_scripting == "Local"
+                and graphic_background_native.enabled_graphics(view)
+            )
         ):
             if is_2997:
                 result["refusal"] = _UNVERIFIED_2997_REFUSAL
@@ -5153,9 +5160,11 @@ def run_workflow_delivery_v2(
                 "code": "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
                 "count": skipped_backgrounds,
                 "message": (
-                    f"The blurred and darkened background behind {skipped_backgrounds} "
-                    f"{'graphic' if skipped_backgrounds == 1 else 'graphics'} is unavailable "
-                    "in this Resolve Build. The build leaves those backgrounds as they are."
+                    "The blurred and darkened background behind "
+                    f"{skipped_backgrounds} "
+                    f"{'graphic' if skipped_backgrounds == 1 else 'graphics'} "
+                    "is unavailable in this Resolve Build. "
+                    "The build leaves those backgrounds as they are."
                 ),
             }
         if graphic_background is not None and is_2997:
@@ -5301,7 +5310,9 @@ def run_workflow_delivery_v2(
                     graphic_background is None
                     and (
                         connected_identity not in EXPANDED_STILL_OTIO_IDENTITIES
-                        or (stills and connected_identity not in IMAGE_MOTION_IDENTITIES)
+                        or (
+                            stills and connected_identity not in IMAGE_MOTION_IDENTITIES
+                        )
                     )
                 )
                 or (

@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -168,7 +169,7 @@ def _picture_segments(
         boundaries.update(frame for frame in _bounds(picture) if start < frame < end)
     cuts = sorted(boundaries)
     segments: list[Segment] = []
-    for first, last in zip(cuts, cuts[1:]):
+    for first, last in pairwise(cuts):
         active = [
             picture
             for picture in pictures
@@ -189,7 +190,7 @@ def _rate(rate: Mapping[str, int]) -> Fraction:
 
 
 def observed_plan(view: Mapping[str, Any], timeline: Any) -> Placement | None:
-    """Discover delivered groups by their copy comps, then verify every segment and link."""
+    """Find delivered groups by copy comps; verify every segment and link."""
     try:
         placement = plan(view)
     except GraphicBackgroundError:
