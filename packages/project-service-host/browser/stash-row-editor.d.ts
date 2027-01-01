@@ -22,6 +22,9 @@ export interface StashRowEditorOpenOptions {
 
 export type StashRowEditorSaveResult = boolean | { ok: boolean; committed?: boolean };
 
+export function confirmedStaleSaveRefusal(result: StashRowEditorSaveResult, current: ScriptDocumentV2 | null | undefined,
+  scope: { projectId: string; documentId: string; stashSnapshot: string }): boolean;
+
 export interface StashRowEditorApplyResult {
   ok: boolean;
   document: ScriptDocumentV2;

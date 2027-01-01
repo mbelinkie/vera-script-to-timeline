@@ -259,7 +259,9 @@ test("a shared Stash command retries only an unchanged source under peer typing 
   assert.equal(shared.activeDraft.blocks[0].text, "peer text");
   assert.deepEqual(shared.stash, []);
   writable = false;
-  assert.equal((await writer.stashCommand(() => assert.fail("read-only command"), "Delete", null, shared)).ok, false);
+  const admission = await writer.stashCommand(() => assert.fail("read-only command"), "Delete", null, shared);
+  assert.equal(admission.ok, false);
+  assert.equal(admission.committed, false);
   assert.equal(prepared, 2);
 });
 

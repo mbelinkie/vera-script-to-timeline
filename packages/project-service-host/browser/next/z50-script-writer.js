@@ -2486,12 +2486,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     stashCommand(resolve, label, focus, basis, research = false, after = focus) {
       const snapshot = documentStashSnapshot(basis);
+      let commitAttempted = false;
       return run(async () => {
         group = null;
         if (!read().writable || !basis || document.id !== basis.id ||
             document.projectId !== basis.projectId || documentStashSnapshot(document) !== snapshot)
           return { ...refuse("The saved Stash changed. Choose the item again."), committed: false };
-        let commitAttempted = false;
         try {
           const prior = document;
           const command = resolve(prior);
@@ -2515,7 +2515,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           const result = refuse(error.message || "The Stash edit could not be applied.");
           return commitAttempted ? result : { ...result, committed: false };
         }
-      });
+      }).then(result => !commitAttempted && result?.ok === false && result.committed === undefined
+        ? { ...result, committed: false } : result);
     },
     async stashCatalog(researchProjectId, clipId) {
       const valid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);

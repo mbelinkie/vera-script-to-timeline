@@ -14,6 +14,12 @@ function clone(value) {
   return structuredClone(value);
 }
 
+/** Only a proven, same-script Stash conflict merits late copy-only recovery. */
+export function confirmedStaleSaveRefusal(result, current, scope) {
+  return result?.ok === false && result.committed === false && current?.projectId === scope.projectId &&
+    current?.id === scope.documentId && documentStashSnapshot(current) !== scope.stashSnapshot;
+}
+
 function isRow(value) {
   return value && typeof value === "object" && rowKinds.has(value.type) && typeof value.id === "string";
 }
@@ -575,7 +581,9 @@ export function mountStashRowEditor({ host, getDocument, applyCommand, fetchProj
       });
       if (session === saving) {
         if (result === false || result?.ok === false) {
-          if (result?.committed === false) {
+          // A retryable admission/transport failure on an unchanged Stash must
+          // not leave copy-only text behind after a later successful Save.
+          if (confirmedStaleSaveRefusal(result, getDocument(), saving)) {
             retainRefusedMembers(baselineMembers, members, saving.refusedVersions, onRefusedText, saving.refusedInputs);
           }
           status.textContent = result === false || result?.committed === false

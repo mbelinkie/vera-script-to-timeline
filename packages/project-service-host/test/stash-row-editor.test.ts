@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 
-import { createStashRowEditorDocument, refusedMemberTexts, retainRefusedMembers } from "../browser/stash-row-editor.js";
+import { confirmedStaleSaveRefusal, createStashRowEditorDocument, refusedMemberTexts, retainRefusedMembers } from "../browser/stash-row-editor.js";
+import { documentStashSnapshot } from "../browser/stash-actions.js";
 
 const researchId = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
 
@@ -52,6 +53,23 @@ function expectValid(document: ScriptDocumentV2) {
 }
 
 describe("copy-only refused saved-row words", () => {
+  it("requires a proven uncommitted refusal and changed Stash in the originating script", () => {
+    const { doc } = groupedDocument();
+    const scope = { projectId: doc.projectId, documentId: doc.id, stashSnapshot: documentStashSnapshot(doc) };
+    const refused = { ok: false, committed: false };
+    const changed = structuredClone(doc);
+    changed.stash = [];
+    expect(confirmedStaleSaveRefusal(refused, changed, scope)).toBe(true);
+    expect(confirmedStaleSaveRefusal(refused, doc, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(refused, { ...doc, rowEditRevision: (doc.rowEditRevision ?? 0) + 1 }, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(refused, { ...changed, projectId: researchId(99) }, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(refused, { ...changed, id: researchId(98) }, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(refused, undefined, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal({ ok: false, committed: true }, changed, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal({ ok: false }, changed, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal(false, changed, scope)).toBe(false);
+    expect(confirmedStaleSaveRefusal({ ok: true, committed: false }, changed, scope)).toBe(false);
+  });
   it("compares stable member IDs and preserves exact changed words in attempted order", () => {
     const { doc } = groupedDocument();
     const baseline = doc.stash!.flatMap((bundle) => bundle.rows);
