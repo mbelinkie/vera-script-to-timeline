@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
 import type { CatalogueRecording } from "@vera/contracts/v2";
 import { choose, narrationRow, takesFixture } from "./presenter-takes-fixture.js";
-import { caret } from "./next-live-studio.js";
+import { caret, continueRecordedEdit } from "./next-live-studio.js";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const rate = 24000 / 1001;
@@ -477,6 +477,7 @@ it.each([1, 2])("preserves a playing row after %i lost takes refresh responses",
     const beforeEdit = await playhead(p);
     await caret(editor, rows[1]!, 4, 10);
     await editor.keyboard.insertText("other");
+    await continueRecordedEdit(editor);
     const status = p.locator(".takes-bar-status");
     if (failures === 2) {
       await expect.poll(() => status.textContent()).toContain("Press Resume to try again.");
@@ -579,6 +580,7 @@ it("starts in hand, holds the current row on click, and plays cached speech, an 
     await expect.poll(() => playhead(p)).toBeGreaterThan(10);
     const beforeEdit = await playhead(p);
     await editor.keyboard.insertText("engine");
+    await continueRecordedEdit(editor);
     await expect.poll(() => p.locator(".takes-bar-status").textContent()).toContain("Presenter takes are up to date");
     await expect.poll(() => now.textContent()).toContain("from Take 1");
     expect(await currentRow(p).getAttribute("title")).toBe("Row 2");
@@ -716,8 +718,10 @@ it("keeps the playing row through two saves that supersede a takes refresh", asy
     await expect.poll(() => playhead(p)).toBeGreaterThan(0);
     await caret(editor, rows[1]!, 4, 10);
     await editor.keyboard.insertText("other");
+    await continueRecordedEdit(editor);
     await expect.poll(() => held).toBe(true);
     await editor.keyboard.insertText(" studio");
+    await continueRecordedEdit(editor);
     await expect.poll(async () => (await h.saved()).revision).toBe(revision + 2);
     const conflict = p.waitForResponse(response => firstRefresh(new URL(response.url())) && response.status() === 409);
     release();
@@ -765,6 +769,7 @@ it("plays the next surviving row when a deleted playing row ends during refresh"
     await startAll(p).press("Enter");
     await expect.poll(() => playhead(p)).toBeGreaterThan(0);
     await editor.locator('[data-cmt-rm-item="delete"]').click();
+    await continueRecordedEdit(editor);
     await expect.poll(() => held).toBe(true);
     await expect.poll(() => playhead(p)).toBeCloseTo(100, 2);
     release();

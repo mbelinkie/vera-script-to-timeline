@@ -90,6 +90,11 @@ export const undoFocused = (page: Page) => expect.poll(() =>
   page.evaluate(() => document.activeElement?.hasAttribute("data-undo"))).toBe(true);
 export const status = (page: Page) => page.locator("#next-status").innerText();
 
+export async function continueRecordedEdit(page: Page) {
+  const confirmation = page.getByRole("region", { name: "Recorded sentence edit" });
+  await confirmation.getByRole("button", { name: "Continue editing", exact: true }).click();
+}
+
 /** Put the caret (or a selection) at saved-text offsets, as a click or drag would leave it. */
 export async function caret(page: Page, rowId: string, anchor: number, focus = anchor) {
   // In one step on the row as it is now: a collaborator's change can replace it between two.

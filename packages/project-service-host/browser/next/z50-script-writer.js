@@ -10,6 +10,7 @@ import { normalizeResearchStillPage } from "../research-still-panel.js";
 // an older action follow r36's undoThrough and redo.
 
 import { createRecordingHold, sameBasis, sameRecordingTarget, recordingFingerprint, retainPreviewRemovals } from "./recording-edit-hold-model.js";
+import { captureStillCredit, stillCreditFor } from "./z32-still-credit.js";
 import { researchCaptureIntent, matchesResearchCapture, matchesResearchStashPlacement } from "./z44-research-capture.js";
 import { footageCatalogCards } from "./z41-library-data.js";
 import { graphicBackgroundCommand } from "./z33-graphic-background-action.js";
@@ -715,6 +716,36 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return captured;
   }
 
+  async function stillCreditBasis(mounted, basis, show) {
+    if (!mounted || !stillCreditFor(mounted, basis, show)) return null;
+    await settled();
+    if (live && !read().settled) await live.shownHead();
+    const state = read(), current = state.document;
+    if (!state.writable || !state.settled || state.save !== "saved" ||
+        mounted.activeDraft.id !== current.activeDraft.id) return null;
+    if (stillCreditFor(current, basis, show)) return basis;
+    // The mounted checkbox may predate typing in its row. Advance only along
+    // this writer's exact local typing transitions, never a remote replacement.
+    const capture = doc => captureStillCredit(doc, basis.rowId, basis.slotId, basis.payloadId);
+    const slot = (doc, card) => {
+      const row = doc.activeDraft.blocks.find(item => item.id === card.rowId);
+      return card.placement === "content" ? row.primaryVisualSequence.slots.find(item => item.id === card.slotId)
+        : row.unattachedVisuals.find(item => item.slotId === card.slotId);
+    };
+    const original = slot(mounted, basis), fresh = capture(current);
+    let cursor = current;
+    while (cursor !== mounted) {
+      const step = typingTransitions.get(cursor), card = capture(cursor);
+      if (!step || step.generation !== nonTypingGeneration || step.rowId !== basis.rowId ||
+          !card || ["projectId", "documentId", "sequenceId", "placement", "credit", "show"].some(key => card[key] !== basis[key]) ||
+          cursor.activeDraft.id !== mounted.activeDraft.id ||
+          !same(slot(cursor, card).payload, original.payload) ||
+          !same(slot(cursor, card).relation ?? null, original.relation ?? null)) return null;
+      cursor = step.before;
+    }
+    return stillCreditFor(current, fresh, show) ? fresh : null;
+  }
+
   // A read-only barrier must not enqueue work or change the typing generation.
   async function settled() {
     for (;;) {
@@ -732,7 +763,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const headNow = () => ({ document, revision, digest });
   const recordingBasis = () => {
     const state = live ? readLive() : read();
-    if (!state.writable || blocked() || restoreLock || sortingOwner) return null;
+    if (!state.writable || state.unstorable || blocked() || restoreLock || sortingOwner) return null;
     const head = live?.recordingHead?.() ?? (live ? state : headNow());
     return { projectId, document: latest(), revision: head.revision, digest: head.digest, liveSequence: head.liveSequence,
       accessEpoch: live?.accessEpoch?.() ?? 0 };
@@ -2396,6 +2427,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     /** Typed text replaces `before` with `after` in one narration row. */
     edit(rowId, before, after, { typing = false, paint = false, caret, originalFocus, splitOffsets = [] } = {}) {
+      // An unstorable live head has no saved basis for a preview. Refuse the
+      // edit so the ordinary typing recovery keeps the whole draft to copy.
+      const liveState = live?.state();
+      if (liveState?.unstorable) return Promise.resolve({ ok: false, message: liveState.message });
       if (recordingRequired(rowId)) {
         const row = latest().activeDraft.blocks.find(row => row.id === rowId);
         if (!recordingHold.read() && !(row?.type === "narration" && row.state === "active" && !row.plainDirection && row.text === before ||
@@ -2457,6 +2492,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      */
     captureSelection(target) { return captureQueuedTarget(target, captureSelection); },
     cardTypeBasis,
+    stillCreditBasis,
     resetCardTypeTyping() { typingTransitions = new WeakMap(); },
     captureReselect, previewReselect, cancelReselect,
     captureQuoteTarget(target) {
@@ -3248,7 +3284,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // The menu submits an immutable selection intent, not pre-resolved token
       // IDs. Copy its inputs before entering the queue, including the range.
       const renameIntent = command?.kind === "rename_card_intent" ? structuredClone(command) : null;
-      const cardIntent = ["stash_card_intent", "stash_quote_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent"].includes(command?.kind)
+      const cardIntent = ["stash_card_intent", "stash_quote_intent", "stash_insert_intent", "camera_framing_intent", "camera_type_intent", "graphic_delete_intent", "still_credit_intent"].includes(command?.kind)
         ? structuredClone(command) : null;
       const tableIntent = command?.kind === "table_intent" ? structuredClone(command.intent) : null;
       const lowerThirdAction = command?.kind === "lower_third_action";
@@ -3275,6 +3311,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
         if (command.kind === "replace_research_clip") return refuse("Open Change type to review this shot replacement.");
+        if (command.kind === "set_research_still_credit") return refuse("Choose the current Research still credit control.");
         if (cardIntent) {
           if (!await (live && cardIntent.kind === "stash_quote_intent" ? takeSettledHead() : acknowledged()) || !read().writable || blocked())
             return refuse("Finish saving the script before editing this card.");
@@ -3320,6 +3357,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             edit = cameraFramingFor(before, cardIntent.basis, cardIntent.framing);
           else if (cardIntent.kind === "camera_type_intent" && cardIntent.basis?.rowId === rowId)
             edit = cameraTypeFor(before, cardIntent.basis, cardIntent.visualType, newId);
+          else if (cardIntent.kind === "still_credit_intent" && cardIntent.basis?.rowId === rowId)
+            edit = stillCreditFor(before, cardIntent.basis, cardIntent.show);
           if (!edit) return refuse("This card or destination changed. Choose it again.");
           let next;
           try {
@@ -3330,6 +3369,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (blocked() || !read().writable) return refuse("The script is no longer writable.");
           if (cardIntent.kind === "graphic_delete_intent" && (next.id !== before.id || same(next, before)))
             return refuse("This graphic was not deleted.");
+          if (cardIntent.kind === "still_credit_intent" && (next.id !== before.id || same(next, before)))
+            return refuse("The still credit choice did not change.");
           commit({ document: before, label, focus }, next);
           if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
           return { ok: true, focus, undoToken: undoEpoch };

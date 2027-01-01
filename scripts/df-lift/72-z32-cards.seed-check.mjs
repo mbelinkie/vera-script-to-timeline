@@ -53,8 +53,8 @@ async function assertCards(next, expected, viewport, viewer = false) {
       // standalone Hold field may be wired when its saved timing permits.
       inert: !el.hasAttribute("aria-disabled") && el.tabIndex === 0 &&
         // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
-        [...el.querySelectorAll("button:not([data-vmore]):not([data-reselect]),input:not([data-holdin]),select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
-        [...el.querySelectorAll("input")].every(node => !node.disabled && node.readOnly === node.hasAttribute("data-z32-unwired")) &&
+        [...el.querySelectorAll("button:not([data-vmore]):not([data-reselect]),input:not([data-holdin]):not([data-still-credit]),select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
+        [...el.querySelectorAll("input:not([data-still-credit])")].every(node => !node.disabled && node.readOnly === node.hasAttribute("data-z32-unwired")) &&
         [...el.querySelectorAll("button")].every(node => node.type === "button") &&
         !el.querySelector("[contenteditable],img,[href],[src]"),
       viewerStill: viewer && attr("kind") === "still" && attr("placement") !== "standalone"

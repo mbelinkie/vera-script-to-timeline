@@ -14,6 +14,7 @@ import { boundPrimaryFixture, researchCandidate } from "../../contracts/test/iss
 import { accountFixture } from "./account-fixture.js";
 import { caret, narration, opened, prose, status, studio, type Fixture, type Studio } from "./next-live-studio.js";
 
+import { creditStill } from "./research-still-credit-fixture.js";
 import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
 
 // Optional evidence uses the very same mounted account journeys as the tests.
@@ -456,6 +457,143 @@ it("#2226 Stash moves the exact clip out and Place returns it, with reload and o
   });
 }, 120_000);
 
+it("#2519 the first credit label click after typing saves the same still and Undo keeps the words", async () => {
+  await withClip(async ({ h, rows, open }) => {
+    const rowId = rows[0]!, before = await saved(h);
+    const document = structuredClone(before.document), row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Missing row");
+    const slot = row.primaryVisualSequence!.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing still slot");
+    slot.payload = creditStill(slot.payload.payloadId);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, {
+      expectedRevision: before.revision, clientMutationId: randomUUID(), document,
+    });
+    const page = await openCard(open, "editor");
+    const card = page.locator(`[data-z32-row="${rowId}"][data-z32-occurrence="${slot.id}"]`);
+    const label = card.locator(".z32-still-credit");
+    const checkbox = label.getByRole("checkbox");
+    await label.waitFor();
+    expect(await checkbox.isChecked()).toBe(false);
+    const currentRow = async () => {
+      const found = (await saved(h)).document.activeDraft.blocks.find(item => item.id === rowId);
+      if (found?.type !== "narration") throw new Error("Missing saved narration");
+      return found;
+    };
+    await caret(page, rowId, row.text.length);
+    await page.keyboard.type(" today");
+    await expect.poll(async () => (await currentRow()).text, poll).toBe(row.text + " today");
+    const typed = await saved(h), typedRow = await currentRow();
+    expect(await page.locator(`[data-prose="${rowId}"]`).evaluate(el => el === el.ownerDocument.activeElement)).toBe(true);
+    // A real label click, with time for blur reconciliation between down and up.
+    // Do not retry the gesture or click a replacement checkbox.
+    await label.click({ delay: 150 });
+    await expect.poll(async () => (await currentRow()).primaryVisualSequence?.slots[0], poll)
+      .toMatchObject({ id: slot.id, payload: { ...slot.payload, showResearchStillCredit: true } });
+    await expect.poll(async () => (await saved(h)).revision, poll).toBe(typed.revision + 1);
+    expect((await currentRow()).tokens).toEqual(typedRow.tokens);
+    await expect.poll(() => checkbox.isChecked(), poll).toBe(true);
+    await undo(page);
+    await expect.poll(async () => (await currentRow()).primaryVisualSequence?.slots, poll)
+      .toEqual(typedRow.primaryVisualSequence?.slots);
+    expect((await currentRow()).text).toBe(typedRow.text);
+    expect((await saved(h)).revision).toBe(typed.revision + 2);
+  });
+}, 120_000);
+
+it("#2519 a Research still credit saves, reloads, turns off and undoes once", async () => {
+  await withClip(async ({ h, rows, open }) => {
+    const rowId = rows[0]!, before = await saved(h);
+    const document = structuredClone(before.document), row = document.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Missing row");
+    const slot = row.primaryVisualSequence!.slots[0];
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing visual");
+    const payload = slot.payload = creditStill(slot.payload.payloadId);
+    const waiting = { slotId: randomUUID(), version: 1,
+      payload: { ...structuredClone(payload), payloadId: randomUUID() } };
+    row.unattachedVisuals = [waiting];
+    const blankRow = narration("Still without credit"), plainRow = narration("Ordinary still");
+    const blankSlot = blankRow.primaryVisualSequence!.slots[0]!;
+    const plainSlot = plainRow.primaryVisualSequence!.slots[0]!;
+    if (blankSlot.kind !== "content" || plainSlot.kind !== "content") throw new Error("Missing fixture slot");
+    const { credit, ...noCredit } = creditStill().researchStill;
+    expect(credit).toBe("Synthetic archive");
+    blankSlot.payload = { ...creditStill(), researchStill: noCredit };
+    const { researchStill, ...plain } = creditStill();
+    expect(researchStill.credit).toBe("Synthetic archive");
+    plainSlot.payload = plain;
+    document.activeDraft.blocks.push(blankRow, plainRow);
+    expect(validateScriptDocumentV2(document).valid).toBe(true);
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: before.revision, clientMutationId: randomUUID(), document });
+    const seeded = await saved(h);
+    const current = clip(h, rowId);
+    const page = await openCard(open, "editor");
+    const card = page.locator(`[data-z32-row="${rowId}"][data-z32-occurrence="${slot.id}"][data-z32-kind="still"]`);
+    await card.waitFor();
+    const checkbox = card.getByRole("checkbox", { name: "Show credit on screen", exact: true });
+    await expect.poll(() => checkbox.count()).toBe(1);
+    expect(await checkbox.isEnabled()).toBe(true);
+    expect(await checkbox.isChecked()).toBe(false);
+    const waitingCheckbox = page.locator(`[data-z32-occurrence="${waiting.slotId}"]`)
+      .getByRole("checkbox", { name: "Show credit on screen", exact: true });
+    const blank = page.locator(`[data-z32-occurrence="${blankSlot.id}"]`)
+      .getByRole("checkbox", { name: "Show credit on screen", exact: true });
+    await blank.waitFor();
+    expect(await blank.isDisabled()).toBe(true);
+    expect(await blank.isChecked()).toBe(false);
+    const ordinary = page.locator(`[data-z32-occurrence="${plainSlot.id}"]`);
+    await ordinary.waitFor();
+    expect(await ordinary.getByRole("checkbox", { name: "Show credit on screen" }).count()).toBe(0);
+    expect(await waitingCheckbox.isChecked()).toBe(false);
+    await checkbox.press("Space");
+    await expect.poll(current, poll).toMatchObject({ payload: { ...payload, showResearchStillCredit: true } });
+    await expect.poll(async () => (await saved(h)).revision, poll).toBe(seeded.revision + 1);
+    await reload(page);
+    expect(await checkbox.isChecked()).toBe(true);
+    await checkbox.uncheck();
+    await expect.poll(current, poll).toMatchObject({ payload: { ...payload, showResearchStillCredit: false } });
+    await expect.poll(async () => (await saved(h)).revision, poll).toBe(seeded.revision + 2);
+    await undo(page);
+    await expect.poll(current, poll).toMatchObject({ payload: { ...payload, showResearchStillCredit: true } });
+    await expect.poll(() => checkbox.isChecked(), poll).toBe(true);
+    const final = await saved(h);
+    expect(final.revision).toBe(seeded.revision + 3);
+    const finalRow = final.document.activeDraft.blocks.find(item => item.id === rowId);
+    if (finalRow?.type !== "narration") throw new Error("Missing saved row");
+    expect(finalRow).toMatchObject({ text: row.text, tokens: row.tokens, unattachedVisuals: [waiting] });
+    expect(await waitingCheckbox.isChecked()).toBe(false);
+    await waitingCheckbox.check();
+    const expectedWaiting = { ...waiting, version: waiting.version + 1,
+      payload: { ...waiting.payload, showResearchStillCredit: true } };
+    const waitingSaved = async () => {
+      const item = (await saved(h)).document.activeDraft.blocks.find(item => item.id === rowId);
+      return item?.type === "narration" ? item.unattachedVisuals : undefined;
+    };
+    await expect.poll(waitingSaved, poll).toEqual([expectedWaiting]);
+    expect(await current()).toEqual({ ...slot, payload: { ...payload, showResearchStillCredit: true } });
+    const enabled = await saved(h);
+    expect(enabled.revision).toBe(final.revision + 1);
+    const command = { kind: "set_research_still_credit", blockId: rowId,
+      slotId: waiting.slotId, payloadId: waiting.payload.payloadId, show: false };
+    const lease = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const post = (who: string, expectedSequenceVersion: number) => h.request("/authoring/command", who, {
+      method: "POST", headers: { "content-type": "application/json", "x-vera-write-session": lease },
+      body: JSON.stringify({ document: enabled.document, command, expectedSequenceVersion }),
+    });
+    const stale = await post("editor", finalRow.primaryVisualSequence!.version);
+    expect(await stale.json()).toMatchObject({ ok: false, diagnostics: [{ code: "SEQUENCE_VERSION_STALE" }] });
+    const viewer = await openCard(open, "viewer");
+    const viewerCard = viewer.locator(`[data-z32-occurrence="${waiting.slotId}"]`);
+    await viewerCard.waitFor();
+    expect(await viewerCard.getByRole("checkbox", { name: "Show credit on screen", exact: true }).count()).toBe(0);
+    const denied = await post("viewer", finalRow.primaryVisualSequence!.version + 1);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toMatchObject({ error: "action_not_allowed" });
+    expect(await saved(h)).toEqual(enabled);
+    await undo(page);
+    await expect.poll(waitingSaved, poll).toEqual([waiting]);
+    expect((await saved(h)).revision).toBe(enabled.revision + 1);
+  });
+}, 120_000);
 it("#2343 a Research still on words is stashed and placed again with its Research record, reload and one Undo", async () => {
   await withClip(async ({ h, rows, open }) => {
     const rowId = rows[0]!, destinationId = rows.at(-1)!, before = await saved(h);

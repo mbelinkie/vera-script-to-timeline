@@ -4,7 +4,7 @@ import { chromium, type Browser, type Page } from "playwright";
 import { PNG } from "pngjs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { recordedScript, type RecordedState } from "./presenter-recording-fixture.js";
-import { narration } from "./next-live-studio.js";
+import { continueRecordedEdit, narration } from "./next-live-studio.js";
 
 // #1929: the Recording list in the real page, on really saved scripts and recordings.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
@@ -220,6 +220,7 @@ it("follows an edit once it is saved, and keeps the reader's filter, selection a
       document.getSelection()!.setPosition(last, offset);
     });
     await page.keyboard.type(" quietly");
+    await continueRecordedEdit(page);
     await expect.poll(() => page.locator("[data-rec-btn]").innerText(), { timeout: 10_000 }).toMatch(/12/u);
     expect(await page.locator(".z75-count").innerText()).toBe("7 of 12");
     expect((await shown(page)).at(-1)).toMatch(/“Three stations quietly recorded the tide during the same hour\.”/u);
