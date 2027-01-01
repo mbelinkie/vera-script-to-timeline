@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   type BuildRequestEmail, AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService, ProjectBuildStatusService,
 } from "@vera/project-builds";
+import { EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
 import type { OverlayEventV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { sha256 } from "@vera/project-documents";
 import type { Locator, Page } from "playwright";
@@ -314,7 +315,7 @@ it.each(["quote", "table"] as const)("shows the unavailable background message f
       timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(row, 1) }, end: { kind: "audible_word_end", anchor: { ...wordAnchor(row, 4), affinity: "after" } } },
       ...(kind === "quote" ? { quoteBox: { researchQuoteId: randomUUID(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4",
         italicSpan: null, templateRevision: sha256("quote"), backgroundPayloadId: randomUUID() } } : {
-        table: { templateRevision: sha256("table"), values: { title: "Harbor schedule", tableData: [["Time"], ["Noon"]],
+        table: { templateRevision: EV24_TABLE_SETTING_HASH, values: { title: "Harbor schedule", tableData: [["Time"], ["Noon"]],
           layout: "auto", highlightRows: [], tableTextSize: 60, shrinkToFit: false } } satisfies NonNullable<OverlayEventV2["table"]>,
       }),
       backgroundEffect: { enabled: true, blur: .015, darken: .4 } });
