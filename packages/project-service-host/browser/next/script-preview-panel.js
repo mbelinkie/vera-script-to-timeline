@@ -80,7 +80,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     if (!response.ok) throw new Error("Countdown artwork unavailable");
     return response.blob();
   } });
-  const player = createPreviewPlayer({ host: picture, media, fetchSound: media.fetchSound, onChange: changed, onFrame: frame => graphics.show(frame),
+  const player = createPreviewPlayer({ host: picture, media, fetchSound: media.fetchSound, onChange: changed, onFrame: frame => { graphics.show(frame); articleNoticeAt(frame); },
     createContext: () => audio ??= new view.AudioContext({ sampleRate: 48000, latencyHint: "interactive" }) });
 
   // ---- what is on screen
@@ -91,6 +91,12 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   const rate = () => plan.frameRate.numerator / plan.frameRate.denominator;
   const currentRow = () => waiting ?? player.state().rowId ?? chosen;
   function set(element, name, value) { if (element.getAttribute(name) !== value) element.setAttribute(name, value); }
+  let shownArticleNotice = "";
+  function articleNoticeAt(frame) {
+    const shot = plan?.shots.find(item => item.startFrame <= frame && frame < item.endFrame);
+    const notice = plan?.pictures.find(picture => picture.id === shot?.pictureId)?.articleNotice ?? "";
+    if (shownArticleNotice !== notice) { shownArticleNotice = notice; draw(); }
+  }
   function draw() {
     if (closed) return;
     const state = player.state(), empty = !plan?.durationFrames, active = busy();
@@ -104,7 +110,8 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     const preparing = preparation(), relevant = preparing.find(item => item.rowId === currentRow());
     const text = problem ?? (pendingGap() || heldPlay ? gettingClipReady :
       relevant?.status === "failed" ? clipNeedsFootage : null) ?? (!plan ? messages.loading : empty ? messages.empty : (silent ? null : state.soundProblem) ?? mediaProblem ?? "");
-    if (note.textContent !== text) note.textContent = text;
+    const notice = [text, shownArticleNotice].filter(Boolean).join(" ");
+    if (note.textContent !== notice) note.textContent = notice;
     drawTime(state);
     const row = empty ? null : currentRow(), mark = `${row}\n${state.status === "playing"}`;
     if (mark !== shownRow) { shownRow = mark; onRow(row, state.status === "playing"); }

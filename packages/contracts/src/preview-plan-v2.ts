@@ -28,6 +28,7 @@ import {
 } from "./row-audio-music.js";
 import { youtubeNarrationCoverageV2, youtubePresentationModeV2 } from "./authoring-v2-youtube-presentation.js";
 import { planYouTubeNarrationTiming, youtubeVisibleRanges, type YouTubeNarrationPlan } from "./youtube-narration-timing.js";
+import { planPreviewArticleShot, type ArticleShotPlan } from "./article-presentation-timing.js";
 import { countdownPlacementV2 } from "./wall-countdown-v2.js";
 
 /** The project default pace (packages/project-documents/src/model.ts), used only when no valid pace is supplied. */
@@ -115,6 +116,10 @@ export interface PreviewPictureV2 extends Entry {
   framingPolicy?: "contain" | "cover" | "native";
   /** Stills only: the slow zoom the build gives this picture, from its first frame to its last. */
   zoom?: { start: PreviewZoomV2; end: PreviewZoomV2 };
+  /** Saved article moves on the preview clock, never Build evidence. */
+  article?: ArticleShotPlan;
+  /** A saved article whose moves could not be resolved remains a still. */
+  articleNotice?: string;
   onCamera?: { framing: "wide" | "tight"; takeId: string | null };
   /** Clips only. Frames count at `frameRate`, which is null when the clip's own rate is unknown. */
   clip?: { sourceInFrame: number; sourceOutFrame: number | null; frameRate: RationalRate | null };
@@ -136,7 +141,7 @@ export interface PreviewShotV2 extends FrameRangeV2 {
 
 export type PreviewGraphicV2 = Entry & { name: string; status: "available" | "missing"; card: string | null } & (
   | { kind: "lower_third"; lines: [string, string]; values: LowerThirdV2["values"] }
-  | { kind: "quote_box"; quote: string; speaker: string; speakerTitle: string; citation: string; italicSpan: QuoteBoxV2["italicSpan"]; backgroundEffect?: OverlayEventV2["backgroundEffect"] }
+  | { kind: "quote_box"; quote: string; speaker: string; speakerTitle: string; citation: string; italicSpan: QuoteBoxV2["italicSpan"]; templateProjectRevisionId?: string; backgroundEffect?: OverlayEventV2["backgroundEffect"] }
   | { kind: "table"; table: TableV2["values"]; highlightFrame: number | null; backgroundEffect?: OverlayEventV2["backgroundEffect"] }
   | { kind: "photo_credit"; text: string; pictureId: string }
   | { kind: "countdown"; assetRange: FrameRangeV2; pictureId: string });
@@ -385,6 +390,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   const media = new Map((input.media ?? []).map((item) => [item.mediaReferenceId, item.status]));
   const descriptors = new Map((input.sourceDescriptors ?? []).map((item) => [item.payloadId, item]));
   const pictures: PreviewPictureV2[] = [];
+  const articlePayloads = new Map<string, Payload>();
   const graphics: PreviewGraphicV2[] = [];
   const sounds: PreviewSoundV2[] = [];
   const unplaced: PreviewUnplacedV2[] = [];
@@ -420,6 +426,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         card: status === "offline" ? `Media offline: ${name}` : null });
     }
     pictures.push(picture);
+    if (payload.articlePresentation) articlePayloads.set(picture.id, payload);
     const credit = "showResearchStillCredit" in payload && payload.showResearchStillCredit === true
       ? (payload as NarratedVisualPayloadV2).researchStill?.credit?.trim() : undefined;
     if (credit) credits.set(entry.id, credit);
@@ -676,7 +683,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
         graphics.push({ ...shown(!lines.some((line) => line.trim()), "no text yet"), kind: "lower_third", lines, values: lowerThird.values });
       } else if (quoteBox) {
         graphics.push({ ...shown(!quoteBox.displayText.trim(), "no quote yet"), kind: "quote_box", quote: quoteBox.displayText, speaker: quoteBox.speakerName,
-          speakerTitle: quoteBox.speakerTitle, citation: quoteBox.citationText, italicSpan: quoteBox.italicSpan, ...(overlay.backgroundEffect && { backgroundEffect: structuredClone(overlay.backgroundEffect) }) });
+          speakerTitle: quoteBox.speakerTitle, citation: quoteBox.citationText, italicSpan: quoteBox.italicSpan, ...(quoteBox.templateProjectRevisionId !== undefined && { templateProjectRevisionId: quoteBox.templateProjectRevisionId }), ...(overlay.backgroundEffect && { backgroundEffect: structuredClone(overlay.backgroundEffect) }) });
       } else if (table) {
         const word = table.values.highlightWord ? times.get(table.values.highlightWord.tokenId) : undefined;
         graphics.push({ ...shown(!table.values.tableData.flat().some((cell) => cell.trim()), "no rows yet"), kind: "table", table: table.values,
@@ -762,6 +769,26 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   }
 
   const shots = flattenShots(pictures, planned.map(({ row }) => row), frameRate);
+  for (const picture of pictures) {
+    const payload = articlePayloads.get(picture.id);
+    if (!payload) continue;
+    const owner = byRow.get(picture.rowId);
+    const visible = shots.filter(shot => shot.pictureId === picture.id);
+    const article = planPreviewArticleShot({
+      payload, row: owner?.block.type === "narration" ? owner.block : undefined,
+      words: owner?.row.words ?? [], picture: { startFrame: picture.startFrame, endFrame: picture.endFrame },
+      rowRange: owner?.row ?? picture, frameRate,
+      interrupted: visible.length !== 1 || visible[0]?.startFrame !== picture.startFrame || visible[0]?.endFrame !== picture.endFrame,
+    });
+    if (typeof article === "string") {
+      picture.articleNotice = article;
+      owner?.row.notices.push(article);
+    } else picture.article = article;
+  }
+  // Adjacent occurrences can share source pixels but not the article clock or raster request.
+  for (const [index, shot] of shots.entries()) {
+    if (articlePayloads.has(shot.pictureId ?? "") || articlePayloads.has(shots[index - 1]?.pictureId ?? "")) shot.continuesPrevious = false;
+  }
   for (const shot of shots) {
     const text = shot.pictureId ? credits.get(shot.pictureId) : undefined;
     if (text) graphics.push({ id: `credit:${shot.pictureId}:${shot.pictureOffsetFrames}`, rowId: shot.rowId, startFrame: shot.startFrame, endFrame: shot.endFrame,

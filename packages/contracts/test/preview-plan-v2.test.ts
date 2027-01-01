@@ -427,6 +427,10 @@ describe("preview plan for an unfinished script", () => {
     const last = plan.rows.at(-1)!;
     expect(plan.graphics.find((item) => item.kind === "quote_box")).toMatchObject({ quote: "It rang twice.", speaker: "Ada", speakerTitle: "Keeper", citation: "Log, p. 4", startFrame: last.startFrame });
     expect(plan.graphics.find((item) => item.kind === "quote_box")?.backgroundEffect).toEqual(quote.backgroundEffect);
+    expect(plan.graphics.find((item) => item.kind === "quote_box")).not.toHaveProperty("templateProjectRevisionId");
+    const templateProjectRevisionId = id();
+    Object.assign(quote.quoteBox, { templateProjectRevisionId });
+    expect(buildPreviewPlanV2(input).graphics.find((item) => item.kind === "quote_box")).toMatchObject({ templateProjectRevisionId });
     expect(plan.graphics.find((item) => item.kind === "table")).toMatchObject({ table: { title: "Tides" }, backgroundEffect: table.backgroundEffect, highlightFrame: last.words[3]!.startFrame });
     // The credit leaves when another picture covers the photo.
     expect(plan.graphics.filter((item) => item.kind === "photo_credit")).toEqual([expect.objectContaining({ text: "Photo: A. Keeper", startFrame: last.startFrame, endFrame: last.words[1]!.startFrame })]);
@@ -661,5 +665,72 @@ it("#2569 standalone Full produces one source sound over the gap, and unresolved
   expect(unresolved.sounds.filter(item => item.rowId === block.id)).toEqual([]);
   expect(unresolved.pictures.find(item => item.rowId === block.id)).toMatchObject({
     status: "missing", card: "Couldn’t get this clip ready. Open Footage to try again.",
+  });
+});
+
+describe("saved article moves in script preview", () => {
+  const setup = () => {
+    const id = freshIds(9500), row = narration(id, "The news is here again today", "row-1");
+    const hash = digest("article");
+    const source = { kind: "research_page_revision" as const, researchProjectId: id(), sourceId: id(),
+      pageId: id(), revision: 1, revisionHash: hash, captureId: id(), rasterDigest: hash, width: 1280, height: 4800 };
+    const payload: NarratedVisualPayloadV2 = {
+      kind: "visual", payloadId: id(), pictureKind: "capture", audioPolicy: "mute", sourceUsage: null, source,
+      articlePresentation: { captureId: source.captureId, captureVersion: hash, rasterDigest: hash,
+        frames: [
+          { id: id(), first: wordAnchor(row, 0), last: wordAnchor(row, 0), crop: { x: -100, y: 0, width: 1480 }, outgoing: "ease" },
+          { id: id(), first: wordAnchor(row, 3), last: wordAnchor(row, 5), crop: { x: 0, y: 4000, width: 960 }, outgoing: "ease" },
+        ], groups: [{ id: id(), on: wordAnchor(row, 1), off: wordAnchor(row, 3), fadeInSeconds: .3, fadeOutSeconds: .3,
+          boxes: [{ id: id(), x: 100, y: 4200, width: 150, height: 60 }] }] },
+    };
+    (row.primaryVisualSequence!.slots[0] as ContentSlot).payload = payload;
+    const document = documentOf(id, [row]);
+    const input: PreviewPlanInputV2 = { document, frameRate: { numerator: 25, denominator: 1 }, wordsPerMinute: 150, visualOnlyStillDurationMs: 4000 };
+    return { id, row, payload, input };
+  };
+  it("uses estimated and measured preview word onsets for the saved holds and fades", () => {
+    const { id, row, input } = setup();
+    for (const timing of [undefined, [narrate(row, id())]]) {
+      const plan = buildPreviewPlanV2({ ...input, ...(timing && { timing }) });
+      const picture = plan.pictures[0]!, words = plan.rows[0]!.words;
+      expect(picture.articleNotice).toBeUndefined();
+      expect(picture.zoom).toBeUndefined();
+      const article = picture.article!;
+      expect(article.recordRange).toEqual({ startFrame: picture.startFrame, endFrame: picture.endFrame });
+      expect(article.input.frames[0]!.hold.endSeconds).toBe((words[1]!.startFrame - picture.startFrame) / 25);
+      expect(article.input.frames[1]!.hold.startSeconds).toBe((words[3]!.startFrame - picture.startFrame) / 25);
+      expect(article.input.groups[0]!.onSeconds).toBe((words[1]!.startFrame - picture.startFrame) / 25);
+      expect(article.input.groups[0]!.offSeconds).toBe((words[3]!.startFrame - picture.startFrame) / 25);
+      expect(plan.rows[0]!.wordTiming).toBe(timing ? "measured" : "estimated");
+    }
+  });
+  it("keeps the article clock behind a quote graphic, but refuses a genuinely interrupted shot", () => {
+    const { id, row, input } = setup();
+    const before = buildPreviewPlanV2(input).pictures[0]!.article;
+    expect(before).toBeDefined();
+    const quoteBox = { researchQuoteId: id(), displayText: "The news is here", speakerName: "Ada", speakerTitle: "Reporter", citationText: "Log, p. 4",
+      italicSpan: null, templateRevision: digest("quote"), backgroundPayloadId: id() };
+    row.overlayEvents.push({ ...overlay(id, row, 1, 4), quoteBox, backgroundEffect: { enabled: true, blur: .015, darken: .4 } });
+    const withQuote = buildPreviewPlanV2(input);
+    expect(withQuote.pictures[0]!.article).toEqual(before);
+    expect(withQuote.graphics.find(graphic => graphic.kind === "quote_box")?.backgroundEffect?.enabled).toBe(true);
+    row.primaryVisualSequence!.slots.push(slotAt(id, row, 2, placeholder(id, "Cutaway"), baseId(row)), returnAt(id, row, 3));
+    const interrupted = buildPreviewPlanV2(input);
+    expect(interrupted.pictures[0]!.article).toBeUndefined();
+    expect(interrupted.pictures[0]!.articleNotice).toMatch(/uninterrupted/);
+  });
+  it("retains the still with a reason when a saved word is lost, and does not animate ordinary captures", () => {
+    const { id, payload, input } = setup();
+    payload.articlePresentation!.groups[0]!.on.tokenId = id();
+    const plan = buildPreviewPlanV2(input), picture = plan.pictures[0]!;
+    expect(picture.article).toBeUndefined();
+    expect(picture.articleNotice).toMatch(/word/i);
+    expect(plan.rows[0]!.notices).toContain(picture.articleNotice);
+    expect(picture.source).toEqual(payload.source);
+    expect(picture.status).toBe("unchecked");
+    delete payload.articlePresentation;
+    const ordinary = buildPreviewPlanV2(input).pictures[0]!;
+    expect(ordinary.article).toBeUndefined();
+    expect(ordinary.articleNotice).toBeUndefined();
   });
 });

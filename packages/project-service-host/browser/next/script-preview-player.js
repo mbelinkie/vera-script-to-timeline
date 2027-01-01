@@ -1,3 +1,4 @@
+import { paintArticleFrame } from "./article-presentation-player.js";
 import { graphicBackgroundAt } from "../../../contracts/browser/graphic-background-effect.js";
 // Plays a script preview plan (`preview-plan/v2`). Web Audio is the only clock: every picture follows the sound that is
 // being heard. No interface lives here; the panel calls play, pause and seek and is told what happened.
@@ -46,6 +47,18 @@ export function pictureZoomAt(picture, frame) {
   return { focusX: between(start.focusX, end.focusX), focusY: between(start.focusY, end.focusY), scale: 1 / between(1 / start.scale, 1 / end.scale) };
 }
 
+/** Paint the same article frame as the editor, on the programme's frame clock. */
+export function paintPreviewArticleAt(ctx, image, picture, frame) {
+  const article = picture?.article;
+  if (!ctx || !article || !Number.isSafeInteger(frame) || frame < article.recordRange.startFrame || frame >= article.recordRange.endFrame ||
+      image.naturalWidth !== article.raster.width || image.naturalHeight !== article.raster.height) return false;
+  const seconds = (frame - article.recordRange.startFrame) * article.frameRate.denominator / article.frameRate.numerator;
+  try {
+    paintArticleFrame(ctx, image, article.input, seconds, ctx.canvas.width, ctx.canvas.height);
+    return true;
+  } catch { return false; }
+}
+
 /** The plan's shots as pictures to put on screen, in seconds. Shots that carry straight on become one. */
 export function previewSegments(plan) {
   const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
@@ -71,7 +84,7 @@ function look(picture, shot, rate) {
   }
   const offset = shot.pictureOffsetFrames / rate;
   return { kind: picture.kind === "clip" ? "video" : "image", text: picture.name, offset,
-    key: JSON.stringify([picture.kind, picture.source, picture.mediaReferenceId, picture.framingPolicy ?? null]), inPoint: clipInPoint(picture, rate) };
+    key: JSON.stringify([picture.kind, picture.source, picture.mediaReferenceId, picture.framingPolicy ?? null, picture.article || picture.articleNotice ? picture.payloadId : null]), inPoint: clipInPoint(picture, rate) };
 }
 
 /** Seconds into the source where the picture begins. With the clip's own rate unknown, its frames are read at the project rate. */
@@ -189,11 +202,24 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   style(card, { display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box", padding: "6%", background: "#2a2f36", color: "#e8eaed",
     font: "600 15px/1.35 Inter, system-ui, sans-serif", textAlign: "center", overflowWrap: "anywhere" });
   const onCamera = silhouette(doc);
+  const articleCanvas = layer("canvas");
+  articleCanvas.className = "script-preview-article";
+  articleCanvas.width = 960;
+  articleCanvas.height = 540;
+  articleCanvas.setAttribute("aria-hidden", "true");
+  style(articleCanvas, { display: "none", objectFit: "contain", pointerEvents: "none" });
+  const articleContext = articleCanvas.getContext("2d");
+  let paintedArticle = null;
+  function hideArticle() {
+    if (!paintedArticle) return;
+    paintedArticle = null;
+    style(articleCanvas, { display: "none", zIndex: "0" });
+  }
   // Blurs what is under it. A blur on the picture itself would fade its edges into the black behind it.
   const backdrop = doc.createElement("div");
   backdrop.className = "script-preview-backdrop";
   style(backdrop, { position: "absolute", inset: "0", zIndex: "2", display: "none", pointerEvents: "none" });
-  stage.append(...videos, ...images, card, onCamera.element, backdrop);
+  stage.append(...videos, ...images, card, onCamera.element, articleCanvas, backdrop);
   show(card, "");
   host.append(stage);
 
@@ -393,6 +419,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   function show(element, text) {
     if (element === card && card.textContent !== text) card.textContent = text;
     if (shown === element) return;
+    hideArticle();
     if (shown) shown.style.zIndex = "0";
     element.style.zIndex = "1";
     shown = element;
@@ -421,7 +448,17 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (surface?.kind !== "image" || surface.element !== shown) return;
     const shot = plan.shots.find(item => item.startFrame <= frame && frame < item.endFrame);
     if (!shot) return;
-    const { element } = surface, zoom = pictureZoomAt(plan.pictures.find(item => item.id === shot.pictureId), frame);
+    const { element } = surface, picture = plan.pictures.find(item => item.id === shot.pictureId);
+    if (picture?.article) {
+      if (paintedArticle?.picture === picture && paintedArticle.element === element && paintedArticle.frame === frame) return;
+      if (paintPreviewArticleAt(articleContext, element, picture, frame)) {
+        paintedArticle = { picture, element, frame };
+        style(articleCanvas, { display: "block", zIndex: "1" });
+        return;
+      }
+    }
+    hideArticle();
+    const zoom = pictureZoomAt(picture, frame);
     let transform = "";
     if (zoom) {
       let x = 0, y = 0;
