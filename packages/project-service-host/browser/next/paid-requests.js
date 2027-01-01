@@ -185,6 +185,19 @@ export function readPaidRun(value) {
       item.state === "needs_language_confirmation" ? "language" : "running" };
 }
 
+/** The catalog's durable receipt for exactly this project/source/service. Never treat a bad read as absence. */
+export function readPaidJobLookup(value, sourceId) {
+  if (!record(value) || typeof value.blocksStart !== "boolean") throw new Error("Invalid paid job lookup");
+  const item = value.job;
+  if (item === null && !value.blocksStart) return { blocksStart: false, job: null };
+  if (!record(item) || !uuid(item.id) || item.catalogVideoId !== sourceId || !uuid(item.batchId) ||
+      item.status !== "ready" || !time(item.createdAt) || !["draft", "preflight", "needs_language_confirmation", "queued", "resolving", "acquiring",
+        "transcribing", "translating", "aligning", "uploading", "canceling", "ready_for_review", "blocked", "failed", "canceled"].includes(item.state)) {
+    throw new Error("Invalid paid job receipt");
+  }
+  return { blocksStart: value.blocksStart, job: { ...readPaidRun({ batch: { id: item.batchId }, items: [item] }), at: item.createdAt } };
+}
+
 /** A direct start, for someone the project lets start this service themselves. One submissionId never starts twice. */
 export function directStart({ service, source, provider, estimate, submissionId }) {
   return {
