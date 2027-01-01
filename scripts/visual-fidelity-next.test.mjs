@@ -62,7 +62,7 @@ test("#2476 Z41 base raster compositing is symmetric, scoped, geometry guarded a
             await assert.rejects(captureSide(page, region, side, viewport, async () => {
               throw new Error("injected settle failure");
             }), /injected settle failure/);
-            assert.deepEqual(await inline(), before);
+            assert.deepEqual(await inline(), before, "restored property and attribute after settle failure");
             // will-change: transform makes the footer a containing block for
             // fixed children. A changed action box must reject, not be hidden.
             await render(attribute, '<button data-fplace style="position:fixed;top:0;left:0">Add</button>');

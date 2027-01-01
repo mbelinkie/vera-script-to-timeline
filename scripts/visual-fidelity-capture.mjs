@@ -499,7 +499,11 @@ async function settleZ41Footer(page, region, selector, viewport, options) {
     const reset = () => {
       if (original) style.setProperty("will-change", original, priority);
       else style.removeProperty("will-change");
-      if (!hadStyle && style.length === 0) footer.removeAttribute("style");
+      if (!hadStyle && style.length === 0) {
+        // Flush Chromium’s pending CSSOM attribute serialization before removal.
+        footer.getAttribute("style");
+        footer.removeAttribute("style");
+      }
     };
     const before = geometry();
     try {
