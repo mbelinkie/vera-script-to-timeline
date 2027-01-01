@@ -1,9 +1,9 @@
 """Turn a script's Intro and Outro into the ordinary parts a Build makes (#2559).
 
-The show's files live in the host's private asset folder, never in this repository
-(docs/operations/intro-outro.md). Prep Media copies the ones a script uses into the
-project, then writes the Intro's two shots, the Outro's held ending, their Swish and
-their music into this build's copy of the script. The saved script never changes.
+The show's files live in the host's private asset folder, never in this repository.
+Prep Media copies the ones a script uses into the project, then writes the Intro's two
+shots, the Outro's held ending, their Swish and their music into this build's copy of
+the script. The saved script never changes.
 """
 
 from __future__ import annotations
