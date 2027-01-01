@@ -10,7 +10,7 @@ const ttlMs = 120_000;
 const maximumAdmissions = 512;
 
 function content(document: ScriptDocumentV2) {
-  const rest = { ...document };
+  const rest: Partial<ScriptDocumentV2> = { ...document };
   delete rest.liveHeadSequence;
   delete rest.liveStateVector;
   delete rest.liveContentHash;

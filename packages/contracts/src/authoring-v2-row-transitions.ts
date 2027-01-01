@@ -50,7 +50,7 @@ export function qualifiedTransitionRowShapeV2(row: Row): boolean {
 }
 
 /** If Full is the only structural problem, explain how to make this divider eligible. */
-export function fullSoundTransitionReasonV2(divider: { from?: Row; to: Row }, effect?: string): string | undefined {
+export function fullSoundTransitionReasonV2(divider: { from?: Row | undefined; to: Row }, effect?: string): string | undefined {
   const full = (row: Row) => row.type === "visual_only" && !row.additionalVisuals?.length &&
     row.payload.kind === "visual" && row.payload.pictureKind === "clip" && row.payload.audioPolicy === "full";
   const rows = divider.from ? [divider.from, divider.to] : [divider.to];
