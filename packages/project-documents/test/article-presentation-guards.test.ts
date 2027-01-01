@@ -198,6 +198,7 @@ it("preview reads the exact saved article even when its cues are stale, without 
   let after: DocumentView | Error = head, reads = 0, rasterReads = 0;
   const documents = {
     getVerifiedSecondaryTimingBasis: async (projectId: string, actor: typeof principal) => {
+      await Promise.resolve();
       assert.equal(projectId, f.projectId);
       assert.deepEqual(actor, principal);
       const result = reads++ % 2 === 0 ? head : after;
