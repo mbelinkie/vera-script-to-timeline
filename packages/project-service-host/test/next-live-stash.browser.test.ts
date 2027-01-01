@@ -1862,13 +1862,13 @@ it.each(["same row", "different row", "group", "stale before typing", "late refu
     const seedScope = async (projectId: string, actorId: string, documentId: string, text: string) => {
       await b.evaluate(scope => new Promise<void>((resolve, reject) => {
         const request = indexedDB.open("vera-authoring-waiting-edits");
-        request.onerror = () => reject(request.error);
+        request.onerror = () => reject(new Error(request.error?.message ?? "Could not open waiting edits database"));
         request.onsuccess = () => {
           const db = request.result, tx = db.transaction("edits", "readwrite");
           tx.objectStore("edits").put({ projectId: scope.projectId, actorId: scope.actorId, documentId: scope.documentId,
             id: crypto.randomUUID(), stamp: crypto.randomUUID(), refused: true, copyOnly: true, counted: true, items: [{ text: scope.text }] });
           tx.oncomplete = () => { db.close(); resolve(); };
-          tx.onabort = () => { db.close(); reject(tx.error); };
+          tx.onabort = () => { db.close(); reject(new Error(tx.error?.message ?? "Waiting edits transaction aborted")); };
         };
       }), { projectId, actorId, documentId, text });
     };
@@ -1905,14 +1905,19 @@ it.each(["same row", "different row", "group", "stale before typing", "late refu
       const actorId = h.actors.editor!.principalId, documentId = winner.document.id;
       const records = await b.evaluate(({ projectId, actorId, documentId }) => new Promise<unknown[]>((resolve, reject) => {
         const request = indexedDB.open("vera-authoring-waiting-edits");
-        request.onerror = () => reject(request.error);
+        request.onerror = () => reject(new Error(request.error?.message ?? "Could not open waiting edits database"));
         request.onsuccess = () => {
           const db = request.result, tx = db.transaction("edits", "readwrite"), store = tx.objectStore("edits");
           const read = store.getAll(IDBKeyRange.bound([projectId, actorId], [projectId, actorId, []]));
           read.onsuccess = () => store.put({ projectId, actorId, documentId: crypto.randomUUID(), id: crypto.randomUUID(),
             stamp: crypto.randomUUID(), refused: true, copyOnly: true, counted: true, items: [{ text: "OTHER-SCRIPT-2581" }] });
-          tx.oncomplete = () => { db.close(); resolve(read.result.filter(record => record.documentId === documentId)); };
-          tx.onabort = () => { db.close(); reject(tx.error); };
+          tx.oncomplete = () => {
+            db.close();
+            const records: unknown[] = read.result;
+            resolve(records.filter(record => typeof record === "object" && record !== null &&
+              "documentId" in record && record.documentId === documentId));
+          };
+          tx.onabort = () => { db.close(); reject(new Error(tx.error?.message ?? "Waiting edits transaction aborted")); };
         };
       }), { projectId: h.projectId, actorId, documentId });
       expect(records).toEqual([expect.objectContaining({ projectId: h.projectId, actorId, documentId,
