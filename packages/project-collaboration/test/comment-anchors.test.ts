@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, commentOperationCountV2, compactCommentStateV2, deserializeCommentStateV2, serializeCommentStateV2, type CommentAnchorCaptureV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
-import type { NarrationBlockV2 } from "@vera/contracts/v2";
+import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectCommentService, sha256 } from "@vera/project-documents";
 import { afterEach, expect, it, vi } from "vitest";
 
@@ -10,7 +10,7 @@ import { liveCommentAnchorResolver } from "../src/comment-anchors.js";
 import { captureLiveCommentAnchor, commentDocument } from "../src/comment-selection.js";
 import { ContributionEvidenceReader } from "../src/contribution-evidence.js";
 import { findDraftRowText } from "../src/tree.js";
-import { editRow, harness, link, narrationRow, settle } from "./helpers.js";
+import { editRow, harness, link, narrationRow, rowText, settle } from "./helpers.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -531,4 +531,37 @@ it("supports saved and live block, card and gap captures and preserves prior sav
   const view = await comments.getComments(h.projectId, h.viewer);
   expect(view.threads.map(({ attachment }) => attachment.anchor)).toEqual([anchors[0], ...anchors, ...anchors]);
   expect(view.threads.every(({ attachment }) => attachment.status === "attached")).toBe(true);
+});
+
+it("#1199 captures a deleted row's words again when Undo returns it before anything else was saved", async () => {
+  const h = await harness(["hello blue world", "elsewhere"], { materializeDelayMs: 60_000 });
+  const owner = await connect(h, h.owner), editor = await connect(h, h.editor);
+  const comments = service(h), rowId = h.rowIds[0]!;
+  const anchor = words(owner.client, rowId, "blue", "world");
+  await comments.applyOperation(h.projectId, h.viewer, request(0, create(await capture(owner.client, anchor))));
+  // A comment that the other person's edit has already detached stays detached.
+  const lost = words(owner.client, rowId, "hello", "hello");
+  await comments.applyOperation(h.projectId, h.viewer, request(1, create(await capture(owner.client, lost))));
+  const text = findDraftRowText(owner.client.doc, rowId)!;
+  owner.client.doc.transact(() => { text.delete(1, 1); text.insert(1, "e"); });
+  await settle(owner.connection, editor.connection);
+  const attachments = async () => (await comments.getComments(h.projectId, h.viewer)).threads.map(({ attachment }) => attachment);
+  expect((await attachments()).map(({ status }) => status)).toEqual(["attached", "stale"]);
+
+  editor.client.change(root => {
+    const { activeDraft } = (root as unknown as { document: ScriptDocumentV2 }).document;
+    activeDraft.blocks = activeDraft.blocks.filter(row => row.id !== rowId);
+  });
+  await settle(owner.connection, editor.connection);
+  editRow(owner.client, h.rowIds[1]!, value => value + " now");
+  await settle(owner.connection, editor.connection);
+  expect((await attachments()).map(({ status }) => status)).toEqual(["stale", "stale"]);
+  editor.client.undo();
+  await settle(owner.connection, editor.connection);
+  await h.collaboration.flush(h.projectId);
+  const returned = await attachments();
+  expect(returned.map(({ status }) => status)).toEqual(["attached", "stale"]);
+  expect(returned[0]).toEqual({ status: "attached", anchor, quotedText: "blue world", tokens: [
+    { id: anchor.startTokenId, value: "blue" }, { id: anchor.endTokenId, value: "world" }] });
+  expect(rowText(owner.client, h.rowIds[1]!)).toBe("elsewhere now");
 });

@@ -551,6 +551,34 @@ def test_prepared_png_rejects_incompatible_profile_rate_and_treatment(
         )
 
 
+@pytest.mark.parametrize(
+    ("size", "rate"),
+    [((1920, 1080), (30000, 1001)), ((3840, 2160), (24000, 1001))],
+)
+def test_extra_quote_background_motion_proof_is_specific_to_studio_2121(
+    tmp_path: Path, size: tuple[int, int], rate: tuple[int, int]
+) -> None:
+    source, binding, _ = _verified_png_case(tmp_path, 1600, 900, 150)
+    binding = replace(binding, timeline_width=size[0], timeline_height=size[1])
+    options: dict[str, Any] = {
+        "verified_asset": source,
+        "delivered_probe": _import_probe((1600, 900)),
+        "frame_rate": rate,
+    }
+    assert (
+        production_qualification(DEFAULT_IMAGE_MOTION, binding, "cover", **options)
+        is None
+    )
+    proof = production_qualification(
+        DEFAULT_IMAGE_MOTION, binding, "cover", quote_background=True, **options
+    )
+    assert proof is not None and proof.version == "21.2.1.7"
+    with pytest.raises(MotionRefusal, match="version"):
+        admit_motion(
+            DEFAULT_IMAGE_MOTION, binding, proof, framing="cover", version="21.2.0.6"
+        )
+
+
 def test_prepared_png_accepts_recomputed_derivative_provenance(
     tmp_path: Path,
 ) -> None:

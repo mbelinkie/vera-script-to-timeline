@@ -32,10 +32,10 @@ test("Z10 failed dot is red in the enrolled synthetic capture at both sizes, wit
         'export const currentProject = () => ({project: {title: "Harbor Lights Explainer"}, headerContext: {mode: "local", role: "producer"}});' });
       // Settings, and Sorting's way out through the Research switch (#2460), share these browser modules outside /next/.
       if (["/member-controls.js", "/spellcheck-dictionary-key.js", "/spellcheck-preference.js",
-        "/range-proposal.js", "/row-model.js", "/stash-actions.js", "/table-paste.js",
+        "/plain-research-card.js", "/range-proposal.js", "/row-model.js", "/stash-actions.js", "/table-paste.js",
         "/visual-only-actions.js", "/visual-selection.js"].includes(pathname)) return route.fulfill({ contentType: "text/javascript",
         body: await readFile(new URL(".." + pathname, next)) });
-      if (pathname === "/contracts/browser/authoring-v2-json.js") return route.fulfill({ contentType: "text/javascript",
+      if (["/contracts/browser/authoring-v2-json.js", "/contracts/browser/graphic-background-effect.js"].includes(pathname)) return route.fulfill({ contentType: "text/javascript",
         body: await readFile(new URL("../../.." + pathname, next)) });
       if (!/^\/next\/[a-zA-Z0-9_.-]+\.(js|css)$/u.test(pathname)) return route.abort();
       return route.fulfill({ contentType: pathname.endsWith(".js") ? "text/javascript" : "text/css",

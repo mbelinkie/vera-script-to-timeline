@@ -5,7 +5,7 @@ import { createResearchClient, ResearchReadError } from "@vera/contracts/researc
 import type { SqlPool } from "@vera/project-authorization";
 import { ResearchReadDeniedError, type ResearchAuthorizedReadPort } from "@vera/project-documents";
 import type { AuthoringResearchCatalog } from "./authoring.js";
-import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
+import { researchQuotePictureStore } from "./research-quote-picture-cache.js";
 
 export const RESEARCH_CREDENTIAL_PATH = "/internal/authoring/v1/credential";
 type SharedResearchCatalog = AuthoringResearchCatalog & Omit<ReturnType<typeof createResearchClient>, "setQuoteDisplayText">;
@@ -41,8 +41,9 @@ export function sharedResearchOrigin(value: string): string {
   return value;
 }
 
-export function createSharedResearchAccess(pool: SqlPool, url: string, secret: string) {
+export function createSharedResearchAccess(pool: SqlPool, url: string, secret: string, picturesRoot?: string) {
   const origin = sharedResearchOrigin(url);
+  const pictures = researchQuotePictureStore(picturesRoot);
   const unavailable = () => new ResearchReadError(503, "Private Research service is unavailable.");
   const denied = () => new ResearchReadError(403, "Research access was refused.");
   const generationFor = async (principal: PrincipalRef) => {
@@ -80,12 +81,15 @@ export function createSharedResearchAccess(pool: SqlPool, url: string, secret: s
       async quotePicture(projectId: string, quote: Parameters<typeof client.readQuotePicture>[1]) {
         const retained = await client.readQuotePicture(projectId, quote);
         if (!retained) return null;
-        await retainResearchQuotePicture(retained.picture, retained.bytes);
+        await pictures.retain(retained.picture, retained.bytes);
         return retained.picture;
       },
       quoteThumbnail: (projectId: string, quote: Parameters<typeof client.readQuotePicture>[1], signal?: AbortSignal) =>
         client.readQuotePicture(projectId, quote, true, signal),
-      retainedQuotePicture: readRetainedResearchQuotePicture,
+      async quotePassage(projectId: string, quote: Parameters<typeof client.readQuotePassage>[1]) {
+        return pictures.retainPassage(await client.readQuotePassage(projectId, quote));
+      },
+      retainedQuotePicture: pictures.read,
       clipAudioCredentials: { origin, currentBearer },
     };
   };

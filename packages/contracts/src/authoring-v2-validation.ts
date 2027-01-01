@@ -174,6 +174,8 @@ function validateDocumentV2(
     if (!researchClip || (payload.pictureKind !== "clip" && payload.pictureKind !== "unresolved_visual")) {
       report("", "YouTube presentation belongs to a Research footage placement.");
     }
+    // Narration anchor currency is reviewed at the exact occurrence, not here:
+    // a text/coverage edit or stash move must retain stale authored intent.
     for (const problem of youtubePresentationStaticProblemsV2(payload.youtubePresentation)) {
       report(problem.path, problem.message);
     }
@@ -705,6 +707,13 @@ function validateDocumentV2(
         pair.state === "active" && !possibleSurfaces.some((rows) => rowTransitionDividerV2(rows, pair.fromRowId, pair.toRowId))) {
       referenceProblem(pair.id, `/rowTransitions/${index}`);
     }
+  }
+  const introOutroKinds = new Set<string>();
+  for (const [index, item] of (document.introOutro ?? []).entries()) {
+    addId(item.id, `/introOutro/${index}/id`);
+    if (introOutroKinds.has(item.kind)) diagnostics.push({ code: "INTRO_OUTRO_DUPLICATE", message: "A script has one Intro and one Outro.",
+      jsonPath: `/introOutro/${index}`, entityId: item.id });
+    introOutroKinds.add(item.kind);
   }
   for (const [index, span] of (document.rowAudioSpans ?? []).entries()) {
     addId(span.id, `/rowAudioSpans/${index}/id`);

@@ -27,6 +27,7 @@ export type TimelineSelection = { readonly kind: TimelineKind; readonly id: stri
  * Holds are the actual camera holds, not connectors. Highlight overlap is legal.
  */
 export interface TimelineInput {
+  readonly clock?: "narration";
   readonly footage: SourceSpan;
   readonly use: SourceSpan;
   readonly words: readonly TimelineWord[];

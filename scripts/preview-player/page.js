@@ -4,7 +4,7 @@ import { createPreviewPlayer } from "/player.js";
 
 const { plan, expected } = await (await fetch("/plan.json")).json();
 const host = document.querySelector("#stage");
-const log = { sound: [], states: [] };
+const log = { sound: [], states: [], frame: null };
 
 const media = {
   picture: ({ picture }) => ({ url: `/media/${picture.mediaReferenceId}.${picture.kind === "clip" ? "mp4" : "jpg"}` }),
@@ -18,6 +18,7 @@ gain.gain.value = new URL(location).searchParams.has("sound") ? 1 : 0;
 tap.connect(gain).connect(context.destination);
 
 const player = createPreviewPlayer({ host, media, createContext: () => context, output: () => tap,
+  onFrame: frame => { log.frame = frame; },
   onChange: state => { log.states.push({ at: performance.now(), ...state }); if (log.states.length > 500) log.states.shift(); } });
 player.load(plan);
 

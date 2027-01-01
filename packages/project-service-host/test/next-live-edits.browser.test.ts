@@ -3,7 +3,9 @@ import { decodeMessage } from "@vera/project-collaboration";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
-import { caret, narration, opened, place, prose, savedTexts, shows, status, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
+import { caret, narration, opened, place, prose, savedTexts, shows, status, shareStudio, studio, texts, undoFocused, type Fixture } from "./next-live-studio.js";
+
+const sharedStudio = shareStudio();
 
 it("shows typing in another row, and in the same row keeps both people's words and carets", async () => {
   await studio(["one two three", "four five six"], async ({ h, rows, open }) => {
@@ -215,6 +217,85 @@ it("never removes the other person's words with Undo or Redo, however the row ca
     await shows(a, kept);
     await shows(b, kept);
     await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(kept);
+  });
+}, 90_000);
+
+it.each([false, true])("#2501 refuses Undo Join when a collaborator has continued the joined paragraph (delayed: %s)", async delayed => {
+  await studio(["first row", "second row"], async ({ h, rows, open }) => {
+    let hold = false;
+    const [a, b] = await Promise.all([open("owner", "", delayed ? page =>
+      page.routeWebSocket(/\/collaboration/u, socket => {
+        const server = socket.connectToServer();
+        const pending: (string | Buffer)[] = [];
+        server.onMessage(bytes => {
+          if (hold) pending.push(bytes);
+          else socket.send(bytes);
+        });
+        socket.onMessage(bytes => {
+          server.send(bytes);
+          if (hold && typeof bytes !== "string" && decodeMessage(bytes)?.type === "clientUpdate") {
+            hold = false;
+            for (const frame of pending) socket.send(frame);
+          }
+        });
+      }) : undefined), open("editor")]);
+    await caret(a, rows[1]!, 0);
+    await a.keyboard.press("Backspace");
+    const joined = "first row\nsecond row";
+    await shows(b, [joined]);
+    await a.locator('#next-frame[data-save="saved"]').waitFor();
+    hold = delayed;
+    await caret(b, rows[0]!, joined.length);
+    await b.keyboard.type(". BELL-76.");
+    const kept = [joined + ". BELL-76."];
+    await shows(a, delayed ? [joined] : kept);
+    await expect.poll(() => savedTexts(h)).toEqual(kept);
+    await a.keyboard.press("ControlOrMeta+z");
+    await shows(a, kept);
+    await expect.poll(() => status(a)).toBe("Undo Join to previous row could not be applied because the affected edit changed.");
+    await shows(b, kept);
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.activeDraft.blocks).toMatchObject([{ id: rows[0], text: kept[0] }]);
+  });
+}, 90_000);
+
+it.each(["Undo", "Redo"])("#2501 %s protects a collaborator's words in Stash", async direction => {
+  await studio(["first row", "second row"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    if (direction === "Undo") {
+      await caret(a, rows[0]!, 5);
+      await a.keyboard.press("Tab");
+      await shows(b, ["first", "row", "second row"]);
+    } else {
+      a.on("dialog", dialog => { void dialog.accept(); });
+      await rowMenu(a, rows[1]!, "delete");
+      await shows(b, ["first row"]);
+      await undoFocused(a);
+      await a.locator("[data-undo]").click();
+      await shows(b, ["first row", "second row"]);
+    }
+    const id = (await b.locator("#z20-script [data-prose]").nth(1).getAttribute("data-prose"))!;
+    const initial = direction === "Undo" ? "row" : "second row";
+    await caret(b, id, initial.length);
+    await b.keyboard.type(" by B");
+    await rowMenu(b, id, "stash");
+    const left = direction === "Undo" ? ["first", "second row"] : ["first row"];
+    await shows(a, left);
+    await a.keyboard.press(direction === "Undo" ? "ControlOrMeta+z" : "ControlOrMeta+Shift+z");
+    const action = direction === "Undo" ? "Undo Split into new row" : "Redo Delete row";
+    await expect.poll(() => status(a)).toBe(action + " could not be applied because the affected edit changed.");
+    await shows(b, left);
+    for (const [page, suffix] of [[a, " A"], [b, " B"]] as const) {
+      await caret(page, rows[0]!, left[0]!.length);
+      await page.keyboard.type(suffix);
+      left[0] += suffix;
+      await expect.poll(() => savedTexts(h), { timeout: 10_000 }).toEqual(left);
+      await shows(a, left);
+      await shows(b, left);
+    }
+    const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    expect(document.stashOutline).toMatchObject([{ rowId: id }]);
+    expect(document.stash?.flatMap(bundle => bundle.rows)).toMatchObject([{ id, text: initial + " by B" }]);
   });
 }, 90_000);
 
@@ -519,7 +600,7 @@ it("ends with one script after the host itself restarts while both people type",
 }, 90_000);
 
 it("lets a Viewer watch edits arrive and send none", async () => {
-  await studio(["one two", "three four"], async ({ h, rows, open }) => {
+  await sharedStudio(["one two", "three four"], async ({ h, rows, open }) => {
     const [a, viewer] = await Promise.all([open("owner"), open("viewer")]);
     expect(await viewer.locator("#z20-script [contenteditable]").count()).toBe(0);
     await caret(a, rows[0]!, 7);
@@ -535,7 +616,7 @@ it("lets a Viewer watch edits arrive and send none", async () => {
 }, 90_000);
 
 it("shows a divider's new row and a visual change without a reload", async () => {
-  await studio(["one two", "three four"], async ({ h, rows, open }) => {
+  await sharedStudio(["one two", "three four"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     // Add row from the divider.
     const gap = a.locator(`[data-z20-gap-from="${rows[0]!}"][data-z20-gap-to="${rows[1]!}"]`);
@@ -632,7 +713,7 @@ it("keeps the words someone was typing in a row the other person removes", async
 }, 90_000);
 
 it("leaves an open menu alone, then catches up when it closes", async () => {
-  await studio(["one two", "three four"], async ({ rows, open }) => {
+  await sharedStudio(["one two", "three four"], async ({ rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     await prose(b, rows[1]!).hover();
     await b.locator(`[data-rowmenu="${rows[1]!}"]`).click();
@@ -1067,7 +1148,7 @@ it("leaves someone where they went to write while another change was still being
 // #2251: a minimal browser red/green oracle, independent of the visual and
 // comment fixture below. On unwired main the click leaves the row unchanged.
 it("#2251 trailing selection really splits into the following row", async () => {
-  await studio(["one two three", "after row"], async ({ h, rows, open }) => {
+  await sharedStudio(["one two three", "after row"], async ({ h, rows, open }) => {
     const a = await open("owner");
     await caret(a, rows[0]!, 8, 13);
     await prose(a, rows[0]!).dispatchEvent("mouseup");
@@ -1082,7 +1163,7 @@ it("#2251 trailing selection really splits into the following row", async () => 
 // original token IDs and visuals. Moved comments retain their thread and quote;
 // automatic relocation of their highlight is deferred to #2391.
 it("#2251 splits selected words and joins either edge with stable anchors, Undo/Redo and reload", async () => {
-  await studio(["before row", "one two three four", "after row"], async ({ h, rows, open }) => {
+  await sharedStudio(["before row", "one two three four", "after row"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     const source = rows[1]!;
     const read = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks;

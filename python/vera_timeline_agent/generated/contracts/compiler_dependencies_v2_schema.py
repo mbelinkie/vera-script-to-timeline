@@ -900,6 +900,7 @@ class OccurrenceMediaResolutionV2(TypedDict):
     owner: OccurrenceOwnerV2
     mediaReferenceId: EntityId
     selectedPage: NotRequired[SelectedPageIdentityV2]
+    researchStill: NotRequired[script_document_v2_schema.ResearchStillSnapshotV2]
     sourceSnapshot: SourceSnapshot
     logicalSourceBounds: LogicalSourceBoundsV2
     sourceFrameMap: SourceFrameMapV1
@@ -979,7 +980,9 @@ class CompilerDependenciesV2(TypedDict):
     tracks: list[TrackV2]
     roles: TrackRolesV2
     narrationTimingMaps: list[NarrationTokenTimingMapV2]
-    missingResolveTransitions: NotRequired[list[Literal["Cross Dissolve", "Edge Wipe"]]]
+    missingResolveTransitions: NotRequired[
+        list[Literal["Cross Dissolve", "Edge Wipe", "Swish"]]
+    ]
     rowAudioLowAttenuationDb: NotRequired[float]
     rowAudioTreatment: NotRequired[RowAudioTreatmentV2]
     rowAudioDucking: NotRequired[Literal["speech-v1"]]
@@ -993,6 +996,7 @@ class CompilerDependenciesV2(TypedDict):
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     wallOfTextCountdown: NotRequired[WallOfTextCountdown]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
+    tableTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
     productionNotes: NotRequired[list[FrozenProductionNoteV2]]

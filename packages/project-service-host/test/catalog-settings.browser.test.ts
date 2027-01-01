@@ -48,14 +48,16 @@ function catalog(kind: Project["kind"] = "shared",
           import { createProjectSettings } from "/next/project-settings.js";
           import { attachSettingsGear } from "/next/project-settings-panel.js";
           const settings = createProjectSettings(${JSON.stringify({
-            projectId: project.id, actorId: ids[who], role: isProducer(who) ? "producer" : who, sharedCatalog,
+            projectId: project.id, actorId: ids[who], role: isProducer(who) ? "producer" : who, sharedCatalog, signedIn: sharedCatalog,
           })});
           attachSettingsGear(document.querySelector("#header"), settings, { title: "Synthetic", actorId: ${JSON.stringify(ids[who])} });
         </script>` }));
       await page.route(url => url.origin === origin &&
-        (["/member-controls.js", "/spellcheck-dictionary-key.js", "/spellcheck-preference.js"].includes(url.pathname) ||
+        (["/member-controls.js", "/spellcheck-dictionary-key.js", "/spellcheck-preference.js", "/plain-research-card.js"].includes(url.pathname) ||
           /^\/next\/[\w.-]+\.(?:js|css)$/u.test(url.pathname)),
         route => route.fulfill({ path: fileURLToPath(new URL("../browser" + new URL(route.request().url()).pathname, import.meta.url)) }));
+      await page.route(url => url.origin === origin && /^\/contracts\/browser\/[\w-]+\.js$/u.test(url.pathname),
+        route => route.fulfill({ path: fileURLToPath(new URL("../.." + new URL(route.request().url()).pathname, import.meta.url)) }));
       await page.route("**/authoring/projects/**", route => route.fulfill({ json: {
         project: { projectId: project.id, title: project.name, projectVersion: project.version }, members: [],
       } }));
@@ -103,6 +105,8 @@ function catalog(kind: Project["kind"] = "shared",
         await route.fulfill({ json: { ...project, currentUserRole: member(who).role } });
       });
       await page.route(url => url.pathname === rosterPath, route => route.fulfill({ json: roster }));
+      await page.route(url => url.pathname === "/api/projects/" + project.id + "/invitations",
+        route => isProducer(member(who).role) ? route.fulfill({ json: [] }) : reject(route, 403));
       await page.route(url => url.pathname === transferPath, async route => {
         const request = route.request();
         const body = request.postDataJSON() as Transfer;
@@ -430,6 +434,167 @@ it("#2254 distinguishes a normalized duplicate or owned phrase from a new keywor
     expect(await phrase.inputValue()).toBe("Barrier");
     expect(fake.rows).toHaveLength(200);
   } finally { await page.context().close(); }
+}, 30_000);
+
+type SavedAlias = KeywordPhrase & { id: string; normalizedPhrase: string; enabled: boolean; version: number };
+type SavedKeyword = { id: string; projectId: string; label: string; description?: string; enabled: boolean; version: number;
+  matchCount: number; sourceCount: number; aliases: SavedAlias[] };
+type KeywordChange = { label: string; description: string | null; enabled?: boolean; expectedKeywordVersion: number; idempotencyKey: string;
+  aliases: (KeywordPhrase & { enabled: boolean; id?: string; expectedAliasVersion?: number })[] };
+
+/** The catalog's keywords with their versions and counts, as Research serves them (#1170). */
+function savedKeywords() {
+  const rows: SavedKeyword[] = [], writes: { path: string; body: KeywordChange }[] = [], receipts = new Map<string, unknown>();
+  const counts = { updating: false, pendingSourceCount: 0, failedSourceCount: 0, notCurrentSourceCount: 0, countedSourceCount: 3 };
+  let lose = false;
+  const alias = (phrase: string, language = "mul", enabled = true): SavedAlias =>
+    ({ id: randomUUID(), phrase, language, normalizedPhrase: phrase.toLowerCase(), enabled, version: 1 });
+  const fake = catalog("shared", async (page, root, role) => {
+    const projectId = root.split("/").at(-1)!;
+    await page.route(origin + root + "/keywords", route => route.fulfill({ json: {
+      projectId, currentUserId: ids[role], keywordSetVersion: writes.length + 1, counts, phraseConflicts: [], suggestions: [], keywords: rows } }));
+    await page.route(url => url.pathname.startsWith(root + "/keywords/"), async route => {
+      const request = route.request(), [id, suffix] = new URL(request.url()).pathname.slice((root + "/keywords/").length).split("/");
+      const body = request.postDataJSON() as KeywordChange, row = rows.find(keyword => keyword.id === id)!;
+      writes.push({ path: suffix ?? "", body });
+      expect(request.method()).toBe("PATCH");
+      if (!isProducer(role)) return reject(route, 403);
+      const replay = receipts.get(body.idempotencyKey);
+      if (replay) return route.fulfill({ json: replay });
+      const known = body.aliases?.filter(entry => entry.id) ?? [];
+      if (body.expectedKeywordVersion !== row.version || suffix === "details" && (known.length !== row.aliases.length ||
+          known.some(entry => row.aliases.find(saved => saved.id === entry.id)?.version !== entry.expectedAliasVersion))) {
+        return route.fulfill({ status: 409, json: { error: { code: "stale_change", message: "stale", current: row } } });
+      }
+      if (suffix === "details") {
+        const before = row.label;
+        row.label = body.label;
+        if (body.description === null) delete row.description; else row.description = body.description;
+        row.aliases = body.aliases.map(({ phrase, language, enabled, id: own }) => ({ ...alias(phrase, language, enabled), ...(own && { id: own, version: 2 }) }));
+        const name = row.aliases.find(entry => entry.language === "mul" && entry.phrase === before)!;
+        Object.assign(name, { phrase: body.label, normalizedPhrase: body.label.toLowerCase() });
+      } else row.enabled = body.enabled!;
+      row.version += 1;
+      const reply = { projectId, keywordSetVersion: writes.length + 1, keyword: structuredClone(row) };
+      receipts.set(body.idempotencyKey, reply);
+      if (lose) { lose = false; return route.abort(); }
+      await route.fulfill({ json: reply });
+    });
+  });
+  return { ...fake, rows, writes, counts, alias, loseReply() { lose = true; },
+    seed(label: string, matchCount: number, extra: Partial<SavedKeyword> = {}, aliases: SavedAlias[] = []) {
+      const row = { id: randomUUID(), projectId: fake.project.id, label, enabled: true, version: 1, matchCount, sourceCount: matchCount ? 2 : 0, ...extra, aliases: [alias(label), ...aliases] };
+      rows.push(row);
+      return row;
+    } };
+}
+
+it("#1170 finds, filters and sorts keywords and shows how often each matches", async () => {
+  const fake = savedKeywords();
+  fake.seed("Breakwater", 4, { sourceCount: 1 });
+  fake.seed("Rip current", 12, { description: "Fast water leaving the shore" }, [fake.alias("resaca", "es")]);
+  fake.seed("Storm surge", 0);
+  fake.seed("Tide table", 9, { enabled: false });
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "script");
+    const row = keywords(page), list = row.getByRole("list", { name: "Keywords" });
+    const names = () => list.locator(".ps-kw-name").allTextContents();
+    await expect.poll(names).toEqual(["Breakwater", "Rip current", "Storm surge", "Tide tableDisabled"]);
+    expect(await list.locator(".ps-kw-count").allTextContents()).toEqual(["4 in 1 source", "12 in 2 sources", "No matches", "Not marked while disabled"]);
+    expect(await row.innerText()).toContain("4 keywords · 1 disabled");
+    await row.getByRole("combobox", { name: "Sort keywords" }).selectOption("most");
+    expect(await names()).toEqual(["Rip current", "Breakwater", "Storm surge", "Tide tableDisabled"]);
+    await row.getByRole("searchbox", { name: "Find keywords" }).fill("RESACA");
+    expect(await names()).toEqual(["Rip current"]);
+    expect(await row.innerText()).toContain("Showing 1 of 4 · matching “RESACA”");
+    await row.getByRole("combobox", { name: "Show keywords" }).selectOption("off");
+    expect(await row.innerText()).toContain("No keywords match “RESACA”.");
+    await row.getByRole("searchbox", { name: "Find keywords" }).fill("");
+    expect(await names()).toEqual(["Tide tableDisabled"]);
+    expect(await row.getByRole("combobox", { name: "Show keywords" }).locator("option").allTextContents()).toEqual(["All (4)", "Enabled (3)", "Disabled (1)"]);
+    Object.assign(fake.counts, { updating: true, pendingSourceCount: 2 });
+    await page.reload();
+    await section(page, "script");
+    await expect.poll(() => row.innerText()).toContain("Updating match counts across 2 sources.");
+    expect(await list.locator(".ps-kw-count").first().textContent()).toBe("4 · updating");
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#1170 edits a keyword's words and phrases, disables and restores it, and never saves twice", async () => {
+  const fake = savedKeywords();
+  const saved = fake.seed("Rip current", 12, {}, [fake.alias("resaca", "es"), fake.alias("undertow", "en")]);
+  const page = await fake.open("owner");
+  try {
+    await section(page, "script");
+    const row = keywords(page), open = row.getByRole("button", { name: "Edit Rip current" });
+    await open.click();
+    const form = row.getByRole("group", { name: "Edit “Rip current”" });
+    expect(await form.getByRole("textbox", { name: "Phrase 1" }).inputValue()).toBe("resaca");
+    await form.press("Escape");
+    await expect.poll(() => open.evaluate(node => node === document.activeElement)).toBe(true);
+    await open.click();
+    await form.getByRole("textbox", { name: "Phrase 2" }).fill("");
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    expect(await form.getByRole("alert").textContent()).toBe("A saved phrase can’t be empty. Disable it instead.");
+    await form.getByRole("textbox", { name: "Phrase 2" }).fill("undertow");
+    await form.getByRole("button", { name: "Disable phrase undertow" }).click();
+    expect(await form.getByRole("textbox", { name: "Phrase 2" }).isDisabled()).toBe(true);
+    await form.getByRole("textbox", { name: "Description · optional" }).fill("Fast water leaving the shore");
+    fake.loseReply();
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    await expect.poll(() => form.getByRole("alert").textContent()).toContain("catalog is unavailable");
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    await expect.poll(() => form.count()).toBe(0);
+    expect(fake.writes).toHaveLength(2);
+    expect(fake.writes[1]).toEqual(fake.writes[0]);
+    expect(saved.version).toBe(2);
+    expect(await row.getByRole("listitem").innerText()).toContain("Also matches: resaca (Spanish) · undertow (English) · disabled");
+    await expect.poll(() => row.locator(".ps-kw-status").textContent()).toBe("Saved “Rip current” with 2 phrases.");
+
+    await open.click();
+    await form.getByRole("button", { name: "Disable keyword" }).click();
+    const restore = row.getByRole("button", { name: "Restore Rip current" });
+    await restore.waitFor();
+    expect(saved.enabled).toBe(false);
+    await expect.poll(() => restore.evaluate(node => node === document.activeElement)).toBe(true);
+    await expect.poll(() => row.locator(".ps-kw-status").textContent()).toContain("Disabled “Rip current”.");
+    fake.loseReply();
+    await restore.click();
+    await expect.poll(() => row.locator(".ps-kw-status").textContent()).toBe("VERA checked, and that was saved.");
+    expect(saved.enabled).toBe(true);
+  } finally { await page.context().close(); }
+}, 30_000);
+
+it("#1170 keeps typed words when another Producer saves the same keyword first, and theirs where nothing was typed", async () => {
+  const fake = savedKeywords();
+  const saved = fake.seed("Rip current", 12, { description: "Old" });
+  const page = await fake.open("administrator");
+  try {
+    await section(page, "script");
+    const row = keywords(page);
+    await row.getByRole("button", { name: "Edit Rip current" }).click();
+    const form = row.getByRole("group", { name: "Edit “Rip current”" });
+    await form.getByRole("textbox", { name: "Description · optional" }).fill("Mine");
+    Object.assign(saved, { version: 2, description: "Theirs" });
+    saved.aliases.push(fake.alias("resaca", "es"));
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    await expect.poll(() => form.getByRole("alert").textContent()).toContain("Another Producer changed this keyword");
+    expect(await form.getByRole("textbox", { name: "Description · optional" }).inputValue()).toBe("Mine");
+    expect(await form.getByRole("textbox", { name: "Phrase 1" }).inputValue()).toBe("resaca");
+    await form.getByRole("button", { name: "Save keyword" }).click();
+    await expect.poll(() => form.count()).toBe(0);
+    expect(saved).toMatchObject({ description: "Mine", version: 3 });
+    expect(saved.aliases.map(({ phrase }) => phrase)).toEqual(["Rip current", "resaca"]);
+  } finally { await page.context().close(); }
+  for (const role of memberRoles) {
+    const reader = await fake.open(role);
+    try {
+      await section(reader, "script");
+      await expect.poll(() => keywords(reader).getByRole("listitem").innerText()).toContain("12 in 2 sources");
+      expect(await keywords(reader).getByRole("button").count()).toBe(0);
+    } finally { await reader.context().close(); }
+  }
 }, 30_000);
 
 it("#2254 lets non-Producers read keywords and refuses writes after a permission change", async () => {
@@ -923,7 +1088,9 @@ it.each([
     expect(await selector(page).getAttribute("data-unavailable-condition")).toBeNull();
     expect(await selector(page).getAttribute("data-unavailable-control")).toBeNull();
     await expect.poll(() => selector(page).inputValue()).toBe("approval_required");
-    expect(await row(page).innerText()).toContain("Job approvals are unavailable");
+    // Job approvals work now (#1170), but this host has no provider to approve a job for.
+    expect(await row(page).innerText()).toContain("Approval required: each job needs a Producer’s approval.");
+    expect(await row(page).innerText()).toContain("No provider is set up for " + name.toLowerCase() + " on this VERA host");
     let releaseSave!: () => void;
     const saveGate = new Promise<void>(resolve => { releaseSave = resolve; });
     const saveUrl = origin + "/api/projects/" + fake.project.id + suffix;
@@ -1506,4 +1673,103 @@ it("shows the confirmed rights basis to non-Producers without offering a write",
     } finally { await page.context().close(); }
   }
   expect(fake.writes).toEqual([]);
+}, 30_000);
+
+it("#2432 invites by email with a stable retry key, displays pending and changes roles by version", async () => {
+  const invitee = randomUUID(), invitationId = randomUUID();
+  const inviteWrites: { email: string; role: string; idempotencyKey: string; expiresInDays: number }[] = [];
+  const roleWrites: { role: string; expectedVersion: number }[] = [];
+  let invitation: Record<string, unknown> | undefined;
+  let drop = true, stale = true, accept = false;
+  const fake = catalog("shared", async (page, root, who) => {
+    const authorized = () => isProducer(fake.member(who).role);
+    await page.route(url => url.pathname === root + "/invitations", route =>
+      authorized() ? route.fulfill({ json: invitation && !accept ? [{ ...invitation, invitedEmail: "person@example.org" }] : [] }) : reject(route, 403));
+    await page.route(url => url.pathname === root + "/members/by-email", async route => {
+      expect(route.request().method()).toBe("POST");
+      expect(route.request().headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      const body = route.request().postDataJSON() as typeof inviteWrites[number];
+      inviteWrites.push(body);
+      if (!authorized()) return reject(route, 403);
+      if (body.email !== "person@example.org") return route.fulfill({ status: 404, json: { error: { code: "member_account_unavailable" } } });
+      invitation ??= { id: invitationId, projectId: fake.project.id, projectName: "Synthetic", invitee: { id: invitee, handle: "new_person" },
+        inviter: { id: ids.owner, handle: "owner" }, role: body.role, state: "pending", version: 1,
+        createdAt: "2026-12-28T10:00:00Z", updatedAt: "2026-12-28T10:00:00Z", expiresAt: "2027-01-04T10:00:00Z" };
+      if (drop) { drop = false; return route.abort(); }
+      await route.fulfill({ status: 201, json: invitation });
+    });
+    await page.route(url => url.pathname === root + "/members/" + ids.editor, async route => {
+      expect(route.request().method()).toBe("PATCH");
+      expect(route.request().headers()["x-vera-csrf"]).toBe("synthetic-catalog-csrf");
+      const body = route.request().postDataJSON() as typeof roleWrites[number];
+      roleWrites.push(body);
+      if (!authorized()) return reject(route, 403);
+      const target = fake.member("editor");
+      if (stale) { stale = false; target.version += 1; return reject(route, 409); }
+      if (body.expectedVersion !== target.version) return reject(route, 409);
+      expect(body.role).toBe("administrator");
+      target.role = "administrator"; target.version += 1;
+      await route.fulfill({ status: 204 });
+    });
+    // Model the recipient's independent acceptance, never a Timeline write.
+    await page.route(url => url.pathname === root + "/members", route => {
+      const members = Object.keys(ids).map(key => fake.member(key as CatalogPerson));
+      return route.fulfill({ json: accept ? [...members, { projectId: fake.project.id, userId: invitee, role: "researcher",
+        displayName: "New Person", version: 1 }] : members });
+    });
+  });
+  const page = await fake.open("owner");
+  try {
+    await section(page, "members");
+    const body = page.locator("[data-set-body]");
+    const email = body.getByLabel("Email address to invite"), role = body.getByLabel("Role for the invitation");
+    const send = body.getByRole("button", { name: "Invite", exact: true });
+    const editor = body.getByLabel("Role for Synthetic editor");
+    const owner = body.getByLabel("Role for Synthetic owner");
+    await expect.poll(() => send.isEnabled()).toBe(true);
+    expect(await role.inputValue()).toBe("researcher");
+    // The catalog sends nobody an email when it stores an invitation; Research says the same.
+    await body.getByText("They show here as pending until they accept.", { exact: true }).waitFor();
+    expect(await body.innerText()).not.toContain("They get an email");
+    for (const control of [email, role, send, editor, owner]) expect(await control.getAttribute("data-ps-na")).toBeNull();
+    expect(await owner.isDisabled()).toBe(true);
+    await email.fill("missing@example.org"); await send.click();
+    await expect.poll(() => body.innerText()).toContain("No invitation was sent");
+    expect(await email.inputValue()).toBe("missing@example.org");
+    await email.fill("person@example.org"); await send.click();
+    await expect.poll(() => body.innerText()).toContain("Could not confirm the invitation");
+    await body.getByRole("list", { name: "Pending invitations" }).getByText("person@example.org").waitFor();
+    expect(await email.inputValue()).toBe("person@example.org");
+    await page.locator("[data-set-close]").click(); await section(page, "members");
+    await expect.poll(() => send.isEnabled()).toBe(true);
+    expect(await email.inputValue()).toBe("person@example.org");
+    await send.click();
+    await expect.poll(() => body.innerText()).toContain("Invitation confirmed.");
+    expect(inviteWrites[2]).toEqual(inviteWrites[1]);
+    expect(inviteWrites[1]).toMatchObject({ email: "person@example.org", role: "researcher", expiresInDays: 7 });
+    expect(await email.inputValue()).toBe("");
+    await editor.selectOption("administrator");
+    await expect.poll(() => body.innerText()).toContain("Membership changed");
+    expect(await editor.inputValue()).toBe("editor");
+    await editor.selectOption("administrator");
+    await expect.poll(() => body.innerText()).toContain("Role changed.");
+    expect(roleWrites).toEqual([{ role: "administrator", expectedVersion: 3 }, { role: "administrator", expectedVersion: 4 }]);
+    await expect.poll(() => ownership(page).getByLabel("Hand ownership on to").locator("option").allTextContents())
+      .toContain("Synthetic editor");
+    accept = true;
+    await page.reload(); await section(page, "members");
+    await expect.poll(() => editor.inputValue()).toBe("administrator");
+    await body.getByText("New Person", { exact: true }).waitFor();
+    expect(await body.getByRole("list", { name: "Pending invitations" }).count()).toBe(0);
+  } finally { await page.context().close(); }
+  const viewer = await fake.open("viewer");
+  try {
+    await section(viewer, "members");
+    expect(await viewer.getByLabel("Email address to invite").count()).toBe(0);
+    expect(await viewer.locator(".ps-person").count()).toBe(0);
+    expect(await viewer.evaluate(async ({ path }) => (await fetch(path, { method: "PATCH",
+      headers: { "Content-Type": "application/json", "X-VERA-CSRF": "synthetic-catalog-csrf" },
+      body: JSON.stringify({ role: "administrator", expectedVersion: 5 }) })).status,
+    { path: "/api/projects/" + fake.project.id + "/members/" + ids.editor })).toBe(403);
+  } finally { await viewer.context().close(); }
 }, 30_000);

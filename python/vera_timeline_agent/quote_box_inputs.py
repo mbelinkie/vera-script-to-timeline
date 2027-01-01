@@ -20,6 +20,15 @@ from .quote_template_registry import (
     QuoteTemplateRegistry,
     local_quote_template_registry,
 )
+from .table_native import installed_table_revision
+
+
+def freeze_table_inputs(document: dict[str, Any], dependencies: dict[str, Any]) -> bool:
+    """Freeze the observed workstation pin and reserve the shared graphics lane."""
+    if not _uses_graphic(document, "table"):
+        return False
+    dependencies["tableTemplateRevision"] = installed_table_revision()
+    return _ensure_graphics_track(dependencies, "Tables")
 
 
 def freeze_lower_third_inputs(

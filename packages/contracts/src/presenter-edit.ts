@@ -7,7 +7,7 @@ import type {
 } from "./generated/contracts-v2.js";
 import {
   applyPresenterChoicesV2, presenterCutAppliesV2, presenterRunTokenIdsV2, presenterWordChoicesV2,
-  type PresenterChoicesCommandV2,
+  type PresenterChoiceChangeV2, type PresenterChoicesCommandV2,
 } from "./presenter-choices.js";
 import {
   matchPresenterSentence, presenterScript, sameSpokenWords, spokenWords,
@@ -108,6 +108,8 @@ export interface PresenterCutSide {
   recordingId: string;
   readingId: string;
   hasPicture: boolean;
+  tokenId: string;
+  frame: number | null;
   /** Null when the presenter is not on camera there. */
   framing: OnCameraFramingV2 | null;
   /** Null when nobody chose it, so VERA may change it, as it may its own choice. */
@@ -262,6 +264,8 @@ export type PresenterChoiceOption =
 
 export interface PresenterChoiceOptions {
   use?: PresenterChoiceOption | undefined;
+  /** The selected range already plays this take, so it can be auditioned as saved. */
+  auditionCurrent?: true;
   whole?: PresenterChoiceOption | undefined;
   clear?: PresenterChoiceOption | undefined;
   suggested?: PresenterChoiceOption | undefined;
@@ -606,13 +610,17 @@ function wordPictures(document: ScriptDocumentV2): Map<string, WordPicture> {
       slot.kind === "content" && slot.payload.kind === "on_camera" && slot.payload.framing ? [[slot.id, slot.payload.framingBy ?? "hand" as const]] : []));
     for (const appearance of projected.appearances) {
       const words = projected.tokens.slice(appearance.startTokenIndex, appearance.endTokenIndexExclusive);
-      const by = words.flatMap((word) => chosenBy.get(word.primarySlotId ?? "") ?? []);
-      const picture: WordPicture = {
+      const base = {
         shows: appearance.hostState === "on_camera" ? "on_camera" : "visual", framing: appearance.framing,
-        framingBy: by.includes("hand") ? "hand" : by[0] ?? null, payloadId: appearance.payloadId,
+        payloadId: appearance.payloadId,
         toFill: unfilled.has(appearance.payloadId ?? ""),
-      };
-      for (const word of words) pictures.set(word.tokenId, picture);
+      } as const;
+      let picture: WordPicture | undefined;
+      for (const word of words) {
+        const framingBy = chosenBy.get(word.primarySlotId ?? "") ?? null;
+        if (!picture || picture.framingBy !== framingBy) picture = { ...base, framingBy };
+        pictures.set(word.tokenId, picture);
+      }
     }
   }
   return pictures;
@@ -1014,9 +1022,10 @@ function cutsOf(
   const atWord = savedReadings(rows);
   const unfilled = unfilledPayloads(document);
   const pictureAt = (tokenId: string) => pictures.get(tokenId) ?? UNKNOWN;
-  const side = (piece: Piece | undefined, picture: WordPicture): PresenterCutSide | null => piece ? {
+  const side = (piece: Piece | undefined, picture: WordPicture, edge: "start" | "end"): PresenterCutSide | null => piece ? {
     takeId: piece.reading.takeId, takeNumber: piece.reading.takeNumber, recordingId: piece.reading.recordingId, readingId: piece.reading.id,
     hasPicture: piece.reading.hasPicture, framing: picture.framing, framingBy: picture.framingBy,
+    tokenId: edge === "start" ? piece.startTokenId : piece.endTokenId, frame: edgeOf(piece, edge).frame,
   } : null;
 
   return stretches.map((right, index): PresenterCut | null => {
@@ -1032,8 +1041,8 @@ function cutsOf(
     const at = atWord(spoken.slice(startsAt).map((word) => word.wordId));
     const before = pictureAt(last?.endTokenId ?? lastToken(left.line));
     const next = pictureAt(spoken[startsAt]!.wordId);
-    const from = side(last, before);
-    const to = side(first, next);
+    const from = side(last, before, "end");
+    const to = side(first, next, "start");
     const shown = [before.shows, next.shows];
     const other = betweenRows ? apart.get(into.rowId) : undefined;
     const picture = shown.includes("visual") || other === "footage" ? "hidden" : shown.includes("unknown") || other ? "unknown" : "visible";
@@ -1220,6 +1229,7 @@ export function presenterChoiceOptions(
     }] });
   }
   const entirelyInUse = inUse && picked.every(line => line.pieces?.every(usesTake));
+  if (entirelyInUse) result.auditionCurrent = true;
   if (!entirelyInUse && picked.every(line => read(line))) result.use = use(selected);
   const whole = uses(mine);
   if (whole.length > selected.length && mine.some(line => read(line) &&
@@ -1241,11 +1251,12 @@ function unmeasuredEdges(document: ScriptDocumentV2, { lines, rowsNotRead }: Rea
 export function presenterEditWithSource(
   document: ScriptDocumentV2, takes: PresenterTakes,
   onSourceClock: (recordingId: string, analysisId: string, reading: PublishedReading) => PublishedReading,
+  options: PresenterEditOptions = {},
 ) {
   const catalogue = readCatalogue(takes);
   const sources = new WeakMap<PresenterPiece, Piece>();
   return {
-    edit: editFromCatalogue(document, catalogue, {}, sources),
+    edit: editFromCatalogue(document, catalogue, options, sources),
     sourceFor: (piece: PresenterPiece) => {
       const source = sources.get(piece)!;
       const { reading } = source;
@@ -1360,4 +1371,195 @@ export function presenterRowsShotOn(document: ScriptDocumentV2, takes: Presenter
   const words = new Set(readCatalogue(takes).takes.filter((take) => days.get(take.recordingId) === shotOn)
     .flatMap((take) => take.readings.flatMap((reading) => reading.words.map((word) => word.wordId))));
   return activeRows(document).filter((row) => row.tokens.some((token) => words.has(token.id))).map((row) => row.id);
+}
+
+export interface PresenterJumpCutSettings {
+  allowJumpCuts: boolean;
+  width: number;
+  height: number;
+}
+
+type FramingChange = Extract<PresenterChoiceChangeV2, { kind: "frame_reading" }>;
+type RepairSide = "before" | "after";
+
+function cutFramingChoices(document: ScriptDocumentV2, edit: PresenterEditResult, cut: PresenterCut,
+  takes: PresenterTakes, settings: PresenterJumpCutSettings) {
+  return (["after", "before"] as const).flatMap(side => {
+    const after = side === "after";
+    const view = after ? cut.to : cut.from;
+    const { rowId } = after ? cut.into : cut.after;
+    if (!view?.framing) return [];
+    const play = edit.plays.find(play => play.kind === "take" &&
+      play.pieces.some(piece => (after ? piece.startTokenId : piece.endTokenId) === view.tokenId));
+    if (play?.kind !== "take") return [];
+    const row = document.activeDraft.blocks.find(row => row.id === rowId);
+    if (row?.type !== "narration") return [];
+    const words = presenterWordsInOrder(row);
+    const pieces = play.pieces.filter(piece => piece.rowId === rowId);
+    const shots = edit.rows.find(row => row.rowId === rowId)?.sentences.flatMap(sentence => sentence.pictures) ?? [];
+    const here = words.indexOf(view.tokenId);
+    const shot = shots.findIndex(picture => words.indexOf(picture.startTokenId) <= here && here <= words.indexOf(picture.endTokenId));
+    if (shot < 0 || !pieces.length) return [];
+    const framing: OnCameraFramingV2 = view.framing === "wide" ? "tight" : "wide";
+    const size = takes.recordings.find(item => item.recordingId === view.recordingId)?.pictureSize;
+    const tooSmall = framing === "tight" && !!size && size.width <= settings.width && size.height <= settings.height;
+    const fits = framing === "wide" || !!size && !tooSmall;
+    const sameShot = (picture: PresenterPicture) => picture.shows === "on_camera" &&
+      picture.framing === view.framing && picture.framingBy === view.framingBy;
+    let edge = shot;
+    const direction = after ? 1 : -1;
+    while (shots[edge + direction] && sameShot(shots[edge + direction]!)) edge += direction;
+    const start = after ? here : Math.max(words.indexOf(shots[edge]!.startTokenId), words.indexOf(pieces[0]!.startTokenId));
+    const end = after ? Math.min(words.indexOf(shots[edge]!.endTokenId), words.indexOf(pieces.at(-1)!.endTokenId)) : here;
+    const wordsToFrame = { startTokenId: words[start]!, endTokenId: words[end]! };
+    const change: FramingChange = { kind: "frame_reading", rowId, words: wordsToFrame, framing, by: "vera" };
+    return [{ side, framing, tooSmall, fits, byHand: view.framingBy === "hand", change }];
+  });
+}
+
+function presenterWordsInOrder(row: NarrationBlockV2): string[] {
+  return presenterScript([row]).sentences.flatMap(sentence => sentence.words.map(word => word.wordId));
+}
+
+function changedPresenterEdit(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2) {
+  const candidate = structuredClone(document);
+  if (applyPresenterChoicesV2(candidate, command, new Set())) return;
+  return { document: candidate, edit: presenterEdit(candidate, takes) };
+}
+
+const choiceCommand = (changes: PresenterChoiceChangeV2[]): PresenterChoicesCommandV2 => ({ kind: "edit_presenter_choices", changes });
+const warningsOf = (edit: PresenterEditResult) => edit.cuts.filter(cut => cut.jumpCut === "warns");
+
+function tryFraming(document: ScriptDocumentV2, takes: PresenterTakes, edit: PresenterEditResult,
+  cut: PresenterCut, change: FramingChange) {
+  const command = choiceCommand([change]);
+  const next = changedPresenterEdit(document, takes, command);
+  if (!next) return;
+  const before = warningsOf(edit);
+  const remaining = warningsOf(next.edit);
+  if (remaining.some(other => sameCut(other.at, cut.at) || !before.some(known => sameCut(known.at, other.at)))) return;
+  return { ...next, command };
+}
+
+/** Add framing to the same saved action, solely for jump cuts created by this choice. */
+export function avoidNewPresenterJumpCuts(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
+  settings: PresenterJumpCutSettings): PresenterChoicesCommandV2 {
+  if (settings.allowJumpCuts || !command.changes.some(change => change.kind === "use_reading")) return command;
+  return frameNewPresenterCuts(document, takes, command, settings, "vera") ?? command;
+}
+
+/** A manual audition is offered only when Tight resolves every new jump in this choice. */
+export function presenterChoiceWithTight(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
+  settings: PresenterJumpCutSettings): PresenterChoicesCommandV2 | undefined {
+  return frameNewPresenterCuts(document, takes, command, settings, "hand");
+}
+
+function frameNewPresenterCuts(document: ScriptDocumentV2, takes: PresenterTakes, command: PresenterChoicesCommandV2,
+  settings: PresenterJumpCutSettings, by: "hand" | "vera"): PresenterChoicesCommandV2 | undefined {
+  const before = warningsOf(presenterEdit(document, takes));
+  let current = changedPresenterEdit(document, takes, command);
+  if (!current) return;
+  const changes = [...command.changes];
+  for (const cut of warningsOf(current.edit)) {
+    if (before.some(old => sameCut(old.at, cut.at)) || !warningsOf(current.edit).some(item => sameCut(item.at, cut.at))) continue;
+    const choices = cutFramingChoices(current.document, current.edit, cut, takes, settings);
+    // Audition the new reading in Tight first, leaving the surrounding edit alone where possible.
+    if (by === "hand" && !command.changes.some(change => change.kind === "use_reading" &&
+      change.readingId === cut.to?.readingId)) choices.reverse();
+    for (const offer of choices) {
+      if (!offer.fits || offer.byHand || by === "hand" && offer.framing !== "tight") continue;
+      const change = { ...offer.change, by };
+      const next = tryFraming(current.document, takes, current.edit, cut, change);
+      if (!next) continue;
+      changes.push(change);
+      current = next;
+      break;
+    }
+  }
+  if (changes.length === command.changes.length || by === "hand" &&
+    warningsOf(current.edit).some(cut => !before.some(old => sameCut(old.at, cut.at)))) return;
+  return choiceCommand(changes);
+}
+
+export interface PresenterCutRepairs {
+  reading?: { takeNumber: number; from: number; to: number; command: PresenterChoicesCommandV2 };
+  framing: { side: RepairSide; framing: OnCameraFramingV2; command: PresenterChoicesCommandV2 }[];
+  release?: PresenterChoicesCommandV2;
+  cover?: PresenterChoicesCommandV2;
+  keep?: PresenterChoicesCommandV2;
+  reason?: "size" | "hand" | "size_and_hand";
+}
+
+function readThroughCut(document: ScriptDocumentV2, takes: PresenterTakes, edit: PresenterEditResult, cut: PresenterCut,
+  settings: PresenterJumpCutSettings, newId: () => string): PresenterCutRepairs["reading"] {
+  const from = cut.after.sentence, to = cut.into.sentence;
+  const first = edit.rows.find(row => row.rowId === cut.after.rowId)!.sentences[from - 1]!;
+  const last = edit.rows.find(row => row.rowId === cut.into.rowId)!.sentences[to - 1]!;
+  const ranges = cut.betweenRows ? [
+    { rowId: cut.after.rowId, from, to: from }, { rowId: cut.into.rowId, from: to, to },
+  ] : [{ rowId: cut.rowId, from, to }];
+  for (const read of first.readBy.toReversed()) {
+    if (!read.hasPicture || !last.readBy.some(other => other.takeId === read.takeId)) continue;
+    const options = ranges.map(range => presenterChoiceOptions(document, takes, { ...range, takeId: read.takeId }, newId));
+    if (options.some(option => !option.auditionCurrent && (!option.use || !("command" in option.use)))) continue;
+    const changes = options.flatMap(({ use }) => use && "command" in use ? use.command.changes : []);
+    if (!changes.length) continue;
+    const command = avoidNewPresenterJumpCuts(document, takes, choiceCommand(changes), settings);
+    const next = changedPresenterEdit(document, takes, command);
+    if (next && !next.edit.cuts.some(other => other.at.tokenId === cut.at.tokenId && !other.playsOn)) {
+      return { takeNumber: read.takeNumber, from, to, command };
+    }
+  }
+}
+
+function coverRange(document: ScriptDocumentV2, edit: PresenterEditResult, cut: PresenterCut) {
+  const row = document.activeDraft.blocks.find(row => row.id === cut.rowId);
+  if (row?.type !== "narration") return;
+  const words = presenterWordsInOrder(row);
+  const pictures = edit.rows.find(row => row.rowId === cut.rowId)!.sentences.flatMap(sentence => sentence.pictures);
+  const camera = new Set(pictures.filter(picture => picture.shows === "on_camera").flatMap(picture =>
+    words.slice(words.indexOf(picture.startTokenId), words.indexOf(picture.endTokenId) + 1)));
+  const at = words.indexOf(cut.at.tokenId);
+  if (!camera.has(words[at]!)) return;
+  let start = at, end = at;
+  while (start > Math.max(0, at - 3) && camera.has(words[start - 1]!)) start--;
+  while (end < Math.min(words.length - 1, at + 2) && camera.has(words[end + 1]!)) end++;
+  return { startTokenId: words[start]!, endTokenId: words[end]! };
+}
+
+/** Offers are proved against the same saved script and recordings as the player. */
+export function presenterCutRepairs(document: ScriptDocumentV2, takes: PresenterTakes, edit: PresenterEditResult, cut: PresenterCut,
+  settings: PresenterJumpCutSettings, newId: () => string): PresenterCutRepairs {
+  const repairs: PresenterCutRepairs = { framing: [] };
+  if (cut.jumpCut !== "warns") return repairs;
+  const reading = readThroughCut(document, takes, edit, cut, settings, newId);
+  if (reading) repairs.reading = reading;
+  const candidates = cutFramingChoices(document, edit, cut, takes, settings);
+  for (const offer of candidates) {
+    if (!offer.fits) continue;
+    const { side, framing, change } = offer;
+    if (offer.byHand) {
+      const released = tryFraming(document, takes, edit, cut, { ...change, by: "released" });
+      if (released && !repairs.release) repairs.release = released.command;
+    } else {
+      const tried = tryFraming(document, takes, edit, cut, { ...change, by: "hand" });
+      if (tried) repairs.framing.push({ side, framing, command: tried.command });
+    }
+  }
+  if (repairs.framing.length === 0) {
+    const size = candidates.some(offer => offer.tooSmall), hand = candidates.some(offer => offer.byHand);
+    if (candidates.length === 2 && candidates.every(offer => offer.tooSmall || offer.byHand)) {
+      repairs.reason = size && hand ? "size_and_hand" : size ? "size" : "hand";
+    }
+  }
+  if (cut.canFlag) {
+    const basis = { rowId: cut.rowId, at: cut.at };
+    const words = coverRange(document, edit, cut);
+    if (words) {
+      const cover = choiceCommand([{ ...basis, kind: "cover_cut", id: newId(), slotId: newId(), coverPayloadId: newId(), words }]);
+      if (changedPresenterEdit(document, takes, cover)) repairs.cover = cover;
+    }
+    repairs.keep = choiceCommand([{ ...basis, kind: "set_cut", id: newId(), keptJumpCut: true }]);
+  }
+  return repairs;
 }

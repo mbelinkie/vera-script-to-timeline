@@ -106,6 +106,11 @@
       },
       "description": "Explicit picture-transition intent at an opening or between rows. Intent does not transfer automatically to new neighbors."
     },
+    "introOutro": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/IntroOutroV2" },
+      "description": "At most one Intro and one Outro. An entry whose row is gone is ignored, so two people editing at once never make the script unreadable."
+    },
     "rowAudioSpans": {
       "type": "array",
       "items": {
@@ -138,6 +143,7 @@
         "spokenText"
       ],
       "properties": {
+        "passage": { "$ref": "#/$defs/ResearchQuotePassageV2" },
         "researchQuoteId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -149,6 +155,10 @@
         },
         "researchQuoteVersion": {
           "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "sourceRemoved": {
+          "description": "The exact Research quote was confirmed removed when this occurrence was restored.",
+          "const": true
         },
         "displayText": {
           "type": "string",
@@ -285,10 +295,16 @@
         "quote": {
           "$ref": "#/$defs/StashResearchQuoteSnapshotV2"
         },
+        "backgroundEffect": { "$ref": "#/$defs/GraphicBackgroundEffectV2" },
+        "originalQuoteCue": {
+          "description": "Historical overlay spoken-word interval, independent of its background coverage and Stash location.",
+          "$ref": "#/$defs/OriginalVisualCueV2"
+        },
         "background": {
           "$ref": "#/$defs/StashResearchQuoteBackgroundV2"
         }
-      }
+      },
+      "dependentRequired": { "backgroundEffect": ["originalQuoteCue"] }
     },
     "StashResearchStillV2": {
       "type": "object",
@@ -393,7 +409,7 @@
           "items": {
             "type": "string",
             "maxLength": 100,
-            "pattern": "^resolve/native/simple/[a-z0-9]+(?:-[a-z0-9]+)*$"
+            "pattern": "^resolve/(native/simple|fusion/transition)/[a-z0-9]+(?:-[a-z0-9]+)*$"
           }
         }
       }
@@ -1577,6 +1593,7 @@
             "$ref": "#/$defs/YouTubePresentationFrameV2"
           }
         },
+        "narration": { "$ref": "#/$defs/YouTubeNarrationCuesV2" },
         "groups": {
           "type": "array",
           "minItems": 0,
@@ -1587,6 +1604,117 @@
         }
       },
       "description": "Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority."
+    },
+    "YouTubeNarrationCuesV2": {
+      "description": "Narration-clock authored intent. Nonempty narration cues are exclusive with nonempty source-clock frames and groups. Retained anchors can become stale without losing the saved intent.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "frames",
+        "groups"
+      ],
+      "properties": {
+        "frames": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubeNarrationFrameV2"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubeNarrationHighlightV2"
+          }
+        }
+      }
+    },
+    "YouTubeNarrationFrameV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "first",
+        "last",
+        "crop",
+        "outgoing"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "first": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "last": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "crop": {
+          "$ref": "#/$defs/YouTubePresentationCropV2"
+        },
+        "outgoing": {
+          "type": "string",
+          "enum": [
+            "ease",
+            "linear",
+            "cut"
+          ]
+        },
+        "preset": {
+          "description": "The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.",
+          "type": "string",
+          "enum": [
+            "whole_player",
+            "video",
+            "details",
+            "top_comment"
+          ]
+        }
+      }
+    },
+    "YouTubeNarrationHighlightV2": {
+      "description": "Absent off word means the highlight remains on through the end.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "on",
+        "fadeInSeconds",
+        "fadeOutSeconds",
+        "boxes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "on": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "off": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "fadeInSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "fadeOutSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "boxes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationBoxV2"
+          }
+        }
+      }
     },
     "YouTubePresentationPlayerV2": {
       "description": "Where the clip plays on the page. Absent uses the template rectangle. A measurement never replaces a writer's correction for the same revision.",
@@ -2739,6 +2867,8 @@
         "backgroundPayloadId"
       ],
       "properties": {
+        "passage": { "$ref": "#/$defs/ResearchQuotePassageV2" },
+        "highlightPassage": { "const": true },
         "researchQuoteId": {
           "$ref": "#/$defs/EntityId"
         },
@@ -2753,6 +2883,10 @@
         },
         "researchQuoteVersion": {
           "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "sourceRemoved": {
+          "description": "The exact Research quote was confirmed removed when this occurrence was restored.",
+          "const": true
         },
         "displayText": {
           "type": "string"
@@ -3247,6 +3381,17 @@
         }
       ]
     },
+    "GraphicBackgroundEffectV2": {
+      "type": "object",
+      "description": "Picture effect owned by a Quote Box or Table; absence means off.",
+      "additionalProperties": false,
+      "required": ["enabled", "blur", "darken"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "blur": { "type": "number", "minimum": 0, "maximum": 1 },
+        "darken": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
     "OverlayEventV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3275,11 +3420,21 @@
         "table": {
           "$ref": "#/$defs/TableV2"
         },
+        "backgroundEffect": {
+          "$ref": "#/$defs/GraphicBackgroundEffectV2"
+        },
         "version": {
           "$ref": "#/$defs/EntityVersion"
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "backgroundEffect": {} }, "required": ["backgroundEffect"] },
+          "then": { "anyOf": [
+            { "properties": { "quoteBox": {} }, "required": ["quoteBox"] },
+            { "properties": { "table": {} }, "required": ["table"] }
+          ] }
+        },
         {
           "if": {
             "anyOf": [
@@ -3829,6 +3984,10 @@
             { "$ref": "#/$defs/WallOfTextSource" }
           ]
         },
+        "researchStill": {
+          "$ref": "#/$defs/ResearchStillSnapshotV2",
+          "description": "Immutable Research kept-still identity and original asset pin for this image occurrence."
+        },
         "audioPolicy": {
           "type": "string",
           "enum": [
@@ -3855,6 +4014,15 @@
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "researchStill": {} }, "required": ["researchStill"] },
+          "then": {
+            "properties": {
+              "pictureKind": { "const": "image" },
+              "source": { "type": "object", "properties": { "kind": { "const": "media_reference" } }, "required": ["kind"] }
+            }
+          }
+        },
         {
           "if": {
             "type": "object",
@@ -4722,6 +4890,72 @@
         }
       }
     },
+    "IntroOutroV2": {
+      "description": "The show's own opening or ending, placed in one row. Its animations, music, lengths and hit times live in the show's named version, not here.",
+      "oneOf": [{ "$ref": "#/$defs/IntroV2" }, { "$ref": "#/$defs/OutroV2" }]
+    },
+    "IntroV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "rowId", "version", "placement"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "kind": { "const": "intro" },
+        "rowId": { "$ref": "#/$defs/EntityId" },
+        "version": { "$ref": "#/$defs/IntroOutroVersionPinV2" },
+        "picture": { "description": "The picture in the bubble. Absent until one is chosen.", "$ref": "#/$defs/PresenterStillReference" },
+        "placement": { "$ref": "#/$defs/IntroPicturePlacementV2" }
+      }
+    },
+    "IntroPicturePlacementV2": {
+      "description": "The installed title's Image Size, Image Position, Image Rotation and Photo Boost. x and y are percent of the frame from the title's own centre; 0 leaves it there.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["size", "x", "y", "rotation", "photoBoost"],
+      "properties": {
+        "size": { "type": "integer", "minimum": 50, "maximum": 300 },
+        "x": { "type": "number", "minimum": -45, "maximum": 45 },
+        "y": { "type": "number", "minimum": -45, "maximum": 45 },
+        "rotation": { "type": "integer", "minimum": -45, "maximum": 45 },
+        "photoBoost": { "type": "integer", "minimum": 0, "maximum": 100 }
+      }
+    },
+    "OutroV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "rowId", "version", "musicStart"],
+      "properties": {
+        "id": { "$ref": "#/$defs/EntityId" },
+        "kind": { "const": "outro" },
+        "rowId": { "$ref": "#/$defs/EntityId" },
+        "version": { "$ref": "#/$defs/IntroOutroVersionPinV2" },
+        "musicStart": { "$ref": "#/$defs/OutroMusicStartV2" }
+      }
+    },
+    "OutroMusicStartV2": {
+      "description": "The word the music fades in on, as the writer chose it. If that word is deleted, the other fields find the word that followed it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["blockId", "tokenId", "quotedWord", "wordsBefore", "followingTokenIds", "nextBlockId"],
+      "properties": {
+        "blockId": { "$ref": "#/$defs/EntityId" },
+        "tokenId": { "$ref": "#/$defs/EntityId" },
+        "quotedWord": { "type": "string", "minLength": 1 },
+        "wordsBefore": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+        "followingTokenIds": { "description": "The next 20 spoken words, nearest first.", "type": "array", "items": { "$ref": "#/$defs/EntityId" } },
+        "nextBlockId": { "anyOf": [{ "$ref": "#/$defs/EntityId" }, { "type": "null" }] }
+      }
+    },
+    "IntroOutroVersionPinV2": {
+      "description": "The named version of the show's intro and outro this script uses.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name"],
+      "properties": {
+        "id": { "type": "string", "maxLength": 100, "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 }
+      }
+    },
     "RowTransitionIntentV2": {
       "type": "object",
       "additionalProperties": false,
@@ -5029,6 +5263,30 @@
         },
         "original": {
           "$ref": "#/$defs/ResearchStillAssetV2"
+        }
+      }
+    },
+    "ResearchQuotePassageV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["picture", "rectangles"],
+      "properties": {
+        "picture": { "$ref": "#/$defs/ResearchQuotePictureV2" },
+        "rectangles": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "width", "height"],
+            "properties": {
+              "x": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+              "y": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+              "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+              "height": { "$ref": "#/$defs/PositiveSafeInteger" }
+            }
+          }
         }
       }
     },

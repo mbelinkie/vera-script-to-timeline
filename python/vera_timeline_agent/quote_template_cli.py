@@ -17,7 +17,10 @@ from .quote_template_registry import (
     local_quote_template_registry,
     profile_digest,
 )
-from .resolve_studio_versions import BUILD_IDENTITIES, unsupported_resolve_message
+from .resolve_studio_versions import (
+    QUOTE_TEMPLATE_IDENTITIES,
+    unsupported_resolve_message,
+)
 
 
 def _probe(
@@ -36,11 +39,14 @@ def _probe(
         if (
             studio.edition != "studio"
             or studio.suffix
-            or (studio.version, studio.build) not in BUILD_IDENTITIES
+            or (studio.version, studio.build) not in QUOTE_TEMPLATE_IDENTITIES
         ):
             raise QuoteRegistryError(
                 unsupported_resolve_message(
-                    studio.edition, studio.version, studio.build, BUILD_IDENTITIES
+                    studio.edition,
+                    studio.version,
+                    studio.build,
+                    QUOTE_TEMPLATE_IDENTITIES,
                 )
             )
         if resolve.GetCurrentPage() not in {"edit", "cut", "fusion"}:

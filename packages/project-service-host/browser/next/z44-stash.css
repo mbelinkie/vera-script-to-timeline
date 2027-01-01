@@ -43,6 +43,7 @@
 [data-df-family="z44-stash"][data-df-variant] [data-more][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-done][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-open][data-df-node]:focus-visible,
+[data-df-family="z44-stash"][data-df-variant] [data-footthumb][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-foottitle][data-df-node]:focus-visible,
 [data-df-family="z44-stash"][data-df-variant] [data-clipopen][data-df-node]:focus-visible {
   outline: 2px solid #c49b50;
@@ -172,12 +173,12 @@
   display: grid; padding: 4px; border: 1px solid #c9cdd3; border-radius: 7px;
   background: #fff; box-shadow: 0 10px 26px rgb(0 0 0 / 18%);
 }
-[data-cmt-stash] [data-addclip] {
+[data-cmt-stash] :is([data-addclip], [data-addstill]) {
   height: 30px; padding: 0 10px; border: 0; border-radius: 5px;
   background: transparent; color: #16181c; font: 600 12.5px/1 Inter, sans-serif;
   text-align: left; cursor: pointer;
 }
-[data-cmt-stash] [data-addclip]:hover { background: #f1f2f4; }
+[data-cmt-stash] :is([data-addclip], [data-addstill]):hover { background: #f1f2f4; }
 [data-cmt-stash] [data-z44-new-note] { padding: 2px 24px 2px 34px; min-width: 0; }
 [data-cmt-stash] [data-noteedit] {
   width: 100%; box-sizing: border-box; min-height: 24px; resize: vertical;
@@ -185,7 +186,11 @@
   background: #fff; color: #16181c; font: inherit;
 }
 [data-cmt-stash] [data-z44-note-line] { padding: 3px 7px; color: #16181c; white-space: pre-wrap; overflow-wrap: anywhere; }
-[data-cmt-stash]:has(> [data-picker]) > :not([data-picker]) { display: none !important; }
+/* Name the panel children. A universal target after :has() makes Chromium
+   restyle the entire Draft even for a change outside Stash (#2494). */
+[data-cmt-stash]:has(> [data-picker]) > :is([data-stashctl], [data-empty], [data-tree], [data-ostashdrop]) {
+  display: none !important;
+}
 [data-cmt-stash] [data-picker] {
   position: relative; min-height: 240px; max-height: 70vh; box-sizing: border-box;
   display: flex; flex-direction: column; gap: 8px; overflow: auto;
@@ -209,7 +214,7 @@
   display: grid; place-items: center; height: 36px; background: #e4e7eb;
   color: #4b525d; font-size: 10px; text-align: center;
 }
-[data-cmt-stash] :is([data-addclip], [data-lib], [data-pickerx], [data-noteedit]):focus-visible {
+[data-cmt-stash] :is([data-addclip], [data-addstill], [data-z44-capture-still], [data-lib], [data-pickerx], [data-noteedit]):focus-visible {
   outline: 2px solid #c49b50; outline-offset: -2px;
 }
 
@@ -241,3 +246,27 @@
 [data-cmt-stash] [data-z44-section-confirm] p {
   margin: 4px 9px; color: #3f4650; overflow-wrap: anywhere; font: 400 12px/1.4 Inter, sans-serif;
 }
+
+/* Checked standalone clips use the same muted text as the captured checked note. */
+[data-df-family="z44-stash"][data-df-variant] [data-kind="clip"][data-z44-completed] [data-clipopen],
+[data-df-family="z44-stash"][data-df-variant] [data-kind="clip"][data-z44-completed] [data-clipopen] [data-df-node] {
+  color: rgb(91, 98, 108);
+}
+[data-df-family="z44-stash"][data-df-variant] [data-kind="row"]:not(:has(> [data-done])) > [data-sbox] {
+  grid-column: 2 / 4;
+}
+
+/* Editing the compact note replaces only its text, not its attachment or outline. */
+[data-cmt-stash] [data-open][hidden] { display: none !important; }
+[data-cmt-stash] [data-z44-edit-note] { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; font: 500 12.5px/1.35 Inter, sans-serif; }
+[data-cmt-stash] [data-z44-edit-note] textarea,
+[data-cmt-stash] [data-z44-edit-note] [role="status"] { flex-basis: 100%; }
+[data-cmt-stash] [data-z44-edit-note] [role="status"]:empty { display: none; }
+[data-cmt-stash] [data-z44-edit-note] [role="status"] { margin: 0; font-size: 11.5px; }
+[data-cmt-stash] [data-z44-edit-note] button {
+  height: 26px; padding: 0 9px; border: 1px solid #c9cdd3; border-radius: 5px;
+  background: #fff; color: #16181c; font: 600 12px/1 Inter, sans-serif; cursor: pointer;
+}
+[data-cmt-stash] [data-z44-edit-note] button:focus-visible { outline: 2px solid #c49b50; outline-offset: 1px; }
+[data-cmt-stash] [data-z44-capture-still] { display: grid; gap: 4px; padding: 8px; text-align: left; border: 1px solid #c9cdd3; border-radius: 5px; background: #fff; color: #16181c; cursor: pointer; font: inherit; }
+[data-cmt-stash] [data-z44-capture-still] small { color: #5b626c; }

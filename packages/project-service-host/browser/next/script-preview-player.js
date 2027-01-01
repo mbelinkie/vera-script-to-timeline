@@ -1,3 +1,4 @@
+import { graphicBackgroundAt } from "../../../contracts/browser/graphic-background-effect.js";
 // Plays a script preview plan (`preview-plan/v2`). Web Audio is the only clock: every picture follows the sound that is
 // being heard. No interface lives here; the panel calls play, pause and seek and is told what happened.
 // See script-preview-player.d.ts for the contract.
@@ -32,6 +33,18 @@ const fps = plan => plan.frameRate.numerator / plan.frameRate.denominator;
 const frameAt = (seconds, plan) => Math.floor(seconds * fps(plan) + 1e-4);
 const playable = item => item.status === "available" || item.status === "unchecked";
 const stopped = () => new DOMException("Stopped", "AbortError");
+
+/**
+ * A still's slow zoom at a project frame, or null. As in Resolve's Dynamic Zoom, the middle point and the reciprocal of
+ * the size move evenly from the picture's first frame to its last. The build accepts no other easing.
+ */
+export function pictureZoomAt(picture, frame) {
+  if (!picture?.zoom) return null;
+  const { start, end } = picture.zoom, last = picture.endFrame - picture.startFrame - 1;
+  const along = last > 0 ? Math.min(1, Math.max(0, (frame - picture.startFrame) / last)) : 0;
+  const between = (from, to) => from + (to - from) * along;
+  return { focusX: between(start.focusX, end.focusX), focusY: between(start.focusY, end.focusY), scale: 1 / between(1 / start.scale, 1 / end.scale) };
+}
 
 /** The plan's shots as pictures to put on screen, in seconds. Shots that carry straight on become one. */
 export function previewSegments(plan) {
@@ -135,9 +148,10 @@ export function readWavSamples(bytes, { code, channels, bits, frameBytes }) {
 }
 
 export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame = () => {}, quietGainDb = -18, fetchSound = (url, init) => fetch(url, init),
-  createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination }) {
+  createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination, closeContext = true }) {
   const doc = host.ownerDocument, win = doc.defaultView;
   let plan = null, segments = [], sounds = [];
+  let backdropGraphics = [], backdropFilter = "";
   let status = "paused";
   let destroyed = false;
   /** Every play, pause and seek gets a new number, so work begun for an earlier one can tell it is out of date. */
@@ -152,7 +166,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   let shown = null, waitingSince = null, reported = "";
 
   const stage = doc.createElement("div");
-  style(stage, { position: "relative", width: "100%", height: "100%", overflow: "hidden", background: "#000", isolation: "isolate" });
+  style(stage, { position: "relative", width: "100%", height: "100%", overflow: "hidden", background: "#000", isolation: "isolate", containerType: "size" });
   stage.className = "script-preview-stage";
   const layer = tag => {
     const element = doc.createElement(tag);
@@ -175,7 +189,11 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   style(card, { display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box", padding: "6%", background: "#2a2f36", color: "#e8eaed",
     font: "600 15px/1.35 Inter, system-ui, sans-serif", textAlign: "center", overflowWrap: "anywhere" });
   const onCamera = silhouette(doc);
-  stage.append(...videos, ...images, card, onCamera.element);
+  // Blurs what is under it. A blur on the picture itself would fade its edges into the black behind it.
+  const backdrop = doc.createElement("div");
+  backdrop.className = "script-preview-backdrop";
+  style(backdrop, { position: "absolute", inset: "0", zIndex: "2", display: "none", pointerEvents: "none" });
+  stage.append(...videos, ...images, card, onCamera.element, backdrop);
   show(card, "");
   host.append(stage);
 
@@ -396,6 +414,32 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (win.performance.now() - waitingSince >= patience) show(card, `Loading: ${segment.text}`);
   }
 
+  /** The zoom comes from the frame alone, so playing to a frame and scrubbing to it show the same picture. */
+  function zoomPicture(now, frame) {
+    const surface = surfaces.get(segmentAt(now));
+    // A picture kept up while the next one loads stays as it was.
+    if (surface?.kind !== "image" || surface.element !== shown) return;
+    const shot = plan.shots.find(item => item.startFrame <= frame && frame < item.endFrame);
+    if (!shot) return;
+    const { element } = surface, zoom = pictureZoomAt(plan.pictures.find(item => item.id === shot.pictureId), frame);
+    let transform = "";
+    if (zoom) {
+      let x = 0, y = 0;
+      if (zoom.focusX !== 0.5 || zoom.focusY !== 0.5) {
+        // The picture's own size as a share of the frame, which its framing decides.
+        const wide = element.naturalWidth / element.naturalHeight / (stage.clientWidth / stage.clientHeight) || 1;
+        const fit = element.style.objectFit === "cover" ? Math.max : Math.min;
+        x = (0.5 - zoom.focusX) * fit(1, wide) * zoom.scale * 100;
+        y = (0.5 - zoom.focusY) * fit(1, 1 / wide) * zoom.scale * 100;
+      }
+      transform = `translate(${x.toFixed(4)}%, ${y.toFixed(4)}%) scale(${zoom.scale.toFixed(6)})`;
+    }
+    if (surface.transform === transform) return;
+    surface.transform = transform;
+    // A moved picture may show its own cropped edges, and black past them, never the picture underneath.
+    style(element, { transform, overflow: transform ? "visible" : "", boxShadow: transform ? "0 0 0 100vmax #000" : "" });
+  }
+
   // ---- sound
 
   function prepareSounds(now) {
@@ -514,8 +558,11 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     master = context.createGain();
     master.connect(output(context));
     // The device went away or the system took the sound: stop, and let the panel ask for another press.
-    context.addEventListener("statechange", () => { if (status === "playing" && context.state !== "running") stop("blocked"); });
+    context.addEventListener("statechange", audioStateChanged);
     return context;
+  }
+  function audioStateChanged() {
+    if (status === "playing" && context.state !== "running") stop("blocked");
   }
 
   // ---- running
@@ -543,7 +590,20 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (shown !== before) preparePictures(now);
     parkCovered(now);
     // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
-    onFrame(Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1)));
+    const frame = Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1));
+    zoomPicture(now, frame);
+    // Keep the legacy/no-effect playback path free of style writes. A message card stays readable.
+    // A replacement plan may remove the last enabled graphic; clear its filter once.
+    if (backdropGraphics.length || backdropFilter) {
+      const effect = graphicBackgroundAt(frame, backdropGraphics, plan.frameRate);
+      const filter = shown !== card && (effect.blur || effect.darken)
+        ? `blur(${(effect.blur * 100).toFixed(4)}cqh) brightness(${1 - effect.darken})` : "";
+      if (filter !== backdropFilter) {
+        style(backdrop, { backdropFilter: filter, display: filter ? "block" : "none" });
+        backdropFilter = filter;
+      }
+    }
+    onFrame(frame);
     report(now);
     schedule();
   }
@@ -675,6 +735,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     const oldSurfaces = [...surfaces.values()], oldVoices = [...voices.values()];
     if (wasPlaying) origin = contextTimeAt(now);
     plan = next;
+    backdropGraphics = (next.graphics ?? []).filter(graphic => graphic.backgroundEffect?.enabled);
     segments = previewSegments(next);
     sounds = previewSounds(next, quietGainDb);
     base = latest = Math.min(place.seconds, duration());
@@ -751,7 +812,9 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
       win.removeEventListener("pagehide", release);
       win.removeEventListener("pageshow", tick);
       stage.remove();
-      if (context && context.state !== "closed") void context.close();
+      context?.removeEventListener("statechange", audioStateChanged);
+      master?.disconnect();
+      if (closeContext && context && context.state !== "closed") void context.close();
     },
   };
 }

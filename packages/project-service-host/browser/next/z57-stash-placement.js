@@ -7,12 +7,15 @@ import * as scrimTemplate from "./z57-place-scrim.generated.js";
 import * as dialogTemplate from "./z57-place-dialog.generated.js";
 import * as gapTemplate from "./z57-place-gap.generated.js";
 import * as headingTemplate from "./z57-place-heading.generated.js";
-import { createPlacementChooser, filterChoices, placementIntent, placementFocus, stashMenuItems, stashActionBasis, stashSectionDestination } from "./z57-placement-model.js";
+import { createPlacementChooser, filterChoices, placementIntent, placementFocus, stashMenuItems, stashActionBasis, stashSectionDestination, stashPreviewRow } from "./z57-placement-model.js";
 
 import { createStashActions, documentStashSnapshot } from "../stash-actions.js";
 import { sameExtraSource } from "./z68-extras-model.js";
-import { mountStashClipPlayer } from "./z55-library-player.js";
+import { clipPlayerShell, mountStashClipPlayer, positionClipPlayer } from "./z55-library-player.js";
 import { playedRange } from "./z36-range-model.js";
+import { mountVerifiedFootagePlayer } from "../footage-player.js";
+import { plainResearchCard } from "../plain-research-card.js";
+import { plainPreviewUnavailable } from "../research-panel.js";
 
 /** The logged clip cut down to the part this saved item plays, so the player plays the writer's own trim. */
 export function playedClip(clip, row) {
@@ -24,12 +27,13 @@ export function playedClip(clip, row) {
 // Direct Restore is a captured choice just like a placement dialog. Never
 // derive its destination again on a later head or dispatch in read-only mode.
 // `updates` are the changed Research ranges the writer chose; they are saved with the placement.
-export async function restoreExtra(edits, intent, item, updates = []) {
+export async function restoreExtra(edits, intent, item, updates = [], source) {
   if (!edits?.writable || !intent || !item || intent.rowIds[0] !== item.id) return { ok: false };
   const label = "Restore " + item.sum, focus = {
     undoFocus: { selector: '[data-xrestore=' + JSON.stringify(item.id) + ']' },
-    after: { selector: '[data-rowmenu=' + JSON.stringify(intent.kind === "restore_visual_cue" ? intent.cue.rowId : item.id) + ']' },
+    after: { selector: '[data-rowmenu=' + JSON.stringify(["restore_visual_cue", "restore_quote_cue"].includes(intent.kind) ? intent.cue.rowId : item.id) + ']' },
   };
+  if (intent.kind === "restore_quote_cue") return edits.restoreQuoteCue(intent, source, label, focus);
   if (intent.kind === "restore_visual_cue") return edits.restoreCue(intent, updates, label, focus);
   return updates.length ? edits.rangePlacement(updates, intent, label, focus) : edits.placement(intent, label, focus);
 }
@@ -56,6 +60,42 @@ export function renderStashMenu(document, viewport, trigger, items) {
 }
 
 const selector = '[data-cmt-stash] [data-more]:not([data-z44-unwired]):not([data-z68-unwired]):not([data-z68-menu])';
+const previewMarkers = ["data-clipopen", "data-footthumb", "data-foottitle"];
+const previewSelector = previewMarkers.map(marker => "[data-cmt-stash] button[" + marker + "]").join(", ");
+function previewIntent(button) {
+  if (!button || button.disabled || button.hasAttribute("data-z44-unwired") ||
+      button.hasAttribute("data-z44-readonly-content")) return null;
+  const marker = previewMarkers.find(name => button.hasAttribute(name));
+  const ownerId = marker && button.getAttribute(marker);
+  const clipId = button.getAttribute("data-z44-preview-row");
+  const identity = button.getAttribute("data-z44-preview-identity");
+  if (!ownerId || !clipId || !identity || button.closest("[data-sitem]")?.getAttribute("data-sitem") !== ownerId) return null;
+  return { marker, ownerId, clipId, identity, kind: marker === "data-clipopen" ? "clip" : "attachment" };
+}
+function findPreview(host, intent) {
+  return [...host.querySelectorAll(previewSelector)].find(button => {
+    const live = previewIntent(button);
+    return live && live.marker === intent.marker && live.ownerId === intent.ownerId &&
+      live.clipId === intent.clipId && live.identity === intent.identity;
+  });
+}
+const editBodySelector = '[data-cmt-stash] button[data-open]:not([data-z44-unwired]):not([data-z44-readonly-content])';
+function editBodyId(button) {
+  const id = button?.getAttribute("data-open");
+  return id && !button.disabled && !button.hasAttribute("data-z44-unwired") &&
+    !button.hasAttribute("data-z44-readonly-content") && button.closest("[data-sitem]")?.getAttribute("data-sitem") === id ? id : null;
+}
+const findEditBody = (host, id) => [...host.querySelectorAll(editBodySelector)].find(button => editBodyId(button) === id);
+// The edits controller is shared across mounts. Its session identity changes
+// when a writer is attached; recovery must stay with the originating writer.
+export function retainSavedRowText(edits, identity, projectId, documentId, current, text) {
+  const model = edits.state()?.document;
+  if (!current() || !identity || edits.sessionIdentity !== identity ||
+      model?.projectId !== projectId || model?.id !== documentId || typeof edits.retain !== "function") return false;
+  edits.retain(text);
+  return true;
+}
+
 const directRestoreSelector = '[data-z68-extras] [data-xrestore]:not([data-z68-unwired]), [data-z68-extras] [data-z68-menu]';
 const findTrigger = (host, id) => [...host.querySelectorAll(selector)].find(el => el.getAttribute("data-more") === id);
 const html = (document, tag, text) => {
@@ -190,11 +230,23 @@ export function renderPlacementDialog(document, viewport, chooser) {
 let pending = false;
 // Only logical identity may survive a redraw, scoped to the current edit owner.
 const carriedMenus = new WeakMap();
+// A completed native click may release a typing-blur redraw before opening.
+// Only the current mount can admit that exact intent; never carry a press.
+const previewMounts = new WeakMap();
+const editMounts = new WeakMap();
+const noteEditorMounts = new WeakMap();
+export function rehomeStashNoteEditor(edits, root) { noteEditorMounts.get(edits)?.(root); }
+// Opening a clip leaves a new Stash note or section name, whose save then redraws the panel once.
+const carriedPreviews = new WeakMap();
+// The same for a saved note or row opened for editing, and any redraw keeps the words typed in a note.
+const carriedEditors = new WeakMap();
+const savingEditor = "[data-z44-new-note], [data-z44-section-editor]";
 const fresh = press => press && performance.now() - press.at < 1000;
 export function mountStashPlacement({ host, frame, edits, viewport, onResize }) {
   const document = host.ownerDocument;
   let open = null, modal = null, auxiliary = null, disposed = false, pressed = null, consumed = null;
   const project = edits.state()?.document?.id;
+  const projectId = edits.state()?.document?.projectId;
   let release = null, clickTimer = null, restorePress = null;
   const clearPress = () => {
     globalThis.clearTimeout(clickTimer);
@@ -269,12 +321,15 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     });
     ui.focus();
   }
+  // An open clip player gives way to the next clip chosen; dialogs and a trim being saved do not.
+  const blocked = intent => auxiliary && (!auxiliary.replaceable?.() ||
+    !!intent && auxiliary.preview?.clipId === intent.clipId && auxiliary.preview.ownerId === intent.ownerId);
   const closeAuxiliary = (focus = true) => {
     if (!auxiliary) return;
-    const { destroy, id } = auxiliary;
+    const { destroy, id, preview, fromBody } = auxiliary;
     auxiliary = null;
     destroy();
-    if (focus) findTrigger(host, id)?.focus();
+    if (focus) (preview && findPreview(host, preview) || fromBody && findEditBody(host, id) || findTrigger(host, id))?.focus();
   };
   function showAuxiliary(basis, title, build) {
     const id = basis.entry.rowId;
@@ -306,18 +361,18 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     footer.append(button("Cancel", close), go);
     dialog.append(footer);
   }
-  const focusFor = id => ({ selector: '[data-more=' + JSON.stringify(id) + ']' });
-  async function mutate(basis, resolve, label, research = false) {
-    if (!edits.writable || disposed || pending) return false;
+  const focusFor = (id, fromBody = false) => ({ selector: (fromBody ? '[data-open=' : '[data-more=') + JSON.stringify(id) + ']' });
+  async function mutate(basis, resolve, label, research = false, fromBody = false, beforeRedraw, receipt = false) {
+    if (!edits.writable || disposed || pending) return receipt ? { ok: false, committed: false } : false;
     pending = true;
     try {
-      const result = await edits.stashCommand(resolve, label, focusFor(basis.entry.rowId), basis.model, research,
-        label === "Delete saved Stash material" ? { selector: "#next-z11-row2 [data-undo]" } : focusFor(basis.entry.rowId));
-      return Boolean(result?.ok);
+      const result = await edits.stashCommand(resolve, label, focusFor(basis.entry.rowId, fromBody), basis.model, research,
+        label === "Delete saved Stash material" ? { selector: "#next-z11-row2 [data-undo]" } : focusFor(basis.entry.rowId, fromBody), beforeRedraw);
+      return receipt ? (typeof result?.ok === "boolean" ? result : { ok: false }) : Boolean(result?.ok);
     } finally { pending = false; }
   }
-  function actionsFor(basis) {
-    return createStashActions((resolve, label) => mutate(basis, resolve, label), () => basis.model);
+  function actionsFor(basis, fromBody = false, beforeRedraw, receipt = false) {
+    return createStashActions((resolve, label) => mutate(basis, resolve, label, false, fromBody, beforeRedraw, receipt), () => basis.model);
   }
   function showChoices(basis, title, choices, confirm, action) {
     showAuxiliary(basis, title, (dialog, close) => {
@@ -422,10 +477,87 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       return () => { closed = true; generation++; };
     });
   }
-  // The classic row editor's modules load on first use: no other visitor needs them.
-  async function editSaved(basis, actions) {
+  // Notes use the existing text-only command; rows and groups use the staged editor below.
+  function editNote(basis, opener, carried = null) {
     const id = basis.entry.rowId;
-    const waiting = auxiliary = { id, destroy() {} };
+    const original = basis.entry.row.text ?? "";
+    const form = html(document, "form");
+    form.setAttribute("data-z44-edit-note", id);
+    const input = html(document, "textarea");
+    input.setAttribute("data-noteedit", "");
+    input.setAttribute("aria-label", "Edit note");
+    input.rows = 3;
+    input.value = carried?.draft ?? original;
+    const status = html(document, "p");
+    status.setAttribute("role", "status");
+    let finished = false, saving = false;
+    const retainDraft = () => { if (!finished && input.value !== original) edits.retain?.(input.value); };
+    const cancel = button("Cancel", () => {
+      if (pending) return;
+      finished = true;
+      closeAuxiliary();
+    });
+    const save = html(document, "button", "Save note");
+    save.type = "submit";
+    form.append(input, save, cancel, status);
+    opener.after(form);
+    opener.hidden = true;
+    const state = auxiliary = { id, fromBody: true, carryEditor() {
+      if (saving || finished) return null;
+      const editor = { note: true, original, draft: input.value, selection: [input.selectionStart, input.selectionEnd],
+        focused: form.contains(document.activeElement) };
+      finished = true;
+      return editor;
+    }, destroy() {
+      if (!saving) retainDraft();
+      form.remove();
+      opener.hidden = false;
+    }, rehome(root) {
+      const next = edits.writable && findEditBody(root, id);
+      if (!next) { closeAuxiliary(false); return; }
+      if (next === opener) return;
+      const focused = form.contains(document.activeElement) ? document.activeElement : null;
+      next.after(form);
+      next.hidden = true;
+      opener.hidden = false;
+      opener = next;
+      focused?.focus({ preventScroll: true });
+    } };
+    const actions = actionsFor(basis, true, () => { finished = true; });
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (pending || disposed || auxiliary !== state || !edits.writable) return;
+      if (input.value === original) { finished = true; closeAuxiliary(); return; }
+      saving = true;
+      input.disabled = save.disabled = cancel.disabled = true;
+      try {
+        if (await actions.editNote(id, input.value)) {
+          finished = true;
+          if (auxiliary === state) closeAuxiliary();
+        } else status.textContent = "The note was not saved. Review the script status.";
+      } catch (error) { status.textContent = error.message || "The note was not saved."; }
+      finally {
+        saving = false;
+        if (auxiliary !== state) retainDraft();
+        input.disabled = save.disabled = cancel.disabled = false;
+      }
+    });
+    form.addEventListener("keydown", event => {
+      if (event.isComposing || event.key !== "Escape" || pending) return;
+      event.preventDefault();
+      event.stopPropagation();
+      finished = true;
+      closeAuxiliary();
+    });
+    if (carried) input.setSelectionRange?.(...carried.selection);
+    if (!carried || carried.focused) input.focus({ preventScroll: !!carried });
+  }
+  // The classic row editor's modules load on first use: no other visitor needs them.
+  async function editSaved(basis, fromBody = false) {
+    const id = basis.entry.rowId;
+    const identity = edits.sessionIdentity;
+    const carryEditor = host.querySelector(savingEditor) ? () => ({ fromBody }) : undefined;
+    const waiting = auxiliary = { id, fromBody, carryEditor, destroy() {} };
     let mountStashRowEditor;
     try { ({ mountStashRowEditor } = await import("../stash-row-editor.js")); }
     catch {
@@ -434,7 +566,19 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       document.defaultView.alert?.("The row editor could not be loaded. Check your connection and try again.");
       return;
     }
-    if (auxiliary !== waiting || disposed || !edits.writable) return;
+    if (auxiliary !== waiting || disposed) return;
+    if (edits.sessionIdentity !== identity) { closeAuxiliary(); return; }
+    const current = edits.state()?.document;
+    if (!edits.writable || current?.id !== basis.model.id || current?.projectId !== basis.model.projectId ||
+        documentStashSnapshot(current) !== basis.snapshot) {
+      // The new note that was being written may have saved meanwhile; this row must still be the same.
+      const now = carryEditor && current?.id === basis.model.id && edits.writable && stashActionBasis(current, id);
+      if (!now || JSON.stringify([now.entry, now.members, now.groupId]) !== JSON.stringify([basis.entry, basis.members, basis.groupId])) {
+        closeAuxiliary();
+        return;
+      }
+      basis = now;
+    }
     const styles = ["/rows-editor.css", "/narration-editor.css", "/stash-row-editor.css"].map(href => {
       const css = html(document, "link");
       css.rel = "stylesheet";
@@ -442,39 +586,82 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       document.head.append(css);
       return css;
     });
+    const scope = { projectId: basis.model.projectId, documentId: basis.model.id };
     const editor = mountStashRowEditor({ host: frame, getDocument: () => edits.state()?.document,
       applyCommand: (...args) => edits.stageStash(...args), fetchProjection: model => edits.stashProjection(model),
-      onSave: (members, meta) => actions.saveMembers(members, meta) });
+      onSave: async (members, meta) => {
+        // Only the detached row Save asks for the writer receipt. Other Stash
+        // actions retain their existing Boolean contract. A bare false here
+        // is saveMembers' own pre-queue validation refusal.
+        const result = await actionsFor(basis, fromBody, undefined, true).saveMembers(members, meta);
+        return result === false ? { ok: false, committed: false } : result;
+      },
+      onRefusedText: text => retainSavedRowText(edits, identity, scope.projectId, scope.documentId,
+        () => !disposed && auxiliary === openedEditor, text) });
     const dialog = frame.querySelector("dialog.stash-row-editor");
     dialog?.setAttribute("data-next-stash-editor", "");
-    auxiliary = { id, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
+    const openedEditor = auxiliary = { id, fromBody, carryEditor, destroy: () => { editor.destroy(); styles.forEach(css => css.remove()); } };
     dialog?.addEventListener("close", () => { if (auxiliary?.id === id) closeAuxiliary(); });
     const opened = editor.open({ row: basis.entry.row, members: basis.members, groupId: basis.groupId,
-      expectedRevision: basis.model.rowEditRevision ?? 0, expectedRowIds: basis.members.map(row => row.id) });
+      expectedRevision: current.rowEditRevision ?? 0, expectedRowIds: basis.members.map(row => row.id) });
     if (!opened) closeAuxiliary();
   }
-  function openClip(basis, state) {
-    const savedRow = basis.entry.row;
+  function openClip(basis, state, savedRow, opener, preview = null) {
+    if (!savedRow || !opener || !host.contains(opener) || !edits.writable || disposed || pending || modal || blocked(preview)) return;
     const pin = savedRow.researchClip;
-    if (!pin) return;
     const id = basis.entry.rowId;
+    const anchor = opener.closest("[data-cmt-stash]");
+    if (!pin || !anchor) return;
+    closeAuxiliary(false);
+    const plain = plainResearchCard(pin);
+    if (plain) {
+      const close = () => closeAuxiliary();
+      const { panel, node, button, heading, header } = clipPlayerShell(document, plain.title, close);
+      panel.setAttribute("data-z55-stash-player", "");
+      heading.setAttribute("data-footage-preview-title", "");
+      node("span", "z55-muted", "Stash · Saved clip");
+      const stage = node("div", "z55-stage");
+      const media = node("div", "z55-media", undefined, stage);
+      const actions = node("div", "z55-actions");
+      const play = button("Play source preview", actions, () => {
+        if (!player.toggle()) void player.load("saved", null).catch(error => showStatus(plainPreviewUnavailable(error)));
+      });
+      play.hidden = !plain.hasLocalPreview;
+      node("span", "z55-readout", plain.range, actions);
+      const status = node("div", "z55-status", plain.hasLocalPreview ? "" : "Playback unavailable here.");
+      status.setAttribute("role", "status");
+      status.setAttribute("data-footage-player-status", "");
+      const showStatus = message => { status.textContent = message; geometry.clamp(); };
+      const player = mountVerifiedFootagePlayer(media, (_action, { signal }) => edits.stashSourcePreview(state, savedRow.id, signal),
+        () => {}, showStatus, playing => { play.textContent = playing ? "Pause source preview" : "Play source preview"; });
+      const resize = button("⤡", panel, null, "Resize the clip player; arrow keys adjust width");
+      resize.className = "z55-resize";
+      panel.addEventListener("keydown", event => {
+        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); }
+      });
+      frame.append(panel);
+      const geometry = positionClipPlayer({ frame, panel, header, resize, viewport, anchor, opener, alive: () => panel.isConnected });
+      auxiliary = { id, preview, resize: geometry.resize, destroy: () => { player.clear(); panel.remove(); },
+        replaceable: () => true, carry: !!preview && !!host.querySelector(savingEditor) };
+      panel.focus();
+      return;
+    }
     const bundle = basis.model.stash?.find(bundle => bundle.rows.some(row => row.id === id));
     const { settled, revision, digest: expectedDigest } = state;
     const binding = savedRow.frameBinding, range = savedRow.visualOnlyTiming?.selectedSourceRange;
     const bindOnSave = !binding && !range && savedRow.payload?.pictureKind === "unresolved_visual" &&
       savedRow.payload.source?.kind === "unresolved_visual";
-    const canTrim = edits.writable && settled && bundle && !basis.groupId && expectedDigest && pin.loggedSelection &&
+    const canTrim = basis.entry.kind === "clip" && savedRow.id === id && preview?.kind !== "attachment" && settled && bundle && !basis.groupId && expectedDigest && pin.loggedSelection &&
       !savedRow.payload?.youtubePresentation && (bindOnSave || binding && range && savedRow.payload?.pictureKind === "clip");
-    const opener = findTrigger(host, id);
-    const anchor = opener?.closest("[data-cmt-stash]");
-    if (!opener || !anchor) return;
     const row = opener.closest("[data-sitem]");
-    const picture = row?.querySelector("[data-z44-picture]");
+    const picture = [...(row?.querySelectorAll("[data-z44-picture-row]") ?? [])]
+      .find(node => node.getAttribute("data-z44-picture-row") === savedRow.id &&
+        node.closest("[data-sitem]") === row);
     const player = mountStashClipPlayer({ frame, viewport, anchor, opener,
       title: pin.video?.title || "Saved clip", picture: picture?.style.backgroundImage,
       loadClip: async () => {
         const clip = await edits.stashClip(pin);
-        return clip && playedClip(clip, basis.entry.row);
+        return clip && playedClip(clip, savedRow);
       },
       ...(canTrim ? { prepareTrim: async () => {
         const verified = bindOnSave ? await edits.stashTrimBinding(state, savedRow) : binding;
@@ -482,16 +669,20 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         return {
           binding: verified, range: range ?? { startFrame: verified.loggedStartFrame,
             durationFrames: verified.loggedEndFrame - verified.loggedStartFrame }, logged: pin.loggedSelection,
-          save: frames => edits.placement({ kind: "trim_stash_clip", bundleId: bundle.id, rowId: id,
-            rowVersion: savedRow.version, researchProjectId: pin.researchProjectId, clipId: pin.clipId,
-            clipVersion: pin.clipVersion, expectedRevision: revision, expectedDigest, ...frames,
-            ...(bindOnSave && { binding: verified }) }, "Trim saved clip", {
-            undoFocus: focusFor(id), redoFocus: focusFor(id),
-          }),
+          save: frames => {
+            auxiliary.carry = false; // This save's own redraw closes the player.
+            return edits.placement({ kind: "trim_stash_clip", bundleId: bundle.id, rowId: id,
+              rowVersion: savedRow.version, researchProjectId: pin.researchProjectId, clipId: pin.clipId,
+              clipVersion: pin.clipVersion, expectedRevision: revision, expectedDigest, ...frames,
+              ...(bindOnSave && { binding: verified }) }, "Trim saved clip", {
+              undoFocus: focusFor(id), redoFocus: focusFor(id),
+            });
+          },
         };
       } } : {}),
       onClose: () => closeAuxiliary() });
-    auxiliary = { id, destroy: player.destroy, resize: player.resize };
+    auxiliary = { id, preview, destroy: player.destroy, resize: player.resize,
+      replaceable: () => !player.saving(), carry: !!preview && !!host.querySelector(savingEditor) };
   }
   function dispatch(id, action) {
     if (["place", "copy"].includes(action.key)) { showModal(id, action.key === "copy"); return; }
@@ -500,8 +691,8 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (!basis || !stashMenuItems(basis.model, id).some(item => item.key === action.key && item.wired)) return;
     const actions = actionsFor(basis);
     switch (action.key) {
-      case "edit": void editSaved(basis, actions); break;
-      case "open": openClip(basis, state); break;
+      case "edit": void editSaved(basis); break;
+      case "open": openClip(basis, state, stashPreviewRow(basis.model, id, "clip"), findTrigger(host, id)); break;
       case "move":
         showChoices(basis, "Move to section", basis.sections.map(section => ({ label: section.title, value: section.id })),
           "Move", sectionId => actions.moveOutline(id, stashSectionDestination(basis, sectionId), basis.model));
@@ -534,7 +725,81 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
         break;
     }
   }
+  const admitPreview = (intent, originProject, originDocument, requireFocus = false) => {
+    if (disposed || !edits.writable || pending || modal || blocked(intent) ||
+        projectId !== originProject || project !== originDocument) return;
+    const opener = findPreview(host, intent);
+    if (!opener || requireFocus && document.activeElement !== opener) return;
+    const state = edits.state();
+    if (state?.document?.projectId !== projectId || state?.document?.id !== project) return;
+    const basis = stashActionBasis(state.document, intent.ownerId);
+    const savedRow = basis && stashPreviewRow(basis.model, intent.ownerId, intent.kind, intent.clipId, intent.identity);
+    if (!savedRow) return;
+    closeMenu();
+    openClip(basis, state, savedRow, opener, intent);
+  };
+  previewMounts.set(edits, admitPreview);
+  const admitEdit = (id, basis, requireFocus = false) => {
+    if (disposed || !edits.writable || pending || modal || auxiliary) return;
+    const opener = findEditBody(host, id);
+    if (!opener || requireFocus && document.activeElement !== opener) return;
+    const current = edits.state()?.document;
+    if (current?.id !== basis.model.id || current?.projectId !== basis.model.projectId ||
+        documentStashSnapshot(current) !== basis.snapshot) return;
+    const fresh = stashActionBasis(current, id);
+    if (!fresh) return;
+    closeMenu();
+    if (fresh.entry.kind === "note") editNote(fresh, opener);
+    else if (fresh.entry.kind === "row") void editSaved(fresh, true);
+  };
+  editMounts.set(edits, admitEdit);
+  const rehomeNote = root => auxiliary?.rehome?.(root);
+  noteEditorMounts.set(edits, rehomeNote);
   const click = event => {
+    const body = event.target.closest?.(editBodySelector);
+    if (body && host.contains(body)) {
+      const id = editBodyId(body);
+      const basis = id && stashActionBasis(edits.state()?.document, id);
+      if (!basis || disposed || !edits.writable || pending || modal || auxiliary ||
+          restorePress?.edit && (restorePress.trigger !== body || restorePress.edit.snapshot !== basis.snapshot)) {
+        clearPress(); return;
+      }
+      const done = release;
+      release = null;
+      clearPress();
+      if (done) {
+        body.focus({ preventScroll: true });
+        void Promise.resolve(done(focusFor(id, true))).then(() => {
+          editMounts.get(edits)?.(id, basis, true);
+        }).catch(() => {});
+      } else admitEdit(id, basis);
+      return;
+    }
+    const direct = event.target.closest?.(previewSelector);
+    if (direct && host.contains(direct)) {
+      const intent = previewIntent(direct);
+      if (!intent || disposed || !edits.writable || pending || modal || blocked(intent)) { clearPress(); return; }
+      if (restorePress?.preview && (restorePress.trigger !== direct ||
+          restorePress.preview.identity !== intent.identity || restorePress.preview.ownerId !== intent.ownerId ||
+          restorePress.preview.marker !== intent.marker || restorePress.preview.clipId !== intent.clipId)) {
+        clearPress(); return;
+      }
+      const done = release;
+      release = null;
+      clearPress();
+      // Finish any pending typing-blur redraw before mounting the player,
+      // rather than opening an auxiliary that the redraw immediately destroys.
+      // Focus the real opener so an intervening navigation/focus change refuses
+      // the completed gesture. No hold survives through playback.
+      if (done) {
+        direct.focus({ preventScroll: true });
+        const focus = { selector: "[" + intent.marker + "=" + JSON.stringify(intent.ownerId) + "]" };
+        void Promise.resolve(done(focus)).then(() => {
+          previewMounts.get(edits)?.(intent, projectId, project, true);
+        }).catch(() => {});
+      } else admitPreview(intent, projectId, project);
+      return;
+    }
     const trigger = liveTrigger(event.target);
     if (trigger) {
       const trailing = fresh(consumed) && consumed.id === trigger.getAttribute("data-more") &&
@@ -560,10 +825,15 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   };
   const pointerdown = event => {
     clearPress();
-    const direct = event.target.closest?.(directRestoreSelector);
-    if (direct && host.contains(direct) && event.button === 0 && event.isPrimary !== false && edits.writable && !pending && !modal) {
+    const previewButton = event.target.closest?.(previewSelector);
+    const editBody = event.target.closest?.(editBodySelector);
+    const direct = previewButton || editBody || event.target.closest?.(directRestoreSelector);
+    const edit = editBody && stashActionBasis(edits.state()?.document, editBodyId(editBody));
+    const preview = previewButton && previewIntent(previewButton);
+    if (direct && host.contains(direct) && (!previewButton || preview && !blocked(preview)) && (!editBody || edit && !auxiliary) &&
+        event.button === 0 && event.isPrimary !== false && edits.writable && !pending && !modal) {
       release = edits.holdBlurRefresh?.();
-      restorePress = { trigger: direct, pointerId: event.pointerId };
+      restorePress = { trigger: direct, pointerId: event.pointerId, preview, edit };
     }
     const trigger = liveTrigger(event.target);
     if (trigger && event.button === 0 && event.isPrimary !== false && edits.writable && !pending && !modal) {
@@ -665,8 +935,29 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
       if (open && carried.press) consumed = carried.press;
     }
   }
+  const carriedPreview = carriedPreviews.get(edits);
+  carriedPreviews.delete(edits);
+  if (carriedPreview?.project === project) admitPreview(carriedPreview.preview, projectId, project);
+  const carriedEditor = carriedEditors.get(edits);
+  carriedEditors.delete(edits);
+  if (carriedEditor) {
+    const opener = findEditBody(host, carriedEditor.id);
+    const basis = carriedEditor.project === project && edits.writable && !auxiliary &&
+      stashActionBasis(edits.state()?.document, carriedEditor.id);
+    if (carriedEditor.note) {
+      if (basis && opener && basis.entry.kind === "note" && (basis.entry.row.text ?? "") === carriedEditor.original) {
+        editNote(basis, opener, carriedEditor);
+      } else if (carriedEditor.draft !== carriedEditor.original) edits.retain?.(carriedEditor.draft);
+    } else if (basis?.entry.kind === "row") void editSaved(basis, carriedEditor.fromBody);
+  }
   return () => {
     disposed = true;
+    if (previewMounts.get(edits) === admitPreview) previewMounts.delete(edits);
+    if (editMounts.get(edits) === admitEdit) editMounts.delete(edits);
+    if (noteEditorMounts.get(edits) === rehomeNote) noteEditorMounts.delete(edits);
+    const editor = edits.redrawing && edits.writable && auxiliary?.carryEditor?.();
+    if (editor) carriedEditors.set(edits, { ...editor, id: auxiliary.id, project });
+    if (auxiliary?.carry) carriedPreviews.set(edits, { preview: auxiliary.preview, project });
     if (edits.writable && !pending && !modal && !auxiliary) {
       const press = fresh(consumed) ? consumed : !open && fresh(pressed) ? pressed : null;
       if (open || press) carriedMenus.set(edits, { id: open?.id ?? press.id, press, project });

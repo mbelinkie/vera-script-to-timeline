@@ -1,9 +1,11 @@
 import { isResolveCheckBrowserRoute } from "./resolve-check-handler.js";
 import { HISTORY_FIRST_NAMES } from "./history-author-labels.js";
+import { introOutroRoute } from "./intro-outro-authoring.js";
+import { validIntroOutroCommandV2 } from "@vera/contracts/authoring-v2-intro-outro";
 import { PRESENTER_IMAGE_HEADERS, presenterImageRoute } from "./presenter-image-authoring.js";
 import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
-import { isPresenterMediaRoute } from "./presenter-media.js";
+import { isNativePresenterVideo, isPresenterMediaRoute, permitsPresenterVideo, presenterVideoCookie } from "./presenter-media.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -12,17 +14,20 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { isDeepStrictEqual } from "node:util";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { consumeRestoredResearchQuoteV2, resolveReviewedResearchQuoteV2, type ResearchQuoteReviewChoiceV2,
+  type ResearchQuoteReviewSourceV2, type StashResearchItemV2, type AuthorizedResearchQuoteV2 } from "@vera/contracts/authoring-v2";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
-  type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
+  findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  replayCoverCoverageV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
-import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, swishSettingsProblemV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePassageV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
@@ -40,15 +45,17 @@ import {
 import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
+import { CaptureServiceError, type watchAuthoringStatus } from "@vera/public-page-capture";
+import { presentationOwner } from "./youtube-presentation-projection.js";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type FootageReplacementRequest, type YouTubePresentationSave, type ProjectDocumentService,
-  type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
+  type ResearchFollowUpQuoteOperation, type ResolvedFollowUpQuote, type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
 import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { readAuthorizedAudioSelection, resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { acquireConfirmedTimedFootage, handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationEvidence, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
@@ -86,6 +93,8 @@ const SHARED_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
   ["/stash-actions.js", ["stash-actions.js", "text/javascript; charset=utf-8"]],
   ["/research-panel.js", ["research-panel.js", "text/javascript; charset=utf-8"]],
+  ["/plain-research-card.js", ["plain-research-card.js", "text/javascript; charset=utf-8"]],
+  ["/contracts/browser/graphic-background-effect.js", ["../../contracts/browser/graphic-background-effect.js", "text/javascript; charset=utf-8"]],
   ["/contracts/browser/authoring-v2-json.js", ["../../contracts/browser/authoring-v2-json.js", "text/javascript; charset=utf-8"]],
   ["/research-still-panel.js", ["research-still-panel.js", "text/javascript; charset=utf-8"]],
   ["/footage-player.js", ["footage-player.js", "text/javascript; charset=utf-8"]],
@@ -303,15 +312,34 @@ function sortingMove(value: unknown): value is Extract<RowEditCommandV2, { kind:
     Object.values(value.destination).every((item) => item === null || uuid(item));
 }
 
+type QuoteReview = ResearchQuoteReviewChoiceV2 & { proof: string };
+function quoteReview(value: unknown): QuoteReview | null {
+  if (!record(value) || typeof value.proof !== "string" || !/^[0-9a-f]{64}$/u.test(value.proof)) return null;
+  if (value.kind === "removed" && exact(value, ["kind", "proof"])) return { kind: "removed", proof: value.proof };
+  if (!revision(value.version) || value.version < 1) return null;
+  if (value.kind === "current" && exact(value, ["kind", "version", "proof"])) return { kind: "current", version: value.version, proof: value.proof };
+  if (value.kind === "changed" && exact(value, ["kind", "version", "choice", "proof"]) &&
+      (value.choice === "use_current" || value.choice === "keep_saved")) {
+    return { kind: "changed", version: value.version, choice: value.choice, proof: value.proof };
+  }
+  return null;
+}
 type SortingOperation =
   | { kind: "command"; command: RowEditCommandV2 }
   | { kind: "visual"; command: VisualSequenceEditCommandV2; expectedSequenceVersion: number }
+  | { kind: "restore_quote"; itemId: string; placement: unknown; review: QuoteReview; seed: string }
   | { kind: "undo" }
   | { kind: "batch"; operations: Array<Exclude<SortingOperation, { kind: "batch" | "undo" }>> };
 
 function sortingOperation(value: unknown): SortingOperation | null {
   if (!record(value) || typeof value.kind !== "string") return null;
   if (value.kind === "undo") return exact(value, ["kind"]) ? { kind: "undo" } : null;
+  if (value.kind === "restore_quote") {
+    const review = quoteReview(value.review);
+    return exact(value, ["kind", "itemId", "placement", "review", "seed"]) &&
+      uuid(value.itemId) && uuid(value.seed) && review && record(value.placement)
+      ? { kind: "restore_quote", itemId: value.itemId, placement: value.placement, review, seed: value.seed } : null;
+  }
   if (value.kind === "command") {
     return exact(value, ["kind", "command"]) && record(value.command)
       ? { kind: "command", command: value.command as RowEditCommandV2 } : null;
@@ -327,7 +355,7 @@ function sortingOperation(value: unknown): SortingOperation | null {
         value.operations.length === 0 || value.operations.length > 1000) return null;
     const operations: Array<Exclude<SortingOperation, { kind: "batch" | "undo" }>> = [];
     for (const item of value.operations) {
-      if (!record(item) || (item.kind !== "command" && item.kind !== "visual")) return null;
+      if (!record(item) || (item.kind !== "command" && item.kind !== "visual" && item.kind !== "restore_quote")) return null;
       const operation = sortingOperation(item);
       if (!operation || operation.kind === "batch" || operation.kind === "undo") return null;
       operations.push(operation);
@@ -360,7 +388,8 @@ function savedPrompterReply({ output, createdAt, lastPrompter }: PrompterExportR
 function researchInsertRequest(value: unknown): (ResearchClipBrowserInsertV2 & { timelineProjectId: string;
   document: ScriptDocumentV2 }) | null {
   if (!record(value) || !exact(value, ["timelineProjectId", "document", "researchProjectId", "clipId",
-    "clipVersion", "expectedDocumentRevision", "placement"]) ||
+    "clipVersion", "expectedDocumentRevision", "placement", ...(Object.hasOwn(value, "form") ? ["form"] : [])]) ||
+    (Object.hasOwn(value, "form") && value.form !== "library_item" && value.form !== "player_range") ||
     !uuid(value.timelineProjectId) || !uuid(value.researchProjectId) || !uuid(value.clipId) ||
     !Number.isSafeInteger(value.clipVersion) || (value.clipVersion as number) < 1 ||
     !Number.isSafeInteger(value.expectedDocumentRevision) || (value.expectedDocumentRevision as number) < 0 ||
@@ -405,6 +434,13 @@ function stillInsertRequest(value: unknown): (ResearchStillBrowserInsertV2 & {
     (value.document as ScriptDocumentV2).projectId?.toLowerCase() !== value.timelineProjectId.toLowerCase() ||
     !record(value.placement)) return null;
   const p = value.placement;
+  if (p.kind === "gap") {
+    const gap = p.destination;
+    return exact(p, ["kind", "destination"]) && record(gap) &&
+      exact(gap, ["sectionId", "afterRowId", "beforeRowId"]) &&
+      [gap.sectionId, gap.afterRowId, gap.beforeRowId].every((target) => target === null || uuid(target))
+      ? value as unknown as NonNullable<ReturnType<typeof stillInsertRequest>> : null;
+  }
   const keys = ["kind", "rowId", "expectedRowVersion", "expectedSequenceVersion"];
   if (p.kind === "selected_words") {
     if (!exact(p, [...keys, "startTokenId", "endTokenId"]) || !uuid(p.startTokenId) || !uuid(p.endTokenId)) return null;
@@ -500,6 +536,12 @@ function researchStashRequest(value: unknown) {
   const keys = ["action", "timelineProjectId", "document", "expectedDocumentRevision",
     ...("preparedReceipt" in value ? ["preparedReceipt"] : [])];
   const preparedReceipt = value.preparedReceipt;
+  if (value.action === "review_quote") {
+    if (!exact(value, [...keys, "itemId"]) || !uuid(value.itemId)) return null;
+    const item = common.document.stashResearchItems?.find(({ id }) => id === value.itemId);
+    return item?.kind === "quote" && item.originalQuoteCue
+      ? { ...common, action: "review_quote" as const, item } : null;
+  }
   if (value.action === "place") {
     if (!uuid(value.itemId)) return null;
     const item = common.document.stashResearchItems?.find(({ id }) => id === value.itemId);
@@ -513,15 +555,19 @@ function researchStashRequest(value: unknown) {
       return { ...common, preparedReceipt, action: "place_audio" as const, item, placement: value.placement, cueId: value.cueId,
         acknowledged: value.acknowledgeNarrationOverlap };
     }
-    if (!exact(value, [...keys, "itemId", "placement"])) return null;
+    const historical = item.kind === "quote" && !!item.originalQuoteCue;
+    if (!exact(value, [...keys, "itemId", "placement", ...(historical ? ["review", "seed"] : [])])) return null;
     if (item.kind === "quote") {
+      const review = historical ? quoteReview(value.review) : null;
+      const seed = historical && uuid(value.seed) ? value.seed : null;
+      if (historical && (!review || !seed)) return null;
       const parsed = quotePlacementRequest({ ...common, researchProjectId: item.quote.researchProjectId,
         quoteId: item.quote.researchQuoteId, quoteVersion: item.quote.researchQuoteVersion, placement: value.placement });
-      return parsed ? { ...common, action: "place" as const, item, target: { kind: "quote" as const, request: parsed.request } } : null;
+      return parsed && (!historical || parsed.request.destination.kind === "selected_words") ? { ...common, action: "place" as const, item, review, seed, target: { kind: "quote" as const, request: parsed.request } } : null;
     }
     const parsed = stillInsertRequest({ ...common, researchProjectId: item.still.researchProjectId,
       itemId: item.still.itemId, itemVersion: item.still.itemVersion, placement: value.placement });
-    return parsed ? { ...common, action: "place" as const, item, target: { kind: "still" as const,
+    return parsed && parsed.placement.kind !== "gap" ? { ...common, action: "place" as const, item, review: null, seed: null, target: { kind: "still" as const,
       placement: parsed.placement, expectedDocumentRevision: common.expectedDocumentRevision } } : null;
   }
   if (!record(value.location) || !exact(value.location, ["sectionId", "noteRowId", "afterItemId"]) ||
@@ -565,7 +611,7 @@ const CARD_STASH_KINDS = new Set(["stash_visual", "stash_rows", "insert_stash_vi
 const REVISIONED_ROW_KINDS = new Set([
   "add_visual_to_wordless_row", "set_wall_of_text_copy", "move_wordless_visual", "reorder_visual_only", "set_visual_only_hold",
   "set_transition_menu", "add_row_transition", "edit_row_transition", "remove_row_transition", "move_music_cue_endpoint", "edit_saved_row_audio", "set_visual_only_audio_match",
-  "edit_table_highlights", "edit_presenter_choices", "rename_visual_placement",
+  "edit_table_highlights", "edit_presenter_choices", "set_quote_passage_highlight", "rename_visual_placement", "edit_intro_outro",
 ]);
 
 /** Only the commands this browser editor can issue, with exact JSON shapes. */
@@ -689,6 +735,10 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
       if (!exact(value, ["kind", "stashRowId", "destinationRowId", "destinationSlotId"]) ||
           ![value.stashRowId, value.destinationRowId, value.destinationSlotId].every(uuid)) return null;
       break;
+    case "set_quote_passage_highlight":
+      if (!exact(value, ["kind", "rowId", "payloadId", "overlayId", "enabled"]) ||
+          ![value.rowId, value.payloadId, value.overlayId].every(uuid) || typeof value.enabled !== "boolean") return null;
+      break;
     case "rename_visual_placement":
       if (!exact(value, ["kind", "rowId", "payloadId", "name"]) ||
           !uuid(value.rowId) || !uuid(value.payloadId) || typeof value.name !== "string") return null;
@@ -709,6 +759,9 @@ function revisionedRowCommand(value: unknown): RowEditCommandV2 | null {
           !uuid(value.cueId) || !record(value.point) ||
           (value.endpoint !== "timelineIn" && value.endpoint !== "timelineOut") ||
           !Number.isSafeInteger(value.expectedRevision) || (value.expectedRevision as number) < 0) return null;
+      break;
+    case "edit_intro_outro":
+      if (!validIntroOutroCommandV2(value)) return null;
       break;
     case "set_transition_menu":
       if (!validTransitionMenuCommand(value)) return null;
@@ -803,9 +856,11 @@ interface QuoteDefaultUndo {
 /** Host-only Research authority. No request transport or bearer reaches the browser. */
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
-  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "setClipLabel" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
-    "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
+  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "quoteForReview" | "setQuoteDisplayText" | "setClipLabel" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
+    "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection" |
+    "placementCatalog" | "plainClip" | "localClipPreview"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
+    quotePassage(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePassageV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
     clipAudioCredentials?: { origin: string; currentBearer: () => Promise<string> };
     quoteThumbnail(projectId: string, quote: ResearchQuoteRecord, signal?: AbortSignal): Promise<{
@@ -835,8 +890,16 @@ async function resolveResearchQuote(
   if (picture && (picture.researchProjectId !== researchProjectId ||
       picture.ownerKind === "source" && picture.ownerId !== quote.sourceId ||
       picture.ownerKind === "quote" && picture.ownerId !== quoteId)) picture = null;
+  let passage: ResearchQuotePassageV2 | null = null;
+  try {
+    passage = await catalog.quotePassage?.(researchProjectId, quote) ?? null;
+  } catch (error) {
+    if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
+    // The toggle can retry evidence discovery when someone asks to highlight.
+  }
   return {
     quote: {
+      ...(passage ? { passage } : {}),
       researchQuoteId: quoteId, researchProjectId, researchSourceId: quote.sourceId,
       researchQuoteVersion: quoteVersion,
       spokenText: /[[\]]/u.test(quote.displayText) ? quote.text : quote.displayText,
@@ -849,9 +912,122 @@ async function resolveResearchQuote(
   };
 }
 
+type SavedQuote = Extract<StashResearchItemV2, { kind: "quote" }>;
+async function reviewedQuoteSource(catalog: AuthoringResearchCatalog, item: SavedQuote): Promise<ResearchQuoteReviewSourceV2> {
+  const saved = item.quote;
+  if (!catalog.quoteForReview) throw new ResearchReadError(503, "Quote review is unavailable.");
+  const visible = async () => (await catalog.projects()).some(({ id }) => id.toLowerCase() === saved.researchProjectId);
+  if (!await visible()) throw new ResearchReadError(403, "Research project forbidden.");
+  const current = await catalog.quoteForReview(saved.researchProjectId, saved.researchQuoteId);
+  if (!current) {
+    if (!await visible()) throw new ResearchReadError(403, "Research project forbidden.");
+    return { kind: "removed" };
+  }
+  if (current.researchProjectId !== saved.researchProjectId || current.sourceId !== saved.researchSourceId ||
+      current.itemId !== saved.researchQuoteId || !revision(current.itemVersion) ||
+      current.itemVersion < saved.researchQuoteVersion) throw new ResearchReadError(409, "Quote identity or version changed.");
+  const quote: AuthorizedResearchQuoteV2 = { ...saved, researchQuoteVersion: current.itemVersion,
+    spokenText: /[[\]]/u.test(current.displayText) ? current.text : current.displayText,
+    displayText: current.displayText, speakerName: current.speakerName ?? "", speakerTitle: current.speakerTitle ?? "",
+    citationText: current.citationText, italicSpan: current.italicSpan };
+  delete quote.sourceRemoved;
+  delete quote.citationOverridden;
+  if (current.citationOverridden) quote.citationOverridden = true;
+  return { kind: "found", quote };
+}
+function quoteReviewProof(authorization: string, timelineProjectId: string, item: SavedQuote, live: ResearchQuoteReviewSourceV2) {
+  return createHmac("sha256", authorization).update(JSON.stringify(["quote-review/v1", timelineProjectId,
+    item.id, item.originalQuoteCue, item.quote, item.background, live])).digest("hex");
+}
+async function resolveQuoteTransfer(catalog: AuthoringResearchCatalog, authorization: string, timelineProjectId: string,
+  item: SavedQuote, review: QuoteReview) {
+  const live = await reviewedQuoteSource(catalog, item);
+  if (!matchesProof(review.proof, Buffer.from(quoteReviewProof(authorization, timelineProjectId, item, live), "hex"))) {
+    throw new ResearchReadError(409, "Review the current quote again.");
+  }
+  const resolved = resolveReviewedResearchQuoteV2(item.quote, live, review);
+  if (!resolved) throw new ResearchReadError(409, "Choose the reviewed quote wording.");
+  if (item.background && (!catalog.retainedQuotePicture || !await catalog.retainedQuotePicture(item.background.picture))) {
+    throw new ResearchReadError(404, "Retained quote picture unavailable.");
+  }
+  return resolved;
+}
+function quoteReplayIds(seed: string): string[] {
+  return Array.from({ length: 32 }, (_, index) => {
+    const bytes = createHash("sha256").update("vera/quote-restore/v1\0" + seed.toLowerCase() + "\0" + index).digest().subarray(0, 16);
+    bytes[6] = (bytes[6]! & 15) | 64;
+    bytes[8] = (bytes[8]! & 63) | 128;
+    const h = bytes.toString("hex");
+    return [h.slice(0, 8), h.slice(8, 12), h.slice(12, 16), h.slice(16, 20), h.slice(20)].join("-");
+  });
+}
+/** Same review boundary as direct/ordinary Sorting, used by the atomic range transaction.
+ * The caller has checked Timeline edit permission and supplies the actual saved head.
+ */
+export async function resolveResearchFollowUpQuote(catalog: AuthoringResearchCatalog, authorization: string,
+  projectId: string, document: ScriptDocumentV2, operation: ResearchFollowUpQuoteOperation): Promise<ResolvedFollowUpQuote> {
+  const saved = document.stashResearchItems?.find(item => item.id === operation.itemId);
+  if (!authorization || document.projectId !== projectId || saved?.kind !== "quote" || !saved.originalQuoteCue)
+    throw new ProjectDocumentError("version_conflict", 409);
+  try {
+    return { resolved: await resolveQuoteTransfer(catalog, authorization, projectId, saved, operation.review),
+      ids: quoteReplayIds(operation.seed) };
+  } catch (error) {
+    if (error instanceof ResearchReadError) {
+      if (error.status === 401 || error.status === 403) throw new ProjectAuthError("action_not_allowed", 403);
+      if (error.status === 409 || error.status === 404) throw new ProjectDocumentError("version_conflict", 409);
+    }
+    throw error;
+  }
+}
+function exactOriginalQuoteTarget(document: ScriptDocumentV2, item: SavedQuote, request: ResearchQuotePlacementV2) {
+  const cue = item.originalQuoteCue;
+  if (!cue || request.destination.kind !== "selected_words" || cue.rowId !== request.rowId ||
+      cue.startTokenId !== request.destination.startTokenId || cue.endTokenId !== request.destination.endTokenId) return false;
+  const row = document.activeDraft.blocks.find(block => block.id === cue.rowId);
+  if (row?.type !== "narration") return false;
+  const words = spokenTokensV2(row);
+  const start = words.findIndex(word => word.id === cue.startTokenId);
+  return start >= 0 && isDeepStrictEqual(words.slice(start, start + cue.tokenIds.length).map(word => word.id), cue.tokenIds);
+}
+
 export interface AuthoringResearchAccess {
   catalog: AuthoringResearchCatalog;
   authorizeTimelineProject(projectId: string, action?: "view_document" | "work_beside_script" | "edit_document" | "manage_settings"): Promise<void>;
+}
+
+async function prepareQuotePassageHighlight(
+  document: ScriptDocumentV2, expectedRevision: number,
+  command: Extract<RowEditCommandV2, { kind: "set_quote_passage_highlight" }>,
+  catalog: AuthoringResearchCatalog | undefined,
+) {
+  const result = applyRowEditV2(document, expectedRevision, command);
+  if (result.ok || result.diagnostics[0]?.code !== "QUOTE_PASSAGE_EVIDENCE_REQUIRED" ||
+      !catalog?.quote || !catalog.quotePassage) return result;
+  const candidate = structuredClone(document);
+  const row = candidate.activeDraft.blocks.find(block => block.id === command.rowId);
+  const box = row?.type === "narration" && row.overlayEvents.find(event => event.id === command.overlayId)?.quoteBox;
+  if (!box || !box.researchQuoteUseId || !box.researchProjectId || !box.researchSourceId || !box.researchQuoteVersion) return result;
+  const projectId = box.researchProjectId;
+  try {
+    const quote = await catalog.quote(projectId, box.researchQuoteId);
+    // Research binds passage evidence to the quote and source. A later
+    // display-text edit does not change that locator or the saved box wording.
+    if (quote.researchProjectId !== projectId || quote.itemId !== box.researchQuoteId ||
+        quote.sourceId !== box.researchSourceId || quote.itemVersion < box.researchQuoteVersion) return result;
+    const passage = await catalog.quotePassage(projectId, quote);
+    if (!passage) return result;
+    box.passage = passage;
+    const prepared = applyRowEditV2(candidate, expectedRevision, command);
+    if (prepared.ok) return prepared;
+  } catch (error) {
+    if (error instanceof ResearchReadError && [401, 403].includes(error.status)) {
+      return { ...result, diagnostics: result.diagnostics.map(diagnostic => ({
+        ...diagnostic, message: "Research access is required to verify this quote's saved passage.",
+      })) };
+    }
+  }
+  return result;
 }
 
 const RESEARCH_HEADERS = {
@@ -968,7 +1144,11 @@ type PresentationPins = import("./youtube-presentation-projection.js").Presentat
 type PresentationMeasurements = Pick<PresentationPins, "measuredPlayer" | "measuredComment">;
 /** A server-owned selection from the existing capture/template system.
  * No implementation may take these pins from the gesture request. */
+type WatchGestureArgs = [document: ScriptDocumentV2, rowId: string, payloadId: string, commandId: string, basis: string];
 export type YouTubePresentationHostPort = import("./youtube-presentation-projection.js").PresentationReadPort & {
+  beginCapture?: (...args: WatchGestureArgs) => ReturnType<typeof watchAuthoringStatus>;
+  captureStatus?: (...args: [...WatchGestureArgs, jobId: string]) => ReturnType<typeof watchAuthoringStatus>;
+  finalizeCapture?: (...args: [...WatchGestureArgs, jobId: string, acknowledgeWarnings: boolean]) => Promise<PresentationPins>;
   readMeasurements?: (document: ScriptDocumentV2, payloadId: string, capture: YouTubePresentationV2["capture"]) =>
     Promise<PresentationMeasurements | undefined>;
   save: (projectId: string, input: YouTubePresentationSave) =>
@@ -995,7 +1175,7 @@ export function createAuthoringHandler(
   scriptPreview?: ScriptPreviewPort,
   localFiles: ReturnType<typeof createLocalFileAuthoring> = createLocalFileAuthoring(undefined, undefined),
   speech?: ScriptSpeech,
-  playsMedia = Boolean(defaultResearchMedia),
+  playsMedia = Boolean(defaultResearchMedia || research?.catalog.localClipPreview),
   readReplacementReceipt?: (request: FootageReplacementRequest) =>
     ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>,
   localActorId?: () => Promise<string>,
@@ -1076,6 +1256,15 @@ export function createAuthoringHandler(
     if (!response.ok) return undefined;
     const view = await response.json() as { settings?: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 | null };
     return view.settings?.schemaVersion === "authoring-project-settings/v2" ? view.settings.transitions : undefined;
+  }
+
+  async function projectGraphicBackground(projectId: string) {
+    const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, { headers: { authorization } }));
+    if (response.status === 404) return { enabled: true, ...DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE };
+    if (!response.ok) throw new Error("Project graphic background settings are unavailable.");
+    const { settings } = await response.json() as { settings?: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 | null };
+    return { enabled: true, ...(settings?.schemaVersion === "authoring-project-settings/v2"
+      ? settings.graphicBackgroundAppearance ?? DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE : DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE) };
   }
 
   async function projectVisualHoldMs(projectId: string): Promise<number> {
@@ -1256,8 +1445,9 @@ export function createAuthoringHandler(
     const restoreRoute = request.method === "POST" &&
       /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
-    const imageRoute = presenterImageRoute(path, request.method);
+    const imageRoute = presenterImageRoute(path, request.method) ?? introOutroRoute(path, request.method);
     const presenterMedia = isPresenterMediaRoute(path, request.method);
+    const presenterVideo = isNativePresenterVideo(request, path, origin);
     const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1265,6 +1455,9 @@ export function createAuthoringHandler(
     const musicRoute = RESEARCH_MUSIC.exec(path);
     const audioRoute = RESEARCH_AUDIO.exec(path);
     const quotePictureRoute = RESEARCH_QUOTE_PICTURE.exec(path);
+    const quotePictureRevision = url.searchParams.get("revision");
+    const quotePictureQuery = quotePictureRoute && (!url.search ||
+      url.searchParams.size === 1 && uuid(quotePictureRevision));
     const clipPictureRoute = RESEARCH_CLIP_PICTURE.exec(path);
     const libraryCountsRoute = LIBRARY_COUNTS.exec(path);
     const researchRoute = clipPictureRoute ?? stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? libraryCountsRoute ?? RESEARCH.exec(path);
@@ -1325,21 +1518,22 @@ export function createAuthoringHandler(
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isResearchLabel && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null :
-          url.search && !historyRoute && !presenterMedia && !isSettingsBrowserRead(path, request.method) && !presenterTakes)) {
+          quotePictureRoute ? !quotePictureQuery : url.search && !historyRoute && !presenterMedia && !isSettingsBrowserRead(path, request.method) && !presenterTakes)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
 
     // Cross-origin browser code cannot set this header without a successful
     // CORS preflight. Fetch Metadata also excludes other sites and local ports.
-    if (!sameOriginBrowser(request)) {
+    if (!presenterVideo && !sameOriginBrowser(request)) {
       return isPrompterExport ? prompterReply({ error: "same_origin_required" }, 403) :
         Response.json({ error: "same_origin_required" }, { status: 403 });
     }
     if (startsSession && matchesProof(request.headers.get("x-vera-launch"), launchProof)) {
       return Response.json({ sessionProof: browserProof.toString("hex") });
     }
-    if (!trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
+    if (presenterVideo ? !permitsPresenterVideo(request, authorization, origin) :
+      !trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
     }
@@ -1392,8 +1586,12 @@ export function createAuthoringHandler(
     }
     if (isScriptPreview) return preview ? preview.command(request) : researchResponse(404, { error: "preview_unconfigured" });
     if (researchRange) {
+      const credentials = research?.catalog.clipAudioCredentials;
       const response = await handleResearchRange(request, path, { origin, authorization, projects, media: researchMedia,
         authorizeEdit: authorizeTimelineProject && ((projectId) => authorizeTimelineProject(projectId, "edit_document")),
+        ...(credentials && researchMedia?.exportRoot && {
+          acquireTimedCut: (pin, signal) => acquireConfirmedTimedFootage(credentials, pin, signal),
+        }),
         saveUndo: saveFootageReplacement,
         signUndo: (...basis) => footageUndoProof(...basis).toString("hex"),
         verifyUndo: (proof, ...basis) => matchesProof(proof, footageUndoProof(...basis)) });
@@ -1405,9 +1603,9 @@ export function createAuthoringHandler(
       return handleResearchLibraryMedia(request, research, researchMedia);
     }
     if (isResearchMedia) {
-      if (!researchMedia || !research) return researchResponse(404, { error: "research_media_unconfigured" });
+      if (!research) return researchResponse(404, { error: "research_media_unconfigured" });
       try {
-        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation);
+        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation, speech?.narration);
       } catch (error) {
         request.signal.throwIfAborted();
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
@@ -1497,7 +1695,7 @@ export function createAuthoringHandler(
     if (isYouTubePresentation) {
       const body: unknown = await request.json().catch(() => null);
       if (!record(body) || !exact(body, ["timelineProjectId", "expectedRevision", "expectedDigest",
-        "expectedRowEditRevision", "clientMutationId", "command"]) || !uuid(body.timelineProjectId) ||
+        "expectedRowEditRevision", "clientMutationId", "command", ...(Object.hasOwn(body, "history") ? ["history"] : []), ...(Object.hasOwn(body, "acquisition") ? ["acquisition"] : [])]) || !uuid(body.timelineProjectId) ||
         !uuid(body.clientMutationId) || !revision(body.expectedRevision) || !revision(body.expectedRowEditRevision) ||
         typeof body.expectedDigest !== "string" || !SAVED_DIGEST.test(body.expectedDigest) ||
         !validYouTubePresentationCommandV2(body.command) || !uuid(body.command.rowId) || !uuid(body.command.payloadId)) {
@@ -1506,6 +1704,23 @@ export function createAuthoringHandler(
       if (!authorizeTimelineProject || !youtubePresentation) return researchResponse(503, { error: "youtube_presentation_unavailable" });
       const projectId = body.timelineProjectId;
       const command = body.command;
+      const history = body.history;
+      if (Object.hasOwn(body, "history") && (!record(history) || !exact(history, ["originalMutationId", "originalCommand"]) ||
+          !uuid(history.originalMutationId) || !validYouTubePresentationCommandV2(history.originalCommand) ||
+          history.originalCommand.rowId !== command.rowId || history.originalCommand.payloadId !== command.payloadId ||
+          history.originalCommand.edit.kind !== command.edit.kind ||
+          (command.edit.kind !== "set_authored" && command.edit.kind !== "set_narration_authored"))) {
+        return researchResponse(400, { error: "invalid_youtube_presentation" });
+      }
+      const acquisition = body.acquisition;
+      if (acquisition !== undefined && (!record(acquisition) ||
+          !(acquisition.kind === "begin" && exact(acquisition, ["kind"]) ||
+            acquisition.kind === "status" && exact(acquisition, ["kind", "jobId"]) && uuid(acquisition.jobId) ||
+            acquisition.kind === "finalize" && exact(acquisition, ["kind", "jobId", "acknowledgeWarnings"]) &&
+              uuid(acquisition.jobId) && typeof acquisition.acknowledgeWarnings === "boolean") ||
+          command.edit.kind !== "set_enabled" || !command.edit.enabled)) {
+        return researchResponse(400, { error: "invalid_youtube_acquisition" });
+      }
       const read = () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } }));
       const stale = () => researchResponse(409, { error: "youtube_presentation_stale" });
       const matches = (head: unknown): head is DocumentView => record(head) && head.projectId === projectId &&
@@ -1519,17 +1734,63 @@ export function createAuthoringHandler(
         if (!saved.ok) return saved;
         const head: unknown = await saved.json();
         if (!matches(head)) return stale();
-        const owner = findYouTubePresentationOwnerV2(head.document, command.rowId, command.payloadId);
+        const owner = presentationOwner(head.document, command.rowId, command.payloadId);
         if (!owner || owner.row.version !== command.expectedRowVersion ||
             (owner.sequence?.version ?? null) !== command.expectedSequenceVersion ||
             (owner.slot?.version ?? null) !== command.expectedSlotVersion) return stale();
         let evidence: TrustedYouTubePresentationV2 | undefined;
         if (command.edit.kind !== "set_enabled" || command.edit.enabled) {
-          if (!research || !researchMedia || !owner.frameBinding || !owner.selectedSourceRange) {
+          if (!research || !researchMedia || researchMedia.projectId !== projectId || owner.payload.pictureKind !== "clip" ||
+              !owner.frameBinding || !owner.selectedSourceRange) {
             return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
           }
           const existing = owner.payload.youtubePresentation;
-          const pins: PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          // Verify the current Research clip and binding before any acquisition,
+          // including status and finalize. No provider URL or pin comes from JSON.
+          const { timing, durationSeconds } = await readYouTubePresentationEvidence(research, researchMedia, head.document,
+            command.rowId, command.payloadId, request.signal);
+          if (timing.status !== "word" && (!(typeof durationSeconds === "number" && Number.isFinite(durationSeconds) && durationSeconds > 0) ||
+              (timing.status === "unavailable" && ["unbound_range", "invalid_range"].includes(timing.reason)))) {
+            return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
+          }
+          let pins: PresentationPins | undefined = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          if (record(acquisition)) {
+            if (existing?.enabled) return stale();
+            await authorizeTimelineProject(projectId, "edit_document");
+            const current = await read();
+            if (!current.ok) return current;
+            if (!matches(await current.json())) return stale();
+            request.signal.throwIfAborted();
+            const args: WatchGestureArgs = [head.document, command.rowId, command.payloadId, body.clientMutationId,
+              `${body.expectedRevision}:${body.expectedDigest}:${body.expectedRowEditRevision}:${command.rowId}:${command.expectedRowVersion}:${command.expectedSequenceVersion}:${command.expectedSlotVersion}`];
+            if (acquisition.kind === "begin" && pins) return researchResponse(200, { status: "reusable" });
+            if (!youtubePresentation.watchCaptureEnabled)
+              return researchResponse(422, { error: "youtube_capture_disabled" });
+            if (acquisition.kind === "begin" || acquisition.kind === "status") {
+              const observation = acquisition.kind === "begin" ?
+                await youtubePresentation.beginCapture?.(...args) :
+                await youtubePresentation.captureStatus?.(...args, acquisition.jobId as string);
+              if (!observation) return researchResponse(422, { error: "youtube_capture_unavailable" });
+              // Polling can include a warning preview: recheck both authorities
+              // and the exact head before returning candidate bytes.
+              await authorizeTimelineProject(projectId, "edit_document");
+              await readYouTubePresentationEvidence(research, researchMedia, head.document,
+                command.rowId, command.payloadId, request.signal);
+              const latest = await read();
+              if (!latest.ok) return latest;
+              if (!matches(await latest.json())) return stale();
+              request.signal.throwIfAborted();
+              return researchResponse(200, observation);
+            }
+            if (acquisition.kind === "finalize" && youtubePresentation.finalizeCapture && !existing) {
+              pins = await youtubePresentation.finalizeCapture(...args, acquisition.jobId as string,
+                acquisition.acknowledgeWarnings === true);
+              // The worker candidate and the selection write are separate
+              // from the script CAS; recheck Research authority before saving.
+              await readYouTubePresentationEvidence(research, researchMedia, head.document,
+                command.rowId, command.payloadId, request.signal);
+            } else return researchResponse(422, { error: "youtube_capture_unavailable" });
+          }
           if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
           let measurements: PresentationMeasurements | undefined;
           if (command.edit.kind === "set_enabled") {
@@ -1541,8 +1802,6 @@ export function createAuthoringHandler(
                   selected.capture.rasterDigest === pins.capture.rasterDigest) measurements = selected;
             }
           }
-          const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
-            command.rowId, command.payloadId, request.signal);
           evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,
             rowId: command.rowId, payloadId: command.payloadId, rowVersion: owner.row.version,
             sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
@@ -1560,6 +1819,8 @@ export function createAuthoringHandler(
           expectedRevision: body.expectedRevision, expectedDigest: body.expectedDigest,
           expectedRowEditRevision: body.expectedRowEditRevision, clientMutationId: body.clientMutationId,
           command, ...(evidence ? { evidence } : {}),
+          ...(record(history) && uuid(history.originalMutationId) && validYouTubePresentationCommandV2(history.originalCommand)
+            ? { history: { originalMutationId: history.originalMutationId, originalCommand: history.originalCommand } } : {}),
         });
         lastSplit = null;
         return researchResponse(200, result);
@@ -1567,6 +1828,7 @@ export function createAuthoringHandler(
         if (error instanceof ProjectAuthError || error instanceof ProjectDocumentError) {
           return researchResponse(error.status, { error: error.code });
         }
+        if (error instanceof CaptureServiceError) return researchResponse(error.status, { error: error.code });
         if (error instanceof ResearchReadError) return researchResponse(error.status === 401 ? 403 : error.status, { error: "youtube_presentation_evidence_unavailable" });
         return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
       }
@@ -1704,24 +1966,42 @@ export function createAuthoringHandler(
           count + (item.kind === "batch" ? item.operations.length : 1), 0);
         if (maxOperations(operations) > 1000) return researchResponse(400, { error: "invalid_sorting_trial" });
         let placementCounts: RowEditResultV2["placementCounts"];
-        const apply = (item: SortingOperation): RowEditResultV2 | null => {
+        const apply = async (item: SortingOperation): Promise<RowEditResultV2 | null> => {
           if (item.kind === "batch") {
             for (const nested of item.operations) {
-              const result = apply(nested);
+              const result = await apply(nested);
               if (result && !result.ok) return result;
             }
             return null;
           }
           if (item.kind === "undo") return trial.undo();
+          if (item.kind === "restore_quote") {
+            if (!research) throw new ResearchReadError(503, "Research unavailable.");
+            await research.authorizeTimelineProject(projectId, "edit_document");
+            const doc = trial.document;
+            const saved = doc.stashResearchItems?.find(candidate => candidate.id === item.itemId);
+            if (saved?.kind !== "quote" || !saved.originalQuoteCue) throw new ResearchReadError(409, "Saved quote changed.");
+            const parsed = quotePlacementRequest({ timelineProjectId: projectId, document: doc,
+              expectedDocumentRevision: doc.rowEditRevision ?? 0, researchProjectId: saved.quote.researchProjectId,
+              quoteId: saved.quote.researchQuoteId, quoteVersion: saved.quote.researchQuoteVersion, placement: item.placement });
+            if (!parsed || parsed.request.destination.kind !== "selected_words") throw new ResearchReadError(409, "Choose spoken words.");
+            const resolved = await resolveQuoteTransfer(research.catalog, authorization, projectId, saved, item.review);
+            return trial.applyReviewedQuote({ kind: "reviewed_quote", itemId: saved.id, request: parsed.request,
+              resolved, ids: quoteReplayIds(item.seed) });
+          }
           const result = item.kind === "visual"
             ? trial.applyVisual(item.command, item.expectedSequenceVersion)
             : trial.apply(item.command);
           if (result.ok) placementCounts = result.placementCounts;
           return result;
         };
+        if (body.action === "discard" && flat.some(item => item.kind === "restore_quote")) {
+          return researchResponse(200, { ...trial.discard(baseline), changed: false, movedRowIds: [],
+            projection: projectPrimarySequenceV2(baseline) });
+        }
         for (const operation of operations) {
-          const result = apply(operation);
-          if (result && !result.ok) return researchResponse(200, result);
+          const result = await apply(operation);
+          if (result && !result.ok) return researchResponse(200, { ...result, document: baseline });
         }
         if (body.action === "preview") {
           const document = trial.preview();
@@ -1741,7 +2021,9 @@ export function createAuthoringHandler(
           await prepareStashWordPlacements?.(projectId, request.headers.get("x-vera-write-session") || undefined, stashWordPlacements);
         }
         return researchResponse(200, accepted);
-      } catch {
+      } catch (error) {
+        if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
+        if (error instanceof ResearchReadError) return researchQuoteError(error);
         return researchResponse(503, { error: "sorting_trial_unavailable" });
       }
     }
@@ -1898,11 +2180,18 @@ export function createAuthoringHandler(
           const savedRows = [...doc.activeDraft.blocks, ...(doc.stash ?? []).flatMap((bundle) => bundle.rows)];
           const picture = savedRows.flatMap((row) => {
             if (row.type !== "narration" || row.state !== "active") return [];
-            return (row.primaryVisualSequence?.slots ?? []).flatMap((slot) =>
-              slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === payloadId &&
-              slot.payload.researchQuotePicture ? [slot.payload.researchQuotePicture] : []);
+            return (row.primaryVisualSequence?.slots ?? []).flatMap((slot) => {
+              if (slot.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.payloadId !== payloadId) return [];
+              const boxes = row.overlayEvents.flatMap(({ quoteBox }) => quoteBox?.backgroundPayloadId === payloadId ? [quoteBox] : []);
+              const box = boxes.length === 1 ? boxes[0] : undefined;
+              const passage = box?.highlightPassage && isQuoteBackground(slot.payload) && quotePassageEvidence(box);
+              if (passage) return [passage.picture];
+              return slot.payload.researchQuotePicture ? [slot.payload.researchQuotePicture] : [];
+            });
           })[0];
-          if (!picture) return researchResponse(404, { error: "research_quote_picture_unavailable" });
+          if (!picture || quotePictureRevision && quotePictureRevision !== picture.revisionId) {
+            return researchResponse(404, { error: "research_quote_picture_unavailable" });
+          }
           if (!visible.some(({ id }) => id.toLowerCase() === picture.researchProjectId.toLowerCase())) {
             return researchResponse(403, { error: "research_project_forbidden" });
           }
@@ -1994,8 +2283,11 @@ export function createAuthoringHandler(
           const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip.createdBy, clip.importProvenance?.importedBy]);
           return researchResponse(200, { clip: publicResearchClip(clip, names) });
         }
-        const clips = await research.catalog.clips(researchProjectId, request.signal);
+        const { clips, plainClips } = research.catalog.placementCatalog
+          ? await research.catalog.placementCatalog(researchProjectId, request.signal)
+          : { clips: await research.catalog.clips(researchProjectId, request.signal), plainClips: [] };
         for (const clip of clips) assertCatalogTarget(clip.projectId, researchProjectId);
+        for (const clip of plainClips) assertCatalogTarget(clip.researchProjectId, researchProjectId);
         const names = await currentResearchLoggerNames(research.catalog, researchProjectId,
           clips.flatMap(({ createdBy, importProvenance }) => [createdBy, importProvenance?.importedBy]));
         request.signal.throwIfAborted();
@@ -2005,6 +2297,7 @@ export function createAuthoringHandler(
         await research.authorizeTimelineProject(timelineProjectId);
         request.signal.throwIfAborted();
         return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)),
+          ...(plainClips.length ? { plainClips } : {}),
           ...(research.catalog.setClipLabel ? { labelWrites: true } : {}) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
@@ -2071,7 +2364,7 @@ export function createAuthoringHandler(
       if (!body) return researchResponse(400, { error: "invalid_research_stash" });
       if (!research) return researchResponse(503, { error: "research_unavailable" });
       try {
-        await research.authorizeTimelineProject(body.timelineProjectId, "edit_document");
+        await research.authorizeTimelineProject(body.timelineProjectId, body.action === "review_quote" ? "view_document" : "edit_document");
       } catch (error) {
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         return researchResponse(503, { error: "timeline_authorization_unavailable" });
@@ -2082,6 +2375,7 @@ export function createAuthoringHandler(
       const source = body.action === "capture_quote_box" ? researchQuoteBoxForStashV2(document, body.boxRequest) : null;
       if (body.action === "capture_quote_box" && !source) return researchResponse(409, { error: "quote_box_changed" });
       const researchProjectId = body.action === "capture_quote_box" ? source!.box.researchProjectId! :
+        body.action === "review_quote" ? body.item.quote.researchProjectId :
         body.action === "place" ? (body.item.kind === "quote" ? body.item.quote.researchProjectId : body.item.still.researchProjectId) :
           body.action === "place_audio" ? (body.item.source.researchSelection?.researchProjectId ??
             body.item.source.researchClipAudio!.snapshot.researchProjectId) : body.researchProjectId;
@@ -2095,6 +2389,44 @@ export function createAuthoringHandler(
         const catalog = research.catalog;
         if (!(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
           return researchResponse(403, { error: "research_project_forbidden" });
+        }
+        // Historical quote review and direct restore use the exact saved head,
+        // not a browser-authored snapshot or destination.
+        if (body.action === "review_quote" || body.action === "place" && body.item.kind === "quote") {
+          const saved = await readSavedHead(new Request(`${origin}/v1/projects/${body.timelineProjectId}/document`, {
+            method: "GET", headers: { authorization },
+          }));
+          if (!saved.ok) return researchResponse([401, 403, 404].includes(saved.status) ? saved.status : 503, { error: "saved_script_unavailable" });
+          const head: unknown = await saved.json();
+          if (!record(head) || head.projectId !== body.timelineProjectId || !validateScriptDocumentV2(head.document).valid) {
+            return researchResponse(409, { error: "research_stash_changed" });
+          }
+          const itemId = body.item.id;
+          const item = (head.document as ScriptDocumentV2).stashResearchItems?.find(candidate => candidate.id === itemId);
+          // A quote from the Library needs only its own saved copy. A live page's script lacks the saved
+          // head's collaboration stamps, and may be a few words ahead of it.
+          if (item?.kind !== "quote" || !isDeepStrictEqual(item, body.item) ||
+              (body.action === "review_quote" || item.originalQuoteCue) && !isDeepStrictEqual(head.document, document)) {
+            return researchResponse(409, { error: "research_stash_changed" });
+          }
+          if (body.action === "review_quote") {
+            if (!item.originalQuoteCue) return researchResponse(409, { error: "research_stash_changed" });
+            const live = await reviewedQuoteSource(catalog, item);
+            return researchResponse(200, { itemId: item.id, saved: item.quote,
+              kind: live.kind === "removed" ? "removed" : live.quote.researchQuoteVersion === item.quote.researchQuoteVersion ? "current" : "changed",
+              ...(live.kind === "found" ? { version: live.quote.researchQuoteVersion, current: live.quote } : {}),
+              proof: quoteReviewProof(authorization, body.timelineProjectId, item, live) });
+          }
+          if (item.originalQuoteCue) {
+            if (body.target.kind !== "quote" || !body.review || !body.seed ||
+                !exactOriginalQuoteTarget(document, item, body.target.request)) return researchResponse(409, { error: "research_quote_cue_changed" });
+            const resolved = await resolveQuoteTransfer(catalog, authorization, body.timelineProjectId, item, body.review);
+            const ids = quoteReplayIds(body.seed);
+            let index = 0;
+            const result = consumeRestoredResearchQuoteV2(document, item.id, body.target.request, resolved, () => ids[index++] ?? "");
+            if (result.ok) lastSplit = null;
+            return researchResponse(200, result);
+          }
         }
         let result: RowEditResultV2;
         const hashOf = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("hex");
@@ -2228,14 +2560,20 @@ export function createAuthoringHandler(
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "still", still }, body.afterItemId);
         } else if (body.action === "capture_quote_box") {
-          if (!catalog.quote) return researchResponse(503, { error: "research_unavailable" });
+          // Only the review read can say a quote was removed. Without it, the plain read still
+          // finds the wording, and a quote it cannot read is refused.
+          const read = catalog.quoteForReview ?? catalog.quote;
+          if (!read) return researchResponse(503, { error: "research_unavailable" });
           const box = source!.box;
-          const quote = await catalog.quote(researchProjectId, box.researchQuoteId);
-          if (quote.researchProjectId !== researchProjectId || quote.itemId !== box.researchQuoteId ||
-              quote.sourceId !== box.researchSourceId || quote.itemVersion < box.researchQuoteVersion!) {
+          const quote = await read.call(catalog, researchProjectId, box.researchQuoteId);
+          if (quote && (quote.researchProjectId !== researchProjectId || quote.itemId !== box.researchQuoteId ||
+              quote.sourceId !== box.researchSourceId || quote.itemVersion < box.researchQuoteVersion!)) {
             return researchResponse(409, { error: "research_quote_changed" });
           }
-          const originalWording = quote.itemVersion === box.researchQuoteVersion
+          if (!quote && !(await catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId.toLowerCase())) {
+            return researchResponse(403, { error: "research_project_forbidden" });
+          }
+          const originalWording = quote && quote.itemVersion === box.researchQuoteVersion
             ? /[[\]]/u.test(quote.displayText) ? quote.text : quote.displayText : null;
           result = captureResearchQuoteBoxV2(document, body.boxRequest, body.location, randomUUID(), originalWording, body.afterItemId);
         } else if (body.action === "place") {
@@ -2257,7 +2595,8 @@ export function createAuthoringHandler(
             const current = await catalog.still(researchProjectId, item.still.itemId, item.still.itemVersion);
             if (!isDeepStrictEqual(current, item.still)) return researchResponse(409, { error: "research_still_changed" });
           }
-          result = consumeResearchStashItemV2(document, item.id, body.target);
+          result = consumeResearchStashItemV2(document, item.id, body.target,
+            item.kind === "quote" ? await projectGraphicBackground(body.timelineProjectId) : undefined);
         } else return researchResponse(400, { error: "invalid_research_stash" });
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
@@ -2288,7 +2627,8 @@ export function createAuthoringHandler(
           return researchResponse(403, { error: "research_project_forbidden" });
         }
         const { quote, background } = await resolveResearchQuote(research.catalog, researchProjectId, quoteId, quoteVersion, () => projectQuotePin(body.timelineProjectId));
-        const result = placeResearchQuoteV2(document, quote, background, body.request);
+        const result = placeResearchQuoteV2(document, quote, background, body.request, undefined,
+          { backgroundEffect: await projectGraphicBackground(body.timelineProjectId) });
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
       } catch (error) {
@@ -2559,14 +2899,27 @@ export function createAuthoringHandler(
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
         return researchResponse(503, { error: "timeline_authorization_unavailable" });
       }
-      let candidate: Awaited<ReturnType<typeof authorizedResearchClip>>;
+      let candidate: Parameters<typeof insertResearchClipBrowserV2>[1] | null;
       try {
         // A previous GET/list is never sufficient authorization to mutate a script.
-        candidate = await authorizedResearchClip(research, body.researchProjectId, body.clipId);
+        if (body.form) {
+          if (!research.catalog.plainClip) return researchResponse(503, { error: "research_unavailable" });
+          const projects = await research.catalog.projects();
+          candidate = projects.some(({ id }) => id.toLowerCase() === body.researchProjectId.toLowerCase())
+            ? await research.catalog.plainClip(body.researchProjectId, body.clipId, body.clipVersion, body.form)
+            : null;
+        } else {
+          candidate = await authorizedResearchClip(research, body.researchProjectId, body.clipId);
+        }
         if (!candidate) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
-      } catch {
+      } catch (error) {
+        if (body.form && error instanceof ResearchReadError) {
+          if (error.status === 409) return researchResponse(409, { error: "research_pin_changed" });
+          if (error.status === 404) return researchResponse(404, { error: "research_clip_unavailable" });
+          if (error.status === 401 || error.status === 403) return researchResponse(403, { error: "research_project_forbidden" });
+        }
         return researchResponse(503, { error: "research_unavailable" });
       }
       const result = insertResearchClipBrowserV2(body.document, candidate, body);
@@ -2642,13 +2995,13 @@ export function createAuthoringHandler(
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
         // No Resolve target is the normal host. Prepared timing alone then decides whether Cross
-        // Dissolve fits, whether or not the project has saved its own transition list.
+        // Dissolve or Swish fits, whether or not the project has saved its own transition list.
         const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
-        // Editing names an existing active Cross Dissolve at exactly this divider.
+        // Editing names an existing active Cross Dissolve or Swish at exactly this divider.
         const saved = divider ? document.rowTransitions?.find(item => item.id === divider.transitionId) : undefined;
-        const editing = saved?.state === "active" && saved.effect === "Cross Dissolve" &&
+        const editing = saved?.state === "active" && (saved.effect === "Cross Dissolve" || saved.effect === "Swish") &&
           saved.fromRowId === divider?.fromRowId && saved.toRowId === divider?.toRowId ? saved : undefined;
         // Legacy settings may omit alignment or use rational seconds. Resolve
         // frames only from current verified timing; never guess a rate.
@@ -2673,7 +3026,11 @@ export function createAuthoringHandler(
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
         const editQualified = transitionEvidence?.resolveTarget !== undefined;
-        const editRecoveries = editing?.fromRowId && divider && inputs !== undefined
+        const swishLengths: { durationFrames: number; alignment: "center" }[] = [];
+        if (editing?.effect === "Swish") for (let durationFrames: number = SWISH_FRAMES.longest; durationFrames >= SWISH_FRAMES.shortest; durationFrames -= 2) {
+          if (durationFrames !== editSettings?.durationFrames) swishLengths.push({ durationFrames, alignment: "center" });
+        }
+        const editRecoveries = editing?.effect === "Cross Dissolve" && editing.fromRowId && divider && inputs !== undefined
           ? (["center", "left", "right"] as const).flatMap(alignment => {
             const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
             for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
@@ -2693,22 +3050,25 @@ export function createAuthoringHandler(
         const withChoices = (entry: (typeof menu.inMenu)[number]) => ({
           ...entry,
           choices: (["opening", "adjacent"] as const).flatMap(placement => {
-            const timed = byTiming && entry.id === CROSS_DISSOLVE_MENU_ID &&
+            const swish = entry.id === SWISH_MENU_ID;
+            const timed = byTiming && (swish || entry.id === CROSS_DISSOLVE_MENU_ID) &&
               placement === (divider?.fromRowId ? "adjacent" : "opening");
             const short = entry.id === CROSS_DISSOLVE_MENU_ID && (target?.build === "21.1.1.10" || timed) &&
               placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
               ? logicalDefault.settings.durationFrames : 12;
             const starting = savedTransitions?.entries.find(item => item.id === entry.id)?.startingDurationFrames;
-            return (placement === "opening" ? [24] : [...new Set([starting ?? short, short, 12, 24])]).map(durationFrames => {
+            const lengths = swish ? [starting ?? SWISH_FRAMES.default, SWISH_FRAMES.default, SWISH_FRAMES.shortest] : [starting ?? short, short, 12, 24];
+            return (placement === "opening" ? swish ? [] : [24] : [...new Set(lengths)]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
               if (timed && divider) {
                 // The same check the add command makes: this choice, already placed at this divider.
                 const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
                   id: divider.transitionId, ...(divider.fromRowId ? { fromRowId: divider.fromRowId } : {}), toRowId: divider.toRowId,
-                  effect: "Cross Dissolve", state: "active", settings,
+                  effect: entry.descriptor!.effect, state: "active", settings,
                 }] };
-                const fit = inputs === undefined ? { ok: false as const,
+                const problem = swish ? swishSettingsProblemV2({ placement, ...settings }) : null;
+                const fit = problem ? { ok: false as const, reason: problem } : inputs === undefined ? { ok: false as const,
                   reason: "Prepare current project timing and source evidence before choosing a transition." } :
                   resolveAuthoringTransitionSettingsV2(candidate, inputs, divider, settings);
                 return { placement, settings, availability: fit.ok ? { available: true as const } :
@@ -2720,7 +3080,7 @@ export function createAuthoringHandler(
           }),
           // Recovery buttons are offered only for exact settings that pass
           // the same final-candidate validator on the current saved basis.
-          recoveries: entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
+          recoveries: entry.id === SWISH_MENU_ID ? swishLengths : entry.id === CROSS_DISSOLVE_MENU_ID && editRecoveries ? editRecoveries :
             entry.id === CROSS_DISSOLVE_MENU_ID && !editing && target?.build === "21.1.1.10" &&
             selectedDivider?.fromRowId && inputs !== undefined ? (["center", "left", "right"] as const).flatMap(alignment => {
               const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
@@ -2956,13 +3316,20 @@ export function createAuthoringHandler(
               return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
             }
           }
-          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
+          if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "edit_intro_outro" || rowCommand.kind === "set_quote_passage_highlight" ||
+              rowCommand.kind === "rename_visual_placement" || rowCommand.kind === "add_visual_to_wordless_row" || CARD_STASH_KINDS.has(rowCommand.kind)) {
             // Refuse preparation as well as persistence for a Viewer.
             try { await authorizeTimelineProject?.(document.projectId, "edit_document"); }
             catch (error) {
               if (error instanceof ProjectAuthError) return Response.json({ error: error.code }, { status: error.status });
               throw error;
             }
+          }
+          if (rowCommand.kind === "set_quote_passage_highlight") {
+            const result = await prepareQuotePassageHighlight(document, body.expectedRowEditRevision as number,
+              rowCommand, research?.catalog);
+            if (result.ok) lastSplit = null;
+            return Response.json(result);
           }
           if (rowCommand.kind === "edit_presenter_choices" &&
               body.expectedRowEditRevision === (document.rowEditRevision ?? 0) &&
@@ -3224,7 +3591,27 @@ export function createAuthoringHandler(
     }
     if (isVisualCommand || isVisualPreview) {
       try {
-        const body = await request.json() as {
+        const input: unknown = await request.json();
+        if (isVisualPreview && record(input) && input.kind === "replay_presenter_cover") {
+          const { document: supplied, expected, desired, rowId } = input;
+          if (!exact(input, ["kind", "document", "expected", "desired", "rowId"]) || !uuid(rowId) ||
+              !validateScriptDocumentV2(supplied).valid || !record(expected) || !record(desired)) {
+            return Response.json({ error: "invalid_cover_history" }, { status: 400 });
+          }
+          const document = supplied as ScriptDocumentV2;
+          const row = document.activeDraft.blocks.find(block => block.id === rowId);
+          if (row?.type !== "narration") return Response.json({ error: "cover_history_changed" }, { status: 409 });
+          const [before, after] = [expected, desired].map(({ primaryVisualSequence, unattachedVisuals }) => {
+            const snapshot = { ...row, primaryVisualSequence, unattachedVisuals } as typeof row;
+            const blocks = document.activeDraft.blocks.map(block => block === row ? snapshot : block);
+            return validateScriptDocumentV2({ ...document, activeDraft: { ...document.activeDraft, blocks } }).valid ? snapshot : null;
+          });
+          if (!before || !after || !replayCoverCoverageV2(row, before, after) || !validateScriptDocumentV2(document).valid) {
+            return Response.json({ error: "cover_history_changed" }, { status: 409 });
+          }
+          return Response.json({ ok: true, document });
+        }
+        const body = input as {
           document?: ScriptDocumentV2;
           command?: VisualSequenceEditCommandV2;
           expectedSequenceVersion?: number;
@@ -3267,12 +3654,16 @@ export function createAuthoringHandler(
       if (lease) headers.set("x-vera-write-session", lease);
     }
     const query = historyRoute || isPageAuthoring || presenterMedia || isSettingsBrowserRead(path, request.method) || presenterTakes ? url.search : "";
-    return await projects(new Request(`${origin}/v1${path}${query}`, {
+    const response = await projects(new Request(`${origin}/v1${path}${query}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,
       ...((presenterMedia || presenterImport) && { signal: request.signal }),
     }));
+    if (presenterMedia && path.endsWith("/preview") && response.ok) {
+      response.headers.append("Set-Cookie", presenterVideoCookie(authorization, origin, url.pathname + "/video"));
+    }
+    return response;
   };
   return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody, closePreview: () => preview?.close() };
 }

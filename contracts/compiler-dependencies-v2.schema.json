@@ -58,7 +58,7 @@
       "description": "Build computer's frozen inventory evidence for previously seen transition effects now missing.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["Cross Dissolve", "Edge Wipe"] }
+      "items": { "enum": ["Cross Dissolve", "Edge Wipe", "Swish"] }
     },
     "rowAudioLowAttenuationDb": {
       "description": "Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.",
@@ -135,6 +135,13 @@
     },
     "lowerThirdTemplateRevision": {
       "description": "Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.",
+      "anyOf": [
+        { "$ref": "#/$defs/ContentHash" },
+        { "type": "null" }
+      ]
+    },
+    "tableTemplateRevision": {
+      "description": "Frozen hash of the installed EV24 Table .setting. Null records an unavailable installation; a different readable hash records a mismatch.",
       "anyOf": [
         { "$ref": "#/$defs/ContentHash" },
         { "type": "null" }
@@ -1700,6 +1707,10 @@
         },
         "selectedPage": {
           "$ref": "#/$defs/SelectedPageIdentityV2"
+        },
+        "researchStill": {
+          "$ref": "script-document-v2.schema.json#/$defs/ResearchStillSnapshotV2",
+          "description": "Verified kept-image pin, independently of the content hash of the normalized build image."
         },
         "sourceSnapshot": {
           "type": "object",

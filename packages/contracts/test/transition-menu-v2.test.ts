@@ -5,6 +5,7 @@ import type { ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
 import {
   CROSS_DISSOLVE_MENU_ID as cross,
   EDGE_WIPE_MENU_ID as wipe,
+  SWISH_MENU_ID as swish,
   TRANSITION_MENU_BUILDS_V2,
   isTransitionMenuReorderV2,
   projectTransitionMenuV2,
@@ -40,6 +41,7 @@ print(json.dumps({
     "crossDissolve": [".".join(identity) for identity in versions["CROSS_DISSOLVE_IDENTITIES"]],
     "openingFade": [".".join(identity) for identity in versions["OPENING_FADE_IDENTITIES"]],
     "edgeWipe": [".".join(identity) for identity in versions["EDGE_WIPE_IDENTITIES"]],
+    "swish": [".".join(identity) for identity in versions["SWISH_IDENTITIES"]],
     "restrictedCrossDissolve": [".".join(identity) for identity in versions["RESTRICTED_TRANSITION_IDENTITIES"]],
 }))
 `, versions], { encoding: "utf8" });
@@ -54,10 +56,10 @@ print(json.dumps({
     const projection = projectTransitionMenuV2(settings, target);
     expect(projection.inMenu.map((entry) => entry.id)).toEqual([wipe, unknown, cross]);
     expect(projection.inMenu.map((entry) => entry.availability.available)).toEqual([true, false, true]);
-    expect(projection.outsideMenu).toEqual([]);
+    expect(projection.outsideMenu.map((entry) => entry.id)).toEqual([swish]);
     transitionMenuIdsV2(settings).reverse();
     expect(settings.transitionMenu).toEqual([wipe, unknown, cross]);
-    expect(projectTransitionMenuV2({ transitionMenu: [] }, target).outsideMenu.map((entry) => entry.id)).toEqual([cross, wipe]);
+    expect(projectTransitionMenuV2({ transitionMenu: [] }, target).outsideMenu.map((entry) => entry.id)).toEqual([cross, wipe, swish]);
     expect(projectTransitionMenuV2(undefined).inMenu[0]?.availability.available).toBe(false);
   });
 
@@ -68,7 +70,7 @@ print(json.dumps({
       expect(projected.inMenu.map(entry => entry.id)).toEqual([wipe, cross]);
       expect(projected.inMenu.map(entry => entry.availability.available)).toEqual(
         runtime === target ? [true, true] : runtime === oldTarget ? [false, true] : [false, false]);
-      expect(projected.outsideMenu).toEqual([]);
+      expect(projected.outsideMenu.map(entry => entry.id)).toEqual([swish]);
     }
     expect(transitionMenuRequestAvailabilityV2(cross, target, { ...adjacent, durationFrames: 12 }, []).available).toBe(false);
     expect(transitionMenuRequestAvailabilityV2(cross, target, adjacent, []).available).toBe(true);
@@ -123,7 +125,7 @@ print(json.dumps({
     for (const bad of [
       { ...target, edition: "free" },
       { ...target, build: "21.2.0.7" },
-      { ...target, build: "21.2.1.7" },
+      { ...target, build: "21.2.1.6" },
       { ...target, selectedIdentityVerified: false },
       { ...target, scripting: "Network" },
       { ...target, route: "other" },
@@ -152,6 +154,17 @@ print(json.dumps({
     expect(transitionMenuRequestAvailabilityV2(cross, target, edge, []).available).toBe(false);
   });
 
+  it("offers only measured transition settings on a qualified 21.2.1 Build", () => {
+    const tested = { ...target, build: "21.2.1.7" };
+    const opening = { ...adjacent, placement: "opening", alignment: "right" } as const;
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, adjacent, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, opening, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(wipe, tested, edge, []).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, { ...adjacent, durationFrames: 12 }, []).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, tested, { ...opening, alignment: "left" }, []).available).toBe(false);
+    expect(transitionMenuAvailabilityV2(cross, { ...tested, edgeWipeCompositionQualified: false }).available).toBe(false);
+  });
+
   it("only selects Edge Wipe with fixed settings and refuses mixed candidate effects", () => {
     expect(transitionMenuRequestAvailabilityV2(wipe, target, edge, ["Edge Wipe"]).available).toBe(true);
     for (const request of [
@@ -163,5 +176,22 @@ print(json.dumps({
     expect(transitionMenuRequestAvailabilityV2(wipe, target, edge, ["Cross Dissolve"]).available).toBe(false);
     expect(transitionMenuRequestAvailabilityV2(cross, target, adjacent, ["Edge Wipe"]).available).toBe(false);
     expect(transitionMenuRequestAvailabilityV2(wipe, target, edge, ["unknown"]).available).toBe(false);
+  });
+
+  it("offers Swish only in its tested build, at even centered lengths from 6 to 16 frames (#2557)", () => {
+    const tested = { ...target, build: "21.2.1.7" };
+    const ask = { ...adjacent, durationFrames: 16 };
+    expect(transitionMenuDescriptorV2(swish)).toMatchObject({ effect: "Swish", category: "fusion", sourceIdentity: "resolve/fusion/Pan Left" });
+    expect(transitionMenuIdForEffectV2("Swish")).toBe(swish);
+    expect(transitionMenuIdForEffectV2("Pan Left")).toBeUndefined();
+    for (const durationFrames of [6, 8, 16]) {
+      expect(transitionMenuRequestAvailabilityV2(swish, tested, { ...ask, durationFrames }, ["Swish"]).available).toBe(true);
+    }
+    for (const request of [{ ...ask, durationFrames: 4 }, { ...ask, durationFrames: 18 }, { ...ask, durationFrames: 7 },
+      { ...ask, alignment: "left" }, { ...ask, placement: "opening" }, { ...ask, angle: 180 }] satisfies TransitionMenuRequestV2[]) {
+      expect(transitionMenuRequestAvailabilityV2(swish, tested, request, []).available).toBe(false);
+    }
+    expect(transitionMenuRequestAvailabilityV2(swish, target, ask, []).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(swish, tested, ask, ["Cross Dissolve"]).available).toBe(false);
   });
 });

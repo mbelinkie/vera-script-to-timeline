@@ -69,6 +69,8 @@
   display: block;
 }
 
+[data-z33-removed-marker] { display: block; color: #805515; font: 600 10px/1.3 var(--font-ui, sans-serif); overflow-wrap: anywhere; }
+
 /* #2461: r36's open card (its grey panel) and quote box editor (data-q30ed), as drawn in S03
    Integrated Authoring r36. */
 [data-z33-quote-editor] {
@@ -153,3 +155,9 @@
   color: #8c2f26;
   font: 500 12px/1.4 Inter, sans-serif;
 }
+
+/* One occurrence-owned backdrop control row, shared with the Table fields. */
+.graphic-background-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+[data-q30ed] .graphic-background-controls > label, .graphic-background-controls > label { display: inline-flex; flex-direction: row; align-items: center; gap: 5px; }
+[data-q30ed] .graphic-background-controls input[type="range"], .graphic-background-controls input[type="range"] { width: 76px; min-width: 0; padding: 0; }
+[data-q30ed] .graphic-background-controls input[type="checkbox"] { width: auto; padding: 0; }

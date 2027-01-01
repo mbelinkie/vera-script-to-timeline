@@ -282,7 +282,11 @@ it("removes the sound unused for longest when the folder is full", async () => {
   await utimes(file, new Date(0), new Date(0));
   await narrator.plan(base({ ...document, activeDraft: { ...document.activeDraft, blocks: document.activeDraft.blocks.slice(0, 2) } }));
   await narrator.settled();
-  expect(Object.keys(await everyFile(join(directory, "voice")))).toHaveLength(2);
+  const files = Object.keys(await everyFile(join(directory, "voice")));
+  expect(files.filter(path => path.endsWith(".wav"))).toHaveLength(2);
+  for (const row of document.activeDraft.blocks.slice(0, 2)) {
+    expect(files).toContain(join(directory, "voice", document.projectId, `${row.id}.json`));
+  }
   expect(await narrator.file(document.projectId, "computer", old!.audioId)).toBeNull();
 });
 
@@ -358,6 +362,63 @@ it("serves the plan and its sound to project members, in byte ranges, without sa
     for (const target of [`${url}/preview-plan`, path]) expect((await h.request(target, "outsider")).ok).toBe(false);
     expect((await h.request(path.replace(sound!.audioId, "0".repeat(64)), "viewer")).status).toBe(404);
     expect((await h.request(path.replace("computer", "generated"), "viewer")).status).toBe(404);
+    const cached = path.replace("/preview-narration/", "/preview-plan/cached/audio/");
+    const cachedSound = await h.request(cached, "viewer", { headers: { range: "bytes=44-143" } });
+    expect(cachedSound.status).toBe(206);
+    expect(Buffer.from(await cachedSound.arrayBuffer())).toEqual(bytes.subarray(44, 144));
+    expect((await h.request(cached, "outsider")).ok).toBe(false);
+    expect((await h.request(cached.replace(sound!.audioId, "0".repeat(64)), "viewer")).status).toBe(404);
+    expect(voice.spoken).toHaveLength(1);
     expect(await (await h.request(`${url}/document`, "viewer")).text()).toBe(saved);
   } finally { await h.stop(); }
 }, 30_000);
+
+it("reads already made speech in the cached plan without starting the voice", async () => {
+  const voice = fakeVoice();
+  const { document, rows } = script("The first sentence.", "The second sentence.");
+  const preview = new PreviewNarration({ voiceRoot: directory, voice });
+  try {
+    const unheard = await preview.plan(base(document), rows[0]!.id, true);
+    expect(unheard.preparing).toBe(0);
+    expect(unheard.plan.sounds).toEqual([]);
+    await preview.settled();
+    expect(voice.spoken).toEqual([]);
+    await preview.plan(base(document));
+    await preview.settled();
+    const after = await preview.plan(base(document), rows[0]!.id, true);
+    expect(after.preparing).toBe(0);
+    expect(after.plan.sounds).toMatchObject([{ rowId: rows[0]!.id, kind: "narration", voice: "computer" }]);
+    const whole = await preview.plan(base(document), undefined, true);
+    expect(whole.preparing).toBe(0);
+    expect(whole.plan.sounds).toMatchObject(rows.map(row => ({ rowId: row.id, kind: "narration", voice: "computer" })));
+    expect(whole.plan.rows[1]!.startFrame).toBe(whole.plan.rows[0]!.endFrame);
+    const edited = retyped(document, rows[1]!, "A new second sentence.");
+    const readOnly = await preview.plan(base(edited), undefined, true);
+    expect(readOnly.plan.rows.map(row => row.voice)).toEqual(["computer", "silent"]);
+    await preview.settled();
+    expect(voice.spoken).toHaveLength(2);
+  } finally { await preview.close(); }
+});
+
+it("retains only verified sentence ranges after a rewrite and a restart", async () => {
+  const { document, rows } = script("The gate opened. The last light faded.");
+  const row = rows[0]!;
+  const original = service({ voice: fakeVoice() });
+  const [sound] = narrationSounds((await heard(original, document)).sounds);
+  await original.close();
+
+  const edited = retyped(document, row, "The door opened. The last light faded.");
+  const editedRow = edited.activeDraft.blocks[0] as NarrationBlockV2;
+  const voice = fakeVoice();
+  const restarted = service({ voice });
+  const cached = await restarted.plan(base(edited), undefined, true);
+  expect(cached.plan.sounds).toEqual([]);
+  expect(cached.cachedSentences).toEqual({ [row.id]: [{
+    startTokenId: editedRow.tokens[3]!.id, endTokenId: editedRow.tokens.at(-1)!.id,
+    audioId: sound!.audioId, startSample: 14400, endSample: 33600,
+  }] });
+  await rm((await restarted.file(document.projectId, "computer", sound!.audioId))!);
+  expect((await restarted.plan(base(edited), undefined, true)).cachedSentences).toEqual({});
+  expect(voice.spoken).toEqual([]);
+  await restarted.close();
+});

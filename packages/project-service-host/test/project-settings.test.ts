@@ -208,3 +208,21 @@ describe("project name", () => {
     settings.dispose();
   });
 });
+
+it("keeps signed-in catalog member capability separate from local member codes", () => {
+  const actorId = randomUUID(), id = randomUUID();
+  const local = createProjectSettings({ projectId: id, actorId, signedIn: true, role: "producer", headers: {} });
+  const shared = createProjectSettings({ projectId: id, actorId, signedIn: true, sharedCatalog: true, role: "producer", headers: {} });
+  const anonymous = createProjectSettings({ projectId: id, actorId, sharedCatalog: true, role: "producer", headers: {} });
+  try {
+    expect(local.canManageMembers).toBe(true);
+    expect(local.canManageCatalogMembers).toBe(false);
+    expect(shared.canManageMembers).toBe(false);
+    expect(shared.canManageCatalogMembers).toBe(true);
+    expect(anonymous.canManageCatalogMembers).toBe(false);
+    shared.setAccess({ role: "viewer", headers: {} });
+    expect(shared.canManageCatalogMembers).toBe(false);
+    shared.setAccess({ role: "producer", headers: {}, archived: true });
+    expect(shared.canManageCatalogMembers).toBe(false);
+  } finally { local.dispose(); shared.dispose(); anonymous.dispose(); }
+});
