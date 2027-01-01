@@ -109,7 +109,12 @@ export function createPreviewGraphics({ picture, countdown, columnsOf = pinnedTa
   // ---- fitting
 
   const spills = panel => panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1 ||
-    [...panel.querySelectorAll(".preview-ev24-attribution .preview-speaker")].some(name => name.scrollWidth > name.clientWidth + 1);
+    [...panel.querySelectorAll(".preview-ev24-attribution .preview-speaker")].some(name => {
+      // A right-aligned, nonwrapping name can overflow to the left of its scrollable area.
+      const range = document.createRange();
+      range.selectNodeContents(name);
+      return range.getBoundingClientRect().width > name.getBoundingClientRect().width + .01;
+    });
   function fit(drawn) {
     const { element, item } = drawn;
     if (item.kind === "countdown" || !root.clientHeight) return;
