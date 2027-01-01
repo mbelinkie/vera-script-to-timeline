@@ -1764,6 +1764,7 @@ it.each(["same row", "different row", "group", "stale before typing", "late refu
     const note = narration("Note with footage"), clip = researchStashFixture(false).clip;
     const group = scenario === "group";
     const same = scenario === "same row";
+    const late = scenario === "late refusal";
     let model = start.document;
     const commands: Parameters<typeof applyRowEditV2>[2][] = [
       { kind: "stash_rows", rowIds: [rows[0]!], bundleId: randomUUID() },
@@ -1785,7 +1786,10 @@ it.each(["same row", "different row", "group", "stale before typing", "late refu
     let peerRevision = -1;
     const a = await open("owner", "&panel=stash");
     const b = await open("editor", "&panel=stash", async page => {
-      await interceptable(page);
+      // Playwright routing disables HTTP caching for the page. Only the
+      // deliberate late-command race needs it; ordinary reloads should not
+      // carry this unrelated fixture overhead.
+      if (late) await interceptable(page);
       page.on("websocket", socket => {
         if (new URL(socket.url()).pathname !== `/authoring/projects/${h.projectId}/collaboration`) return;
         socket.on("framereceived", ({ payload }) => {
@@ -1816,7 +1820,6 @@ it.each(["same row", "different row", "group", "stale before typing", "late refu
     const stageLate = scenario === "stale before typing";
     if (!stageLate) await type(b, 0, " HARBOUR");
     if (group) await type(b, 1, " SECOND-HARBOUR");
-    const late = scenario === "late refusal";
     // Hold the detached transform, not the writer's actual commit. The other
     // writer wins after B passed its local Save guard.
     const held = late ? await actAndHold(b, "command", "the saved-row transform", () =>
@@ -1847,13 +1850,41 @@ it.each(["same row", "different row", "group", "stale before typing", "late refu
     };
     if (held) {
       await held.continue();
+      // The only held command is released. Remove the test-only route before
+      // awaiting the refusal, so subsequent reloads use ordinary networking.
+      await b.unrouteAll({ behavior: "wait" });
       await expect.poll(() => editor(b).locator(".stash-row-editor__status").textContent())
         .toBe("The saved rows were not changed. Review the save status and try again.");
     } else await refuse();
     if (group) await refuse(); // same open session must not duplicate a version
+    let reloadCount = 0;
+    const navigationEvents: string[] = [];
+    const recordNavigation = (event: string) => {
+      navigationEvents.push(event);
+      if (navigationEvents.length > 40) navigationEvents.shift();
+    };
+    b.on("response", response => {
+      const path = new URL(response.url()).pathname;
+      if (path.startsWith("/authoring/") || response.request().isNavigationRequest())
+        recordNavigation(`${response.status()} ${path}`);
+    });
+    b.on("requestfailed", request => recordNavigation(`failed ${new URL(request.url()).pathname}: ${request.failure()?.errorText}`));
+    b.on("pageerror", error => recordNavigation(`pageerror: ${error.message}`));
     const reload = async () => {
-      await b.reload({ waitUntil: "commit" });
-      await b.locator('#next-frame[data-state="ready"]').waitFor();
+      reloadCount++;
+      navigationEvents.length = 0;
+      const started = Date.now();
+      try {
+        const response = await b.reload({ waitUntil: "commit" });
+        expect(response?.status()).toBe(200);
+        await b.locator('#next-frame[data-state="ready"]').waitFor();
+      } catch (error) {
+        const frameState = await b.locator("#next-frame").getAttribute("data-state", { timeout: 500 }).catch(() => null);
+        const strip = await b.locator("#next-status").textContent({ timeout: 500 }).catch(() => null);
+        console.error("#2581 reload diagnostic", { scenario, reloadCount, elapsedMs: Date.now() - started,
+          frameState, strip, navigationEvents });
+        throw error;
+      }
     };
     const status = (page: Page) => page.locator("#next-status").textContent();
     const offered = "Input not applied; copy your pending text here: ";
