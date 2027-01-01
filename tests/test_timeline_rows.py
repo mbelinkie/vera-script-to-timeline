@@ -237,6 +237,33 @@ def test_a_new_row_that_opens_a_section_takes_the_heading() -> None:
     assert order == ["a", "two", "d", "b", "c"]
 
 
+@pytest.mark.parametrize(
+    ("chosen", "expected"),
+    [
+        ({"b", "c"}, ["a", "note", "d", "e", "b", "two", "c"]),
+        ({"b"}, ["a", "note", "two", "c", "d", "e", "b"]),
+        ({"c"}, ["a", "note", "b", "d", "e", "two", "c"]),
+        (set(), ["a", "note", "b", "two", "c", "d", "e"]),
+    ],
+)
+def test_reordering_only_the_chosen_rows_keeps_their_existing_section(
+    chosen: set[str], expected: list[str]
+) -> None:
+    e = ("e", "e", 10)
+    before, _, _ = _script("1", [A, B, C, D, e], sections={"c": "two"})
+    after, _, _ = _script("2", [A, D, e, B, C], sections={"c": "two"})
+    note = {"type": "note_draft", "id": "note", "text": "Original note"}
+    before["activeDraft"]["blocks"].insert(1, note)
+    after["activeDraft"]["blocks"].insert(1, {**note, "text": "Unselected edit"})
+    after["activeDraft"]["blocks"][-2]["title"] = "Unselected heading edit"
+
+    blocks = mixed_document(before, after, chosen)["activeDraft"]["blocks"]
+
+    assert [block["id"] for block in blocks] == expected
+    assert next(block for block in blocks if block["id"] == "note") == note
+    assert next(block for block in blocks if block["id"] == "two")["title"] == "two"
+
+
 def test_a_new_row_goes_after_the_nearest_row_that_is_really_there() -> None:
     before, _, _ = _script("1", [A, B, C, D])
     e, f = ("e", "e", 10), ("f", "f", 10)

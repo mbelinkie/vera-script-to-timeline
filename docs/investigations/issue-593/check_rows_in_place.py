@@ -1,6 +1,6 @@
 """Mac check: add, remove and move rows of a finished timeline in Resolve (#593).
 
-NOT YET RUN on Resolve. It builds one new throwaway project per case from the
+It builds one new throwaway project per case from the
 synthetic media ``prepare_three_rows.py --rows-in-place`` writes, sets hand
 work by script, runs the update command, reopens the project and reads it back.
 It never opens or deletes a project it did not build. Stop at the first
@@ -41,7 +41,7 @@ from vera_timeline_agent.timeline_update_native import (
 )
 
 CASES = ("longer", "shorter", "added", "removed", "moved", "mixed")
-PREFIX = "VERA-327-"
+PREFIX = "VERA Delivery "
 NOTE = "his own marker"
 NOTE_OFFSET = 7
 
@@ -63,6 +63,7 @@ def throwaway(resolve: Any, folder: Path) -> tuple[Any, Any]:
     if (
         project is None
         or project.GetUniqueId() != saved["resolveProjectId"]
+        or project.GetName() != saved["projectName"]
         or not project.GetName().startswith(PREFIX)
     ):
         raise SystemExit("STOP: the open project is not this check's throwaway")
@@ -180,6 +181,23 @@ def problems(
     return found
 
 
+def authored_markers(manifest: Mapping[str, Any], finished_row: str) -> dict[int, str]:
+    """The independently compiled section frames and the marker on row D."""
+    markers = {
+        event["recordRange"]["startFrame"]: event["marker"]["text"]
+        for event in manifest["events"]
+        if event["kind"] == "script_marker"
+    }
+    picture = next(
+        event
+        for event in manifest["events"]
+        if event["kind"] == "primary_visual"
+        and event["provenance"]["blockId"] == finished_row
+    )
+    markers[picture["recordRange"]["startFrame"] + NOTE_OFFSET] = NOTE
+    return markers
+
+
 def by_name(project: Any, name: str) -> Any:
     timelines = [
         project.GetTimelineByIndex(index)
@@ -246,6 +264,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         wrong = problems(
             timeline, load_baseline(update).view, hand, before, archive, archived
         )
+        if args.case == "moved":
+            for label, actual, authored in (
+                ("updated", timeline, changed),
+                ("archive", archive, original),
+            ):
+                wanted = authored_markers(
+                    read(authored / "expected-manifest.json"), rows[3]
+                )
+                seen = {int(f): m["note"] for f, m in actual.GetMarkers().items()}
+                print(f"{label} markers: {seen}; independently expected {wanted}")
+                if seen != wanted:
+                    wrong.append(f"{label} markers differ from the authored script")
     if not report["baselineComplete"] and args.case != "mixed":
         wrong.append("the update says some rows are still out of sync")
     print("PASS" if not wrong else "FAIL:\n  " + "\n  ".join(wrong))
