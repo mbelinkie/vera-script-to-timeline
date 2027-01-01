@@ -219,6 +219,16 @@
   color: #8c2f26;
   text-wrap: pretty;
 }
+[data-z36-confirmation] {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  font: 600 12px/1.4 Inter, sans-serif;
+}
+[data-z36-confirmation] input {
+  flex: none;
+  margin: 2px 0 0;
+}
 [data-z36-panel] > div {
   display: flex;
   flex-wrap: wrap;
@@ -257,6 +267,10 @@
   border-color: #d1ad67;
   background: #c49b50;
   color: #17120a;
+}
+[data-z36-choice]:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 [data-z36-overlay] [data-z36-choice]:focus {
   outline-color: #16181c;

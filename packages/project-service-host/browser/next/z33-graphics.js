@@ -1,4 +1,4 @@
-import { debt, condition, markUnavailable } from "./unavailable-control.js";
+import { condition, markUnavailable } from "./unavailable-control.js";
 import { markThumbnail } from "./view-thumbnails.js";
 import { isAuthoringReadOnly, scriptPageRole } from "./authoring-role.js";
 import { createTableCard } from "./z73-table-card.js";
@@ -13,9 +13,17 @@ export function graphicTemplate(receipt) {
   return isAuthoringReadOnly(scriptPageRole(receipt)) ? viewerTemplate : defaultTemplate;
 }
 
-// The lifted card and its ⋯ start inert. The Lower Third controller and visual
-// menu region take over their own controls; other graphic roots (including
-// Quote Box, which has no rebuilt per-use editor yet) remain unavailable.
+// What a card that opens nothing says on hover or keyboard focus (z33-graphics.css).
+const NO_FIELDS = "This graphic has no fields to edit.";
+const READ_ONLY = "You can view this graphic but not edit it.";
+export function setGraphicNote(card, note) {
+  for (const name of ["data-z33-note", "aria-description"]) {
+    if (note) card.setAttribute(name, note); else card.removeAttribute(name);
+  }
+}
+
+// The lifted card and its ⋯ start inert. The Lower Third and Quote Box controllers and the
+// visual menu region take over their own controls; a graphic made elsewhere has no fields.
 // The separately designed Table card is wired by its own panel controller.
 export function createGraphicCard(document, graphic, viewport, template = defaultTemplate) {
   if (graphic.table) return createTableCard(document, graphic, viewport, template === defaultTemplate);
@@ -40,10 +48,19 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
   card.setAttribute("data-z33-payload", graphic.payloadId);
   card.setAttribute("data-z33-kind", graphic.kind);
   if (graphic.cutaway) card.setAttribute("data-z33-cutaway", "true");
-  for (const control of [card, ...card.querySelectorAll("[data-vmore]")]) markUnavailable(control, "data-z33-unwired", control === card ? debt("script.card.graphic.open") : condition("script.card.menu.not-editing"));
+  for (const menu of card.querySelectorAll("[data-vmore]")) markUnavailable(menu, "data-z33-unwired", condition("script.card.menu.not-editing"));
+  if (graphic.quoteBox) card.setAttribute("data-z33-quote", "");
+  setGraphicNote(card, template === defaultTemplate && !graphic.lowerThird && !graphic.quoteBox ? NO_FIELDS : READ_ONLY);
   if (graphic.source?.kind === "graphic_revision") {
     card.setAttribute("data-z33-graphic", graphic.source.graphicId);
     card.setAttribute("data-z33-revision", graphic.source.revisionId);
+  }
+  if (graphic.sourceRemoved) {
+    card.setAttribute("data-z33-quote-removed", "");
+    const marker = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+    marker.setAttribute("data-z33-removed-marker", "");
+    marker.append(document.createTextNode("Removed from Research"));
+    card.append(marker);
   }
   if (graphic.lowerThird) card.setAttribute("data-z33-template-revision", graphic.lowerThird.templateRevision);
   return card;

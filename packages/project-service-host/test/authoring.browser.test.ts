@@ -7053,7 +7053,7 @@ describe("browser authoring over the local project service", () => {
     await expect.poll(() => cards.allTextContents()).toEqual(["Wide", "Tight", "Wide"]);
     await page.locator(`[data-row-id="${seeded.rowId}"] .visuals-list .visual-card`, { has: page.locator('[data-visual-framing="tight"][aria-pressed="true"]') })
       .getByRole("button", { name: "Wide" }).click();
-    await expect.poll(stored).toEqual(["wide"]);
+    await expect.poll(stored).toEqual(["wide by VERA", "wide", "wide by VERA"]);
     await expect.poll(() => cards.allTextContents()).toEqual(["Wide"]);
     await page.close();
   }, 90_000);

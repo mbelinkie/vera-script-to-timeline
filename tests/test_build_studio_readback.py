@@ -8,7 +8,8 @@ from typing import Any
 
 import pytest
 from vera_timeline_agent import build_studio_readback as readback
-from vera_timeline_agent.build_jobs import NeedsAction
+from vera_timeline_agent.build_jobs import BuildStageProblem, NeedsAction
+from vera_timeline_agent.build_problems import BuildProblemCode
 
 
 def test_connected_still_readback_checks_source_and_motion(
@@ -99,14 +100,24 @@ def test_connected_still_readback_checks_source_and_motion(
         checker(tmp_path / "attestation.json", "digest", "request")["verified"] is True
     )
     props["DynamicZoomEnabled"] = False
-    with pytest.raises(NeedsAction, match="zoom or framing"):
+    with pytest.raises(BuildStageProblem, match="zoom or framing") as zoom:
         checker(tmp_path / "attestation.json", "digest", "request")
+    assert zoom.value.code == BuildProblemCode.FINISHED_WITH_DIFFERENCES
+    del props["DynamicZoomEnabled"]
+    with pytest.raises(NeedsAction, match="zoom or framing unavailable") as unavailable:
+        checker(tmp_path / "attestation.json", "digest", "request")
+    assert not isinstance(unavailable.value, BuildStageProblem)
     props["DynamicZoomEnabled"] = True
     media.GetClipProperty = lambda key=None: (
         str(tmp_path / "other.png") if key else {"Frames": "1"}
     )
-    with pytest.raises(NeedsAction, match="source differs"):
+    with pytest.raises(BuildStageProblem, match="source differs") as substitute:
         checker(tmp_path / "attestation.json", "digest", "request")
+    assert substitute.value.code == BuildProblemCode.FINISHED_WITH_DIFFERENCES
+    media.GetClipProperty = lambda key=None: "" if key else {"Frames": "1"}
+    with pytest.raises(NeedsAction, match="source observation unavailable") as missing:
+        checker(tmp_path / "attestation.json", "digest", "request")
+    assert not isinstance(missing.value, BuildStageProblem)
     with pytest.raises(NeedsAction, match="request identity"):
         checker(tmp_path / "attestation.json", "digest", "wrong")
 
@@ -167,11 +178,13 @@ def test_exported_native_zoom_endpoints_match_signed_opaque_keys(
     timeline = SimpleNamespace(Export=export)
     readback._exported_motion_matches(resolve, timeline, object(), "event", source)
     exported = document(clip(("0", "24"), (0.8, 1.0)))
-    with pytest.raises(NeedsAction, match="endpoints differ"):
+    with pytest.raises(BuildStageProblem, match="endpoints differ") as changed_span:
         readback._exported_motion_matches(resolve, timeline, object(), "event", source)
+    assert changed_span.value.code == BuildProblemCode.FINISHED_WITH_DIFFERENCES
     exported = document(clip(("0", "1000"), (0.8, 1.0)))
     exported["tracks"]["children"][0]["children"][0]["effects"][0]["metadata"][
         "Resolve_OTIO"
     ]["Parameters"][1]["Key Frames"]["1000"]["Value"] = 1.2
-    with pytest.raises(NeedsAction, match="endpoints differ"):
+    with pytest.raises(BuildStageProblem, match="endpoints differ") as changed_scale:
         readback._exported_motion_matches(resolve, timeline, object(), "event", source)
+    assert changed_scale.value.code == BuildProblemCode.FINISHED_WITH_DIFFERENCES

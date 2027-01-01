@@ -5,13 +5,15 @@ import { join } from "node:path";
 import {
   type BuildRequestEmail, AGENT_PROTOCOL_VERSION, ProjectAgentAuthenticationService, ProjectAgentPairingService, ProjectBuildStatusService,
 } from "@vera/project-builds";
-import type { ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
+import type { OverlayEventV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { sha256 } from "@vera/project-documents";
 import type { Locator, Page } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { CountdownStore } from "../src/countdown-store.js";
 import { accountFixture } from "./account-fixture.js";
+import { wordAnchor } from "../../contracts/test/support/generate-v2.js";
 import { caret, narration, opened, savedTexts, studio, type Fixture } from "./next-live-studio.js";
 
 const note = "Please check the ending.";
@@ -299,6 +301,39 @@ it("opens an unread request from the same project after collaboration reconnects
     await expect.poll(() => unreadRequests(h, "editor")).toEqual([]);
   }, h);
 }, 60_000);
+
+it.each(["quote", "table", "table with the effect off"] as const)("shows the unavailable background message for Tables only (%s)", async kind => {
+  const h = await buildFixture();
+  await studio(["The harbor bell rings twice at noon."], async ({ open }) => {
+    await settings(h);
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!), document = structuredClone(saved.document);
+    const row = document.activeDraft.blocks[0]!;
+    if (row.type !== "narration") throw new Error("Expected narration");
+    row.overlayEvents.push({ id: randomUUID(), version: 1,
+      payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "graphic", source: { kind: "graphic_revision", graphicId: randomUUID(), revisionId: randomUUID() },
+        sourceUsage: null, framingPolicy: "native", audioPolicy: "mute" },
+      timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(row, 1) }, end: { kind: "audible_word_end", anchor: { ...wordAnchor(row, 4), affinity: "after" } } },
+      ...(kind === "quote" ? { quoteBox: { researchQuoteId: randomUUID(), displayText: "It rang twice.", speakerName: "Ada", speakerTitle: "Keeper", citationText: "Log, p. 4",
+        italicSpan: null, templateRevision: sha256("quote"), backgroundPayloadId: randomUUID() } } : {
+        table: { templateRevision: EV24_TABLE_SETTING_HASH, values: { title: "Harbor schedule", tableData: [["Time"], ["Noon"]],
+          layout: "auto", highlightRows: [], tableTextSize: 60, shrinkToFit: false } } satisfies NonNullable<OverlayEventV2["table"]>,
+      }),
+      backgroundEffect: { enabled: kind !== "table with the effect off", blur: .015, darken: .4 } });
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+    const words = "The blurred and darkened background behind 1 graphic isn’t available in Resolve yet. The build leaves the background as it is.";
+    const shown = async (page: Page) => {
+      await expect.poll(() => button(page, "Build in Resolve").isEnabled()).toBe(true);
+      expect((await dialog(page).innerText()).includes(words)).toBe(kind === "table");
+    };
+    const dana = await open("owner"), alex = await open("editor");
+    await press(button(dana, "Build"));
+    await shown(dana);
+    await press(button(dana, "Ask someone to build"));
+    await send(dana, "Rough cut", false);
+    await press(button(alex, "Open request"));
+    await shown(alex);
+  }, h);
+}, 45_000);
 
 it("enables the first keyboard Build after the notice acknowledgement settles", async () => {
   const h = await buildFixture();

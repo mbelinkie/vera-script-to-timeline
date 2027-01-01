@@ -116,49 +116,78 @@ export function captureDocument({ selector, allRows, frame, shell = false, layou
   return { root, ...(frame ? { body: walk(document.body, true) } : {}) };
 }
 
-export async function capture(options) {
-  const inputs = await loadFidelityInputs();
-  const resolved = resolveInput(inputs, options);
+const captureResources = {
+  loadFidelityInputs, verifyReferences, stageDesign,
+  loadRenderer: () => import("../visual-fidelity-capture.mjs"),
+  async launchBrowser(args) {
+    const { chromium } = await import("playwright");
+    return chromium.launch({ headless: true, args });
+  },
+};
+
+export async function withCapture(use, resources = captureResources) {
+  let inputs, renderer, server, browser;
+  const staged = new Map();
+  try {
+    return await use(async (options) => {
+      inputs ??= await resources.loadFidelityInputs();
+      const resolved = resolveInput(inputs, options);
+      if (!renderer) {
+        // The checkout is read-only for this session. Verify the entire lock
+        // before retaining any staged design, and start fresh for each job.
+        const verification = await resources.verifyReferences(inputs.references);
+        if (!verification.pass) throw Error("Locked reference verification failed:\n" + verification.problems.join("\n"));
+        renderer = await resources.loadRenderer();
+      }
+      if (!staged.has(resolved.design.id)) {
+        staged.set(resolved.design.id, await resources.stageDesign(resolved.design, { stagingRoot: renderer.STAGING_ROOT }));
+      }
+      if (!browser) {
+        server = await renderer.startStaticServer(REPOSITORY_ROOT);
+        browser = await resources.launchBrowser(renderer.LAUNCH_ARGS);
+      }
+      return await captureViewports(options, inputs, resolved, { renderer, browser, server, staged });
+    });
+  } finally {
+    try { await browser?.close(); } finally { await server?.close(); }
+  }
+}
+
+export function capture(options) {
+  return withCapture(run => run(options));
+}
+
+async function captureViewports(options, inputs, resolved, { renderer, browser, server, staged }) {
+  const { openDesign, pauseClock, settle } = renderer;
   // Settle the named screen rather than rasterizing a potentially very tall
   // scrolling descendant just to capture its shallow shell.
   const stateFrame = inputs.states.states.find((state) => state.id === resolved.state)?.frame ?? null;
   const settleSelector = options.allRows || options.frame || options.setup ? '[data-frame="1"]' :
     options.shell ? stateFrame : options.selector;
-  const verification = await verifyReferences(inputs.references);
-  if (!verification.pass) throw Error("Locked reference verification failed");
-  const { chromium } = await import("playwright");
-  const { LAUNCH_ARGS, STAGING_ROOT, startStaticServer, openDesign, pauseClock, settle } = await import("../visual-fidelity-capture.mjs");
-  const staged = new Map([[resolved.design.id, await stageDesign(resolved.design, { stagingRoot: STAGING_ROOT })]]);
-  const server = await startStaticServer(REPOSITORY_ROOT);
-  try {
-    const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  const snapshots = [];
+  for (const viewport of resolved.viewports) {
+    const side = resolved.side;
+    // r29 has no named state book entry; its original prototype has the same
+    // explicit size switch as r36, not an outer browser resize.
+    const legacyS03 = resolved.design.id === "s03-r29" && resolved.state === "default";
+    const opened = await openDesign(browser, server, inputs.references, staged, legacyS03 ? {
+      ...side, window: { width: 1600, height: 1000 },
+      viewportSetup: { "1024x768": [{ action: "click", target: { role: "button", name: "1024 × 768", nth: 0 } }] },
+    } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' :
+      // A popup the state's own steps open (a tooltip, a panel) only exists after them.
+      side.setup?.length && stateFrame ? stateFrame : options.selector);
     try {
-      const snapshots = [];
-      for (const viewport of resolved.viewports) {
-        const side = resolved.side;
-        // r29 has no named state book entry; its original prototype has the same
-        // explicit size switch as r36, not an outer browser resize.
-        const legacyS03 = resolved.design.id === "s03-r29" && resolved.state === "default";
-        const opened = await openDesign(browser, server, inputs.references, staged, legacyS03 ? {
-          ...side, window: { width: 1600, height: 1000 },
-          viewportSetup: { "1024x768": [{ action: "click", target: { role: "button", name: "1024 × 768", nth: 0 } }] },
-        } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' :
-          // A popup the state's own steps open (a tooltip, a panel) only exists after them.
-          side.setup?.length && stateFrame ? stateFrame : options.selector);
-        try {
-          // A setup click leaves the pointer on its target; park it so no :hover is recorded,
-          // unless the setup (state book or recipe) hovers on purpose (z32 reselect).
-          if (!(side.setup ?? []).some((step) => ["hover", "pointer-preview"].includes(step.action))) await opened.page.mouse.move(0, 0);
-          await pauseClock(opened.page);
-          const settled = await settle(opened.page, settleSelector);
-          if (!settled.stable) throw Error("Locked design did not settle at " + viewport);
-          const snapshot = await opened.page.evaluate(captureDocument, {
-            selector: options.selector, allRows: options.allRows, frame: options.frame, shell: options.shell, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport], stopAt: options.stopAt ?? [], verifyFrame: options.setup !== undefined,
-          });
-          snapshots.push({ viewport, ...snapshot });
-        } finally { await opened.context.close(); }
-      }
-      return snapshots;
-    } finally { await browser.close(); }
-  } finally { await server.close(); }
+      // A setup click leaves the pointer on its target; park it so no :hover is recorded,
+      // unless the setup (state book or recipe) hovers on purpose (z32 reselect).
+      if (!(side.setup ?? []).some((step) => ["hover", "pointer-preview"].includes(step.action))) await opened.page.mouse.move(0, 0);
+      await pauseClock(opened.page);
+      const settled = await settle(opened.page, settleSelector);
+      if (!settled.stable) throw Error("Locked design did not settle at " + viewport);
+      const snapshot = await opened.page.evaluate(captureDocument, {
+        selector: options.selector, allRows: options.allRows, frame: options.frame, shell: options.shell, layout: layoutProperties, rowSelector, propertyPattern: styling.source, expectedSize: VIEWPORTS[viewport], stopAt: options.stopAt ?? [], verifyFrame: options.setup !== undefined,
+      });
+      snapshots.push({ viewport, ...snapshot });
+    } finally { await opened.context.close(); }
+  }
+  return snapshots;
 }

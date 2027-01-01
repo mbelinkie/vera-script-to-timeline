@@ -12,3 +12,10 @@
 /* r36 alignPass: the margin that moves a card's slot (Z35's insertion gap and
    the card) down beside its cap. Height is set per slot. */
 [data-z34-offset] { display: block; min-width: 0; }
+
+/* r36 hoverSlot: a hovered or focused card's lane draws at full strength and washes its pin. */
+[data-z34-lane][data-z34-lit] > :is([data-df-node="0.2"], [data-df-node="0.3"], [data-df-node="0.4"]) { opacity: 0.9; }
+[data-z34-lane][data-z34-lit] > [data-df-node="0.5"] { opacity: 1; }
+[data-z34-lane][data-z34-lit] > [data-df-node="0.1"] { background-color: rgb(79 154 163 / 20%); }
+[data-z34-lane][data-z34-lit][data-df-lift="z34-lane-footage"] > [data-df-node="0.1"] { background-color: rgb(107 152 181 / 22%); }
+[data-z34-lane][data-z34-lit][data-df-lift="z34-lane-overlay"] > [data-df-node="0.1"] { background-color: rgb(122 90 143 / 16%); }

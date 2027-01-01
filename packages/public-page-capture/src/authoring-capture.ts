@@ -10,7 +10,7 @@ import { PDF_PAGE_MAX_BYTES, readResearchPdfPagePin, verifyResearchPdfPageBytes,
 import { sha256, stableUuid } from "./crypto.js";
 import { CaptureServiceError } from "./errors.js";
 import { validateProvenance } from "./contracts.js";
-import { CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2 } from "./profile.js";
+import { CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2, YOUTUBE_WATCH_CAPTURE_PROFILE } from "./profile.js";
 import { verifyPng } from "./raster.js";
 import type { CaptureArtifactRead, CaptureService } from "./service.js";
 
@@ -46,6 +46,88 @@ export async function acquireAuthoringCapture(service: AcquirePort, projectId: s
     expectedCaptureRowVersion: "url" in input ? 1 : input.expectedCaptureRowVersion,
     trigger: { kind: "now", commandId: input.commandId, selectionIntent: { kind: "none" } },
   }, principal)).job;
+}
+
+/** The command identity commits to all server-verified basis fields. The
+ * existing durable job trigger and idempotency receipt retain that association
+ * across restarts; no per-process registry or URL-wide deduplication. */
+export type WatchAuthoringGesture = {
+  reference: DraftOccurrenceReference; videoId: string; commandId: string; basis: string;
+};
+
+function watchCommand(service: CaptureService, principal: PrincipalRef, input: WatchAuthoringGesture) {
+  const { reference: ref, videoId, commandId, basis } = input;
+  if (!commandIdPattern.test(commandId) || !/^[A-Za-z0-9_-]{11}$/u.test(videoId))
+    throw new CaptureServiceError("request_invalid", "Invalid watch acquisition identity.");
+  return service.watchAuthoringKey(["occurrence", ref.projectId, ref.resourceId, ref.resourceVersionDigest,
+    ref.occurrenceId, principal.principalKind, principal.principalId, videoId, basis, commandId]);
+}
+
+export async function acquireWatchAuthoringCapture(service: CaptureService, principal: PrincipalRef, input: WatchAuthoringGesture) {
+  await service.authorizeWatchAuthoring(input.reference, principal);
+  const commandId = watchCommand(service, principal, input);
+  const projectId = input.reference.projectId;
+  const { capture } = await service.createCapture({
+    schemaVersion: "public-page-capture-api/v1", messageType: "create_capture", projectId,
+    clientRequestId: randomUUID(), idempotencyKey: service.watchAuthoringKey(["create", principal.principalKind, principal.principalId, input.reference.projectId, input.commandId]),
+    requestedUrl: `https://www.youtube.com/watch?v=${input.videoId}`, regionIntent: { kind: "full_viewport" },
+    acquisitionPolicy: { kind: "now" }, captureProfileId: YOUTUBE_WATCH_CAPTURE_PROFILE.profileId,
+    captureProfileVersion: YOUTUBE_WATCH_CAPTURE_PROFILE.profileVersion,
+  }, principal);
+  return (await service.requestCaptureJob({
+    schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job", projectId,
+    captureId: capture.captureId, clientRequestId: randomUUID(), idempotencyKey: service.watchAuthoringKey(["job", principal.principalKind, principal.principalId, input.reference.projectId, input.commandId]),
+    expectedCaptureRowVersion: 1, trigger: { kind: "now", commandId, selectionIntent: { kind: "none" } },
+  }, principal)).job;
+}
+
+export async function watchAuthoringStatus(service: CaptureService, principal: PrincipalRef,
+  input: WatchAuthoringGesture, jobId: string) {
+  const commandId = watchCommand(service, principal, input);
+  const { job, terminalCode } = await service.getWatchAuthoringJob(input.reference, principal, jobId,
+    commandId, service.watchAuthoringKey(["job", principal.principalKind, principal.principalId, input.reference.projectId, input.commandId]));
+  if (job.state === "failed" || job.state === "cancelled" || job.state === "rejected") {
+    const named = ["youtube_consent_required", "youtube_sign_in_required", "youtube_required_content_unavailable",
+      "youtube_description_unavailable", "youtube_top_comment_unavailable", "youtube_profile_violation", "origin_capture_refused"];
+    return { status: "failed" as const, jobId, reason: terminalCode && named.includes(terminalCode) ?
+      terminalCode : "youtube_capture_failed" };
+  }
+  if (job.state !== "committed_ready" && job.state !== "committed_review_required") {
+    return { status: "pending" as const, jobId };
+  }
+  const candidate = await service.readWatchAuthoringCandidate(input.reference, principal, jobId, input.videoId);
+  return { status: candidate.revision.status === "review_required" ? "review_required" as const : "ready" as const,
+    jobId, warningCodes: candidate.revision.warningCodes,
+    ...(candidate.revision.status === "review_required" ? { preview: {
+      mimeType: "image/png" as const, base64: candidate.raster.bytes.toString("base64"),
+    } } : {}) };
+}
+
+export async function finalizeWatchAuthoringCapture(service: CaptureService, principal: PrincipalRef,
+  input: WatchAuthoringGesture, jobId: string, acknowledgeWarnings: boolean) {
+  const commandId = watchCommand(service, principal, input);
+  const { reference } = input;
+  await service.getWatchAuthoringJob(reference, principal, jobId, commandId, service.watchAuthoringKey(["job", principal.principalKind, principal.principalId, input.reference.projectId, input.commandId]));
+  const { revision, measurements } = await service.readWatchAuthoringCandidate(reference, principal, jobId, input.videoId);
+  let useDecisionId: string | null = null;
+  if (revision.status === "review_required") {
+    if (!acknowledgeWarnings) throw new CaptureServiceError("revision_requires_review", "Capture warnings must be acknowledged.");
+    useDecisionId = (await service.recordRevisionUseDecision({
+      schemaVersion: "public-page-capture-api/v1", messageType: "record_revision_use_decision",
+      projectId: reference.projectId, revisionId: revision.revisionId, clientRequestId: randomUUID(),
+      idempotencyKey: stableUuid(["watch-review", commandId]), context: reference, decision: "preview_acknowledged",
+    }, principal)).effectId;
+  }
+  // A new acquisition cannot replace a competing selection. Replaying the
+  // same finalize is handled by the existing selection idempotency receipt.
+  await service.selectRevision({
+    schemaVersion: "public-page-capture-api/v1", messageType: "select_revision",
+    projectId: reference.projectId, revisionId: revision.revisionId, clientRequestId: randomUUID(),
+    idempotencyKey: stableUuid(["watch-select", commandId]), target: reference, expectedPreviousSelectionId: null,
+    reason: "manual", requiredUseDecisionId: useDecisionId,
+  }, principal);
+  return { capture: { captureId: revision.captureId, revisionId: revision.revisionId, rasterDigest: revision.artifact.digest },
+    ...measurements };
 }
 
 function verifiedLocal(projectId: string, revision: CaptureRevisionView, raster: CaptureArtifactRead,

@@ -506,6 +506,27 @@ type OrdinaryPdfSegmentV1 = (
 )
 
 
+class ArticleFrameShotV1(TypedDict):
+    payloadId: EntityId
+    eventId: EntityId
+    mediaReferenceId: EntityId
+    captureId: EntityId
+    captureVersion: str
+    rasterDigest: ContentHash
+    recordRange: FrameRangeV2
+    frameRate: RationalRate
+    frameCount: int
+
+
+class ArticleFrameDeliveryV1(TypedDict):
+    inventoryHash: ContentHash
+    baseDependenciesHash: ContentHash
+    documentBytesHash: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+    shots: list[ArticleFrameShotV1]
+
+
 class OrdinaryPdfPinV1(TypedDict):
     projectId: EntityId
     selectedPage: SelectedPageIdentityV2
@@ -879,6 +900,7 @@ class OccurrenceMediaResolutionV2(TypedDict):
     owner: OccurrenceOwnerV2
     mediaReferenceId: EntityId
     selectedPage: NotRequired[SelectedPageIdentityV2]
+    researchStill: NotRequired[script_document_v2_schema.ResearchStillSnapshotV2]
     sourceSnapshot: SourceSnapshot
     logicalSourceBounds: LogicalSourceBoundsV2
     sourceFrameMap: SourceFrameMapV1
@@ -958,19 +980,23 @@ class CompilerDependenciesV2(TypedDict):
     tracks: list[TrackV2]
     roles: TrackRolesV2
     narrationTimingMaps: list[NarrationTokenTimingMapV2]
-    missingResolveTransitions: NotRequired[list[Literal["Cross Dissolve", "Edge Wipe"]]]
+    missingResolveTransitions: NotRequired[
+        list[Literal["Cross Dissolve", "Edge Wipe", "Swish"]]
+    ]
     rowAudioLowAttenuationDb: NotRequired[float]
     rowAudioTreatment: NotRequired[RowAudioTreatmentV2]
     rowAudioDucking: NotRequired[Literal["speech-v1"]]
     musicBindings: NotRequired[list[MusicBindingV2]]
     occurrenceResolutions: list[OccurrenceMediaResolutionV2]
     preparedMedia: list[PreparedMediaBindingV1]
+    articleFrameDelivery: NotRequired[ArticleFrameDeliveryV1]
     ordinaryPdfDeliveries: NotRequired[list[OrdinaryPdfDeliveryV1]]
     youtubePages: NotRequired[list[YouTubePageInputV1]]
     pageSpotlights: NotRequired[list[PageSpotlightInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     wallOfTextCountdown: NotRequired[WallOfTextCountdown]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
+    tableTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
     productionNotes: NotRequired[list[FrozenProductionNoteV2]]

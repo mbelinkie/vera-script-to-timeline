@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 
-import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, SWISH_MENU_ID, TRANSITION_MENU_BUILDS_V2, transitionMenuDescriptorV2 } from "@vera/contracts/transition-menu-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { checkedStoredSettings, effectiveSettings, fingerprint, ProjectDocumentError, sha256, type ProjectSettings } from "@vera/project-documents";
 
@@ -11,6 +11,7 @@ import {
 } from "@vera/project-authorization";
 
 import { type AgentCredentialInput, ProjectAgentAuthenticationService } from "./agent-auth.js";
+import { type BuildProblemDetails, disclosedBuildReason, isBuildProblemCode, producerBuildProblem } from "./build-problems.js";
 import { type BuildClock, validProjectUuid } from "./pairing.js";
 import {
   appendEvent, assertReleaseSource, assertSubmitter, authorizeSubmitter, BuildServiceError, checkedNow, frozenSource, loadFrozen, retrySerializable, safeNumber,
@@ -28,6 +29,7 @@ const LEASE_MS = 60_000;
 interface DispatchRow {
   status: BuildStatus;
   reason_code: string | null;
+  partial_project_name: string | null;
   lease_epoch: number | string;
   assigned_agent_id: string | null;
   lease_expires_at: string | Date | null;
@@ -125,7 +127,7 @@ function parseBarResults(raw: unknown): BarResults {
 }
 
 /** Small browser-only projection; never drives the build state machine. */
-export interface LatestBuildDisplay {
+export interface LatestBuildDisplay extends Partial<BuildProblemDetails> {
   readonly projectId: string;
   readonly jobId: string;
   readonly targetId: string | null;
@@ -151,6 +153,7 @@ export interface StageProgress {
   readonly stageKey: string;
   readonly receiptDigest: string | null;
   readonly reasonCode: string | null;
+  readonly partialProjectName?: string;
 }
 export interface VerifiedInspection {
   readonly kind: "synthetic" | "verified_package" | "native_readback";
@@ -188,7 +191,7 @@ function invalid(): never { throw new BuildServiceError("invalid_build_request",
 
 async function dispatchForUpdate(db: SqlClient, projectId: string, jobId: string): Promise<DispatchRow> {
   const row = (await db.query<DispatchRow>(
-    "SELECT status,reason_code,lease_epoch,assigned_agent_id,lease_expires_at " +
+    "SELECT status,reason_code,partial_project_name,lease_epoch,assigned_agent_id,lease_expires_at " +
       "FROM stt_build_dispatches WHERE project_id=$1 AND job_id=$2 FOR UPDATE",
     [projectId, jobId],
   )).rows[0];
@@ -285,17 +288,18 @@ export class ProjectBuildStatusService {
    * whether the script has since been saved at another revision. */
   async latestDisplay(projectId: string, viewer: UserPrincipal): Promise<LatestBuildDisplay | null> {
     if (!validId(projectId)) return invalid();
-    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
+    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db, _actor, { role }) => {
       const row = (await db.query<{
         project_id: string; job_id: string; target_id: string;
         expected_revision: number | string; document_digest: string;
         mode: LatestBuildDisplay["mode"]; status: BuildStatus;
+        reason_code: string | null; partial_project_name: string | null;
         lease_epoch: number | string; lease_expires_at: Date | string | null;
         stage_key: string | null; submitted_at: Date | string | null; verified_at: Date | string | null;
         superseded: boolean;
       }>(
         "SELECT s.project_id,s.id AS job_id,s.target_id,s.expected_revision,s.document_digest,s.mode," +
-          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key,s.submitted_at,v.verified_at," +
+          "d.status,d.reason_code,d.partial_project_name,d.lease_epoch,d.lease_expires_at,e.stage_key,s.submitted_at,v.verified_at," +
           "NOT EXISTS (SELECT 1 FROM stt_document_heads h WHERE h.project_id=s.project_id " +
           "AND h.revision=s.expected_revision AND h.content_digest=s.document_digest) AS superseded " +
           "FROM (SELECT project_id,id,target_id,expected_revision,document_digest,mode,submitted_at " +
@@ -324,6 +328,7 @@ export class ProjectBuildStatusService {
         mode: row.mode, status, leaseEpoch: safeNumber(row.lease_epoch),
         stageKey: status === "running" && validStage(row.stage_key) ? row.stage_key : null,
         buildElapsedMs: ready ? verifiedElapsedMs(row.submitted_at, row.verified_at) : null,
+        ...producerBuildProblem(role, row.reason_code, row.partial_project_name),
         ...(row.superseded && { superseded: true }),
       };
     });
@@ -506,7 +511,7 @@ export class ProjectBuildStatusService {
   /** Redacted durable event/evidence readback, authorized on every request. */
   async get(projectId: string, viewer: UserPrincipal, jobId: string) {
     if (!validId(projectId) || !validId(jobId)) return invalid();
-    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
+    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db, _actor, { role }) => {
       const frozen = await loadFrozen(db, projectId, jobId);
       // History describes the submitted snapshot, not today's project head or qualification list.
       const raw = (() => {
@@ -547,7 +552,7 @@ export class ProjectBuildStatusService {
         eventId: event.id, leaseEpoch: safeNumber(event.lease_epoch),
         status: event.status, stageKey: event.stage_key,
         evidenceKind: event.evidence_kind, receiptDigest: event.receipt_digest,
-        reasonCode: event.reason_code,
+        reasonCode: disclosedBuildReason(event.reason_code, role),
       }));
       const evidence = (await db.query<{
         stage_key: string; receipt_digest: string; output_digest: string;
@@ -590,7 +595,8 @@ export class ProjectBuildStatusService {
         appliedSettings, barHiding,
         snapshotDigest: frozen.row.snapshot_digest,
         selectedSources: frozen.pins,
-        status: dispatch.status, reasonCode: dispatch.reason_code,
+        status: dispatch.status, reasonCode: disclosedBuildReason(dispatch.reason_code, role),
+        ...producerBuildProblem(role, dispatch.reason_code, dispatch.partial_project_name),
         leaseEpoch: safeNumber(dispatch.lease_epoch), events, evidence,
         // Never return raw stored authoring JSON, local paths, credentials or agent tokens.
       };
@@ -679,13 +685,22 @@ export class ProjectBuildStatusService {
       // An item absent from a partial inventory has unknown availability.
       const missing = await db.query<{ item_id: string }>(
         "SELECT item_id FROM stt_resolve_items WHERE project_id=$1 AND agent_id=$2 " +
-          "AND item_id IN ($3,$4) AND missing_since IS NOT NULL ORDER BY item_id",
-        [projectId, agentId, CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID],
+          "AND item_id IN ($3,$4,$5) AND missing_since IS NOT NULL ORDER BY item_id",
+        [projectId, agentId, CROSS_DISSOLVE_MENU_ID, EDGE_WIPE_MENU_ID, SWISH_MENU_ID],
       );
       const missingResolveTransitions = missing.rows.flatMap(({ item_id }) => {
         const effect = transitionMenuDescriptorV2(item_id)?.effect;
         return effect ? [effect] : [];
       });
+      // Swish is tested in one Resolve version. In any other, or on a computer that has never
+      // been checked, the Build uses a named Cut (#2557).
+      const { rowTransitions } = JSON.parse(frozen.row.document_json) as Pick<ScriptDocumentV2, "rowTransitions">;
+      if (!missingResolveTransitions.includes("Swish") && rowTransitions?.some(({ effect }) => effect === "Swish")) {
+        const computer = await db.query<{ resolve_version: string | null }>(
+          "SELECT resolve_version FROM stt_resolve_computers WHERE project_id=$1 AND agent_id=$2", [projectId, agentId]);
+        const version = computer.rows[0]?.resolve_version;
+        if (!TRANSITION_MENU_BUILDS_V2.swish.some(build => build === version)) missingResolveTransitions.push("Swish");
+      }
       return { submitter: frozen.row.submitted_by, manifest: {
           ...(missingResolveTransitions.length ? { missingResolveTransitions } : {}),
           jobId, targetId: frozen.row.target_id, projectId,
@@ -769,10 +784,28 @@ export class ProjectBuildStatusService {
         !validStage(report.stageKey) ||
         (report.receiptDigest !== null && !validDigest(report.receiptDigest)) ||
         !validReason(report.reasonCode)) return invalid();
+    const { partialProjectName, reasonCode } = report;
+    if (isBuildProblemCode(reasonCode) && (report.status !== "waiting_reconcile" || report.receiptDigest !== null)) {
+      return invalid();
+    }
+    if (reasonCode === "stopped_partway") {
+      const prefix = `VERA Delivery ${jobId.toLowerCase()} `;
+      if (typeof partialProjectName !== "string" ||
+          !partialProjectName.startsWith(prefix) || partialProjectName.length !== prefix.length + 12 ||
+          !/^[0-9a-f]{12}$/u.test(partialProjectName.slice(prefix.length))) return invalid();
+    } else if (partialProjectName !== undefined) return invalid();
     return await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
       const projectId = input.projectId as string;
-      const dispatch = await checkLease(db, projectId, jobId, agentId, report.leaseEpoch, now);
+      const dispatch = await dispatchForUpdate(db, projectId, jobId);
       const frozen = await loadFrozen(db, projectId, jobId);
+      // An expired build can still receive its terminal diagnosis. The original
+      // agent and epoch remain attached, and the expiry stays closed.
+      const expiredBuildDiagnosis = frozen.row.job_kind === "build" && isBuildProblemCode(reasonCode) &&
+        dispatch.assigned_agent_id === agentId && safeNumber(dispatch.lease_epoch) === report.leaseEpoch &&
+        ((dispatch.status === "waiting_reconcile" && dispatch.reason_code === "lease_expired") ||
+          ((dispatch.status === "leased" || dispatch.status === "running") && dispatch.lease_expires_at !== null &&
+            new Date(dispatch.lease_expires_at).getTime() <= Date.parse(now)));
+      if (!expiredBuildDiagnosis) assertLease(dispatch, agentId, report.leaseEpoch, now);
       // Trouble may be recorded; only provable work may go on.
       if (report.status === "running") {
         await assertSubmitter(db, this.auth, frozen.row);
@@ -810,8 +843,8 @@ export class ProjectBuildStatusService {
         ? new Date(new Date(now).getTime() + LEASE_MS).toISOString() : null;
       await db.query(
         "UPDATE stt_build_dispatches SET status=$3,reason_code=$4," +
-          "lease_expires_at=$5,updated_at=$6 WHERE project_id=$1 AND job_id=$2 AND lease_epoch=$7",
-        [projectId, jobId, status, report.reasonCode, expires, now, dispatch.lease_epoch],
+          "lease_expires_at=$5,updated_at=$6,partial_project_name=$8 WHERE project_id=$1 AND job_id=$2 AND lease_epoch=$7",
+        [projectId, jobId, status, reasonCode, expires, now, dispatch.lease_epoch, partialProjectName ?? null],
       );
       return await appendEvent(db, projectId, jobId, status, report.leaseEpoch,
         now, report.reasonCode, agentId, report.stageKey, report.receiptDigest);

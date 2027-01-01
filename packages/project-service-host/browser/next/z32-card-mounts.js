@@ -4,7 +4,7 @@ import { createZ32Card } from "./z32-card-renderer.js";
 import { pagePayload, mountPageCapture } from "./z32-page-capture.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 
-export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor", edits) {
+export function mountZ32Cards(root, savedDocument, viewport, role, writable = role === "producer" || role === "editor", edits, frame, pictures) {
   const rows = z32Rows(savedDocument);
   const expected = new Map(rows.map(row => [row.id, row]));
   if (root.id !== "z20-script" || root.querySelector("[data-z32-occurrence]")) {
@@ -52,9 +52,28 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
   try {
     for (const { right, card, element } of mounts) {
       insertCard(right, savedDocument, "z32", card.occurrenceId, element);
+      if (card.quotePictureRevision && pictures?.loadQuotePicture) {
+        const path = `/authoring/research/${savedDocument.projectId}/quote-pictures/${card.payloadId}?revision=${card.quotePictureRevision}`;
+        void pictures.loadQuotePicture(path).then(async url => {
+          // A live redraw can precede materialization of the exact revision.
+          // The picture route only exposes the revision from the saved head.
+          if (!url && element.isConnected && (!edits?.live || await edits.settledHead())) {
+            if (element.isConnected) url = await pictures.loadQuotePicture(path);
+          }
+          const tile = element.querySelector("[data-view-thumbnail]");
+          if (!url || !element.isConnected || !tile) return;
+          const image = element.ownerDocument.createElement("img");
+          image.alt = "";
+          image.src = url;
+          image.className = "z32-quote-picture";
+          tile.replaceChildren(image);
+          tile.setAttribute("data-view-thumbnail", "frame");
+          element.setAttribute("data-z32-media", "ready");
+        });
+      }
       const payload = pagePayload(savedDocument, card);
       if (payload && (payload.source.kind !== "unresolved_visual" || writable))
-        pageDisposers.push(mountPageCapture(element, payload, writable ? edits ?? null : null, card));
+        pageDisposers.push(mountPageCapture(element, payload, writable ? edits ?? null : null, card, frame));
     }
   } catch (error) {
     dispose();

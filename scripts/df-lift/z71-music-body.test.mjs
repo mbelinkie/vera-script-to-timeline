@@ -15,7 +15,7 @@ import { answerTiming, stateHook } from "./z71-music-cue.measure-state.mjs";
 const walk = el => [el, ...(el.children ?? []).flatMap(walk)];
 const text = el => el.text ?? el.children.map(text).join("");
 function element(tagName) {
-  return { tagName, attrs: {}, children: [], parent: null, style: {}, events: new Map(),
+  return { tagName, attrs: {}, children: [], parent: null, style: {}, dataset: {}, events: new Map(),
     get isConnected() { return this.tagName === "main" || !!this.parent?.isConnected; },
     get textContent() { return text(this); },
     set textContent(value) { this.children = [{ text: value, parent: this }]; },

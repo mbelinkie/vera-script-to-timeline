@@ -11,6 +11,11 @@ class HighlightAppearance(TypedDict):
     featherPageUnits: int
 
 
+class GraphicBackgroundAppearance(TypedDict):
+    blur: float
+    darken: float
+
+
 type ProjectRenderPresetId = str
 
 
@@ -187,6 +192,7 @@ class AuthoringProjectSettingsV2(TypedDict):
     quoteTemplateProjectRevisionId: NotRequired[str]
     framingProfile: NotRequired[SettingsStillFramingProfileV2]
     highlightAppearance: NotRequired[HighlightAppearance]
+    graphicBackgroundAppearance: NotRequired[GraphicBackgroundAppearance]
     transitions: NotRequired[ProjectTransitionsV2]
     renderPresets: NotRequired[ProjectRenderPresetsV2]
     wallOfTextCountdown: NotRequired[WallOfTextCountdownV2]

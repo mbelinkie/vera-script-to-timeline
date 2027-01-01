@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { parsePageCompare, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
+import { parsePageCompare, parseArticlePresentationRead, parsePageOperation, parsePageCapture, parseSavedPageRead, type PageAuthoringService } from "./page-authoring.js";
 import type { ResearchClipSnapshotV2, ResearchFrameBindingV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { PrincipalRef } from "@vera/contracts";
 import {
@@ -19,11 +19,12 @@ import {
   requireObject,
   requireRevision,
   requireUuid,
+  videoFormatTimeline,
 } from "./model.js";
 import type { ProjectCommentService } from "./comments.js";
-import type { ProjectDocumentService, SavedHeadGuard } from "./service.js";
+import type { ProjectDocumentService, SavedHeadBasis, SavedHeadGuard } from "./service.js";
 import type { ResearchChoiceReadService } from "./research-choices.js";
-import { parseResearchFollowUp } from "./research-follow-up.js";
+import { parseResearchFollowUp, type ResearchFollowUpQuoteResolver } from "./research-follow-up.js";
 import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
@@ -142,6 +143,9 @@ export interface ProjectApiDependencies {
   };
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  /** In-process, independently authorized quote review. Never a client-supplied resolution. */
+  resolveResearchFollowUpQuote?: (principal: PrincipalRef, authorization: string, projectId: string,
+    ...args: Parameters<ResearchFollowUpQuoteResolver>) => ReturnType<ResearchFollowUpQuoteResolver>;
   resolveStashTrimBinding?: (projectId: string, pin: ResearchClipSnapshotV2, rowId: string, payloadId: string,
     signal: AbortSignal) => Promise<ResearchFrameBindingV2 | undefined>;
   pageAuthoring?: PageAuthoringService;
@@ -152,6 +156,8 @@ export interface ProjectApiDependencies {
   /** Presenter recordings, takes and readings; absent hosts have no catalogue. */
   presenterRecordings?: PresenterRecordingsService;
   savedHeadGuard?: SavedHeadGuard;
+  /** Only checkpoint Restore may replace an unstorable script. */
+  liveRestoreGuard?: (db: Parameters<SavedHeadGuard>[0], basis: SavedHeadBasis, principal: PrincipalRef) => Promise<void>;
   /** #2046: owned by the live host, which also tells everyone who has the script open. */
   scriptLock?: { setScriptLock(projectId: string, principal: PrincipalRef, locked: boolean): Promise<ScriptLock | undefined> };
   /** Hosts with collaboration must protect unscoped restores in the same transaction. */
@@ -262,7 +268,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }
         return response(404, { error: "not_found" });
       }
-      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page)$/u.exec(path);
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview|current|saved-page|article-presentation)$/u.exec(path);
       if (page) {
         if (request.method !== "POST") return response(404, { error: "not_found" });
         queryFields(url, []);
@@ -271,6 +277,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         const body = await jsonBody(request);
         const lease = request.headers.get("x-vera-write-session");
         if (lease) body.writeSessionId = requireUuid(lease);
+        if (page[2] === "article-presentation") return response(200, await deps.pageAuthoring.presentation(projectId, principal, parseArticlePresentationRead(body)));
         if (page[2] === "compare") return response(200, await deps.pageAuthoring.compare(projectId, principal, parsePageCompare(body)));
         if (page[2] === "saved-page") return response(200, await deps.pageAuthoring.savedPage(projectId, principal, parseSavedPageRead(body)));
         if (page[2] === "operations") return response(200, await deps.pageAuthoring.apply(projectId, principal, parsePageOperation(body)));
@@ -370,7 +377,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             (resource === "analyses" || resource === "readings") !== (id !== undefined))) {
           return response(404, { error: "not_found" });
         }
-        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to"] : []);
+        const query = queryFields(url, resource === "takes" ? ["expectedRevision", "rowId", "takeId", "from", "to", "play", "cut", "repair"] : []);
         if (!deps.presenterRecordings) throw new ProjectDocumentError("service_unavailable", 503);
         if (publishes) {
           const lease = request.headers.get("x-vera-write-session");
@@ -382,6 +389,14 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         if (resource === "takes") {
           const expected = query.expectedRevision === undefined ? undefined : numericParam(query.expectedRevision);
           const range = [query.takeId, query.from, query.to];
+          const { play, cut, repair } = query;
+          if (cut !== undefined && (!query.rowId || play !== undefined || range.some(Boolean)) ||
+            repair !== undefined && (cut === undefined || repair !== "current" && repair !== "reading" &&
+              repair !== "before" && repair !== "after" && repair !== "release")) {
+            throw new ProjectDocumentInputError("Choose a saved cut and a repair to preview.");
+          }
+          if (play !== undefined && (!query.rowId || (play !== "current" && play !== "proposed") ||
+            play === "current" && range.some(Boolean))) throw new ProjectDocumentInputError("Choose what to play.");
           if (range.some(Boolean) && (!query.rowId || !range.every(Boolean)) || query.rowId && expected === undefined) {
             throw new ProjectDocumentInputError("Choose a row and name its saved revision. A take needs both sentence numbers.");
           }
@@ -389,9 +404,16 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             return response(200, await deps.presenterRecordings.takes(projectId, principal, expected));
           }
           const rowId = requireUuid(query.rowId);
+          const { effective } = await deps.documents.getSettings(projectId, principal);
+          const { width, height } = videoFormatTimeline(effective.videoFormat);
+          const settings = { width, height, allowJumpCuts: effective.allowJumpCuts };
+          if (cut !== undefined) {
+            return response(200, await deps.presenterRecordings.cutRepairOptions(projectId, principal, expected, rowId,
+              requireUuid(cut), repair, settings));
+          }
           const scope = query.takeId ? { rowId, takeId: requireUuid(query.takeId),
             from: numericParam(query.from!), to: numericParam(query.to!) } : { rowId };
-          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope));
+          return response(200, await deps.presenterRecordings.takeChoiceOptions(projectId, principal, expected, scope, play, settings));
         }
         if (resource === "pace-samples") return response(200, await deps.presenterRecordings.paceSamples(projectId, principal));
         if (resource === "export-sequence") {
@@ -435,7 +457,8 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             ...(Object.hasOwn(data, "writeSessionId") ?
               { writeSessionId: data.writeSessionId as string } : {}),
             ...(Object.hasOwn(data, "followUp") ? { followUp: parseResearchFollowUp(data.followUp) } : {}),
-          }));
+          }, deps.resolveResearchFollowUpQuote && ((document, operation) =>
+            deps.resolveResearchFollowUpQuote!(principal, request.headers.get("authorization") ?? "", projectId, document, operation))));
         }
         if (researchChoices[2] === "compare") {
           const query = queryFields(url, ["occurrenceId"], ["occurrenceId"]);
@@ -503,6 +526,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             return response(approved.duplicateDelivery ? 200 : 201, approved);
           }
           if (operation === "restore") {
+            const guard = deps.liveRestoreGuard;
             const data = fields(await jsonBody(request),
               ["expectedRevision", "clientMutationId", "writeSessionId", "liveHead"],
               ["expectedRevision", "clientMutationId"]);
@@ -510,12 +534,13 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
               expectedRevision: data.expectedRevision as number,
               clientMutationId: data.clientMutationId as string,
               ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-            }, data.liveHead === undefined && (deps.noLiveRestoreGuard || deps.savedHeadGuard)
+            }, data.liveHead === undefined && (deps.noLiveRestoreGuard || deps.savedHeadGuard || guard)
               ? async (db) => {
                 if (!deps.noLiveRestoreGuard) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
                 await deps.noLiveRestoreGuard(db, id);
               }
-              : savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
+              : savedHeadCheck(guard ? (db, basis) => guard(db, basis, principal) : deps.savedHeadGuard,
+                id, data.expectedRevision as number, data.liveHead)));
           }
         }
         return response(404, { error: "not_found" });

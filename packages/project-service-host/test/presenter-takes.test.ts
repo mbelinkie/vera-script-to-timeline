@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
-import type { PresenterChoiceOptions } from "@vera/contracts/presenter-edit";
+import { applyRowEditV2, applyVisualSequenceEditV2, serializeAuthoringDocumentV2 } from "@vera/contracts/authoring-v2";
+import type { PresenterChoicesCommandV2 } from "@vera/contracts/presenter-choices";
+import type { PresenterChoiceOptions, PresenterCutRepairs } from "@vera/contracts/presenter-edit";
 import type { PresenterTakesView } from "@vera/project-documents";
 import { expect, it, vi } from "vitest";
 import { choose, narrationRow, takesFixture, takesPath } from "./presenter-takes-fixture.js";
@@ -127,5 +128,111 @@ it("checks the proposed cuts on one saved revision before offering a reading com
     expect((await h.request(basis + "&from=2")).status).toBe(400);
     expect((await h.request(basis + "&from=2&to=3", "outsider")).status).toBe(403);
     expect((await h.saved()).revision).toBe(revision);
+  } finally { await h.stop(); }
+});
+
+it.each([
+  { framing: "Tight throughout", firstSentence: 1, lastSentence: 5, tightSentences: [1, 2, 3, 4, 5],
+    jumpCuts: [{ after: 1, into: 2 }, { after: 3, into: 4 }] },
+  { framing: "Wide with sentence 2 Tight", firstSentence: 2, lastSentence: 2, tightSentences: [2],
+    jumpCuts: [{ after: 3, into: 4 }] },
+])("predicts the saved jump cuts for a row framed $framing", async ({ firstSentence, lastSentence, tightSentences, jumpCuts }) => {
+  const h = await takesFixture(false, { choices: true });
+  try {
+    await h.documents.patchSetting(h.projectId, h.actors.owner!, {
+      baseSettingsRevision: 0, clientMutationId: randomUUID(), setting: "allowJumpCuts", value: true,
+    });
+    const analysis = await h.publish(0);
+    const { document } = await h.saved();
+    const row = narrationRow(document, 0);
+    const [first, second] = analysis.takes;
+    for (const reading of first!.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
+    const tight = applyVisualSequenceEditV2(document, row.primaryVisualSequence!.version, {
+      kind: "set_on_camera_framing_range", blockId: row.id, framing: "tight",
+      startTokenId: analysis.sentences[firstSentence - 1]!.words[0].id,
+      endTokenId: analysis.sentences[lastSentence - 1]!.words.at(-1)!.id,
+    });
+    expect(tight.ok).toBe(true);
+    await h.save(tight.document);
+    const { revision } = await h.saved();
+    const path = takesPath(h.projectId) + `?expectedRevision=${revision}&rowId=${row.id}`;
+    const plays = await h.request(path + "&play=current", "viewer");
+    expect(plays.status).toBe(200);
+    expect(await plays.json()).toMatchObject({ playback: { spans: [1, 2, 3, 4, 5].map(sentence => ({
+      sentence, takeId: first!.takeId, framing: tightSentences.includes(sentence) ? "tight" : "wide",
+    })) } });
+    const proposal = await h.request(path + `&play=proposed&takeId=${second!.takeId}&from=2&to=3`);
+    expect(proposal.status).toBe(200);
+    const proposed = await proposal.json() as { options: PresenterChoiceOptions; playback: unknown };
+    expect(proposed).toMatchObject({
+      playback: { spans: [first!, second!, second!, first!, first!].map(({ takeId }, index) => ({
+        takeId, sentence: index + 1, framing: tightSentences.includes(index + 1) ? "tight" : "wide",
+      })), jumpCuts },
+      options: { use: { command: { kind: "edit_presenter_choices" } } },
+    });
+    const saved = await h.saved();
+    expect(saved.revision).toBe(revision);
+    expect(serializeAuthoringDocumentV2(saved.document)).toBe(serializeAuthoringDocumentV2(tight.document));
+
+    const use = proposed.options.use;
+    if (!use || !("command" in use)) throw new Error("Take 2 should be available to use");
+    const next = applyRowEditV2(saved.document, saved.document.rowEditRevision ?? 0, use.command);
+    expect(next.ok).toBe(true);
+    await h.save(next.document);
+    const committed = await h.saved();
+    const current = await h.request(takesPath(h.projectId) + `?expectedRevision=${committed.revision}&rowId=${row.id}&play=current`);
+    expect(current.status).toBe(200);
+    const { playback } = await current.json() as { playback: unknown };
+    expect(playback).toEqual(proposed.playback);
+  } finally { await h.stop(); }
+});
+
+it("uses project settings in reading previews and refuses a Viewer’s cover command", async () => {
+  const h = await takesFixture(false, { choices: true });
+  try {
+    const analysis = await h.publish(0);
+    const { document } = await h.saved();
+    const row = narrationRow(document, 0);
+    const [first, alternate] = analysis.takes;
+    for (const reading of first!.readings) choose(row, reading.readingId, analysis.sentences[reading.sentenceIndex]!.words);
+    await h.save(document);
+    const basis = await h.saved();
+    const path = takesPath(h.projectId) + `?expectedRevision=${basis.revision}&rowId=${row.id}`;
+    const audition = path + `&play=proposed&takeId=${alternate!.takeId}&from=2&to=3`;
+    const automatic = await h.request(audition);
+    const proposed = await automatic.json() as { options: PresenterChoiceOptions; playback: unknown };
+    expect(proposed.playback).toMatchObject({ jumpCuts: [] });
+    const auto = proposed.options.use;
+    expect(auto && "command" in auto && auto.command.changes.find(change => change.kind === "frame_reading"))
+      .toMatchObject({ kind: "frame_reading", rowId: row.id, framing: "tight", by: "vera" });
+    await h.documents.patchSetting(h.projectId, h.actors.owner!, {
+      baseSettingsRevision: 0, clientMutationId: randomUUID(), setting: "allowJumpCuts", value: true,
+    });
+    const allowed = await h.request(audition);
+    const { options, playback, tight } = await allowed.json() as { options: PresenterChoiceOptions; playback: unknown;
+      tight?: { command: PresenterChoicesCommandV2; playback: unknown } };
+    expect(playback).toMatchObject({ jumpCuts: [{ after: 1, into: 2 }, { after: 3, into: 4 }] });
+    const use = options.use!;
+    if (!("command" in use)) throw new Error("Expected a use command");
+    expect(use.command.changes.some(change => change.kind === "frame_reading")).toBe(false);
+    expect(tight?.playback).toMatchObject({ jumpCuts: [] });
+    expect(tight?.command.changes).toEqual([...use.command.changes,
+      expect.objectContaining({ kind: "frame_reading", rowId: row.id, framing: "tight", by: "hand" })]);
+    const applied = applyRowEditV2(basis.document, basis.document.rowEditRevision ?? 0, use.command);
+    expect(applied.ok).toBe(true);
+    await h.save(applied.document);
+    const head = await h.saved();
+    const cut = takesPath(h.projectId) + `?expectedRevision=${head.revision}&rowId=${row.id}&cut=${analysis.sentences[1]!.words[0].id}`;
+    const offer = await h.request(cut);
+    const { repairs } = await offer.json() as { repairs: PresenterCutRepairs };
+    expect(repairs.framing).toHaveLength(2);
+    expect(repairs.reading).toBeDefined();
+    expect(repairs.keep).toBeDefined();
+    const denied = await h.request("/authoring/command", "viewer", { method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ command: repairs.cover, document: head.document, expectedRowEditRevision: head.document.rowEditRevision ?? 0 }),
+    });
+    expect(denied.status).toBe(403);
+    expect(await h.saved()).toEqual(head);
   } finally { await h.stop(); }
 });

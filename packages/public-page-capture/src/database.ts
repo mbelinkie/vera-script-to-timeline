@@ -376,6 +376,17 @@ const pdfRepresentationSql = readFileSync(new URL(
 ), "utf8");
 const pdfRepresentationChecksum = sha256(pdfRepresentationSql).slice("sha256:".length);
 
+/** Read-only admission: the existing opt-in expansion, not just a table with its name. */
+export async function pdfRepresentationMigrationInstalled(client: SqlClient): Promise<boolean> {
+  const found = await client.query<{ checksum: string; schema_version: number; table_name: string | null }>(
+    "SELECT encode(checksum, 'hex') AS checksum, schema_version, to_regclass('capture_revision_pdf_representations')::text AS table_name FROM vera_schema_migrations WHERE migration_name = $1",
+    [PDF_REPRESENTATION_MIGRATION_NAME],
+  );
+  const row = found.rows[0];
+  return found.rows.length === 1 && row?.checksum === pdfRepresentationChecksum &&
+    Number(row.schema_version) === 1 && Boolean(row.table_name);
+}
+
 /** Explicit opt-in expansion. Never rewrite the previously applied v1 bytes. */
 export async function applyPdfRepresentationMigration(client: SqlClient): Promise<void> {
   await applyPublicCaptureMigration(client);

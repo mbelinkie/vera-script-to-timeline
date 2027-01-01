@@ -910,6 +910,18 @@ describe("authoring v2 document and project-settings schemas", () => {
     expectDocumentValid(document);
     expect(validateScriptDocumentV2(document).valid).toBe(true);
 
+    const effect = { enabled: true, blur: .015, darken: .4 };
+    const withEffect = documentWithBlock(narrationBlock({ overlays: [{ ...overlay, backgroundEffect: effect }] }));
+    expectDocumentValid(withEffect);
+    const savedEffect = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(withEffect as Parameters<typeof serializeAuthoringDocumentV2>[0]));
+    expect(savedEffect.ok).toBe(true);
+    if (savedEffect.ok) expect(savedEffect.document.activeDraft.blocks[0]).toMatchObject({ overlayEvents: [{ backgroundEffect: effect }] });
+    const ordinaryGraphic = { id: overlay.id, payload: overlay.payload, timing: overlay.timing, version: overlay.version };
+    expectDocumentInvalid(documentWithBlock(narrationBlock({ overlays: [{ ...ordinaryGraphic, backgroundEffect: effect }] })));
+    for (const backgroundEffect of [{ ...effect, blur: -0.1 }, { ...effect, darken: 1.1 }, { ...effect, enabled: "yes" }, { ...effect, startFrame: 2 }]) {
+      expectDocumentInvalid(documentWithBlock(narrationBlock({ overlays: [{ ...overlay, backgroundEffect }] })));
+    }
+
     const serialized = serializeAuthoringDocumentV2(
       document as Parameters<typeof serializeAuthoringDocumentV2>[0],
     );

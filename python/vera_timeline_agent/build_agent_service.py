@@ -70,12 +70,14 @@ from .ordinary_pdf_build import (
     authorize_ordinary_pdf,
     freeze_ordinary_pdf,
 )
+from .prep_media import _prepare_research_stills, _research_still_occurrences
 from .prep_media_pages import (
     bind_page_captures,
-    cued_page_occurrences,
+    frozen_page_occurrences,
     read_frozen_page_raster,
     watch_page_placements,
 )
+from .quote_spotlight import bind_quote_passages, highlighted_quotes
 from .timeline_update_baseline import publish
 from .update_apply_job import (
     UpdateRefusal,
@@ -305,6 +307,8 @@ class BuildTransport(Protocol):
         status: str,
         digest: str | None,
         reason: str | None,
+        *,
+        partial_project_name: str | None = None,
     ) -> None: ...
     def bar_results(self, job_id: str, epoch: int, report: dict[str, Any]) -> None: ...
     def inspect(self, job_id: str, epoch: int, stage: str, digest: str) -> None: ...
@@ -526,17 +530,32 @@ class LoopbackBuildTransport:
         status: str,
         digest: str | None,
         reason: str | None,
+        *,
+        partial_project_name: str | None = None,
     ) -> None:
         if type(epoch) is not int or epoch < 1:
             raise AgentTransportRefusal("invalid lease epoch")
+        job_id = _uuid(job_id)
+        if partial_project_name is not None and (
+            reason != "stopped_partway"
+            or not re.fullmatch(
+                rf"VERA Delivery {job_id} [0-9a-f]{{12}}", partial_project_name
+            )
+        ):
+            raise AgentTransportRefusal("invalid partial project name")
         self._call(
             "POST",
-            self._root() + f"/jobs/{_uuid(job_id)}/leases/{epoch}/progress",
+            self._root() + f"/jobs/{job_id}/leases/{epoch}/progress",
             {
                 "status": status,
                 "stageKey": stage,
                 "receiptDigest": digest,
                 "reasonCode": reason,
+                **(
+                    {"partialProjectName": partial_project_name}
+                    if partial_project_name is not None
+                    else {}
+                ),
             },
         )
 
@@ -697,17 +716,46 @@ def _freeze_page_inputs(
     delivered = {
         item["payloadId"] for item in prepared.get("ordinaryPdfDeliveries", [])
     }
+    occurrences = frozen_page_occurrences(document)
+    if any(
+        payload.get("articlePresentation") is not None
+        and payload["payloadId"] in delivered
+        for payload, _ in occurrences
+    ):
+        raise AgentTransportRefusal("Article capture cannot use ordinary PDF delivery")
     payload_ids = [
         payload["payloadId"]
-        for payload, _ in cued_page_occurrences(document)
+        for payload, _ in occurrences
         if payload["payloadId"] not in delivered
     ]
     watch = watch_page_placements(document)
-    if not payload_ids and not watch:
+    quote_passages = list(highlighted_quotes(document))
+    if not payload_ids and not watch and not quote_passages:
         return dependencies, {}
     media_paths: dict[str, str] = {}
     watch_paths: dict[str, Path] = {}
     tools = MediaTools()
+    if quote_passages:
+        try:
+            bind_quote_passages(document, prepared)
+            highlight_ids = {
+                boxes[0]["backgroundPayloadId"] for _, boxes in quote_passages
+            }
+            _prepare_research_stills(
+                [
+                    (payload, owner)
+                    for payload, owner in _research_still_occurrences(document)
+                    if payload["payloadId"] in highlight_ids
+                ],
+                prepared,
+                media_paths,
+                inputs / "Media",
+                tools=tools,
+                research_origin="",
+                reader=None,
+            )
+        except NeedsAction as error:
+            raise AgentTransportRefusal(str(error)) from error
     for payload_id in [*payload_ids, *watch]:
         outcome = (
             inputs / f"youtube-outcome-{_uuid(payload_id)}.json"
@@ -1306,6 +1354,28 @@ class LocalBuildAgentService:
                 folder, verified_at_ns=verified.stat().st_mtime_ns
             )
 
+    def _report_problem(
+        self,
+        job_id: str,
+        epoch: int,
+        state: Mapping[str, Any],
+        fallback_stage: str = "transport",
+    ) -> None:
+        problem = state["problem"]
+        stage = next(
+            (s["name"] for s in state["stages"] if s["status"] == state["status"]),
+            fallback_stage,
+        )
+        label = "waiting_reconcile" if state["status"] == "waiting" else "failed"
+        reason = problem["reasonCode"] if problem else "local_stage_unverified"
+        name = problem["partialProjectName"] if problem else None
+        if name is None:
+            self.transport.progress(job_id, epoch, stage, label, None, reason)
+        else:
+            self.transport.progress(
+                job_id, epoch, stage, label, None, reason, partial_project_name=name
+            )
+
     def run_one(
         self,
         job_id: str,
@@ -1317,6 +1387,8 @@ class LocalBuildAgentService:
         _uuid(job_id)
         plan_root = self.root / "update-plans" / job_id
         apply_root = self.root / "update-applies" / job_id
+        inputs = self.root / "inputs" / job_id
+        binding = inputs / "build-lease.json"
         if resumed_epoch is None:
             epoch, expected = self.transport.claim(job_id)
         else:
@@ -1330,6 +1402,17 @@ class LocalBuildAgentService:
         apply_receipt = apply_root / "report.json"
         if apply_receipt.is_file():
             return self._publish_apply(job_id, epoch, expected, apply_receipt)
+        if resumed_epoch is not None and binding.exists():
+            # Reporting a durable diagnosis does not need a frozen manifest
+            # from the server, which may already have closed the lease.
+            hash_file(binding)
+            saved = json.loads(binding.read_bytes())
+            if saved["leaseEpoch"] != epoch or saved["snapshotDigest"] != expected:
+                raise AgentTransportRefusal("original build lease differs")
+            state = self.store.status(self.project_id, saved["localJobId"])
+            if state["status"] in ("waiting", "failed") and state["problem"]:
+                self._report_problem(job_id, epoch, state)
+                return str(state["status"])
         manifest = _checked_frozen(
             self.transport.frozen(job_id, epoch), self.project_id, job_id, expected
         )
@@ -1405,7 +1488,6 @@ class LocalBuildAgentService:
             raise AgentTransportRefusal(
                 "trusted frozen build inputs unavailable"
             ) from None
-        inputs = self.root / "inputs" / job_id
         if any(part.is_symlink() for part in (inputs, inputs.parent, self.root)):
             raise AgentTransportRefusal("unsafe local input ancestry")
         inputs.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1693,6 +1775,17 @@ class LocalBuildAgentService:
                 self.project_id, snapshot.snapshot_id, job_id, manifest["mode"]
             ),
         )
+        _immutable(
+            binding,
+            json.dumps(
+                {
+                    "leaseEpoch": epoch,
+                    "snapshotDigest": expected,
+                    "localJobId": local_job,
+                },
+                sort_keys=True,
+            ).encode(),
+        )
         before = self.store.status(self.project_id, local_job)
         bars_enabled = (
             json.loads(dependencies)["authoringDefaults"].get("hideEncodedBars") is True
@@ -1734,7 +1827,15 @@ class LocalBuildAgentService:
             )
             if prior is not None and not report_package(prior):
                 return "needs_action"
-        requested = [s["name"] for s in before["stages"] if s["status"] == "requested"]
+
+        if before["status"] in ("waiting", "failed"):
+            self._report_problem(job_id, epoch, before)
+            return str(before["status"])
+        requested = [
+            s["name"]
+            for s in before["stages"]
+            if s["status"] in ("requested", "running")
+        ]
         if not requested:
             if isinstance(verify_port, VerifyStudioStagePort) and any(
                 item["name"] == "verifying_timeline" and item["status"] == "complete"
@@ -1780,11 +1881,6 @@ class LocalBuildAgentService:
                         inspector(job_id, epoch, stage, digest)
                     except AgentTransportRefusal:
                         return "needs_action"
-        else:
-            # Local uncertain/partial output and SQLite history survive; there
-            # is no re-dispatch or unverified native success transition.
-            label = "waiting_reconcile" if after["status"] == "waiting" else "failed"
-            self.transport.progress(
-                job_id, epoch, stage, label, None, "local_stage_unverified"
-            )
+        elif after["status"] in ("waiting", "failed"):
+            self._report_problem(job_id, epoch, after, stage)
         return str(after["status"])

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { readFile, readdir } from "node:fs/promises";
 import * as populated from "../../packages/project-service-host/browser/next/z44-stash-populated.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
-import { z44Elements, z44Part, z44Template, renderZ44Shell } from "../../packages/project-service-host/browser/next/z44-stash.js";
+import { z44Elements, z44Inert, z44Part, z44Template, renderZ44Shell } from "../../packages/project-service-host/browser/next/z44-stash.js";
 import libraryRegion from "../../packages/project-service-host/browser/next/96-z40-library.region.js";
 import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
 import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
@@ -195,7 +195,7 @@ test("lifted saved section, note, attached clip, nested completion, group and re
     const items = root.querySelectorAll("[data-sitem]");
     assert.deepEqual(items.map(node => node.getAttribute("data-sitem")), ["parent", "child", "clip", "first", "second"]);
     assert.deepEqual(items.map(node => node.getAttribute("aria-level")), ["1", "2", "3", "1", "1"]);
-    assert.deepEqual(items.map(node => node.querySelectorAll("[data-done]")[0].checked), [false, true, false, false, false]);
+    assert.deepEqual(items.map(node => node.querySelectorAll("[data-done]")[0]?.checked), [false, true, false, undefined, undefined]);
     assert.equal(root.querySelectorAll("[data-foottitle]")[0].textContent, "Actual attached clip0:02 · logged 0:00–0:02");
     assert.match(root.querySelectorAll("[data-clipopen]")[0].textContent, /Actual standalone clip.*Logged range unavailable/);
     assert.equal(root.querySelectorAll("[data-unavail]").length, 0);
@@ -207,6 +207,55 @@ test("lifted saved section, note, attached clip, nested completion, group and re
     assert.match(root.textContent, /No items yet\. Drag items here, or use \+ Note\./);
     assert.equal(JSON.stringify(saved), original);
   }
+});
+
+test("#2430 only exact verified preview buttons bypass inert listeners in a writable Stash", () => {
+  const pin = { researchProjectId: "11111111-2222-4333-8444-555555555555",
+    clipId: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", clipVersion: 3 };
+  const saved = receipt([
+    { id: "note", text: "A note", attachedFootage: { clip: { id: "attachment", researchClip: { ...pin } } } },
+    { id: "clip", researchClip: { ...pin } },
+    { id: "unverified", researchClip: { ...pin, clipVersion: 0 } },
+  ]);
+  saved.head.document.stashOutline = [["note", "note"], ["clip", "clip"], ["unverified", "clip"]]
+    .map(([rowId, kind]) => ({ rowId, kind, parentRowId: null, sectionId: null }));
+  const original = structuredClone(saved);
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, true);
+    const [clip, unavailable] = root.querySelectorAll("[data-clipopen]");
+    const [thumb] = root.querySelectorAll("[data-footthumb]");
+    const [title] = root.querySelectorAll("[data-foottitle]");
+    for (const [control, rowId] of [[clip, "clip"], [thumb, "attachment"], [title, "attachment"]]) {
+      assert.equal(control.getAttribute("data-z44-preview-row"), rowId);
+      assert.ok(control.hasAttribute("data-z44-preview-identity"));
+      assert.equal(control.getAttribute("type"), "button");
+      assert.equal(control.hasAttribute("disabled"), false);
+      assert.equal(control.hasAttribute("data-z44-unwired"), false);
+      assert.equal(control.events.has("click"), false);
+    }
+    assert.equal(thumb.getAttribute("data-footthumb"), "note");
+    assert.equal(title.getAttribute("data-foottitle"), "note");
+    assert.equal(thumb.getAttribute("data-z44-preview-identity"), title.getAttribute("data-z44-preview-identity"));
+    assert.equal(unavailable.hasAttribute("data-z44-preview-identity"), false);
+    assert.equal(unavailable.hasAttribute("disabled"), true);
+    assert.equal(unavailable.hasAttribute("data-z44-readonly-content"), true);
+    assert.match(unavailable.getAttribute("title"), /no verified Research version/);
+    assert.equal(unavailable.hasAttribute("data-z44-unwired"), false);
+    assert.equal(root.querySelectorAll("[data-open]")[0].hasAttribute("data-z44-unwired"), false);
+    for (const role of ["producer", "viewer", "researcher"]) {
+      const readonly = renderZ44Shell(dom, viewport, { ...saved, headerContext: { role } }, populated, role !== "producer");
+      for (const marker of ["data-clipopen", "data-footthumb", "data-foottitle"]) {
+        const buttons = readonly.querySelectorAll("[" + marker + "]");
+        assert.ok(buttons.length);
+        for (const button of buttons) {
+          assert.equal(button.hasAttribute("disabled"), true);
+          assert.equal(button.hasAttribute("data-z44-unwired"), false);
+          assert.match(button.getAttribute("title"), /read-only session/);
+        }
+      }
+    }
+  }
+  assert.deepEqual(saved, original);
 });
 
 test("a genuine empty Stash retains saved headings without manufacturing items", () => {
@@ -230,7 +279,7 @@ test("only wired writable Stash triggers are connected; saved row provenance com
     const trigger = root.querySelectorAll("[data-more]")[0];
     assert.equal(trigger.hasAttribute("data-z44-unwired"), false);
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
-    const wired = ["data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"];
+    const wired = ["data-open", "data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"];
     for (const marker of wired) assert.equal(root.querySelectorAll("[" + marker + "]").length, 1, marker);
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.hasAttribute("data-z44-unwired"), !wired.some(marker => button.hasAttribute(marker)));
@@ -238,7 +287,7 @@ test("only wired writable Stash triggers are connected; saved row provenance com
     assert.equal(root.querySelectorAll("[data-r32from]")[0].textContent, "From Opening");
     const readonly = renderZ44Shell(dom, viewport, saved, populated, false);
     assert.ok(readonly.querySelectorAll("[data-more]")[0].hasAttribute("data-z44-unwired"));
-    for (const marker of ["data-addsec", "data-secmorest"]) {
+    for (const marker of ["data-open", "data-addsec", "data-secmorest"]) {
       assert.ok(readonly.querySelectorAll("[" + marker + "]")[0].hasAttribute("data-z44-unwired"), marker);
     }
     for (const role of ["viewer", "researcher"]) {
@@ -246,6 +295,22 @@ test("only wired writable Stash triggers are connected; saved row provenance com
       restricted.headerContext.role = role;
       const view = renderZ44Shell(dom, viewport, restricted, populated, true);
       for (const marker of ["data-addsec", "data-secmorest"]) assert.equal(view.querySelectorAll("[" + marker + "]").length, 0, role + ": " + marker);
+    }
+  }
+});
+
+test("Find and Replace stay unavailable in a writable Stash until #2271 connects them", () => {
+  for (const writable of [true, false]) {
+    const root = new Element("div");
+    for (const marker of ["data-stfind", "data-streplace"]) {
+      const button = new Element("button");
+      button.setAttribute(marker, "row");
+      root.append(button);
+    }
+    z44Inert(root, writable);
+    for (const button of root.querySelectorAll("button")) {
+      assert.equal(button.hasAttribute("data-z44-unwired"), true);
+      assert.match(button.getAttribute("data-unavailable-control"), /^stash\.(find|replace)-source$/u);
     }
   }
 });

@@ -58,7 +58,7 @@
       "description": "Build computer's frozen inventory evidence for previously seen transition effects now missing.",
       "type": "array",
       "uniqueItems": true,
-      "items": { "enum": ["Cross Dissolve", "Edge Wipe"] }
+      "items": { "enum": ["Cross Dissolve", "Edge Wipe", "Swish"] }
     },
     "rowAudioLowAttenuationDb": {
       "description": "Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.",
@@ -92,6 +92,10 @@
       "items": {
         "$ref": "#/$defs/PreparedMediaBindingV1"
       }
+    },
+    "articleFrameDelivery": {
+      "description": "Derived only after independent inspection of the immutable article raster sequence. The base dependency digest excludes this binding.",
+      "$ref": "#/$defs/ArticleFrameDeliveryV1"
     },
     "ordinaryPdfDeliveries": {
       "description": "Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.",
@@ -131,6 +135,13 @@
     },
     "lowerThirdTemplateRevision": {
       "description": "Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.",
+      "anyOf": [
+        { "$ref": "#/$defs/ContentHash" },
+        { "type": "null" }
+      ]
+    },
+    "tableTemplateRevision": {
+      "description": "Frozen hash of the installed EV24 Table .setting. Null records an unavailable installation; a different readable hash records a mismatch.",
       "anyOf": [
         { "$ref": "#/$defs/ContentHash" },
         { "type": "null" }
@@ -1487,6 +1498,35 @@
         }
       ]
     },
+    "ArticleFrameShotV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payloadId", "eventId", "mediaReferenceId", "captureId", "captureVersion", "rasterDigest", "recordRange", "frameRate", "frameCount"],
+      "properties": {
+        "payloadId": { "$ref": "#/$defs/EntityId" },
+        "eventId": { "$ref": "#/$defs/EntityId" },
+        "mediaReferenceId": { "$ref": "#/$defs/EntityId" },
+        "captureId": { "$ref": "#/$defs/EntityId" },
+        "captureVersion": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "rasterDigest": { "$ref": "#/$defs/ContentHash" },
+        "recordRange": { "$ref": "#/$defs/FrameRangeV2" },
+        "frameRate": { "$ref": "#/$defs/RationalRate" },
+        "frameCount": { "type": "integer", "minimum": 1, "maximum": 18000 }
+      }
+    },
+    "ArticleFrameDeliveryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inventoryHash", "baseDependenciesHash", "documentBytesHash", "width", "height", "shots"],
+      "properties": {
+        "inventoryHash": { "$ref": "#/$defs/ContentHash" },
+        "baseDependenciesHash": { "$ref": "#/$defs/ContentHash" },
+        "documentBytesHash": { "$ref": "#/$defs/ContentHash" },
+        "width": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "height": { "$ref": "#/$defs/PositiveSafeInteger" },
+        "shots": { "type": "array", "minItems": 1, "maxItems": 18000, "items": { "$ref": "#/$defs/ArticleFrameShotV1" } }
+      }
+    },
     "OrdinaryPdfPinV1": {
       "type": "object",
       "additionalProperties": false,
@@ -1667,6 +1707,10 @@
         },
         "selectedPage": {
           "$ref": "#/$defs/SelectedPageIdentityV2"
+        },
+        "researchStill": {
+          "$ref": "script-document-v2.schema.json#/$defs/ResearchStillSnapshotV2",
+          "description": "Verified kept-image pin, independently of the content hash of the normalized build image."
         },
         "sourceSnapshot": {
           "type": "object",

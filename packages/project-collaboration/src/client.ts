@@ -1,10 +1,11 @@
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { toBase64 } from "lib0/buffer";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, lostAppendAnchor, readRoot, ROOT_KEY, undoRemovalRow, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -92,6 +93,9 @@ export class CollaborationClient {
   private draftReadState: RestoreDraftReadState = "idle";
   /** A waiter belongs to this live document, not its replacement after retention. */
   private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
+  private readonly joins = new WeakMap<object, { id: string; text: string }>();
+  private standaloneUndo: { seq: number; before: Uint8Array } | undefined;
+  private deferredSplit: Uint8Array | undefined;
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
   private refusedByLock = 0;
@@ -173,15 +177,27 @@ export class CollaborationClient {
   private createDocument() {
     const doc = new Y.Doc();
     const awareness = new awarenessProtocol.Awareness(doc);
+    const removedRows: string[] = [];
     const undoManager = new Y.UndoManager(doc.getMap(ROOT_KEY), {
       trackedOrigins: new Set([this.origin]),
       captureTimeout: this.options.undoCaptureMs ?? 500,
       // Keep Yjs's default peer-map protection; only preserve a surviving
       // required Draft row version if ordinary replay cannot restore it.
-      deleteFilter: (item) => canDeleteUndoItem(doc, item),
+      deleteFilter: (item) => {
+        const rowId = undoRemovalRow(doc, item);
+        if (rowId) removedRows.push(rowId);
+        return canDeleteUndoItem(doc, item);
+      },
     });
     // Not tracked: carrying IDs must neither become an Undo step nor drop the Redo stack.
     undoManager.on("stack-item-popped", ({ stackItem }: { stackItem: { deletions: RestoredItems } }) => {
+      // The receipt and the Undo/Redo update travel in the same microtask batch.
+      if (removedRows.length) guardRemoval(doc, removedRows.splice(0));
+      // Redo creates a fresh stack item. Keep the Join destination for
+      // another Undo, including after the editor has gone offline.
+      const joined = this.joins.get(stackItem);
+      const opposite = (undoManager.undoing ? undoManager.redoStack : undoManager.undoStack).at(-1);
+      if (joined && opposite) this.joins.set(opposite, joined);
       carryRestoredTokenIds(doc, stackItem.deletions, this.carryOrigin);
     });
     doc.on("update", (update: Uint8Array, origin: unknown) => {
@@ -282,7 +298,7 @@ export class CollaborationClient {
    * checkpoint was restored since: those edits have no place in this document.
    */
   adopt({ update, restoreRevision }: { update: Uint8Array; restoreRevision: number }): boolean {
-    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision) return false;
+    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision || lostAppendAnchor(this.doc, Y.decodeUpdate(update))) return false;
     Y.applyUpdate(this.doc, update, this.earlierOrigin);
     return true;
   }
@@ -331,6 +347,7 @@ export class CollaborationClient {
   detached(): void {
     if (!this.transport) return;
     this.transport = undefined;
+    this.deferredSplit = undefined;
     this.handshaken = false;
     this.lockAsked = this.finishing = false;
     this.batch = [];
@@ -386,18 +403,29 @@ export class CollaborationClient {
     if (this.destroyed) return;
     this.pendingDraft = undefined;
     if (this.pendingDraftMissedRestore) this.keptOfflineDraft = true;
+    this.reloadAcceptedHead();
+  }
+
+  private reloadAcceptedHead(beforeUndo?: Uint8Array): void {
+    this.standaloneUndo = undefined;
     this.failure = undefined;
     this.resend = false;
     this.loaded = false;
     this.localSeq = this.ackedSeq = 0;
     this.syncGeneration = {};
-    this.restoreRevision = 0;
+    if (!beforeUndo) this.restoreRevision = 0;
     this.draftBasis = undefined;
     const previous = this.shared;
     const presence = previous.awareness.getLocalState();
     this.shared = this.createDocument();
-    // A Yjs document cannot unapply just the unaccepted operations. The next
-    // connection asks for the full live head using the new, empty document.
+    if (beforeUndo) {
+      // Stack items refer to Yjs IDs, including deleted text that the host
+      // may already have collected. Keep it while loading the accepted base.
+      this.doc.gc = false;
+      Y.applyUpdate(this.doc, beforeUndo, REMOTE);
+      this.doc.gc = true;
+      this.undoManager.undoStack = previous.undoManager.undoStack.slice();
+    }
     const connected = this.transport !== undefined;
     this.disconnect();
     previous.undoManager.destroy();
@@ -418,7 +446,10 @@ export class CollaborationClient {
       this.batch = [];
       this.resend = false;
       if (this.hasUnsyncedChanges && !this.pendingDraft) {
-        this.sendUpdate(Y.encodeStateAsUpdate(this.doc, message.stateVector));
+        const pending = Y.encodeStateAsUpdate(this.doc, message.stateVector);
+        // Wait for the matching head before sending edits anchored in offline text.
+        if (missedRestore) this.sendUpdate(pending);
+        else this.batch.push(pending);
       }
       // On a missed Restore, let the service refuse the edit before the new
       // document arrives. Keep normal handshakes state-read-first.
@@ -438,6 +469,26 @@ export class CollaborationClient {
         this.undoManager.clear();
         this.restoreRevision = revision;
       }
+      if (this.deferredSplit) {
+        this.deferredSplit = Y.mergeUpdates([this.deferredSplit, message.update]);
+        return;
+      }
+      if (this.hasUnsyncedChanges) {
+        const incoming = Y.decodeUpdate(message.update);
+        if (incoming.ds.clients.size && incoming.structs.some(item => item instanceof Y.Item && (item.parent as unknown) === "vera-splits")) {
+          const pending = this.handshaken ? this.unsentUpdate() : undefined;
+          if (pending && lostAppendAnchor(this.doc, Y.decodeUpdate(pending.update), incoming)) {
+            // Keep typing on the original line until the server decides. A
+            // refusal must retain even keys typed while its reply was in flight.
+            this.deferredSplit = message.update;
+            return;
+          } else if (!this.handshaken && this.batch.some(update => lostAppendAnchor(this.doc, Y.decodeUpdate(update), incoming))) {
+            this.retainRestoreDraft("update_refused");
+            this.notify();
+            return;
+          }
+        }
+      }
       Y.applyUpdate(this.doc, message.update, REMOTE);
       this.loaded = true;
       this.handshaken = true;
@@ -447,6 +498,11 @@ export class CollaborationClient {
       awarenessProtocol.applyAwarenessUpdate(this.awareness, message.update, REMOTE);
     } else if (message.type === "status") {
       this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);
+      if (this.standaloneUndo && this.ackedSeq >= this.standaloneUndo.seq) this.standaloneUndo = undefined;
+      if (!this.hasUnsyncedChanges && this.deferredSplit) {
+        Y.applyUpdate(this.doc, this.deferredSplit, REMOTE);
+        this.deferredSplit = undefined;
+      }
       if (this.status && message.body.status.liveSequence < this.status.liveSequence) return;
       this.status = message.body.status;
       this.acceptedEdit = message.body.acceptedEdit;
@@ -459,6 +515,12 @@ export class CollaborationClient {
       if (message.body.code === "restore_epoch_mismatch") this.retainRestoreDraft();
       // Sending it again after an unlock would surprise everyone, so it is only kept to copy.
       else if (message.body.code === "script_locked") this.retainRestoreDraft("script_locked");
+      else if (message.body.code === "update_refused" && message.body.seq === this.standaloneUndo?.seq &&
+          this.localSeq === this.standaloneUndo.seq) {
+        // Only the rejected Undo was pending. No new writing needs a copy prompt.
+        this.syncGeneration.refusal = "update_refused";
+        this.reloadAcceptedHead(this.standaloneUndo.before);
+      }
       else if (message.body.code === "update_refused") {
         // A rejected Yjs update cannot be removed from the local document or
         // safely included in a later diff. Keep the unaccepted draft (including
@@ -497,6 +559,22 @@ export class CollaborationClient {
     const after = structuredClone(before);
     mutate(after);
     this.doc.transact(() => { applyRootChange(this.doc, before, after, draftEdit); }, this.origin);
+    // Plain client Undo has no editor history entry. Remember the destination
+    // of a whole-row Join by the token that moved out of the removed row.
+    const old = (before.document as unknown as ScriptDocumentV2)?.activeDraft?.blocks;
+    const next = (after.document as unknown as ScriptDocumentV2)?.activeDraft?.blocks;
+    const step = this.undoManager.undoStack.at(-1);
+    if (!step || !old || !next || next.length !== old.length - 1) return;
+    const remaining = new Set(next.map(row => row.id));
+    const source = old.find(row => !remaining.has(row.id));
+    const token = source?.type === "narration" && source.tokens[0]?.id;
+    if (!token) return;
+    for (const row of next) {
+      if (row.type === "narration" && row.tokens.some(word => word.id === token)) {
+        this.joins.set(step, { id: row.id, text: row.text });
+        break;
+      }
+    }
   }
 
   /** Send again whatever the server refused (for example after a brief outage). */
@@ -514,7 +592,28 @@ export class CollaborationClient {
     this.notify();
   }
 
-  undo(): void { if (!this.pendingDraft) this.undoManager.undo(); }
+  /** The Undo and its guard must travel in the same microtask batch. */
+  undoJoin(rowId: string): boolean {
+    if (this.pendingDraft) return false;
+    const before = !this.hasUnsyncedChanges ? Y.encodeStateAsUpdate(this.doc) : undefined;
+    this.sendBatch();
+    const step = this.undoManager.undo();
+    if (!step) return false;
+    guardRemoval(this.doc, [rowId]);
+    if (before) this.standaloneUndo = { seq: this.localSeq, before };
+    this.sendBatch();
+    return true;
+  }
+
+  undo(): void {
+    if (this.pendingDraft) return;
+    const stack = this.undoManager.undoStack;
+    const step = stack.at(-1);
+    const joined = step && this.joins.get(step);
+    if (!joined) this.undoManager.undo();
+    else if (findDraftRowText(this.doc, joined.id)?.toJSON() !== joined.text) stack.pop();
+    else this.undoJoin(joined.id);
+  }
   redo(): void { if (!this.pendingDraft) this.undoManager.redo(); }
 
   /** Publish this person's presence (cursor, selected row, ...). Never saved. */

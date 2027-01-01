@@ -114,6 +114,7 @@ export type NarratedVisualPayloadV2 = {
   pagePin?: PagePlacementPinV2;
   pageCues?: PageSpotlightCueV2[];
   pageFraming?: PageFramingV2;
+  articlePresentation?: ArticlePresentationV2;
   framingPolicy?: "contain" | "cover" | "native";
   /**
    * Per-occurrence still-image override; absent inherits the frozen authoring default.
@@ -150,6 +151,7 @@ export type OverlayEventV2 = {
   quoteBox?: QuoteBoxV2;
   lowerThird?: LowerThirdV2;
   table?: TableV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -286,10 +288,12 @@ export type StandaloneVisualPayloadV2 = {
         | UrlSource
       )
     | WallOfTextSource;
+  researchStill?: ResearchStillSnapshotV21;
   audioPolicy: "mute" | "quiet" | "full";
   pagePin?: PagePlacementPinV2;
   pageCues?: PageSpotlightCueV2[];
   pageFraming?: PageFramingV2;
+  articlePresentation?: ArticlePresentationV2;
   framingPolicy?: "contain" | "cover" | "native";
   /**
    * Per-occurrence still-image override; absent inherits the frozen authoring default.
@@ -466,6 +470,7 @@ export type OccurrenceMediaResolutionV2 = {
     | LocalPageCaptureIdentityV2
     | ResearchPageRevisionSourceV2
     | ResearchSavedPageSourceV2;
+  researchStill?: ResearchStillSnapshotV23;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -580,6 +585,7 @@ export type TimelineEventV2 = {
     | "overlay_visual"
     | "quote_box"
     | "lower_third"
+    | "table"
     | "still_credit"
     | "wall_of_text"
     | "source_audio"
@@ -625,6 +631,13 @@ export type TimelineEventV2 = {
           | "motion_route_unproven"
           | "unsupported_picture_kind";
       };
+  /**
+   * An exact article sequence binding, separate from PDF, YouTube and legacy native motion.
+   */
+  articleFrameComposite?: {
+    inventoryHash: string;
+    shot: ArticleFrameShotV1;
+  };
   ordinaryPdfComposite?: OrdinaryPdfCompositeV1;
   pageSpotlight?: PageSpotlightV1;
   youtubePageComposite?: YouTubePageCompositeV1;
@@ -637,7 +650,9 @@ export type TimelineEventV2 = {
     text: string;
   };
   quoteBox?: QuoteBoxV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   lowerThird?: LowerThirdV2;
+  table?: TableV2;
   /**
    * Row-local ownership of one continuous Research quote still.
    *
@@ -946,6 +961,10 @@ export interface ScriptDocumentV2 {
    */
   rowTransitions?: RowTransitionIntentV2[];
   /**
+   * At most one Intro and one Outro. An entry whose row is gone is ignored, so two people editing at once never make the script unreadable.
+   */
+  introOutro?: (IntroV2 | OutroV2)[];
+  /**
    * Saved row-span audio intent. The music build uses compiled active-row geometry and an explicit verified local file binding; a missing file is reported and omitted.
    */
   rowAudioSpans?: RowAudioSpanIntentV2[];
@@ -1156,6 +1175,7 @@ export interface YouTubePresentationV2 {
    * @maxItems 500
    */
   frames: YouTubePresentationFrameV2[];
+  narration?: YouTubeNarrationCuesV2;
   /**
    * @minItems 0
    * @maxItems 500
@@ -1233,12 +1253,38 @@ export interface YouTubePresentationCropV2 {
   width: number;
 }
 /**
+ * Narration-clock authored intent. Nonempty narration cues are exclusive with nonempty source-clock frames and groups. Retained anchors can become stale without losing the saved intent.
+ */
+export interface YouTubeNarrationCuesV2 {
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  frames: YouTubeNarrationFrameV2[];
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  groups: YouTubeNarrationHighlightV2[];
+}
+export interface YouTubeNarrationFrameV2 {
+  id: string;
+  first: WordInpointAnchor;
+  last: WordInpointAnchor;
+  crop: YouTubePresentationCropV2;
+  outgoing: "ease" | "linear" | "cut";
+  /**
+   * The framing this crop was last set from. The crop itself is authoritative and may since have been adjusted.
+   */
+  preset?: "whole_player" | "video" | "details" | "top_comment";
+}
+/**
  * Absent off word means the highlight remains on through the end.
  */
-export interface YouTubePresentationHighlightV2 {
+export interface YouTubeNarrationHighlightV2 {
   id: string;
-  on: YouTubePresentationWordV2;
-  off?: YouTubePresentationWordV2;
+  on: WordInpointAnchor;
+  off?: WordInpointAnchor;
   fadeInSeconds: number;
   fadeOutSeconds: number;
   /**
@@ -1253,6 +1299,21 @@ export interface YouTubePresentationBoxV2 {
   y: number;
   width: number;
   height: number;
+}
+/**
+ * Absent off word means the highlight remains on through the end.
+ */
+export interface YouTubePresentationHighlightV2 {
+  id: string;
+  on: YouTubePresentationWordV2;
+  off?: YouTubePresentationWordV2;
+  fadeInSeconds: number;
+  fadeOutSeconds: number;
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  boxes: [YouTubePresentationBoxV2, ...YouTubePresentationBoxV2[]];
 }
 export interface MediaReferenceSource {
   kind: "media_reference";
@@ -1397,6 +1458,60 @@ export interface PageFramingV2 {
       };
 }
 /**
+ * Occurrence-local article camera and highlights on the exact saved capture. Word anchors are narration identities, not estimated preview timestamps.
+ */
+export interface ArticlePresentationV2 {
+  captureId: string;
+  captureVersion: string;
+  rasterDigest: string;
+  /**
+   * @maxItems 500
+   */
+  frames: ArticlePresentationFrameV2[];
+  /**
+   * @maxItems 500
+   */
+  groups: ArticlePresentationHighlightV2[];
+}
+export interface ArticlePresentationFrameV2 {
+  id: string;
+  first: WordInpointAnchor;
+  last: WordInpointAnchor;
+  crop: ArticlePresentationCropV2;
+  outgoing: "ease" | "linear" | "cut";
+  preset?: "wide" | "top_center";
+  automatic?: boolean;
+  /**
+   * @minItems 1
+   * @maxItems 500
+   */
+  matchedGroupIds?: [string, ...string[]];
+}
+export interface ArticlePresentationCropV2 {
+  x: number;
+  y: number;
+  width: number;
+}
+export interface ArticlePresentationHighlightV2 {
+  id: string;
+  on: WordInpointAnchor;
+  off?: WordInpointAnchor;
+  fadeInSeconds: number;
+  fadeOutSeconds: number;
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  boxes: [ArticlePresentationBoxV2, ...ArticlePresentationBoxV2[]];
+}
+export interface ArticlePresentationBoxV2 {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+/**
  * Source-normalized focus and scale relative to the selected framing policy; runtime qualification, not this schema, decides the safe Resolve envelope.
  */
 export interface ImageMotionFrameV1 {
@@ -1537,11 +1652,17 @@ export interface ReturnSlot {
   version: number;
 }
 export interface QuoteBoxV2 {
+  passage?: ResearchQuotePassageV2;
+  highlightPassage?: true;
   researchQuoteId: string;
   researchProjectId?: string;
   researchSourceId?: string;
   researchQuoteUseId?: string;
   researchQuoteVersion?: number;
+  /**
+   * The exact Research quote was confirmed removed when this occurrence was restored.
+   */
+  sourceRemoved?: true;
   displayText: string;
   speakerName: string;
   speakerTitle: string;
@@ -1560,6 +1681,34 @@ export interface QuoteBoxV2 {
   templateProjectRevisionId?: string;
   templateRevision: string;
   backgroundPayloadId: string;
+}
+export interface ResearchQuotePassageV2 {
+  picture: ResearchQuotePictureV21;
+  /**
+   * @minItems 1
+   * @maxItems 200
+   */
+  rectangles: [
+    {
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    },
+    ...{
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }[],
+  ];
+}
+export interface ResearchQuotePictureV21 {
+  researchProjectId: string;
+  ownerKind: "web_capture" | "source" | "quote";
+  ownerId: string;
+  revisionId: string;
+  original: ResearchStillAssetV2;
 }
 /**
  * An editable occurrence of the pinned EV24 Lower Third.
@@ -1675,6 +1824,14 @@ export interface WordInpointAnchor1 {
   quotedWord: string;
   anchorVersion: number;
 }
+/**
+ * Picture effect owned by a Quote Box or Table; absence means off.
+ */
+export interface GraphicBackgroundEffectV2 {
+  enabled: boolean;
+  blur: number;
+  darken: number;
+}
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
   parentRowId: string | null;
@@ -1753,6 +1910,21 @@ export interface AttachedFootageV2 {
 export interface WallOfTextSource {
   kind: "wall_of_text";
   text: string;
+}
+/**
+ * Immutable Research kept-still identity and original asset pin for this image occurrence.
+ */
+export interface ResearchStillSnapshotV21 {
+  researchProjectId: string;
+  itemId: string;
+  itemVersion: number;
+  sourceId: string;
+  title: string;
+  credit?: string;
+  licence?: string;
+  usageNote?: string;
+  provenance: ResearchStillProvenanceV2;
+  original: ResearchStillAssetV2;
 }
 export interface UnattachedVisualV2 {
   /**
@@ -2023,6 +2195,8 @@ export interface StashResearchQuoteV2 {
   noteRowId: null | string;
   kind: "quote";
   quote: StashResearchQuoteSnapshotV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
+  originalQuoteCue?: OriginalVisualCueV21;
   background: null | {
     kind: "still_image";
     picture: ResearchQuotePictureV21;
@@ -2030,10 +2204,15 @@ export interface StashResearchQuoteV2 {
   };
 }
 export interface StashResearchQuoteSnapshotV2 {
+  passage?: ResearchQuotePassageV2;
   researchQuoteId: string;
   researchProjectId: string;
   researchSourceId: string;
   researchQuoteVersion: number;
+  /**
+   * The exact Research quote was confirmed removed when this occurrence was restored.
+   */
+  sourceRemoved?: true;
   displayText: string;
   speakerName: string;
   speakerTitle: string;
@@ -2053,21 +2232,42 @@ export interface StashResearchQuoteSnapshotV2 {
   templateRevision: string;
   spokenText: string;
 }
-export interface ResearchQuotePictureV21 {
-  researchProjectId: string;
-  ownerKind: "web_capture" | "source" | "quote";
-  ownerId: string;
-  revisionId: string;
-  original: ResearchStillAssetV2;
+/**
+ * Historical spoken-word coverage of a single stashed visual; references may become stale.
+ */
+export interface OriginalVisualCueV21 {
+  rowId: string;
+  sectionId: string | null;
+  startTokenId: string;
+  endTokenId: string;
+  /**
+   * @minItems 1
+   */
+  tokenIds: [string, ...string[]];
+  /**
+   * Exact historical On Camera intervals inside this visual; Stash may coalesce those passages into ordinary camera coverage.
+   *
+   * @minItems 1
+   */
+  cameraCutaways?: [
+    {
+      startTokenId: string;
+      endTokenId: string;
+    },
+    ...{
+      startTokenId: string;
+      endTokenId: string;
+    }[],
+  ];
 }
 export interface StashResearchStillV2 {
   id: string;
   sectionId: null | string;
   noteRowId: null | string;
   kind: "still";
-  still: ResearchStillSnapshotV21;
+  still: ResearchStillSnapshotV22;
 }
-export interface ResearchStillSnapshotV21 {
+export interface ResearchStillSnapshotV22 {
   researchProjectId: string;
   itemId: string;
   itemVersion: number;
@@ -2136,6 +2336,68 @@ export interface RowTransitionIntentV2 {
     [k: string]: unknown;
   };
   state: "active" | "needs_review";
+}
+export interface IntroV2 {
+  id: string;
+  kind: "intro";
+  rowId: string;
+  version: IntroOutroVersionPinV2;
+  picture?: PresenterStillReference1;
+  placement: IntroPicturePlacementV2;
+}
+/**
+ * The named version of the show's intro and outro this script uses.
+ */
+export interface IntroOutroVersionPinV2 {
+  id: string;
+  name: string;
+}
+/**
+ * The picture in the bubble. Absent until one is chosen.
+ */
+export interface PresenterStillReference1 {
+  mediaReferenceId: string;
+  artifactId: string;
+  artifactVersion: number;
+  contentHash: string;
+  /**
+   * Canonical slash-separated project-relative locator; absolute paths and dot segments are not accepted.
+   */
+  projectRelativeLocator: string;
+  width: number;
+  height: number;
+  provenance: LocalImportProvenance | CapturedFrameProvenance;
+}
+/**
+ * The installed title's Image Size, Image Position, Image Rotation and Photo Boost. x and y are percent of the frame from the title's own centre; 0 leaves it there.
+ */
+export interface IntroPicturePlacementV2 {
+  size: number;
+  x: number;
+  y: number;
+  rotation: number;
+  photoBoost: number;
+}
+export interface OutroV2 {
+  id: string;
+  kind: "outro";
+  rowId: string;
+  version: IntroOutroVersionPinV2;
+  musicStart: OutroMusicStartV2;
+}
+/**
+ * The word the music fades in on, as the writer chose it. If that word is deleted, the other fields find the word that followed it.
+ */
+export interface OutroMusicStartV2 {
+  blockId: string;
+  tokenId: string;
+  quotedWord: string;
+  wordsBefore: number;
+  /**
+   * The next 20 spoken words, nearest first.
+   */
+  followingTokenIds: string[];
+  nextBlockId: string | null;
 }
 export interface RowAudioSpanIntentV2 {
   id: string;
@@ -2224,7 +2486,7 @@ export interface AuthoringProjectSettingsV1 {
   projectId: string;
   version: number;
   settingsHash: string;
-  presenterStill?: PresenterStillReference1;
+  presenterStill?: PresenterStillReference2;
   visualOnlyStillDurationMs?: number;
   /**
    * Configured automatic image motion for new builds; older settings without this field retain legacy still behavior.
@@ -2248,7 +2510,7 @@ export interface AuthoringProjectSettingsV1 {
    */
   hideEncodedBars?: boolean;
 }
-export interface PresenterStillReference1 {
+export interface PresenterStillReference2 {
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;
@@ -2297,7 +2559,7 @@ export interface CompilerDependenciesV2 {
   /**
    * Build computer's frozen inventory evidence for previously seen transition effects now missing.
    */
-  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe")[];
+  missingResolveTransitions?: ("Cross Dissolve" | "Edge Wipe" | "Swish")[];
   /**
    * Frozen attenuation relative to a cue's Full gain. Omitted uses the S17 default of -15 dB.
    */
@@ -2313,6 +2575,7 @@ export interface CompilerDependenciesV2 {
   musicBindings?: (ReadyMusicBindingV2 | MissingMusicBindingV2)[];
   occurrenceResolutions: OccurrenceMediaResolutionV2[];
   preparedMedia: PreparedMediaBindingV1[];
+  articleFrameDelivery?: ArticleFrameDeliveryV1;
   /**
    * Trusted frozen, exact-pin ordinary PDF deliveries; absent for legacy raster Builds.
    */
@@ -2338,6 +2601,10 @@ export interface CompilerDependenciesV2 {
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
    */
   lowerThirdTemplateRevision?: string | null;
+  /**
+   * Frozen hash of the installed EV24 Table .setting. Null records an unavailable installation; a different readable hash records a mismatch.
+   */
+  tableTemplateRevision?: string | null;
   /**
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
@@ -2529,6 +2796,21 @@ export interface MissingMusicBindingV2 {
   displayFilename: string;
   status: "missing";
 }
+/**
+ * Verified kept-image pin, independently of the content hash of the normalized build image.
+ */
+export interface ResearchStillSnapshotV23 {
+  researchProjectId: string;
+  itemId: string;
+  itemVersion: number;
+  sourceId: string;
+  title: string;
+  credit?: string;
+  licence?: string;
+  usageNote?: string;
+  provenance: ResearchStillProvenanceV2;
+  original: ResearchStillAssetV2;
+}
 export interface LogicalSourceBoundsV2 {
   startFrame: number;
   endFrame: number;
@@ -2642,6 +2924,32 @@ export interface PreparedBlurredCopyStillBackgroundV1 {
   mode: "blurred_copy";
   width: number;
   height: number;
+}
+/**
+ * Derived only after independent inspection of the immutable article raster sequence. The base dependency digest excludes this binding.
+ */
+export interface ArticleFrameDeliveryV1 {
+  inventoryHash: string;
+  baseDependenciesHash: string;
+  documentBytesHash: string;
+  width: number;
+  height: number;
+  /**
+   * @minItems 1
+   * @maxItems 18000
+   */
+  shots: [ArticleFrameShotV1, ...ArticleFrameShotV1[]];
+}
+export interface ArticleFrameShotV1 {
+  payloadId: string;
+  eventId: string;
+  mediaReferenceId: string;
+  captureId: string;
+  captureVersion: string;
+  rasterDigest: string;
+  recordRange: FrameRangeV2;
+  frameRate: RationalRate;
+  frameCount: number;
 }
 export interface OrdinaryPdfDeliveryV1 {
   payloadId: string;
@@ -3428,6 +3736,7 @@ export interface EventResultV2 {
     | "overlay_visual"
     | "quote_box"
     | "lower_third"
+    | "table"
     | "still_credit"
     | "wall_of_text"
     | "source_audio"
@@ -3471,6 +3780,7 @@ export interface BuildDiagnosticV2 {
     | "PRESENTER_ALIGNMENT_UNRESOLVED"
     | "TEMPORARY_PRESENTER_STILL"
     | "WALL_COUNTDOWN_NOT_SET"
+    | "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE"
     | "BOUNDARY_EVIDENCE_REQUIRED"
     | "GRAPHIC_PROVENANCE_INCOMPLETE"
     | "GRAPHIC_PROVENANCE_MISMATCH"
@@ -3491,6 +3801,11 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_TOO_SHORT"
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
     | "TABLE_BUILD_UNAVAILABLE"
+    | "TABLE_TEMPLATE_MISSING"
+    | "TABLE_TEMPLATE_MISMATCH"
+    | "TABLE_TOO_SHORT"
+    | "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+    | "INTRO_OUTRO_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
     | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
     | "PAGE_SPOTLIGHT_UNAVAILABLE"
@@ -3615,7 +3930,7 @@ export interface AuthoringProjectSettingsV2 {
   projectId: string;
   version: number;
   settingsHash: string;
-  presenterStill?: PresenterStillReference2;
+  presenterStill?: PresenterStillReference3;
   visualOnlyStillDurationMs?: number;
   /**
    * Configured automatic image motion for new builds; older settings without this field retain legacy still behavior.
@@ -3668,11 +3983,18 @@ export interface AuthoringProjectSettingsV2 {
     dimPercent: number;
     featherPageUnits: number;
   };
+  /**
+   * Starting amounts for newly placed quote backgrounds; blur is a share of frame height and darken is an opacity.
+   */
+  graphicBackgroundAppearance?: {
+    blur: number;
+    darken: number;
+  };
   transitions?: ProjectTransitionsV2;
   renderPresets?: ProjectRenderPresetsV2;
   wallOfTextCountdown?: WallOfTextCountdownV2;
 }
-export interface PresenterStillReference2 {
+export interface PresenterStillReference3 {
   mediaReferenceId: string;
   artifactId: string;
   artifactVersion: number;

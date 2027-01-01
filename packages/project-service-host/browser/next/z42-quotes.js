@@ -1,4 +1,5 @@
 import { refreshLibraryButtons } from "./z41-library-selection.js";
+import { bindResearchCapture } from "./z44-research-capture.js";
 import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { appendImportMark } from "./library-import-mark.js";
 import { canEditAuthoring } from "./authoring-role.js";
@@ -47,7 +48,7 @@ function pictureCaption(picture, shared, template) {
 const cardOwners = new WeakMap();
 export const ownedQuoteCard = node => cardOwners.get(node);
 
-export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, uses, readOnly = false, current = () => false } = {}) {
+export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, uses, capture, readOnly = false, current = () => false } = {}) {
   const template = quoteTemplate(card, picture, shared);
   const usage = card.useCount === 1 ? "Used once" : "Used " + card.useCount + " times";
   const citation = card.citationParts ?? { before: card.citation, italic: "", after: "" };
@@ -115,6 +116,15 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
     button.addEventListener("keydown", event => {
       if (event.key === "Enter" || event.key === " ") suppress(event);
     });
+  }
+  if (capture && !readOnly) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Add quote to Stash";
+    button.setAttribute("data-z44-capture-quote", "");
+    bindResearchCapture(button, capture, () => ({ kind: "quote", researchProjectId: card.projectId,
+      itemId: card.itemId, itemVersion: card.itemVersion, sourceId: card.sourceId }), current);
+    root.append(button);
   }
   if (picture === "available" && typeof pictureUrl === "string" && pictureUrl.startsWith("blob:")) {
     // CSSOM assignment of the locally created, decoded Blob URL; do not insert
@@ -204,7 +214,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   }
   function draw(entries) {
     drawn = entries;
-    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, uses, readOnly: !ctx.edits?.writable || !canEditAuthoring(saved.headerContext?.role), placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
+    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, uses, capture: ctx.edits, readOnly: !ctx.edits?.writable || !canEditAuthoring(saved.headerContext?.role), placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
       ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role) }));
     list.append(...nodes);
     refreshLibraryButtons(ctx.document, ctx.edits?.state()?.document ?? saved.head.document, saved.runtimePace?.wpm);

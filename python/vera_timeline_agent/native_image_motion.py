@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .resolve_studio_versions import STUDIO_21_1_1, STUDIO_21_2_0
+from .resolve_studio_versions import STUDIO_21_1_1, STUDIO_21_2_0, STUDIO_21_2_1
 
 
 class MotionRefusal(ValueError):
@@ -120,6 +120,16 @@ def qualification_hash(proof: Qualification) -> str:
     return motion_hash(asdict(proof))
 
 
+def quote_background_motion_format(
+    width: int, height: int, rate: tuple[int, int] | None
+) -> bool:
+    """Extra Dynamic Zoom formats measured with linked quote backgrounds."""
+    return (width, height, rate) in {
+        (1920, 1080, (30000, 1001)),
+        (3840, 2160, (24000, 1001)),
+    }
+
+
 def production_qualification(
     motion: dict[str, Any],
     binding: MotionBinding,
@@ -128,6 +138,7 @@ def production_qualification(
     verified_asset: Path | None = None,
     delivered_probe: dict[str, Any] | None = None,
     frame_rate: tuple[int, int] | None = None,
+    quote_background: bool = False,
 ) -> Qualification | None:
     """Admit verified RGB PNGs in the measured Studio lanes.
 
@@ -140,16 +151,29 @@ def production_qualification(
     prepared_image = (
         delivered_probe is not None and delivered_probe.get("kind") == "image"
     )
+    background_profile = (
+        prepared_image
+        and quote_background
+        and quote_background_motion_format(
+            binding.timeline_width, binding.timeline_height, frame_rate
+        )
+    )
     if (
         verified_asset is None
         or delivered_probe is None
-        or (binding.timeline_width, binding.timeline_height) != (1920, 1080)
+        or (
+            not background_profile
+            and (binding.timeline_width, binding.timeline_height) != (1920, 1080)
+        )
         or duration <= 0
         or framing not in {"contain", "cover"}
     ):
         return None
     if prepared_image:
-        if frame_rate not in {(24, 1), (24000, 1001), (25, 1), (30, 1)} or (
+        if (
+            not background_profile
+            and frame_rate not in {(24, 1), (24000, 1001), (25, 1), (30, 1)}
+        ) or (
             (framing, motion)
             not in (("cover", DEFAULT_IMAGE_MOTION), ("contain", {"mode": "none"}))
         ):
@@ -174,6 +198,8 @@ def production_qualification(
     version = (
         _PREPARED_MOTION_PROOF_VERSION if prepared_image else IMAGE_MOTION_PROOF_VERSION
     )
+    if background_profile:
+        version = ".".join(STUDIO_21_2_1)
     if not prepared_image and dimensions not in {
         (1000, 1000),
         (1600, 900),

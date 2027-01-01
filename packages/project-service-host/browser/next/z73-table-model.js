@@ -108,6 +108,7 @@ export function tableAction(document, intent, schema, newId) {
         start: { kind: "word", anchor: anchor(row, words.startTokenId, words.first, "before") },
         end: { kind: "audible_word_end", anchor: anchor(row, words.endTokenId, words.last, "after") } },
       table: { templateRevision: schema.revision, values: structuredClone(intent.values) },
+      ...(intent.backgroundEffect && { backgroundEffect: structuredClone(intent.backgroundEffect) }),
     };
     edited.overlayEvents.push(event);
     return { ok: true, command: { kind: "edit_row", rowId: row.id, row: edited }, overlayId: event.id };

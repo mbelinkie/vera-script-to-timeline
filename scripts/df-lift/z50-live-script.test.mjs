@@ -259,7 +259,9 @@ test("a shared Stash command retries only an unchanged source under peer typing 
   assert.equal(shared.activeDraft.blocks[0].text, "peer text");
   assert.deepEqual(shared.stash, []);
   writable = false;
-  assert.equal((await writer.stashCommand(() => assert.fail("read-only command"), "Delete", null, shared)).ok, false);
+  const admission = await writer.stashCommand(() => assert.fail("read-only command"), "Delete", null, shared);
+  assert.equal(admission.ok, false);
+  assert.equal(admission.committed, false);
   assert.equal(prepared, 2);
 });
 
@@ -277,11 +279,53 @@ test("a Stash command refuses a changed saved branch or lost edit access during 
         else shared = { ...shared, stash: [{ ...shared.stash[0], rows: [row("saved", "peer edit")] }] };
         return Response.json({ ok: true, document: { ...document, stash: [] } });
       } });
-    assert.equal((await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original)).ok, false);
+    const refusal = await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original);
+    assert.equal(refusal.ok, false);
+    assert.equal(refusal.committed, false, `${change}: the refused save is known to be uncommitted`);
     assert.equal(prepared, 1);
     assert.equal(commitAttempts, 0, `${change}: stale or unauthorized preparation must not attempt a commit`);
     assert.equal(shared.stash.length, 1);
   }
+});
+
+test("#2581 a committed Stash edit with an unconfirmed acknowledgement is not a proven refusal", async () => {
+  for (const throws of [false, true]) {
+    const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "before")], supportingItems: [] }] };
+    let shared = original, commits = 0;
+    const live = { document: () => shared, state: () => ({ writable: true, revision: 1, digest: "d", save: "saved", message: "" }),
+      labels: () => [], acknowledged: async () => { if (throws) throw Error("Uncertain acknowledgement"); return false; },
+      commit(basis, next) { assert.equal(basis, shared); shared = next; commits++; return true; } };
+    const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+      request: async () => Response.json({ ok: true, document: { ...shared, stash: [] } }) });
+    const refused = await writer.stashCommand(() => { throw Error("Captured Stash changed"); }, "Delete", null, original);
+    assert.equal(refused.ok, false);
+    assert.equal(refused.committed, false);
+    assert.equal(commits, 0);
+    const result = await writer.stashCommand(() => ({ kind: "delete_rows", rowIds: ["saved"] }), "Delete", null, original);
+    assert.equal(result.ok, false);
+    assert.equal(result.committed, throws ? undefined : true);
+    assert.equal(commits, 1);
+    assert.deepEqual(shared.stash, []);
+  }
+});
+
+test("#2269 a stale manual checklist revision cannot overwrite a peer's completion", async () => {
+  const original = { ...doc(row("a", "one")), stash: [{ id: "bundle", rows: [row("saved", "note", {
+    stashChecklist: { completed: false, manualRevision: 1 },
+  })], supportingItems: [] }], stashOutline: [{ rowId: "saved", kind: "note", sectionId: null, parentRowId: null }] };
+  const shared = structuredClone(original);
+  shared.stash[0].rows[0].stashChecklist = { completed: false, manualRevision: 3 };
+  let requests = 0, commits = 0;
+  const live = { document: () => shared, state: () => ({ writable: true, revision: 3, digest: "d", save: "saved", message: "" }),
+    labels: () => [], acknowledged: async () => true, commit() { commits++; return true; } };
+  const writer = createScriptWriter({ projectId: "p", head: { document: original, revision: 1, digest: "d" }, headers: {}, live,
+    request: async () => { requests++; throw Error("Stale completion must not reach authoring"); } });
+  const result = await writer.stashCommand(() => ({ kind: "set_stash_completion", rowId: "saved", completed: true }),
+    "Complete Stash note", null, original);
+  assert.equal(result.ok, false);
+  assert.equal(requests, 0);
+  assert.equal(commits, 0);
+  assert.deepEqual(shared.stash[0].rows[0].stashChecklist, { completed: false, manualRevision: 3 });
 });
 
 test("a proven comment receipt records exactly one external history step, even before readback", async () => {

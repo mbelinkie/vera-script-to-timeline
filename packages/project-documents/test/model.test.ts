@@ -369,6 +369,7 @@ describe("per-setting project settings model", () => {
       imageMotionDefault: { mode: "none" },
       hideEncodedBars: false,
       highlightAppearance: { dimPercent: 0, featherPageUnits: 40 },
+      graphicBackgroundAppearance: { blur: .025, darken: .6 },
       wallOfTextCountdown: {
         assetId: randomUUID(), contentHash: old.settingsHash, folderName: "countdown",
         projectRelativeLocator: "countdowns/sequence", frameCount: 120, width: 3840, height: 2160,

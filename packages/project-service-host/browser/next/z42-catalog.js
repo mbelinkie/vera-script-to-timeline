@@ -16,7 +16,7 @@ async function quoteCatalogAttempt(get, timelineId, document, current) {
   if (!response.ok) return unavailable();
   const { projects } = await catalogJson(response, current);
   if (!current()) return unavailable();
-  const projectId = selectQuoteProject(projects, document);
+  const projectId = selectQuoteProject(projects, document, timelineId);
   if (!projectId) return unavailable();
   const quotes = [], seen = new Set();
   let offset = 0;

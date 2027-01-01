@@ -9,6 +9,7 @@ import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from test_build_studio_stage import (
@@ -22,8 +23,21 @@ from vera_timeline_agent import (
     workflow_v2_cli,
     workflow_v2_parent,
 )
-from vera_timeline_agent.build_composition import EffectState
-from vera_timeline_agent.build_jobs import BuildJobError, NeedsAction, UncertainResult
+from vera_timeline_agent.build_composition import (
+    BuildComposition,
+    EffectState,
+    SnapshotRepository,
+)
+from vera_timeline_agent.build_jobs import (
+    BuildJobError,
+    BuildStageProblem,
+    NeedsAction,
+    StageContext,
+    StagePending,
+    UncertainResult,
+)
+from vera_timeline_agent.build_package_stage import VerifyPackageStagePort
+from vera_timeline_agent.build_problems import BuildProblemCode
 from vera_timeline_agent.build_studio_parent_driver import ParentStudioDriver
 from vera_timeline_agent.build_studio_stage import (
     BuildStudioStagePort,
@@ -150,7 +164,7 @@ def test_busy_native_owner_allows_fresh_authorization_but_killed_worker_does_not
         assert not (evidence / "parent.json").exists()
 
     try:
-        with pytest.raises(UncertainResult, match="never restart"):
+        with pytest.raises(StagePending, match="never restart"):
             fresh.execute(context, snapshot)
         assert len(child_fds) == 2
         with pytest.raises(resolve_native_owner.NativeOwnerError) as blocked:
@@ -168,6 +182,38 @@ def test_busy_native_owner_allows_fresh_authorization_but_killed_worker_does_not
         fresh.execute(context, snapshot)
     with pytest.raises(BuildJobError, match="identity changed"):
         build.inspect(context, snapshot)
+
+    request_digest = sha256(request_path)
+    session = json.loads((evidence / "parent.json").read_bytes())
+    write_immutable_json(
+        evidence / f"started-{request_digest}.json",
+        {
+            "requestSha256": request_digest,
+            "releaseSha256": request["releaseSha256"],
+            "attestationSha256": request["attestationSha256"],
+            "requestedProjectName": request["projectName"],
+            "requestedTimelineName": request["timelineName"],
+            "parentInvocationId": session["invocationId"],
+        },
+    )
+    package = Path(request["packageDir"])
+    (package / "changed-after-dispatch.txt").write_text("synthetic edit")
+    repository = Mock(spec=SnapshotRepository)
+    repository.load.return_value = snapshot
+    composition = BuildComposition(repository, {"building_resolve_timeline": fresh})
+
+    def check_predecessor(context: StageContext, *_: object) -> None:
+        VerifyPackageStagePort().inspect(
+            replace(context, stage="verifying_import_package"), snapshot
+        )
+
+    with pytest.raises(BuildStageProblem) as changed:
+        check_predecessor(context)
+    assert changed.value.code == BuildProblemCode.PACKAGE_CHANGED
+    monkeypatch.setattr(composition, "_check_predecessors", check_predecessor)
+    with pytest.raises(BuildStageProblem) as stopped:
+        composition.reconcile(context)
+    assert stopped.value.code == BuildProblemCode.BUILD_INTERRUPTED
 
 
 def test_parent_live_is_one_dispatch_and_read_only_resume(
@@ -196,13 +242,11 @@ def test_parent_live_is_one_dispatch_and_read_only_resume(
     monkeypatch.setattr(parent_driver, "status", read)
     monkeypatch.setattr(parent_driver, "wait", resume)
     build = BuildStudioStagePort(auth, driver, host_state=host)
-    with pytest.raises(UncertainResult, match="never restart"):
+    with pytest.raises(StagePending, match="never restart"):
         build.execute(ctx("building_resolve_timeline"), snapshot)
     assert calls == ["start"]
-    assert (
-        build.inspect(ctx("building_resolve_timeline"), snapshot).state
-        == EffectState.UNCERTAIN
-    )
+    with pytest.raises(StagePending, match="never restart"):
+        build.inspect(ctx("building_resolve_timeline"), snapshot)
     assert (
         driver.resume(
             snapshot.write_root
@@ -371,8 +415,9 @@ def test_reused_completed_parent_request_cannot_be_credited_as_new_start(
         parent_driver, "start", lambda *_a, **_k: pytest.fail("old parent replayed")
     )
     attestation = snapshot.write_root / "studio-job" / "v2-attestation.json"
-    with pytest.raises(UncertainResult, match="already consumed"):
+    with pytest.raises(BuildStageProblem, match="already consumed") as used:
         driver.start(attestation, fake.digest, auth.request_id)
+    assert used.value.code == BuildProblemCode.REQUEST_ALREADY_USED
 
 
 def test_parent_result_without_this_dispatch_intent_is_refused(
@@ -399,23 +444,15 @@ def test_parent_result_without_this_dispatch_intent_is_refused(
 
 
 @pytest.mark.parametrize(
-    "state,verified",
-    [
-        ("busy", False),
-        ("unknown", False),
-        ("failed", False),
-        ("not_started", False),
-        ("terminal", False),
-    ],
+    "state", ["busy", "unknown", "failed", "not_started", "terminal"]
 )
 def test_parent_ambiguous_response_never_forges_verified_native_result(
     local: tuple[StudioCase, ParentStudioDriver],
     monkeypatch: pytest.MonkeyPatch,
     state: str,
-    verified: bool,
 ) -> None:
     (snapshot, auth, fake, ctx, host), driver = local
-    response: dict[str, Any] = {"state": state, "verified": verified}
+    response: dict[str, Any] = {"state": state, "verified": False}
     if state == "terminal":
         response["result"] = fake.verified()
 
@@ -426,10 +463,17 @@ def test_parent_ambiguous_response_never_forges_verified_native_result(
 
     monkeypatch.setattr(parent_driver, "start", start)
     monkeypatch.setattr(parent_driver, "status", lambda *_a, **_k: response)
+    build = BuildStudioStagePort(auth, driver, host_state=host)
+    context = ctx("building_resolve_timeline")
+    if state == "not_started":
+        with pytest.raises(BuildStageProblem) as error:
+            build.execute(context, snapshot)
+        assert error.value.code == BuildProblemCode.STOPPED_BEFORE_RESOLVE
+        assert (host / f"composition-finished-{auth.request_id}.json").exists()
+        assert not context.output_path.exists()
+        return
     with pytest.raises(UncertainResult, match="never restart"):
-        BuildStudioStagePort(auth, driver, host_state=host).execute(
-            ctx("building_resolve_timeline"), snapshot
-        )
+        build.execute(context, snapshot)
     # Every ambiguous attempt has only its own immutable intent, never a
     # synthetic "verified" native-result file or a released host slot.
     status_dir = (

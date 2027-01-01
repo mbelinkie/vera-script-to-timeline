@@ -433,8 +433,9 @@ class Node {
   ]); }
   querySelector(s) { return this.querySelectorAll(s)[0] ?? null; }
   get textContent() { return this.value + this.children.map(c => c.textContent).join(""); }
+  set textContent(value) { this.value = value; for (const child of [...this.children]) child.remove(); }
 }
-const dom = { createElementNS: (_, tag) => new Node(tag), createTextNode: value => new Node("#text", value) };
+const dom = { createElement: tag => new Node(tag), createElementNS: (_, tag) => new Node(tag), createTextNode: value => new Node("#text", value) };
 const cards = projectQuoteCards([quote, { ...quote, itemId: second }], doc, p);
 const catalog = { status: "available", projectId: p, cards };
 
@@ -737,19 +738,35 @@ test("interview attribution uses a comma and retains the complete stored citatio
   assert.equal(unsafe.querySelector("[data-q30cardpic]").style.backgroundImage, undefined);
 });
 
-test("only the authorized writable placement affordance is bound, including used cards", async () => {
+test("only authorized writable placement and capture affordances are bound, including used cards", async () => {
   for (const [writable, role, expected] of [[true, "producer", true], [true, "editor", true], [true, "viewer", false], [true, "researcher", false], [true, "owner", false], [false, "producer", false], [false, "editor", false]]) {
-    const f = fixture(), bound = [];
+    const f = fixture(), bound = [], captured = [];
     f.ctx.savedProject = { ...saved, headerContext: { role } };
-    f.ctx.edits = { writable };
+    f.ctx.edits = { writable, captureResearch: (...args) => { captured.push(args); return Promise.resolve(); } };
     f.ctx.slots.set("quotePlacement", { bind: (...args) => bound.push(args) });
     await mountLibraryQuotes(f.ctx, async () => catalog);
     assert.equal(bound.length, expected ? cards.length : 0);
-    for (const node of f.list.querySelectorAll("[data-z42-card]")) {
+    const nodes = f.list.querySelectorAll("[data-z42-card]");
+    assert.equal(nodes.length, cards.length);
+    for (const [index, node] of nodes.entries()) {
+      const controls = node.querySelectorAll("[data-z44-capture-quote]");
+      assert.equal(controls.length, expected ? 1 : 0);
       for (const button of node.querySelectorAll("button")) {
-        const enabled = expected && button.getAttribute("data-q30place") !== null;
+        const enabled = expected && (button.getAttribute("data-q30place") !== null || controls.includes(button));
         assert.equal(button.getAttribute("aria-disabled"), enabled ? null : "true");
         assert.equal(button.getAttribute("data-z42-unwired"), enabled ? null : "");
+      }
+      if (expected) {
+        const [button] = controls;
+        assert.equal(button.textContent, "Add quote to Stash");
+        button.isConnected = true;
+        button.fire("click");
+        await Promise.resolve();
+        assert.equal(captured.length, index + 1);
+        assert.deepEqual(captured[index][0], { kind: "quote", researchProjectId: cards[index].projectId,
+          itemId: cards[index].itemId, itemVersion: cards[index].itemVersion, sourceId: cards[index].sourceId });
+        assert.equal(captured[index][1], false);
+        assert.equal(captured[index][2].current(), true);
       }
     }
     if (expected) {
@@ -757,6 +774,9 @@ test("only the authorized writable placement affordance is bound, including used
       assert.equal(bound[0][4](), true);
       f.ctx.edits.writable = false;
       assert.equal(bound[0][4](), false);
+      assert.equal(captured[0][2].current(), false);
+      nodes[0].querySelector("[data-z44-capture-quote]").fire("click");
+      assert.equal(captured.length, cards.length);
     }
     f.dispose();
   }

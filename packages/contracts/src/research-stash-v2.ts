@@ -1,12 +1,14 @@
 /** Compact Research occurrences are saved independently of row/footage ownership. */
-import type { ScriptDocumentV2, NarrationBlockV2, QuoteBoxV2 } from "./generated/contracts-v2.js";
+import type { ScriptDocumentV2, NarrationBlockV2, QuoteBoxV2, OriginalVisualCueV2, GraphicBackgroundEffectV2 } from "./generated/contracts-v2.js";
 import type { AuthoringDiagnosticV2 } from "./authoring-v2.js";
 import { applyRowEditV2, serializeAuthoringDocumentV2, type RowEditResultV2 } from "./authoring-v2-rows.js";
-import { placeResearchQuoteV2, type ResearchQuotePlacementV2 } from "./research-quote-placement.js";
+import { placeResearchQuoteV2, type ResearchQuotePlacementV2, type AuthorizedResearchQuoteV2 } from "./research-quote-placement.js";
 import { insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2 } from "./research-still-browser-insert.js";
 import { readKeptOriginalAsset, readKeptStillProvenance } from "./research-still-records.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
 import { isCoverageRefusalV2 } from "./authoring-v2-coverage.js";
+import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
+import { isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 
 export type StashResearchItemV2 = NonNullable<ScriptDocumentV2["stashResearchItems"]>[number];
@@ -60,6 +62,12 @@ const safeText = (text: string, required = false): boolean =>
 export function researchStashSnapshotProblemV2(item: StashResearchItemV2): string | null {
   if (item.kind === "quote") {
     const q = item.quote;
+    const cue = item.originalQuoteCue;
+    if (cue && (cue.cameraCutaways !== undefined ||
+        cue.tokenIds[0] !== cue.startTokenId || cue.tokenIds.at(-1) !== cue.endTokenId ||
+        new Set(cue.tokenIds.map(id => id.toLowerCase())).size !== cue.tokenIds.length)) {
+      return "A saved quote needs its exact historical spoken-word interval.";
+    }
     if (!safeText(q.spokenText, true) || !safeText(q.displayText, true) || !safeText(q.speakerName) ||
       !safeText(q.speakerTitle) || !safeText(q.citationText) || !safeText(q.templateRevision, true)) {
       return "The saved quote must retain complete, bounded text and template metadata.";
@@ -187,13 +195,16 @@ function refuseResearchStash(document: ScriptDocumentV2, message: string): RowEd
 
 /** The host has checked the saved source. Keep the occurrence reserved until placement succeeds. */
 export function consumeResearchStashItemV2(
-  document: ScriptDocumentV2, itemId: string, target: ResearchStashDraftTargetV2,
+  document: ScriptDocumentV2, itemId: string, target: ResearchStashDraftTargetV2, backgroundEffect?: GraphicBackgroundEffectV2,
 ): RowEditResultV2 {
   const items = document.stashResearchItems?.filter((item) => item.id === itemId) ?? [];
   if (items.length !== 1) return refuseResearchStash(document, "Choose one current saved Research occurrence.");
   const item = items[0]!;
+  if (item.kind === "quote" && item.originalQuoteCue) {
+    return refuseResearchStash(document, "Review the saved quote before attaching it to spoken words.");
+  }
   const result = item.kind === "quote" && target.kind === "quote"
-    ? placeResearchQuoteV2(document, item.quote, item.background, target.request)
+    ? placeResearchQuoteV2(document, item.quote, item.background, target.request, undefined, backgroundEffect ? { backgroundEffect } : {})
     : item.kind === "still" && target.kind === "still"
       ? insertResearchStillBrowserV2(document, item.still, {
         expectedDocumentRevision: target.expectedDocumentRevision, researchProjectId: item.still.researchProjectId,
@@ -201,6 +212,66 @@ export function consumeResearchStashItemV2(
       })
       : refuseResearchStash(document, "Choose a destination for this saved Research item kind.");
   return finishResearchStashPlacementV2(document, itemId, result);
+}
+
+export type ResearchQuoteReviewChoiceV2 =
+  | { kind: "current"; version: number }
+  | { kind: "changed"; version: number; choice: "use_current" | "keep_saved" }
+  | { kind: "removed" };
+
+export type ResearchQuoteReviewSourceV2 =
+  | { kind: "found"; quote: AuthorizedResearchQuoteV2 }
+  | { kind: "removed" };
+
+/** Pure mapping of a host-verified exact record. The saved pin is never replaced. */
+export function resolveReviewedResearchQuoteV2(saved: AuthorizedResearchQuoteV2,
+  live: ResearchQuoteReviewSourceV2, review: ResearchQuoteReviewChoiceV2): AuthorizedResearchQuoteV2 | null {
+  if (live.kind === "removed") return review.kind === "removed" ? { ...structuredClone(saved), sourceRemoved: true } : null;
+  const q = live.quote;
+  if (q.researchProjectId !== saved.researchProjectId || q.researchSourceId !== saved.researchSourceId ||
+      q.researchQuoteId !== saved.researchQuoteId || !Number.isSafeInteger(q.researchQuoteVersion) ||
+      q.researchQuoteVersion < saved.researchQuoteVersion || review.kind === "removed" ||
+      review.version !== q.researchQuoteVersion) return null;
+  const next = structuredClone(saved);
+  delete next.sourceRemoved;
+  if (q.researchQuoteVersion === saved.researchQuoteVersion) return review.kind === "current" ? next : null;
+  if (review.kind !== "changed") return null;
+  if (review.choice === "keep_saved") return next;
+  if (review.choice !== "use_current") return null;
+  Object.assign(next, { researchQuoteVersion: q.researchQuoteVersion, spokenText: q.spokenText,
+    displayText: q.displayText, speakerName: q.speakerName, speakerTitle: q.speakerTitle,
+    citationText: q.citationText, italicSpan: structuredClone(q.italicSpan) });
+  delete next.citationOverridden;
+  if (q.citationOverridden) next.citationOverridden = true;
+  return next;
+}
+
+/**
+ * Host-only restore after source review. A historical quote is attach-only.
+ * The host resolves the approved current/kept/removed wording; this boundary
+ * keeps the original source identity, template and background immutable.
+ */
+export function consumeRestoredResearchQuoteV2(
+  document: ScriptDocumentV2, itemId: string, request: ResearchQuotePlacementV2,
+  resolved: AuthorizedResearchQuoteV2, makeId?: () => string,
+): RowEditResultV2 {
+  const items = document.stashResearchItems?.filter(item => item.id === itemId) ?? [];
+  const item = items[0];
+  if (items.length !== 1 || item?.kind !== "quote" || !item.originalQuoteCue ||
+      request.destination.kind !== "selected_words") {
+    return refuseResearchStash(document, "Choose one saved quote from the script and current spoken words.");
+  }
+  const saved = item.quote;
+  if (resolved.researchProjectId !== saved.researchProjectId ||
+      resolved.researchSourceId !== saved.researchSourceId ||
+      resolved.researchQuoteId !== saved.researchQuoteId ||
+      resolved.researchQuoteVersion < saved.researchQuoteVersion ||
+      resolved.templateRevision !== saved.templateRevision ||
+      resolved.templateProjectRevisionId !== saved.templateProjectRevisionId) {
+    return refuseResearchStash(document, "The reviewed quote must preserve its saved source and template.");
+  }
+  return finishResearchStashPlacementV2(document, itemId,
+    placeResearchQuoteV2(document, resolved, item.background, request, makeId, { reuseCoveredBackground: true, backgroundEffect: item.backgroundEffect ?? null }));
 }
 
 /** The host has reauthorized and placed the exact saved pin using the Library's
@@ -277,6 +348,32 @@ export function researchQuoteBoxForStashV2(document: ScriptDocumentV2, request: 
   return { row, event, box, background, spokenText };
 }
 
+/** Capture the exact overlay cue, never the background or attributed narration. */
+export function originalQuoteCueV2(document: ScriptDocumentV2, request: ResearchQuoteBoxCaptureV2): OriginalVisualCueV2 | null {
+  const source = researchQuoteBoxForStashV2(document, request);
+  if (!source) return null;
+  const { row, event } = source;
+  const timing = event.timing;
+  if (timing.kind !== "timed" || timing.start?.kind !== "word" ||
+      timing.end?.kind !== "audible_word_end" || row.plainDirection === true) return null;
+  const start = timing.start.anchor, end = timing.end.anchor;
+  if (start.affinity !== "before" || end.affinity !== "after" ||
+      !isWordAnchorCurrentV2(start, row) || !isWordAnchorCurrentV2(end, row)) return null;
+  const words = spokenTokensV2(row);
+  const first = words.findIndex(w => w.id === start.tokenId);
+  const last = words.findIndex(w => w.id === end.tokenId);
+  if (first < 0 || last < first) return null;
+  const tokenIds = words.slice(first, last + 1).map(w => w.id);
+  if (new Set(tokenIds.map(id => id.toLowerCase())).size !== tokenIds.length) return null;
+  let sectionId: string | null = null;
+  for (const block of document.activeDraft.blocks) {
+    if (block.id === row.id) return { rowId: row.id, sectionId,
+      startTokenId: start.tokenId, endTokenId: end.tokenId, tokenIds: [tokenIds[0]!, ...tokenIds.slice(1)] };
+    if (block.type === "section") sectionId = block.id;
+  }
+  return null;
+}
+
 /** Retire a generated quote-only slate after its last overlay has gone.
  * Use the existing coverage operation; never remove a real/shared picture.
  * The caller owns a private row copy and validates the final row edit.
@@ -310,7 +407,11 @@ export function captureResearchQuoteBoxV2(
   const source = researchQuoteBoxForStashV2(document, request);
   if (!source) return refuseResearchStash(document, "The quote box changed before Stash capture.");
   const { row, event, box, background } = source;
-  const frozenSpokenText = source.spokenText ?? spokenText;
+  const origin = originalQuoteCueV2(document, request);
+  if (!origin) return refuseResearchStash(document, "The quote no longer has an exact spoken-word cue.");
+  // Attached quotes need not have inserted narration. The exact authored
+  // display is sufficient as a frozen snapshot for attach-only restoration.
+  const frozenSpokenText = source.spokenText ?? spokenText ?? box.displayText;
   if (!frozenSpokenText) return refuseResearchStash(document, "The original quote wording is unavailable. Keep the quote box until its wording can be verified.");
   const editedRow = structuredClone(row);
   editedRow.overlayEvents = editedRow.overlayEvents.filter(({ id }) => id !== event.id);
@@ -321,10 +422,13 @@ export function captureResearchQuoteBoxV2(
     speakerName: box.speakerName, speakerTitle: box.speakerTitle,
     citationText: box.citationText, italicSpan: box.italicSpan, templateRevision: box.templateRevision,
     ...(box.templateProjectRevisionId ? { templateProjectRevisionId: box.templateProjectRevisionId } : {}),
+    ...(box.passage ? { passage: box.passage } : {}),
     ...(box.citationOverridden ? { citationOverridden: true as const } : {}),
+    ...(box.sourceRemoved ? { sourceRemoved: true as const } : {}),
   };
   const captured = captureResearchStashItemV2(document, request.expectedDocumentRevision, {
-    ...location, id: itemId, kind: "quote", background,
+    ...location, id: itemId, kind: "quote", background, originalQuoteCue: origin,
+    ...(event.backgroundEffect && { backgroundEffect: structuredClone(event.backgroundEffect) }),
     quote: { ...fields, researchProjectId: box.researchProjectId!, researchSourceId: box.researchSourceId!,
       researchQuoteVersion: box.researchQuoteVersion!, spokenText: frozenSpokenText },
   }, afterItemId);

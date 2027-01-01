@@ -537,7 +537,7 @@ test("Z41 resize assertion waits for the real asynchronous viewport transition, 
         layoutChecks++;
         return layoutErrors;
       }
-      return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", soundOnly: [["Place audio only", false]], inert: true, unsafe: false }));
+      return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", soundOnly: [["Place audio only", false]], stashSound: [["Add audio only to Stash", false]], inert: true, unsafe: false }));
     } };
   } };
   await seedCheck.resized({ next, viewport: "1280x800" }, { expected });

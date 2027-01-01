@@ -3,6 +3,7 @@ import { debt, condition } from "./unavailable-control.js";
 import { mountPresenterImage } from "./presenter-image-settings.js";
 // The six sections of the approved r7 Project settings panel. Wired cards save through
 // project-settings.js; a control with no data behind it goes through unwired().
+import { graphicBackgroundKind } from "./project-settings.js";
 import { mountAppearanceCard } from "./highlight-appearance-settings.js";
 import { mountCountdownRow } from "./countdown-settings.js";
 import { mountImageBackgroundCard } from "./image-background-settings.js";
@@ -11,16 +12,18 @@ import { catalogNameLimit, defaultQuoteTemplate, lowAudioLabel, motionLabel, onO
   stillLabel, titleLabel, unavailableQuoteTemplate } from "./project-settings.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { runtimeParts } from "./footer.js";
+import { assignableCatalogRoles, invitationName, membershipRoleLabel, toAuthoringMember } from "./catalog-members.js";
 import { mountCatalogOwnership } from "./catalog-ownership.js";
 import { mountCatalogJoinPolicy } from "./catalog-join-policy.js";
 import { catalogPaidServicesReader, mountCatalogMonthlyLimit, mountCatalogServicePolicy,
   mountCatalogSourceCaptions } from "./catalog-paid-settings.js";
+import { mountPaidWork } from "./paid-work.js";
 import { mountCatalogDescription } from "./catalog-description.js";
 import { mountCatalogKeywords } from "./catalog-keywords.js";
 import { mountCatalogRightsBasis } from "./catalog-rights-basis.js";
 import { mountClosureButton } from "./project-closure.js";
 import { transitionDefaults, validTransitionDuration } from "./project-settings.js";
-import { crossDissolve, effectForMenuId, edgeWipe, transitionUseLines } from "./z74-transition-model.js";
+import { crossDissolve, effectForMenuId, edgeWipe, startingFrames, swish, transitionUseLines } from "./z74-transition-model.js";
 import { z20Blocks } from "./z20-model.js";
 import { createMemberControls, memberCodeNote } from "../member-controls.js";
 import { button, card, cardHead, cardTitle, mountSetting, note, typedField, unwired } from "./settings-dom.js";
@@ -117,10 +120,14 @@ const policies = ["Off", "Approval required", "Producers", "Producers and Editor
 function paid(context) {
   const { h, add, readOnly, settings } = context;
   const release = [];
+  // Requests, approvals, figures and one source's job, where the shared catalog holds them (Research #334).
+  const top = h("div", "ps-paid-part"), source = h("div", "ps-paid-part"), places = {};
+  let work;
+  context = { ...context, onSaved: () => work?.changed() };
   const readServices = catalogPaidServicesReader(settings.catalogSettings);
   add(heading(h, "Paid services", "What this project may spend money on, and who can."));
   add(note(h, "Free tools on each person’s computer always come first and need no permission. Each paid service has its own permission, and nothing is charged until someone sees the estimate and starts a job."));
-  // No provider, price or spending figure: VERA has none to show yet.
+  if (settings.catalogSettings) add(top);
   const service = (sub, name, about, policy, meaning, key) => {
     const who = select(h, policies, { "aria-label": "Who can start a job: " + name });
     who.selectedIndex = policy;
@@ -130,6 +137,12 @@ function paid(context) {
     const row = add(card(h, sub, cardHead(h, name), note(h, about),
       h("label", "ps-row", null, h("span", "ps-label", null, "Who can start a job"), live ? who : unwired(who, readOnly, { "svc-asr": condition("settings.catalog.paid-transcription.no-client"), "svc-mt": condition("settings.catalog.paid-translation.no-client"), "svc-tts": debt("settings.paid.narration") }[sub])), explanation));
     row.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
+    if (live) {
+      const place = places[key] = { head: row.querySelector(".ps-head"), spent: h("span", "ps-figure"), provider: h("div", "ps-paid-part"), you: note(h, "") };
+      place.you.hidden = true;
+      explanation.after(place.you);
+      row.querySelector("label").before(place.provider);
+    }
     if (live) release.push(mountCatalogServicePolicy(context, row, { service: key, field: who, meaning: explanation, readServices }));
   };
   const approval = "Approval required: each job needs a Producer’s approval. Anyone except Viewers asks from the source, one job at a time, and sees the estimate first.";
@@ -150,6 +163,8 @@ function paid(context) {
     h("div", "ps-limits", { role: "radiogroup", "aria-label": "Monthly limit" }, limit("No limit", uncapped), limit("Limit to", capped),
       h("span", "ps-amount", null, h("span", "ps-dollar", null, "$"), amount, note(h, "a month"))),
     summary));
+  const spend = h("div", "ps-paid-part"), warn = h("div", "ps-paid-part");
+  if (settings.catalogSettings) { summary.before(spend); summary.after(warn); }
   limitCard.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
   if (settings.catalogSettings) release.push(mountCatalogMonthlyLimit(context, limitCard, { capped, uncapped, amount, summary, readServices }));
   const captions = h("input", "ps-flush", {
@@ -162,6 +177,12 @@ function paid(context) {
     note(h, "When a source comes with captions, VERA reads them first.")));
   transcripts.setAttribute("data-audit-catalog-client", String(!!settings.catalogSettings));
   if (settings.catalogSettings) release.push(mountCatalogSourceCaptions(context, transcripts, captions));
+  if (settings.catalogSettings) {
+    // Not one of r7's cards: r7 puts this on the source's own screen, which is in Research. Last, so every approved card keeps its place.
+    add(source);
+    work = mountPaidWork(context, { readServices, top, services: places, limit: { spend, words: summary, warn }, source });
+    release.push(work.release);
+  }
   return keep => { for (const dispose of release) dispose(keep); };
 }
 
@@ -512,9 +533,10 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     transitionList.append(note(h, "Removing an effect from the list leaves saved occurrences unchanged. Remove a transition at its divider to change that cut."));
     for (const entry of catalog.filter(entry => !value.entries.some(saved => saved.id === entry.id))) {
       // Every project starts with Cross Dissolve, so whoever removed it can always put it back.
-      const addable = entry.id === crossDissolve || entry.availability?.available;
+      // Swish, like it, is decided at each cut and again by the Build, not by a Resolve target here.
+      const addable = entry.id === crossDissolve || entry.id === swish || entry.availability?.available;
       transitionList.append(action("Add " + nameOf(entry.id), () => change(next => {
-        next.entries.push({ id: entry.id, startingDurationFrames: entry.id === edgeWipe ? 24 : 12 });
+        next.entries.push({ id: entry.id, startingDurationFrames: startingFrames(entry.id) });
       }), !addable));
       if (!addable) transitionList.append(note(h, entry.availability?.reason ?? "Not available."));
     }
@@ -628,6 +650,37 @@ function video({ h, add, settings, readOnly, parent, drafts }) {
     h("label", "ps-choice ps-muted", null, "Camera color", select(h, ["Automatic"], { disabled: true }))));
   // Not in r7. Kept last so every approved card keeps its place.
   releases.push(mountAppearanceCard(parent, settings.appearance));
+  const backdrop = settings.graphicBackground;
+  const amounts = ["blur", "darken"].map(key => {
+    const label = key === "blur" ? "Blur" : "Darken";
+    const input = h("input", "", { type: "range", min: "0", max: key === "blur" ? "5" : "100", step: "0.1", "aria-label": label + " starting amount" });
+    const value = h("span", "ps-unit", null, "");
+    return { key, input, value, node: h("label", "ps-choice ps-wrap", null, label, input, value) };
+  });
+  const backdropRow = card(h, "graphic-background", cardHead(h, "Graphic background"),
+    note(h, "Starting amounts for new quote boxes and tables. Existing graphics stay unchanged."),
+    ...amounts.map(item => item.node));
+  add(backdropRow);
+  const backdropSetting = mountSetting(backdropRow, backdrop, {
+    key: "graphic-background", title: "Graphic background", label: graphicBackgroundKind.label,
+    isDefault: value => graphicBackgroundKind.same(value, graphicBackgroundKind.defaultValue),
+    draw(_s, enabled, value) {
+      for (const item of amounts) {
+        item.input.disabled = !enabled;
+        item.input.value = String((value?.[item.key] ?? graphicBackgroundKind.defaultValue[item.key]) * 100);
+        item.value.textContent = item.input.value + "%";
+      }
+    },
+  });
+  for (const item of amounts) {
+    item.input.addEventListener("input", () => { item.value.textContent = item.input.value + "%"; });
+    item.input.addEventListener("change", () => {
+      const value = Object.fromEntries(amounts.map(({ key, input }) => [key, Number(input.value) / 100]));
+      backdrop.edit(value); void backdrop.save();
+    });
+  }
+  void backdrop.open();
+  releases.push(() => backdropSetting.release());
   const low = number(h, { min: "-60", max: "0", step: "any", "aria-label": "Low audio attenuation in dB" });
   const lowRow = card(h, "audio-low", cardHead(h, "Low audio level"),
     note(h, "Attenuation relative to Full for audio cues. Applies to previews and the next build. Default: −15 dB."),
@@ -682,22 +735,58 @@ function members({ h, add, settings, actorId, readOnly }) {
     feedback, changeMember: settings.changeMember, reportAdd: settings.reportMemberAdd, runAdd: settings.runMemberAdd,
     classes: { form: "ps-actions ps-member-form", input: "ps-text ps-grow", select: "ps-select", button: "ps-btn" },
   }) : null;
+  const catalog = !readOnly && settings.canManageCatalogMembers ? settings.catalogMembers : null;
+  let inviteEmail, inviteRole, inviteButton, retry, stopCatalog, releaseOwnership, join;
+  const catalogRoleField = (label, value) => {
+    const field = h("select", "ps-select", { "aria-label": label },
+      assignableCatalogRoles.map(role => h("option", "", { value: role }, membershipRoleLabel(role))));
+    field.value = value;
+    return field;
+  };
   if (management) {
     add(h("div", "ps-invite", null, cardTitle(h, "Manage access"), note(h, memberCodeNote), management.form, feedback));
-  } else if (!readOnly && settings.sharedCatalog) {
+  } else if (catalog) {
+    inviteEmail = h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" });
+    inviteRole = catalogRoleField("Role for the invitation", "researcher");
+    inviteRole.classList.add("ps-btn-tall");
+    inviteButton = button(h, "Invite", " ps-btn-gold ps-btn-tall");
+    retry = button(h, "Retry reading members");
+    retry.hidden = true;
+    const draft = () => catalog.setDraft(inviteEmail.value, inviteRole.value);
+    inviteEmail.addEventListener("input", draft);
+    inviteRole.addEventListener("change", draft);
+    const submit = () => { draft(); void catalog.invite(inviteEmail.value, inviteRole.value); };
+    inviteButton.addEventListener("click", submit);
+    inviteEmail.addEventListener("keydown", event => {
+      if (event.key === "Enter") { event.preventDefault(); if (!inviteButton.disabled) submit(); }
+    });
+    retry.addEventListener("click", () => void catalog.refresh());
     add(h("div", "ps-invite", null, h("span", "ps-caps", null, "Invite by email"),
-      h("div", "ps-actions", null,
-        unwired(h("input", "ps-text ps-grow", { type: "email", "aria-label": "Email address to invite", placeholder: "name@example.org" }), false, debt("settings.members.invite-email")),
-        unwired(select(h, ["Researcher"], { "aria-label": "Role for the invitation", class: "ps-select ps-btn-tall" }), false, debt("settings.members.invite-role")),
-        unwired(button(h, "Invite", " ps-btn-gold ps-btn-tall"), false, debt("settings.members.invite"))),
-      note(h, "They get an email and show here as pending until they accept.")));
+      h("div", "ps-actions", null, inviteEmail, inviteRole, inviteButton),
+      note(h, "They show here as pending until they accept."), feedback, retry));
+  } else if (!readOnly && settings.sharedCatalog) {
+    summary.textContent = "Verified Producer access is required to manage shared members.";
   }
-  async function loadRoster(pending) {
-    if (!live) return;
-    const read = ++readNumber;
-    try {
-      const roster = await (pending ?? settings.members());
-      if (!live || read !== readNumber) return;
+  function memberRole(member, name) {
+    const raw = member.catalogMember;
+    if (!catalog || !raw) return select(h, [roleNames[member.role]], {
+      "aria-label": "Role for " + name, disabled: true,
+    });
+    if (raw.role === "owner") {
+      const field = h("select", "ps-select", { "aria-label": "Role for " + name, title: "The owner can’t be demoted.", disabled: true },
+        h("option", "", { value: "owner" }, "Producer"));
+      return field;
+    }
+    const field = catalogRoleField("Role for " + name, raw.role);
+    field.setAttribute("data-catalog-role", "");
+    field.addEventListener("change", () => {
+      const role = field.value;
+      field.value = raw.role;
+      if (!field.disabled) void catalog.changeRole(raw, role);
+    });
+    return field;
+  }
+  function drawRoster(roster, invitations = []) {
       list.replaceChildren();
       const known = roster.filter(member => Object.hasOwn(roleNames, member.role));
       const writers = known.filter(member => canEditAuthoring(member.role)).length;
@@ -714,9 +803,23 @@ function members({ h, add, settings, actorId, readOnly }) {
               h("span", "ps-initials", { "aria-hidden": "true" }, initials),
               h("span", "ps-person-name", null, label, management && h("br"), management && h("code", "", null, member.actorId)),
               management ? h("div", "ps-actions ps-member-actions", null, management.roleControls(member, roleNames[role])) :
-                unwired(select(h, [roleNames[role]], { "aria-label": "Role for " + name }), false, debt("settings.members.change-role")));
+                memberRole(member, name));
           })));
       }
+      if (invitations.length) list.append(
+        h("div", "ps-group-head", null, h("span", "ps-group-title", null, "Pending invitations · " + invitations.length)),
+        h("ul", "ps-people", { "aria-label": "Pending invitations" }, invitations.map(invitation =>
+          h("li", "ps-person", null, h("span", "ps-initials", { "aria-hidden": "true" }, "…"),
+            h("span", "ps-person-name", null, invitationName(invitation)),
+            h("span", "ps-note", null, membershipRoleLabel(invitation.role) + " · Pending")))));
+  }
+  async function loadRoster(pending) {
+    if (!live) return;
+    const read = ++readNumber;
+    try {
+      const roster = await (pending ?? settings.members());
+      if (!live || read !== readNumber) return;
+      drawRoster(roster);
     } catch {
       if (!live || read !== readNumber) return;
       list.replaceChildren();
@@ -728,12 +831,39 @@ function members({ h, add, settings, actorId, readOnly }) {
     if (feedback.textContent !== message) feedback.textContent = message;
     management.setAddPending(pending);
   });
-  if (!readOnly) void loadRoster();
+  if (!readOnly && !settings.sharedCatalog) void loadRoster();
   add(list);
-  const releaseOwnership = management ? undefined :
-    mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () => join?.refresh() });
-  const join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
-  return () => { live = false; stop?.(); stopFeedback?.(); releaseOwnership?.(); join?.release(); };
+  releaseOwnership = management ? undefined :
+    mountCatalogOwnership({ h, add, settings, actorId, readOnly, onTransfer: () =>
+      Promise.all([join?.refresh(), catalog?.refresh()]) });
+  join = mountCatalogJoinPolicy({ h, add, settings, readOnly });
+  if (catalog) {
+    let previous, revision = catalog.state().revision;
+    void catalog.refresh();
+    stopCatalog = catalog.subscribe(state => {
+      if (!live) return;
+      if (previous !== state.snapshot) {
+        previous = state.snapshot;
+        if (previous) drawRoster(previous.members.map(toAuthoringMember), previous.invitations);
+        else list.replaceChildren();
+      }
+      if (!state.snapshot) summary.textContent = state.busy ? "Reading shared members…" : "Could not read the members.";
+      const disabled = state.busy || !state.snapshot || !settings.canManageCatalogMembers;
+      inviteEmail.disabled = inviteRole.disabled = inviteButton.disabled = disabled;
+      for (const field of list.querySelectorAll("[data-catalog-role]")) field.disabled = disabled;
+      if (inviteEmail.value !== state.draft.email) inviteEmail.value = state.draft.email;
+      if (inviteRole.value !== state.draft.role) inviteRole.value = state.draft.role;
+      feedback.textContent = state.message;
+      feedback.hidden = !state.message;
+      retry.hidden = state.busy || !!state.snapshot || !settings.canManageCatalogMembers;
+      if (revision !== state.revision) {
+        revision = state.revision;
+        void releaseOwnership?.refresh();
+        void join?.refresh();
+      }
+    });
+  }
+  return () => { live = false; stop?.(); stopFeedback?.(); stopCatalog?.(); releaseOwnership?.release(); join?.release(); };
 }
 
 /** Fill the panel body with one section. Returns its cleanup; cleanup(true) keeps half-typed values in drafts. */

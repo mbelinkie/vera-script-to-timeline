@@ -29,11 +29,14 @@ async function configFile(value: unknown, mode = 0o600) {
 
 it("takes only a private, complete file for a separate local capture database and a private folder", async () => {
   await mkdir(join(directory, "objects"), { mode: 0o700 });
-  expect((await loadPageCaptureConfig(await configFile(good()), [])).objectRoot).toBe(good().objectRoot);
+  const defaults = await loadPageCaptureConfig(await configFile(good()), []);
+  expect(defaults.objectRoot).toBe(good().objectRoot);
+  expect(defaults.youtubeWatchCaptureEnabled).toBe(false);
+  expect((await loadPageCaptureConfig(await configFile({ ...good(), youtubeWatchCaptureEnabled: true }), [])).youtubeWatchCaptureEnabled).toBe(true);
   await mkdir(join(directory, "open"), { mode: 0o755 });
   await chmod(join(directory, "open"), 0o755);
   for (const [value, mode] of [
-    [good(), 0o644], [{ ...good(), secret: "short" }, 0o600], [{ ...good(), extra: 1 }, 0o600],
+    [good(), 0o644], [{ ...good(), secret: "short" }, 0o600], [{ ...good(), extra: 1 }, 0o600], [{ ...good(), youtubeWatchCaptureEnabled: "true" }, 0o600],
     [{ ...good(), databaseUrl: "postgresql://capture:synthetic@db.example.org:5432/vera_page_capture" }, 0o600],
     [{ ...good(), databaseUrl: "postgresql://capture:synthetic@127.0.0.1:5432/vera_stt_qa_account" }, 0o600],
     [{ ...good(), objectRoot: join(directory, "open") }, 0o600], [{ ...good(), objectRoot: join(directory, "missing") }, 0o600],
@@ -78,6 +81,8 @@ it("captures a page with its own worker and keeps the exact picture across a res
     expect((await db.query("SELECT 1 FROM pg_class WHERE relname='captures'")).rows).toEqual([]);
     await setUpPageCapture(pool);
     await setUpPageCapture(pool);
+    await expect(openPageCapture({ ...config, youtubeWatchCaptureEnabled: true }, host, parts)).rejects.toThrow("unsafe page capture configuration");
+    expect((await db.query("SELECT 1 FROM pg_class WHERE relname='capture_revision_pdf_representations'")).rows).toEqual([]);
 
     const occurrenceId = randomUUID(), document = structuredClone(h.document);
     document.activeDraft.blocks.push({ type: "visual_only", id: randomUUID(), orderKey: "zzzz", version: 1,
@@ -106,7 +111,10 @@ it("captures a page with its own worker and keeps the exact picture across a res
     expect(admissions.held).toBe(0);
     expect((await readdir(objectRoot)).some(name => name.includes("partial"))).toBe(false);
 
-    const second = await openPageCapture(config, host, parts);
+    await setUpPageCapture(pool, true);
+    await setUpPageCapture(pool, true);
+    const second = await openPageCapture({ ...config, youtubeWatchCaptureEnabled: true }, host, parts);
+    expect(second.service.youtubeWatchCaptureEnabled).toBe(true);
     const bytes = await readPinnedLocalCapture(second.service, identity, reference, editor);
     expect(bytes.equals(candidate.bytes)).toBe(true);
     // A picture changed on disk is refused, never shown.

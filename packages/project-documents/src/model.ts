@@ -6,6 +6,7 @@ import {
   deserializeAuthoringDocumentV2,
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
 import { DEFAULT_HIGHLIGHT_APPEARANCE, resolveHighlightAppearance } from "@vera/contracts/highlight-appearance";
 import { TRANSITION_DEFAULT_LABELS } from "@vera/contracts/transition-menu-v2";
 import type { QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
@@ -124,7 +125,7 @@ const validSettingsV2 = ajv.compile<AuthoringProjectSettingsV2>(settingsV2Schema
 export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2;
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
-  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "wallOfTextCountdown",
+  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance", "graphicBackgroundAppearance", "wallOfTextCountdown",
   "allowJumpCuts", "transitions", "rowAudioLowAttenuationDb", "quoteTemplateProjectRevisionId", "renderPresets",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
@@ -170,6 +171,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   videoFormat: DEFAULT_VIDEO_FORMAT,
   imageBackground: Object.freeze({ mode: "black" } as const),
   highlightAppearance: DEFAULT_HIGHLIGHT_APPEARANCE,
+  graphicBackgroundAppearance: DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE,
   wallOfTextCountdown: null,
   allowJumpCuts: false,
   rowAudioLowAttenuationDb: -15,
@@ -180,7 +182,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
 });
 
 export type EffectiveProjectSettings = Required<Pick<V2,
-  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance" | "allowJumpCuts" | "rowAudioLowAttenuationDb">> & {
+  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance" | "graphicBackgroundAppearance" | "allowJumpCuts" | "rowAudioLowAttenuationDb">> & {
   wallOfTextCountdown: NonNullable<V2["wallOfTextCountdown"]> | null;
   framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
 };
@@ -206,6 +208,7 @@ export function effectiveSettings(doc: ProjectSettings | null): EffectiveProject
     videoFormat: v2?.videoFormat ?? PROJECT_SETTINGS_DEFAULTS.videoFormat,
     imageBackground: v2?.imageBackground ?? PROJECT_SETTINGS_DEFAULTS.imageBackground,
     highlightAppearance: resolveHighlightAppearance(v2?.highlightAppearance),
+    graphicBackgroundAppearance: v2?.graphicBackgroundAppearance ?? PROJECT_SETTINGS_DEFAULTS.graphicBackgroundAppearance,
     wallOfTextCountdown: v2?.wallOfTextCountdown ?? null,
     allowJumpCuts: v2?.allowJumpCuts ?? PROJECT_SETTINGS_DEFAULTS.allowJumpCuts,
     rowAudioLowAttenuationDb: v2?.rowAudioLowAttenuationDb ?? PROJECT_SETTINGS_DEFAULTS.rowAudioLowAttenuationDb,
@@ -497,6 +500,9 @@ export function youtubePresentationOwnerFingerprint(document: ScriptDocumentV2, 
 export async function assertFrozenYouTubePresentationsOnPut(
   previous: ScriptDocumentV2, next: ScriptDocumentV2,
   lastSavedOwner: (payloadId: string) => Promise<string | undefined>,
+  // Only the server's duplicate operation may supply the IDs it just allocated.
+  // Its canonical result is the proposed document; raw PUT/live callers have no such proof.
+  serverGeneratedCopyIds?: ReadonlySet<string>,
 ): Promise<void> {
   const before = presentationOwners(previous);
   const after = presentationOwners(next);
@@ -520,7 +526,8 @@ export async function assertFrozenYouTubePresentationsOnPut(
       // placement's copy fingerprint authorize replacing its historical state.
       if (historical !== undefined) {
         if (historical !== fingerprint(owner)) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
-      } else if (!copies.has(presentationCopyFingerprint(owner.state, owner.source))) {
+      } else if (!serverGeneratedCopyIds?.has(id) &&
+          !copies.has(presentationCopyFingerprint(owner.state, owner.source))) {
         refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
       }
     }

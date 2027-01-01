@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -256,6 +257,52 @@ def materialize_research_still(
     return _materialize_kept_image(verified, media_root, "Research Stills")
 
 
+def _retained_quote_picture_root(home: Path | None) -> Path:
+    release_file = os.environ.get("VERA_SHARED_RELEASE_FILE")
+    if home is not None or release_file is None:
+        return (home or Path.home()) / ".local/state/vera/research-quote-pictures"
+
+    try:
+        record_path = Path(release_file)
+        if not record_path.is_absolute() or ".." in record_path.parts:
+            raise ValueError
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with os.fdopen(os.open(record_path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_mode & 0o077
+                or info.st_uid != os.getuid()
+            ):
+                raise ValueError
+            body = stream.read(65_537)
+        if len(body) > 65_536:
+            raise ValueError
+        record = json.loads(body)
+        if (
+            not isinstance(record, dict)
+            or type(record.get("format")) is not int
+            or record["format"] != 1
+            or not isinstance(record.get("pictures"), str)
+        ):
+            raise ValueError
+        root = Path(record["pictures"])
+        if not root.is_absolute() or ".." in root.parts:
+            raise ValueError
+        info = root.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_mode & 0o077
+            or info.st_uid != os.getuid()
+        ):
+            raise ValueError
+        return root
+    except (OSError, ValueError) as error:
+        raise ResearchStillError(
+            "The shared release does not name a private retained pictures folder"
+        ) from error
+
+
 def materialize_research_quote_picture(
     picture: Mapping[str, Any], media_root: Path, *, home: Path | None = None
 ) -> MaterializedResearchStill:
@@ -280,7 +327,7 @@ def materialize_research_quote_picture(
         "itemVersion": 1,
         "original": dict(original),
     }
-    root = (home or Path.home()) / ".local/state/vera/research-quote-pictures"
+    root = _retained_quote_picture_root(home)
     path = root / project_id / revision_id / original["sha256"]
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)

@@ -60,15 +60,16 @@ export default {
       placementOwns: () => ctx.slots.get("quotePlacement")?.owns() }) : null;
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
       frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,
-      viewport: ctx.viewport, commentable: () => ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
+      introOutro: () => ctx.slots.get("introOutro"), viewport: ctx.viewport, commentable: () => ctx.savedProject.commentAccount?.canComment === true && !!ctx.savedProject.openComment,
       onPicker: (type, rowId, snapshot, basis) => {
         clearRange();
         return beginVisualPicker(ctx, type, rowId, snapshot, basis);
       }, onRange: openRange,
-      onComment: anchor => ctx.savedProject.openComment?.(anchor), onStashed: () => {
+      onComment: anchor => ctx.savedProject.openComment?.(anchor), onStashed: quote => {
         if (view.location.href === address && ctx.edits?.state()?.document?.id === ctx.savedProject.head.document.id) {
-          const destination = tabAddress(address, "stash");
-          if (destination !== address) openAddress(ctx.savedProject, view, destination);
+          const destination = new URL(tabAddress(address, "stash"));
+          if (quote) { destination.searchParams.set("panel", "stash"); destination.searchParams.set("stash-view", "script"); }
+          if (destination.href !== address) openAddress(ctx.savedProject, view, destination.href);
         }
       }, onOpen: () => toolbar?.close(), onReselect: reselect?.begin,
       onLowerThird: pinnedLowerThirdSchema && !ctx.params.get("float")

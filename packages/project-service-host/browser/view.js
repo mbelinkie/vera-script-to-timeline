@@ -1,5 +1,7 @@
+import { quoteBackgroundPicture, quotePassageFor } from "./next/quote-passage.js";
 import { lowerThirdCard } from "./lower-third.js";
 import { canAddWallOfText, canPromoteWordless } from "./visual-only-actions.js";
+import { plainResearchCard } from "./plain-research-card.js";
 
 export { canAddWallOfText };
 
@@ -63,6 +65,8 @@ function visualLabel(payload, researchClip) {
   if (researchClip && researchClip.video && typeof researchClip.video.title === "string") {
     return researchClip.video.title;
   }
+  const plain = plainResearchCard(researchClip);
+  if (plain) return plain.title;
   if (payload?.researchStill && typeof payload.researchStill.title === "string" &&
       payload.researchStill.title.trim()) {
     return payload.researchStill.title.trim();
@@ -254,7 +258,9 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       ? "Visual undefined"
       : definition.label;
   const label = visualLabel(payload, researchClip);
-  const imageSource = localImageSource(document, payload);
+  const picture = quoteBackgroundPicture(options.quoteRow, payload);
+  const passage = !options.waiting && quotePassageFor(options.quoteRow, payload);
+  const imageSource = passage?.enabled ? null : localImageSource(document, payload);
   // Even source-free visuals have a sample tile at 0% thumbnail size.
   const previewable = true;
 
@@ -282,7 +288,7 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
   const media = makeElement(document, "div", "visual-card__image");
   media.setAttribute("aria-hidden", "true");
   appendVisualImage(document, media, imageSource, label, definition.art);
-  if (!imageSource && payload?.researchQuotePicture && typeof options.quotePicture === "function") {
+  if (!imageSource && picture && typeof options.quotePicture === "function") {
     loadQuotePicture(media, payload.payloadId, label, definition.art, options.quotePicture);
   }
   card.append(media);
@@ -376,7 +382,8 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
     }
   }
   if (researchClip && options.footagePlacementId) {
-    const words = (researchClip.englishText || researchClip.loggedSelection?.text || "").trim().split(/\s+/u);
+    const plain = plainResearchCard(researchClip);
+    const words = (plain?.words || researchClip.englishText || researchClip.loggedSelection?.text || "").trim().split(/\s+/u);
     if (words[0]) {
       const excerpt = words.slice(0, 24).join(" ") + (words.length > 24 ? "…" : "");
       meta.append(makeElement(document, "span", "visual-card__source-transcript", excerpt));
@@ -388,8 +395,15 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       meta.append(makeElement(document, "span", "visual-card__source-state",
         `Frames ${range.startFrame}–${end} (end exclusive)`));
     }
-    // The inspector reads transcript evidence, which a plain Research clip does not have.
-    if (researchClip.transcriptEvidence !== "none") {
+    if (plain) {
+      meta.append(makeElement(document, "span", "visual-card__source-state", plain.range));
+      if (plain.hasLocalPreview) {
+        const preview = makeElement(document, "button", "visual-card__inspect-footage", "Preview source");
+        preview.type = "button";
+        preview.dataset.previewResearchSource = "";
+        meta.append(preview);
+      }
+    } else {
       const inspect = makeElement(document, "button", "visual-card__inspect-footage",
         binding && range ? "Refine clip" : "Inspect footage");
       inspect.type = "button";
@@ -397,8 +411,22 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       meta.append(inspect);
     }
   }
-  if (researchClip && !payload?.frameBinding && !options.frameBinding) {
+  if (researchClip && !researchClip.source?.localFile && !payload?.frameBinding && !options.frameBinding) {
     meta.append(makeElement(document, "span", "visual-card__source-state", "Research · Playback unavailable"));
+  }
+  if (passage && blockId && visualCommand) {
+    const control = makeElement(document, "label", "visual-card__credit", "Highlight the passage");
+    const checkbox = makeElement(document, "input");
+    checkbox.type = "checkbox";
+    checkbox.checked = passage.enabled;
+    checkbox.addEventListener("change", () => {
+      const enabled = checkbox.checked;
+      checkbox.checked = passage.enabled;
+      void visualCommand({ kind: "set_quote_passage_highlight", rowId: blockId, payloadId: payload.payloadId,
+        overlayId: passage.overlayId, enabled }, enabled ? "Highlight the passage" : "Show top of article");
+    });
+    control.prepend(checkbox);
+    meta.append(control);
   }
   const researchStill = payload?.researchStill;
   if (researchStill && typeof researchStill === "object") {
@@ -705,7 +733,7 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
         draggable: Boolean(visualCommand) && (card.kind === "visual" || card.kind === "unattached_visual"),
         waiting: card.kind === "unattached_visual",
         attaching: attaching?.rowId === block.id && attaching.slotId === card.slotId,
-        attach, quotePicture,
+        attach, quotePicture, quoteRow: block,
         editable: Boolean(visualCommand) && (card.kind === "visual" || card.kind === "undefined" || card.kind === "unattached_visual"),
         stashable: allowStash && payload.kind === "visual",
       }));
@@ -716,7 +744,7 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
       for (const slot of block.primaryVisualSequence?.slots ?? []) {
         if (slot.kind === "content") {
           list.append(renderVisualCard(document, slot.payload, slot.payload.researchClip, {
-            slotId: slot.id, footagePlacementId: slot.id, quotePicture,
+            slotId: slot.id, footagePlacementId: slot.id, quotePicture, quoteRow: block,
           }));
         } else if (slot.kind === "return") {
           const parent = byId.get(slot.parentSlotId);

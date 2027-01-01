@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { constants } from "node:fs";
 import { open, realpath } from "node:fs/promises";
 import { join } from "node:path";
@@ -22,6 +22,38 @@ function route(path: string, method: string) {
 }
 
 export const isPresenterMediaRoute = (path: string, method: string): boolean => route(path, method) !== null;
+
+const VIDEO_COOKIE = "vera-presenter-video";
+const VIDEO_COOKIE_SECONDS = 600;
+
+/** Native video requests cannot send the Authoring headers. Only an embedded video on this origin may use its permit. */
+export function isNativePresenterVideo(request: Request, path: string, origin: string): boolean {
+  const url = new URL(request.url), suppliedOrigin = request.headers.get("origin");
+  return url.origin === origin && !url.search && route(path, request.method)?.asset === "video" &&
+    request.headers.get("sec-fetch-site") === "same-origin" && request.headers.get("sec-fetch-dest") === "video" &&
+    request.headers.get("sec-fetch-mode") !== "navigate" && (suppliedOrigin === null || suppliedOrigin === origin);
+}
+
+function videoProof(authorization: string, origin: string, path: string, expiry: string) {
+  return createHmac("sha256", authorization).update(JSON.stringify([VIDEO_COOKIE, origin, path, expiry])).digest();
+}
+
+export function presenterVideoCookie(authorization: string, origin: string, path: string): string {
+  const expiry = String(Math.floor(Date.now() / 1000) + VIDEO_COOKIE_SECONDS);
+  const proof = videoProof(authorization, origin, path, expiry).toString("hex");
+  return `${VIDEO_COOKIE}=${expiry}.${proof}; Path=${path}; HttpOnly; SameSite=Strict; Max-Age=${VIDEO_COOKIE_SECONDS}` +
+    (origin.startsWith("https:") ? "; Secure" : "");
+}
+
+export function permitsPresenterVideo(request: Request, authorization: string, origin: string): boolean {
+  const path = new URL(request.url).pathname;
+  const permits = (request.headers.get("cookie") ?? "").split(";").map(value => value.trim())
+    .filter(value => value.startsWith(VIDEO_COOKIE + "="));
+  if (permits.length !== 1) return false;
+  const match = /^(\d{10,12})\.([a-f0-9]{64})$/u.exec(permits[0]!.slice(VIDEO_COOKIE.length + 1));
+  return !!match && Number(match[1]) >= Date.now() / 1000 &&
+    timingSafeEqual(Buffer.from(match[2]!, "hex"), videoProof(authorization, origin, path, match[1]!));
+}
 
 const MIME = { "proxy.mp4": "video/mp4", "audio.wav": "audio/wav", "audio.m4a": "audio/mp4", "waveform.json": "application/json" };
 type Filename = keyof typeof MIME;
