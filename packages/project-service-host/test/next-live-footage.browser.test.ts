@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
+import * as Y from "yjs";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadError, type ResearchImportProvenance, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
 import type { FootageReplacementRequest, ProjectQuoteTemplates } from "@vera/project-documents";
@@ -702,12 +704,31 @@ for (const edge of ["in", "out"] as const) {
       await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
       await page.locator("[data-undo]").click();
       await expect.poll(attached, { timeout: 20_000 }).toBeUndefined();
-      const withoutRevision = (document: ScriptDocumentV2) => {
-        const copy = structuredClone(document);
-        delete copy.rowEditRevision;
-        return copy;
+      // Undo restores the entire script, not its historical collaboration stamp.
+      // The collaboration service stamps a fresh sequence, vector and canonical
+      // digest when materializing an edit, including an Undo.
+      const scriptContent = (document: ScriptDocumentV2) => Object.fromEntries(Object.entries(document).filter(([field]) =>
+        !["liveHeadSequence", "liveStateVector", "liveContentHash", "rowEditRevision"].includes(field)));
+      const assertRevisionAdvance = (prior: ScriptDocumentV2, next: ScriptDocumentV2) => {
+        expect(next.liveHeadSequence).toBeGreaterThan(prior.liveHeadSequence);
+        expect(Number.isSafeInteger(next.liveHeadSequence)).toBe(true);
+        expect(next.rowEditRevision ?? 0).toBeGreaterThanOrEqual(prior.rowEditRevision ?? 0);
+        const vector = Y.decodeStateVector(Buffer.from(next.liveStateVector, "base64"));
+        const previous = prior.liveStateVector ? Y.decodeStateVector(Buffer.from(prior.liveStateVector, "base64")) : new Map<number, number>();
+        expect(vector.size).toBeGreaterThan(0);
+        for (const [client, clock] of previous) expect(vector.get(client) ?? 0).toBeGreaterThanOrEqual(clock);
+        // A CRDT delete can advance the acknowledged sequence without adding
+        // a new struct, so its state-vector clocks must not regress, but need
+        // not strictly increase. The vector must be a valid canonical encoding.
+        expect(Buffer.from(next.liveStateVector, "base64").toString("base64")).toBe(next.liveStateVector);
+        const { liveContentHash, ...stamped } = next;
+        expect(liveContentHash).toBe(sha256CanonicalJson(stamped));
+        expect(liveContentHash).not.toBe(prior.liveContentHash);
       };
-      await expect.poll(async () => withoutRevision(await documentNow())).toEqual(withoutRevision(before));
+      await expect.poll(async () => scriptContent(await documentNow())).toEqual(scriptContent(before));
+      const undone = await documentNow();
+      assertRevisionAdvance(before, after);
+      assertRevisionAdvance(after, undone);
       await expect.poll(highlight).toEqual([word.value]);
     });
   }, 120_000);
@@ -721,16 +742,25 @@ it("warns before placing too-short footage without moving any Library controls (
     const place = card.locator("[data-fplace]");
     const geometry = () => page.locator("#next-side-panel :is([data-z41-card], [data-z42-card], button, input, select)")
       .evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
-    // Ordinary r36 placement is hidden at rest and revealed by keyboard focus.
-    expect(await place.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(1);
-    await place.focus();
-    await expect.poll(() => place.evaluate(node => node.getBoundingClientRect().height)).toBe(24);
-    await card.locator("[data-fthumb]").focus();
-    expect(await place.evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(1);
+    expect(await place.isVisible()).toBe(true);
+    await expect.poll(() => place.innerText()).toBe("Place in script…");
+    await expect.poll(() => card.locator("[data-fpill]").innerText()).toBe("Used once");
+    expect(await place.evaluate(node => { const r = node.getBoundingClientRect(); return [r.width, r.height]; })).toEqual([154, 24]);
+    // Position the Library as a person would before the workflow. The target
+    // footer is low in this fixture; a Playwright click otherwise scrolls it
+    // into view. From here every comparison still uses absolute rectangles.
+    await place.scrollIntoViewIfNeeded();
+    const scroll = () => page.locator("#next-side-panel").evaluate(node => ({
+      page: [window.scrollX, window.scrollY], panel: [node.scrollLeft, node.scrollTop],
+      nested: [...node.querySelectorAll("*")].filter(n => n.scrollTop || n.scrollLeft)
+        .map(n => [n.getAttribute("data-df-node"), n.scrollLeft, n.scrollTop]),
+    }));
+    const beforeScroll = await scroll();
+    const before = await geometry();
     await caret(page, rows[2]!, 0, passage.length);
     await expect.poll(() => place.innerText()).toMatch(/^⚠ Add · [\d.]+s too short$/u);
-    await expect.poll(() => place.evaluate(node => node.getBoundingClientRect().height)).toBe(24);
-    const before = await geometry();
+    expect(await geometry()).toEqual(before);
+    expect(await scroll()).toEqual(beforeScroll);
     await card.locator("[data-ftitle]").click();
     const player = page.getByRole("dialog", { name: "Clip player" });
     await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
@@ -747,6 +777,7 @@ it("warns before placing too-short footage without moving any Library controls (
     await player.getByRole("button", { name: "Close the clip player" }).click();
     await expect.poll(() => place.innerText()).toBe(updatedShortage.replace("⚠ ", "⚠ Add · ").replace(" for selected words", ""));
     expect(await geometry()).toEqual(before);
+    expect(await scroll()).toEqual(beforeScroll);
     expect(await place.isEnabled()).toBe(true);
     await place.click();
     await expect.poll(async () => {
@@ -757,6 +788,8 @@ it("warns before placing too-short footage without moving any Library controls (
         slot.payload.researchClip?.clipId === researchCandidate().id &&
         slot.payload.sourceUsage?.sourceInFrame === 1);
     }, { timeout: 20_000 }).toBe(true);
+    await expect.poll(() => card.locator("[data-fpill]").innerText()).toBe("Used 2 times");
+    expect(await scroll()).toEqual(beforeScroll);
     expect(await geometry()).toEqual(before);
   }, quoteText, false, document => {
     const row = document.activeDraft.blocks[2]!;

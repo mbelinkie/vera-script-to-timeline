@@ -75,12 +75,14 @@
   outline-offset: 1px;
 }
 
-/* Preserve r36's ordinary hidden-at-rest, keyboard-revealed placement.
-   Only a retained word target reserves the direct-add footprint. */
-#next-side-panel [data-z41-card] [data-fplace]:focus-visible,
-#next-side-panel [data-z41-card] [data-fplace][data-library-selected] {
+/* #2476: reserve the same button footprint in every selection state. */
+#next-side-panel [data-z41-card] [data-fplace] {
   position: static;
-  width: auto;
+  width: 154px;
+  min-width: 154px;
+  max-width: 154px;
+  box-sizing: border-box;
+  white-space: nowrap;
   height: 24px;
   margin: 0;
   padding: 0 8px;
@@ -91,12 +93,21 @@
   background: #ffffff;
   color: #2b2f36;
   font: 600 11px/1 Inter, sans-serif;
+  outline: none;
 }
-#next-side-panel [data-z41-card] [data-fplace][data-library-selected] {
-  width: 154px;
-  min-width: 154px;
-  max-width: 154px;
+/* A once-used clip can become multiply used without reflowing the footer.
+   Keep the count available in its existing accessible name; very large counts
+   can use the native title rather than spilling into the placement button. */
+#next-side-panel [data-z41-card] [data-fpill] {
+  width: 96px;
+  min-width: 96px;
+  max-width: 96px;
   box-sizing: border-box;
+}
+#next-side-panel [data-z41-card] [data-fpill] span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 #next-side-panel [data-z41-card] [data-fplace]:focus-visible {
