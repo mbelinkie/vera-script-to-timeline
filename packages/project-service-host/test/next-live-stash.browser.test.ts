@@ -1807,9 +1807,28 @@ it.each(["same row", "different row", "group", "stale before typing", "late refu
     };
     const type = async (page: Page, index: number, suffix: string, staged = true) => {
       const input = editor(page).locator("[data-narration-editor]").nth(index);
+      // Leaving the first member refreshes the detached group's projection
+      // and replaces all narration DOM nodes. Let that redraw finish before
+      // positioning the caret in the next member, not after pressing End.
+      if (index > 0) {
+        const previous = await input.elementHandle();
+        await input.focus();
+        await previous.waitForElementState("hidden");
+      }
+      const original = await input.textContent();
       await input.press("End");
+      await expect.poll(() => input.evaluate(el => {
+        const selection = el.ownerDocument.getSelection();
+        if (el.ownerDocument.activeElement !== el || !selection?.isCollapsed ||
+            !el.contains(selection.anchorNode)) return null;
+        const range = el.ownerDocument.createRange();
+        range.selectNodeContents(el);
+        range.setEnd(selection.anchorNode!, selection.anchorOffset);
+        return range.toString().length;
+      })).toBe(original!.length);
+      await editor(page).locator(".stash-row-editor__status").evaluate(el => { el.textContent = ""; });
       await page.keyboard.insertText(suffix);
-      await expect.poll(() => input.textContent()).toContain(suffix);
+      await expect.poll(() => input.textContent()).toBe(original + suffix);
       await expect.poll(() => editor(page).locator(".stash-row-editor__status").textContent())
         .toContain(staged ? "staged. Save to keep the changes." : "Reopen them before continuing.");
     };
