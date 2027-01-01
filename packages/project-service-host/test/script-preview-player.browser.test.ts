@@ -328,6 +328,55 @@ it("#2569 plays a nonzero standalone clip exactly once on the audio clock betwee
   expect(errors).toEqual([]);
 }, 60_000);
 
+it.each([false, true])("#2569 waits for actual clip PCM before first Play (rowOnly=%s)", async rowOnly => {
+  const clip = row(4);
+  const item = plan.sounds.find(sound => sound.kind === "clip" && sound.rowId === clip.rowId);
+  if (!item || item.kind !== "clip") throw new Error("Missing standalone clip sound");
+  const picture = plan.pictures.find(picture => picture.id === item.pictureId)!;
+  let requested = false, release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  type Started = { when: number; offset: number; duration: number; peak: number };
+  type MeasuredPage = Window & { starts: Started[] };
+  await open(async target => {
+    await target.addInitScript(() => {
+      const starts: Started[] = [];
+      (window as unknown as MeasuredPage).starts = starts;
+      const start = Reflect.get(AudioBufferSourceNode.prototype, "start");
+      AudioBufferSourceNode.prototype.start = function (when = 0, offset = 0, duration?: number) {
+        const buffer = this.buffer!;
+        let peak = 0;
+        for (const sample of buffer.getChannelData(0)) peak = Math.max(peak, Math.abs(sample));
+        starts.push({ when, offset, duration: duration ?? buffer.duration - offset, peak });
+        start.call(this, when, offset, duration);
+      };
+    });
+    await target.route(`**/${picture.mediaReferenceId}.wav`, async route => {
+      requested = true;
+      await gate;
+      await route.continue();
+    });
+  });
+  const from = rowOnly ? clip.startFrame : clip.startFrame - 48;
+  const pressed = play({ from, rowOnly });
+  try {
+    await expect.poll(() => requested).toBe(true);
+    await page.waitForTimeout(1600);
+    expect(await state()).toMatchObject({ status: "loading", frame: from });
+    expect(await page.evaluate(() => (window as unknown as MeasuredPage).starts)).toEqual([]);
+  } finally { release(); }
+  expect(await pressed).toBe("playing");
+  await expect.poll(async () => (await state()).frame, { timeout: 20_000 }).toBeGreaterThanOrEqual(clip.endFrame);
+  await page.evaluate(() => (window as unknown as Page_).preview.player.pause());
+  const pieces = (await page.evaluate(() => (window as unknown as MeasuredPage).starts))
+    .filter(item => item.peak > 0.09 && item.peak < 0.16).sort((a, b) => a.when - b.when);
+  expect(pieces.length).toBeGreaterThan(1);
+  expect(pieces[0]!.offset).toBeCloseTo(seconds(48), 3);
+  expect(pieces.reduce((duration, piece) => duration + piece.duration, 0)).toBeCloseTo(seconds(clip.endFrame - clip.startFrame), 3);
+  for (let index = 1; index < pieces.length; index += 1)
+    expect(pieces[index]!.when).toBeCloseTo(pieces[index - 1]!.when + pieces[index - 1]!.duration, 3);
+  expect(errors).toEqual([]);
+}, 60_000);
+
 it("stops at the end of the row, stays on its last picture, and plays it again from the start", async () => {
   await open();
   const end = row(0).endFrame;

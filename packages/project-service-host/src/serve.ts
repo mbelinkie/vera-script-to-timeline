@@ -658,6 +658,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         saveRangeUndo: (projectId, input) => saveFootageReplacementAs(principal, projectId, input),
         ...(catalog && { research: { catalog, authorizeTimelineProject } }),
         ...(catalog && infrastructure.researchMedia && { researchMedia: infrastructure.researchMedia }),
+        ...(catalog && infrastructure.scriptPreview && { scriptPreview: (bearer: string) =>
+          createScriptPreviewPort(infrastructure.scriptPreview!, { catalog, authorizeTimelineProject }, authorizeTimelineProject,
+            readSavedHead, origin, bearer) }),
         ...(catalog && infrastructure.accountResearchMedia && { researchMediaFor: infrastructure.accountResearchMedia }),
         youtubePresentation: { save: (projectId, input) => savePresentationAs(principal, projectId, input),
           ...presentationPortsFor(() => Promise.resolve(principal)) } };
@@ -676,13 +679,13 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         async (projectId, writeSessionId, placements) =>
           documents.prepareStashWordPlacements(projectId, await enrolledPrincipal(), writeSessionId, placements),
         recordings.prompterExports(enrolledPrincipal));
-    closePreview = authoring?.closePreview;
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, { ...infrastructure.accountMode, contributions: infrastructure.contributionSigningKey !== undefined },
       auth, handleApi, infrastructure.researchMedia, accountAuthoringFor,
       Boolean(accountResearchCatalog), speech, readSavedHead,
       principal => requestService.listUnread(principal),
     );
+    closePreview = () => { authoring?.closePreview(); accountAuthoring && accountAuthoring.closePreview(); };
     const browserCanReadLargeBody = accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody;
     // Presenter analyses come from the Mac with a bearer, not from the page. The
     // publish itself checks the same permission again in its own transaction.

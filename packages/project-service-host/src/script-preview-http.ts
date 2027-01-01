@@ -42,8 +42,17 @@ type Handle = {
   id: string; session: string; expires: number; basis: PreviewBasis; key: string;
   source: VerifiedPreviewSource; result?: PreviewResult;
 };
-export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string) {
-  const queue = new ScriptPreviewQueue(port);
+/** Exact read-only browser media request; native video cannot add authoring or CSRF headers. */
+export function isScriptPreviewByteRead(request: Request, origin: string): boolean {
+  const url = new URL(request.url), supplied = request.headers.get("origin");
+  return bytesRoute.test(url.pathname) && !url.search && ["GET", "HEAD"].includes(request.method) &&
+    request.body === null && url.origin === origin && request.headers.get("sec-fetch-site") === "same-origin" &&
+    (supplied === null || supplied === origin) && ["video", "audio", "image", "empty"].includes(request.headers.get("sec-fetch-dest") ?? "") &&
+    request.headers.get("sec-fetch-mode") !== "navigate";
+}
+export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string, sharedQueue?: ScriptPreviewQueue) {
+  const queue = sharedQueue ?? new ScriptPreviewQueue(port);
+  const pending = new Set<string>();
   const handles = new Map<string, Handle>();
   const issuedSessions = new Map<string, number>();
   let closed = false;
@@ -77,7 +86,13 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string)
         startSeconds: clock.sourceInFrame * clock.rateDenominator / clock.rateNumerator } : {}) };
   };
   return {
-    close() { closed = true; queue.close(); handles.clear(); issuedSessions.clear(); },
+    close() {
+      closed = true;
+      for (const id of pending) queue.cancel(id);
+      for (const id of handles.keys()) queue.cancel(id);
+      if (!sharedQueue) queue.close();
+      pending.clear(); handles.clear(); issuedSessions.clear();
+    },
     async command(request: Request): Promise<Response> {
       if (closed) return reply(503, { error: "preview_unavailable" });
       prune();
@@ -114,6 +129,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string)
         const verify = (signal: AbortSignal) => port.verify(basis, signal);
         let source: VerifiedPreviewSource | undefined;
         const abort = () => queue.cancel(id);
+        pending.add(id);
         request.signal.addEventListener("abort", abort, { once: true });
         try {
           request.signal.throwIfAborted();
@@ -131,7 +147,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string)
           return reply(200, describe(h), { "Set-Cookie": `${cookieName}=${sessionId}; Path=${PREVIEW_ROUTE}; HttpOnly; SameSite=Strict; Max-Age=600` +
             (origin.startsWith("https:") ? "; Secure" : "") });
         } catch (error) { queue.cancel(id); throw error; }
-        finally { request.signal.removeEventListener("abort", abort); }
+        finally { pending.delete(id); request.signal.removeEventListener("abort", abort); }
       } catch (error) { return refuse(error, request); }
     },
     async media(request: Request): Promise<Response> {
@@ -140,11 +156,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string)
       const match = bytesRoute.exec(url.pathname);
       if (!match || url.search || !["GET", "HEAD"].includes(request.method) || request.body !== null)
         return reply(404, { error: "preview_not_found" });
-      const fetchOrigin = request.headers.get("origin");
-      if (url.origin !== origin || request.headers.get("sec-fetch-site") !== "same-origin" ||
-          (fetchOrigin !== null && fetchOrigin !== origin) ||
-          !["video", "audio", "image", "empty"].includes(request.headers.get("sec-fetch-dest") ?? "") ||
-          request.headers.get("sec-fetch-mode") === "navigate")
+      if (!isScriptPreviewByteRead(request, origin))
         return reply(403, { error: "same_origin_required" });
       const h = handles.get(match[1]!);
       if (!h || h.session !== session(request)) return reply(404, { error: "preview_not_found" });

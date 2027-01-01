@@ -12,6 +12,8 @@ const IMAGE_ELEMENTS = 4;
 const PREROLL = 0.5;
 /** How long Play waits for its picture and sound before it starts without them. */
 const START_WAIT_MS = 1200;
+/** Full clip sound must have decoded samples before the first clock advance. */
+const CLIP_START_WAIT_MS = 120_000;
 const AUDIO_START_WAIT_MS = 1000;
 /** A late picture leaves the previous one up this long before its card appears. */
 const LATE_MS = 200;
@@ -724,6 +726,25 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     });
   }
 
+  function fullClipReadiness(now) {
+    const horizon = Math.min(now + AHEAD, limit());
+    let waiting = false;
+    for (const item of sounds) {
+      if (item.sound.kind !== "clip" || item.sound.level !== "full" || item.start >= horizon || item.end <= now + EPSILON) continue;
+      const voice = voices.get(item);
+      if (voice?.state === "failed" && voice.attempts > RETRIES) return "failed";
+      if (voice?.state !== "ready") { waiting = true; continue; }
+      const from = Math.max(now, item.start), to = Math.min(horizon, item.end);
+      const numbers = pieceNumbers(voice, from, to);
+      if (!numbers.length || !numbers.every(number => voice.pieces.get(number)?.buffer)) { waiting = true; continue; }
+      // A header or a truncated WAV does not prove the requested source samples exist.
+      const first = voice.pieces.get(numbers[0]), last = voice.pieces.get(numbers.at(-1));
+      if (first.at > voice.zero + from - item.start + EPSILON ||
+          last.at + last.buffer.duration < voice.zero + to - item.start - 1 / context.sampleRate) return "failed";
+    }
+    return waiting ? "waiting" : "ready";
+  }
+
   async function play({ from, rowOnly = false } = {}) {
     if (destroyed || !plan || !plan.durationFrames) return "nothing_to_play";
     let start = from === undefined ? position() : secondsOf(from);
@@ -749,9 +770,15 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     await Promise.race([resumed, pause(AUDIO_START_WAIT_MS)]);
     if (mine !== run) return "replaced";
     if (context.state !== "running") { stop("blocked"); tick(); return "blocked"; }
-    while (!readyToStart(base) && win.performance.now() - asked < START_WAIT_MS) {
+    for (;;) {
+      const elapsed = win.performance.now() - asked, clip = fullClipReadiness(base);
+      if (clip === "failed" || (clip === "waiting" && elapsed >= CLIP_START_WAIT_MS)) {
+        stop("paused"); tick(); return "media_unavailable";
+      }
+      if (clip === "ready" && (readyToStart(base) || elapsed >= START_WAIT_MS)) break;
       await pause(10);
       if (mine !== run) return "replaced";
+      if (context.state !== "running") { stop("blocked"); tick(); return "blocked"; }
     }
     origin = context.currentTime + SOUND_LEAD * 2;
     latest = base;

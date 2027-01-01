@@ -45,7 +45,7 @@ export interface PreviewPlayerState {
 /** A project frame, or the start of a row. */
 export type PreviewPlace = number | { rowId: string };
 /** `replaced`: another play, pause or seek arrived first. */
-export type PreviewPlayResult = "playing" | "blocked" | "replaced" | "nothing_to_play";
+export type PreviewPlayResult = "playing" | "blocked" | "replaced" | "nothing_to_play" | "media_unavailable";
 
 export interface PreviewPlayer {
   /** Replaces the plan at any time. The position is kept by row and playback carries on. */

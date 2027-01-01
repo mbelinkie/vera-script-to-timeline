@@ -8,7 +8,9 @@ saved script. The local host must be configured with the existing
 kept beside the private identity file unless `VERA_SCRIPT_PREVIEW_CACHE_ROOT`
 names an absolute, dedicated folder outside original media roots, whose parent
 must already exist. Only the configured project is served.
-The account gateway does not provision this local media port and remains closed.
+Signed-in account authoring may use the port only when explicitly configured on the host.
+Each request verifies the account; project and Research access, saved occurrence
+and source are checked by the same port. Unconfigured account hosts remain closed.
 
 For a host embedding a trusted local-import approval registry, the
 `ScriptPreviewConfig.localApproval(projectId, mediaReferenceId, signal)` port
@@ -23,7 +25,8 @@ local references and missing retained Research originals are unavailable.
 
 POST `/authoring/script-preview-media` with the ordinary enrolled authoring
 headers (`x-vera-authoring: 1`, `x-vera-session`, same-origin Fetch Metadata)
-and JSON. Prepare one placed payload at a time, nearest playhead first:
+or verified account session and CSRF headers, and JSON. This read-only route
+does not acquire a script write lease. Prepare one placed payload at a time, nearest playhead first:
 
 ```json
 {
