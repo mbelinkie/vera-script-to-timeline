@@ -355,8 +355,12 @@ def _verify_still_output(
 
 
 def _sound_stream(descriptor: Json) -> int | None:
-    """A logged clip has sound in stream 1. The show's animations have none (#2559)."""
-    return 1 if descriptor["sourceFrameMap"]["sourceAudioStreamMappings"] else None
+    """Keep stream 1 for legacy cuts; a verified empty mapping means no sound."""
+    return (
+        None
+        if descriptor["sourceFrameMap"].get("sourceAudioStreamMappings") == []
+        else 1
+    )
 
 
 def _reuse_cut(

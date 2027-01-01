@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import shutil
+import subprocess
 import wave
 from fractions import Fraction
 from pathlib import Path
@@ -15,6 +17,7 @@ import pytest
 from vera_timeline_agent import intro_outro_inputs
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.intro_outro_inputs import IntroOutroBuild, ShowFilesError
+from vera_timeline_agent.media_preparation import MediaTools
 from vera_timeline_agent.music_input import (
     inspect_music,
     music_event_id,
@@ -95,8 +98,8 @@ def show(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         name, _separator, held = path.read_bytes().partition(b"|")
         frames, rate = SHOTS[name]
         if held:
-            lead, tail = map(int, held.split(b","))
-            frames, rate = -(-frames * 24 // rate) + lead + tail, 24
+            lead, target_frames = map(int, held.split(b","))
+            frames, rate = (target_frames or -(-frames * 24 // rate)) + lead, 24
         return SimpleNamespace(
             content_hash=_sha(path.read_bytes()),
             probe_hash=_sha(b"probe"),
@@ -107,9 +110,9 @@ def show(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         )
 
     def conform(
-        source: Path, path: Path, _fps: Fraction, lead: int, tail: int, _tools: Any
+        source: Path, path: Path, _fps: Fraction, lead: int, frames: int, _tools: Any
     ) -> None:
-        path.write_bytes(source.read_bytes() + f"|{lead},{tail}".encode())
+        path.write_bytes(source.read_bytes() + f"|{lead},{frames}".encode())
 
     monkeypatch.setattr(intro_outro_inputs, "inspect_media", inspect)
     monkeypatch.setattr(intro_outro_inputs, "_conform", conform)
@@ -261,6 +264,86 @@ def test_the_ending_plays_once_then_holds_past_its_row(show: Any) -> None:
     # 8 held frames before it, then at least the 240-frame row and spare after.
     assert slot[0]["payload"]["sourceUsage"] == {"sourceInFrame": 8}
     assert descriptor["logicalSourceBounds"]["endFrame"] == 8 + 240 + 48
+
+
+def test_short_spoken_outro_prepares_the_complete_closing_animation(show: Any) -> None:
+    document, dependencies = _script()
+    dependencies["narrationTimingMaps"][-1]["audio"] = {
+        "durationSamples": 48_000,
+        "sampleRate": 48_000,
+    }
+    build = _build(show, document, dependencies)
+    build.bind_spoken_outro()
+    assert dependencies["introOutro"]["outroMinimumFrames"] == 81
+    descriptor = dependencies["occurrenceResolutions"][-1]
+    assert descriptor["logicalSourceBounds"]["endFrame"] == 8 + 81 + 48
+
+
+@pytest.mark.slow
+def test_24_fps_outro_holds_the_true_last_30_fps_frame(tmp_path: Path) -> None:
+    ffmpeg = shutil.which("ffmpeg")
+    assert ffmpeg is not None, "The media regression requires FFmpeg"
+    source = tmp_path / "closing.mkv"
+    target = tmp_path / "held.mov"
+    # Only frame 99 is bright. Frames 0-98 are dark, with no show assets involved.
+    subprocess.run(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "nullsrc=s=64x64:r=30,geq=lum='if(eq(N,99),220,32)':cb=128:cr=128",
+            "-frames:v",
+            "100",
+            "-c:v",
+            "ffv1",
+            str(source),
+        ],
+        check=True,
+    )
+    intro_outro_inputs._conform(
+        source, target, Fraction(24), 8, 129, MediaTools(ffmpeg=ffmpeg)
+    )
+    frames = subprocess.check_output(
+        [
+            ffmpeg,
+            "-v",
+            "error",
+            "-i",
+            str(target),
+            "-vf",
+            "scale=1:1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-threads",
+            "1",
+            "-",
+        ],
+    )
+    assert len(frames) == 137
+    assert max(frames[:88]) < 60
+    assert min(frames[88:]) > 180
+
+
+@pytest.mark.parametrize(
+    ("filename", "change"), [("opening.wav", False), ("ending.wav", True)]
+)
+def test_repeat_preparation_rechecks_original_music(
+    show: Any, filename: str, change: bool
+) -> None:
+    _build(show, *_script())
+    assert list((show.root / "Media" / "Show").glob("*.wav"))
+    original = show.files / filename
+    if change:
+        original.write_bytes(b"changed music")
+    else:
+        original.unlink()
+    with pytest.raises(ShowFilesError, match=filename):
+        _build(show, *_script())
 
 
 def test_a_silent_outro_lasts_until_its_music_ends(show: Any) -> None:

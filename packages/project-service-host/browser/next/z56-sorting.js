@@ -495,7 +495,7 @@ function canvasMeasure(document) {
 
 // The Sorting stage: r36's tabpanel, page and body in their Sorting look. The
 // collapsed sections are view state only, as in r36; nothing is saved.
-export function mountSorting(change, savedProject, viewport, pictures, collapsed = new Set(), interaction) {
+export function mountSorting(change, savedProject, viewport, pictures, collapsed = new Set(), interaction, previousWidth = null) {
   const document = change.ownerDocument;
   const source = interaction?.document() ?? savedProject.head.document;
   const view = sortingView(source);
@@ -509,7 +509,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   panel.append(page);
   change.append(panel);
   const measure = canvasMeasure(document);
-  let width = null, fittedAt = null;
+  let width = previousWidth, fittedAt = null;
   // Tiles drawn before their picture arrived, for this drawing of the list only.
   let waiting = [], inspection;
   const render = () => {
@@ -565,15 +565,17 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
   };
   // r36 measures its text column, then fits every row's words into it.
   // The page stretches between the approved sizes, so a new list width needs a new measurement.
-  const stale = () => width !== null && body.clientWidth !== fittedAt;
+  const stale = () => fittedAt !== null && body.clientWidth !== fittedAt;
   const fit = () => {
     if (stale()) width = null;
     render();
-    if (width !== null) return;
+    // A trial notification usually changes only controls or row order. Use
+    // the last column width for the first pass, then verify it on the new DOM
+    // before paint. Always measure fresh text with this mount's fonts.
     const measured = body.querySelector("[data-otext]")?.clientWidth;
-    if (measured > 0) {
+    fittedAt = body.clientWidth;
+    if (measured > 0 && measured !== width) {
       width = measured;
-      fittedAt = body.clientWidth;
       render();
     }
   };
@@ -617,7 +619,7 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
       return !picture;
     });
   };
-  return { panel, collapsed, stale, fillPictures, dispose() { inspection?.dispose(); disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
+  return { panel, collapsed, columnWidth: () => width, stale, fillPictures, dispose() { inspection?.dispose(); disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
 }
 
 // A native modal keeps keyboard focus within a choice until dismissed. The

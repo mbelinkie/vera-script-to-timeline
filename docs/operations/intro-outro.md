@@ -53,7 +53,7 @@ Then run the build command as usual. The saved script doesn't change; only the b
 | Saved | Built |
 | --- | --- |
 | Intro | Shot 1 with the live bubble, a 6-frame Swish, shot 2, then the script's own transition |
-| Outro | The closing animation once, then its last frame held to the end of the row and 2 seconds more, for trimming. A row with no words lasts until the music ends |
+| Outro | The closing animation plays once even if the narration ends sooner. Its last frame holds to the end of the row, with 2 seconds of extra source footage for trimming. A row with no words lasts until the music ends or the animation finishes, whichever is later |
 | Music | The show's own files at 0 dB, with the hit in the first frame of the new picture |
 
 To change the bubble in Resolve, open the timeline named **Intro bubble**, select the title and use its controls.

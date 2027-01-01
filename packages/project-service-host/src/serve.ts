@@ -222,6 +222,8 @@ export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructu
   readonly frontDoorSecretFile?: string;
   /** Explicit opt-in once Research serves the private credential and catalog contract. */
   readonly privateResearchOrigin?: string;
+  /** The active shared release's retained quote pictures, including after recovery. */
+  readonly retainedPicturesRoot?: string;
   /** Isolated tests only: synthetic ports instead of the front door. Never with a secret file. */
   readonly verifiedIdentity?: VerifiedCatalogIdentityPort;
   readonly sessions?: BrowserAccountPort;
@@ -245,7 +247,7 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
       infrastructure.admission.identity.database.databaseName !== config.databaseName ||
       infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
       infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
-  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, contributions, privateResearchOrigin, ...rest } = infrastructure;
+  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, contributions, privateResearchOrigin, retainedPicturesRoot, ...rest } = infrastructure;
   if (pendingFile !== undefined && !isAbsolute(pendingFile)) throw new QaStartupRefusal();
   let frontDoor: FrontDoor | undefined;
   let researchSecret: string | undefined;
@@ -266,7 +268,8 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
   return await startServer(config, { ...rest, ...(contributionSigningKey && { contributionSigningKey }),
     historySize: infrastructure.historySize ?? historySizeOutput(process.env),
     accountMode: { identity: catalogIdentity(ports.verifiedIdentity), sessions: ports.sessions } }, infrastructure.admission, frontDoor, pendingFile,
-    privateResearchOrigin !== undefined && researchSecret ? { url: privateResearchOrigin, secret: researchSecret } : undefined);
+    privateResearchOrigin !== undefined && researchSecret ? { url: privateResearchOrigin, secret: researchSecret,
+      ...(retainedPicturesRoot !== undefined && { picturesRoot: retainedPicturesRoot }) } : undefined);
 }
 
 /** A header only a proxy adds. Nothing that came through one may use this port. */
@@ -278,7 +281,7 @@ const isMachineRoute = (path: string) => path === "/v1/agent-pairing/consume" ||
 async function startServer(config: QaConfig | SharedCatalogConfig,
   infrastructure: QaHostInfrastructure,
   admission?: SharedCatalogHostInfrastructure["admission"], frontDoor?: FrontDoor, pendingFile?: string,
-  privateResearch?: { url: string; secret: string }): Promise<QaRunningServer> {
+  privateResearch?: { url: string; secret: string; picturesRoot?: string }): Promise<QaRunningServer> {
   const shared = config.deploymentMode === "shared-catalog";
   if (config.bindHost !== "127.0.0.1" ||
       !Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535) {
@@ -396,7 +399,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     }
     if (idleFailed) throw new QaStartupRefusal();
-    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret);
+    const accountResearch = privateResearch && createSharedResearchAccess(pool, privateResearch.url, privateResearch.secret, privateResearch.picturesRoot);
     const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode, accountResearch?.readRoleChangedBy);
     const { researchMedia } = infrastructure;
     // Beside the private identity too, and away from every folder a build uses. A shared host has no

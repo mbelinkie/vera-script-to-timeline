@@ -66,6 +66,7 @@ class IntroOutroBuild:
     # The clip whose first frame is each item's picture cut.
     _cuts: dict[str, str] = field(default_factory=dict)
     _versions: dict[str, Json] = field(default_factory=dict)
+    _music_paths: dict[str, Path] = field(default_factory=dict)
     _outro_span: str | None = None
 
     def __post_init__(self) -> None:
@@ -87,6 +88,9 @@ class IntroOutroBuild:
                     f'The show version "{pin["name"]}" is not set up on this computer.'
                 )
             self._versions[kind] = version
+            self._music_paths[kind] = self._show_file(
+                version["resolve"][f"{kind}Music"], suffix=".wav"
+            )
             self.dependencies["introOutro"]["items"].append(
                 {"kind": kind, "rowId": item["rowId"], "version": dict(pin)}
             )
@@ -152,16 +156,18 @@ class IntroOutroBuild:
         rate = self.dependencies["timeline"]["frameRate"]
         return Fraction(rate["numerator"], rate["denominator"])
 
-    def _at_timeline_rate(self, source: Path, lead: int = 0, tail: int = 0) -> Path:
+    def _at_timeline_rate(self, source: Path, lead: int = 0, frames: int = 0) -> Path:
         """The animation at its real speed in the Build's frames, ends held if asked."""
         fps = self._fps()
-        if self._inspect(source).rate == fps and not lead and not tail:
+        if self._inspect(source).rate == fps and not lead and not frames:
             return source
-        name = f"{source.stem}-{fps.numerator}-{fps.denominator}-{lead}-{tail}.mov"
+        # A new name prevents reuse of an older closing clip with the wrong hold.
+        hold = f"closing-{frames}" if frames else "0"
+        name = f"{source.stem}-{fps.numerator}-{fps.denominator}-{lead}-{hold}.mov"
         made = source.with_name(name)
         if not made.exists():
             _publish(
-                made, lambda path: _conform(source, path, fps, lead, tail, self.tools)
+                made, lambda path: _conform(source, path, fps, lead, frames, self.tools)
             )
         self.fingerprint.append(name)
         return made
@@ -347,16 +353,26 @@ class IntroOutroBuild:
         source = self._show_file(version["resolve"]["closing"])
         fps = self._fps()
         plain = self._inspect(source)
-        animation = math.ceil(len(plain.video_frames) * fps / plain.rate)
+        source_frames = len(plain.video_frames)
+        # Preserve the real speed, with at least one frame showing the actual end.
+        animation = max(
+            math.ceil(source_frames * fps / plain.rate),
+            math.ceil((source_frames - 1) * fps / plain.rate) + 1,
+        )
         # A row with no words lasts until the music does.
         seconds = spoken_seconds or Fraction(
             version["outro"]["musicSeconds"] - version["outro"]["hitSeconds"]
         ).limit_denominator(100_000)
-        frames = max(1, math.floor(seconds * fps))
-        if spoken_seconds is None:
-            frames = max(frames, animation)
-        tail = max(0, math.ceil((seconds + TAIL_SECONDS) * fps) - animation)
-        held = self._at_timeline_rate(source, LEAD_FRAMES, tail)
+        frames = max(animation, math.floor(seconds * fps))
+        # A spoken interval rounds up in the compiler; allow that extra frame.
+        row_frames = (
+            max(frames, math.ceil(seconds * fps))
+            if spoken_seconds is not None
+            else frames
+        )
+        held = self._at_timeline_rate(
+            source, LEAD_FRAMES, row_frames + math.ceil(TAIL_SECONDS * fps)
+        )
         row = self._row(item["rowId"])
         if spoken_seconds is None:
             rows = self._rows()
@@ -366,6 +382,7 @@ class IntroOutroBuild:
             self._drop_timing(row["id"])
             self._cuts["outro"] = self._row(row["id"])["payload"]["payloadId"]
             return
+        self.dependencies["introOutro"]["outroMinimumFrames"] = animation
         sequence = row.get("primaryVisualSequence") or {
             "id": _uuid("outro-sequence", item["id"]),
             "version": 1,
@@ -426,7 +443,7 @@ class IntroOutroBuild:
         for kind, payload_id in sorted(self._cuts.items()):
             version, item, cut = self._versions[kind], items[kind], starts[payload_id]
             show = version["resolve"]
-            path = self._show_file(show[f"{kind}Music"], suffix=".wav")
+            path = self._music_paths[kind]
             samples = inspect_music(path, show[f"{kind}Music"]["sha256"], stereo=True)
             available = math.floor(Fraction(samples, 48_000) * fps)
             hit_seconds = (
@@ -558,12 +575,18 @@ def _publish(path: Path, make: Any) -> None:
 
 
 def _conform(
-    source: Path, path: Path, fps: Fraction, lead: int, tail: int, tools: MediaTools
+    source: Path, path: Path, fps: Fraction, lead: int, frames: int, tools: MediaTools
 ) -> None:
     # Each new frame shows the animation frame on screen at that moment.
     chain = f"fps={fps.numerator}/{fps.denominator}:round=up"
-    if lead or tail:
-        chain += f",tpad=start_mode=clone:start={lead}:stop_mode=clone:stop={tail}"
+    if frames:
+        # Extend the actual source before sampling it. Otherwise fps conversion
+        # may drop the last source frame and tpad would repeat the wrong picture.
+        padding_seconds = math.ceil(Fraction(frames, 1) / fps)
+        chain = (
+            f"tpad=stop_mode=clone:stop_duration={padding_seconds},{chain},"
+            f"trim=end_frame={frames},tpad=start_mode=clone:start={lead}"
+        )
     result = subprocess.run(
         [
             *(tools.ffmpeg, "-v", "error", "-nostdin", "-y", "-i", str(source)),

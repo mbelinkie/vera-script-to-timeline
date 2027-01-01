@@ -842,6 +842,7 @@ class Item(TypedDict):
 class IntroOutro(TypedDict):
     items: list[Item]
     bubble: NotRequired[IntroBubbleV2]
+    outroMinimumFrames: NotRequired[PositiveSafeInteger]
     musicSpanIds: list[EntityId]
 
 
@@ -1023,6 +1024,7 @@ class CompilerDependenciesV2(TypedDict):
     introOutro: NotRequired[IntroOutro]
     wallOfTextCountdown: NotRequired[WallOfTextCountdown]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
+    tableTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
     productionNotes: NotRequired[list[FrozenProductionNoteV2]]

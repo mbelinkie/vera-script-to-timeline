@@ -38,6 +38,7 @@ TI_RUNTIME_FILES = (
     "quote_box_native.py",
     "quote_template_registry.py",
     "lower_third_native.py",
+    "table_native.py",
     "ev24_fusion_spike.py",
     "studio_graphics_runtime.py",
     "music_input.py",

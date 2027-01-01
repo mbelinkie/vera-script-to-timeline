@@ -266,6 +266,36 @@ describe("preview plan against the build compiler", () => {
       expect(plan.pictures.at(-1)).toMatchObject({ kind: "wall_of_text", status: "available", source: { text: "Read this" } });
     }
   });
+
+  it("does not schedule a countdown over a known offline preceding clip", () => {
+    const { document, dependencies } = JSON.parse(readFileSync(new URL("issue_173/compiler/flat.input.golden.json", data), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
+    const id = freshIds(77100);
+    const wall = wordless(id, "z0", { kind: "visual", payloadId: id(), pictureKind: "wall_of_text", source: { kind: "wall_of_text", text: "Read this" }, audioPolicy: "mute" }, { durationOverrideMs: 4000 });
+    document.activeDraft.blocks.push(wall);
+    const base = { ...inputFor(document, dependencies), countdownAssetFrames: 72 };
+    const unchecked = buildPreviewPlanV2(base);
+    const countdown = unchecked.graphics.find(item => item.id === `countdown:${wall.payload.payloadId}`);
+    if (countdown?.kind !== "countdown") throw new Error("Expected preceding clip countdown in fixture");
+    const clip = unchecked.pictures.find(item => item.id === countdown.pictureId);
+    if (!clip?.mediaReferenceId) throw new Error("Expected a media reference on preceding clip");
+    const mediaReferenceId = clip.mediaReferenceId;
+    expect(clip.status).toBe("unchecked");
+
+    const available = buildPreviewPlanV2({ ...base, media: [{ mediaReferenceId, status: "available" }] });
+    expect(available.pictures.find(item => item.id === clip.id)?.status).toBe("available");
+    expect(available.graphics.find(item => item.id === countdown.id)).toEqual(countdown);
+
+    const offline = buildPreviewPlanV2({ ...base, media: [{ mediaReferenceId, status: "offline" }] });
+    expect(offline.graphics).toEqual(unchecked.graphics.filter(item => item.id !== countdown.id));
+    expect(offline.pictures.find(item => item.id === clip.id)).toMatchObject({
+      status: "offline", card: `Media offline: ${clip.name}`, startFrame: clip.startFrame, endFrame: clip.endFrame,
+    });
+    expect(offline.pictures.find(item => item.id === wall.payload.payloadId)).toEqual(unchecked.pictures.find(item => item.id === wall.payload.payloadId));
+    expect(offline.shots).toEqual(unchecked.shots);
+    expect(offline.rows).toEqual(unchecked.rows);
+    expect(offline.durationFrames).toBe(unchecked.durationFrames);
+    expectSound(offline, document);
+  });
 });
 
 /** A short script as it looks half way through writing: every gap the player must survive. */
@@ -333,6 +363,34 @@ describe("preview plan for an unfinished script", () => {
     // 13 words at 150 a minute is 5.2 s, the footer's own sum.
     expect(plan.rows[1]!.endFrame - plan.rows[1]!.startFrame).toBe(Math.ceil(13 * 60 / 150 * 24000 / 1001));
     expect(plan.sounds.filter((sound) => sound.kind === "narration").map((sound) => sound.rowId)).toEqual([plan.rows[0]!.rowId]);
+  });
+
+  it.each(["", "[Show harbor]"])("marks a default picture hold estimated in a no-spoken-words row (%j)", text => {
+    const id = freshIds(77200);
+    const empty = narration(id, "", "a");
+    const held = narration(id, text, "b", visual(id, 1));
+    const next = narration(id, "Then the harbor calms.", "c");
+    const document = documentOf(id, [empty, held, next]);
+    const holdMs = 3000;
+    const frames = Math.ceil(holdMs / 1000 * RATE.numerator / RATE.denominator);
+    const plan = buildPreviewPlanV2({ document, frameRate: RATE, wordsPerMinute: 150, visualOnlyStillDurationMs: holdMs });
+    expect(plan.rows[0]).toMatchObject({
+      rowId: empty.id, startFrame: 0, endFrame: 0, timing: "measured",
+      wordTiming: null, narration: "none", voice: "silent", words: [],
+    });
+    expect(plan.rows[1]).toMatchObject({
+      rowId: held.id, startFrame: 0, endFrame: frames, timing: "estimated",
+      wordTiming: null, narration: "none", voice: "silent", words: [],
+    });
+    expect(plan.pictures.find(item => item.id === baseId(held))).toMatchObject({
+      rowId: held.id, startFrame: 0, endFrame: frames, timing: "estimated",
+    });
+    expect(plan.rows[1]!.notices).toContain("Nothing is spoken here; the picture is held for the default time.");
+    expect(plan.sounds.some(sound => sound.rowId === held.id)).toBe(false);
+    expect(plan.rows[2]).toMatchObject({ rowId: next.id, startFrame: frames,
+      endFrame: frames + Math.ceil(4 * 60 / 150 * RATE.numerator / RATE.denominator),
+      timing: "estimated", narration: "missing", voice: "silent", wordTiming: "estimated" });
+    expectSound(plan, document);
   });
 
   it("stacks pictures, returns from a cutaway, and carries one picture over a row boundary", () => {

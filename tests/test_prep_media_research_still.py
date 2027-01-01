@@ -205,6 +205,43 @@ def test_quote_picture_uses_only_the_exact_retained_copy(tmp_path: Path) -> None
         materialize_research_quote_picture(pin, tmp_path / "Media", home=tmp_path)
 
 
+def test_quote_picture_follows_the_same_host_shared_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot, reader = _case()
+    pin = {
+        "researchProjectId": PROJECT_ID,
+        "ownerKind": "source",
+        "ownerId": SOURCE_ID,
+        "revisionId": ITEM_ID,
+        "original": snapshot["original"],
+    }
+    record = tmp_path / "shared-release.json"
+    monkeypatch.setenv("VERA_SHARED_RELEASE_FILE", str(record))
+    previous_root = tmp_path / "old-release"
+    opened_root = tmp_path / "restored-release"
+    previous_root.mkdir(mode=0o700)
+    opened_root.mkdir(mode=0o700)
+    kept = opened_root / PROJECT_ID / ITEM_ID / pin["original"]["sha256"]
+    kept.parent.mkdir(parents=True, mode=0o700)
+    kept.write_bytes(reader.body)
+
+    record.write_text(json.dumps({"format": 1, "pictures": str(previous_root)}))
+    record.chmod(0o600)
+    with pytest.raises(ResearchStillError, match="unavailable"):
+        materialize_research_quote_picture(pin, tmp_path / "Media")
+    candidate = record.with_suffix(".new")
+    candidate.write_text(json.dumps({"format": 1, "pictures": str(opened_root)}))
+    candidate.chmod(0o600)
+    candidate.replace(record)
+    materialized = materialize_research_quote_picture(pin, tmp_path / "Media")
+    assert materialized.original_path.read_bytes() == reader.body
+
+    record.chmod(0o644)
+    with pytest.raises(ResearchStillError, match="private retained pictures folder"):
+        materialize_research_quote_picture(pin, tmp_path / "Media")
+
+
 def test_rotated_kept_webp_preserves_original_and_materializes_display_size(
     tmp_path: Path,
 ) -> None:

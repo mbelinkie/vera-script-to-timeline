@@ -144,6 +144,7 @@
           }
         },
         "bubble": { "$ref": "#/$defs/IntroBubbleV2" },
+        "outroMinimumFrames": { "$ref": "#/$defs/PositiveSafeInteger" },
         "musicSpanIds": {
           "description": "The show's own music, delivered as the file is.",
           "type": "array",
@@ -164,6 +165,13 @@
     },
     "lowerThirdTemplateRevision": {
       "description": "Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.",
+      "anyOf": [
+        { "$ref": "#/$defs/ContentHash" },
+        { "type": "null" }
+      ]
+    },
+    "tableTemplateRevision": {
+      "description": "Frozen hash of the installed EV24 Table .setting. Null records an unavailable installation; a different readable hash records a mismatch.",
       "anyOf": [
         { "$ref": "#/$defs/ContentHash" },
         { "type": "null" }

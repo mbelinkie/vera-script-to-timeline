@@ -122,7 +122,7 @@ export function holdSelection(document) {
   };
 }
 
-export function mountAnnotations(root, saved, size, { inspectionRowId } = {}) {
+export function mountAnnotations(root, saved, size, { inspectionRowId, writable = false } = {}) {
   if (inspectionRowId !== undefined && (!isAuthoringReadOnly(scriptPageRole(saved)) ||
       root.getAttribute("data-z56-detail") !== inspectionRowId || root.children.length !== 1 ||
       root.children[0].getAttribute("data-z20-block") !== inspectionRowId)) {
@@ -241,6 +241,9 @@ export function mountAnnotations(root, saved, size, { inspectionRowId } = {}) {
           if (!anchor || ordinal === undefined) throw new Error("Z22 unresolved cap identity");
           const label = capLabel(names.get(row.id), ordinal, edge, values.get(token));
           const node = cap(document, variants[index + (isClip ? 2 : 0)], size, bracket, ordinal, edge, label);
+          // Setting editability after insertion makes Chromium revisit the editable
+          // document for every bracket. Match the writable gate of bracket drag.
+          if (writable) node.setAttribute("contenteditable", "false");
           // r36 suppresses the opening glyph for derived in-word starts.
           // The saved contract has exact structural boundaries but no derived
           // start provenance. Viewer-only display fallback for primary clip

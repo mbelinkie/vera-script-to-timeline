@@ -102,12 +102,18 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
 
   it("retains the explicitly supplied Page authority after ordinary shared startup checks", async () => {
     const port = createPageAuthoringPort({});
-    const prepared = await prepareSharedStart(env, undefined, { pageAuthoringPort: port });
+    const pictures = at("retained-quote-pictures");
+    await mkdir(pictures, { mode: 0o700 });
+    const prepared = await prepareSharedStart({ ...env, VERA_SHARED_PICTURES_ROOT: pictures },
+      undefined, { pageAuthoringPort: port });
     expect(prepared.infrastructure.pageAuthoringPort).toBe(port);
+    expect(prepared.infrastructure.retainedPicturesRoot).toBe(pictures);
     expect(prepared.infrastructure.admission.identity).toEqual(identity);
     // #1186: Show contributions is on in the shared app.
     expect(prepared.infrastructure.contributions).toBe(true);
-    expect((await prepareSharedStart(env)).infrastructure.pageAuthoringPort).toBeUndefined();
+    const previousLauncher = (await prepareSharedStart(env)).infrastructure;
+    expect(previousLauncher.pageAuthoringPort).toBeUndefined();
+    expect(previousLauncher.retainedPicturesRoot).toBeUndefined();
   });
 
   it("starts, serves only the front door, keeps agents out until committed, and drains on SIGTERM", async () => {
