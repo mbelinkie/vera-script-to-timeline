@@ -756,6 +756,43 @@ it("warns before placing too-short footage without moving any Library controls (
   });
 }, 120_000);
 
+it("warns from a saved Library in point after reload while the clip player stays closed (#2476)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const clip = researchCandidate();
+    const card = page.locator(`[data-z41-card="${clip.id}"]`);
+    const place = card.locator("[data-fplace]");
+    await expect.poll(() => place.innerText()).toBe("Place in script…");
+    await card.locator("[data-ftitle]").click();
+    const player = page.getByRole("dialog", { name: "Clip player" });
+    await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+    for (let frame = 1; frame <= 6; frame++) {
+      await player.press("ArrowRight");
+      await expect.poll(() => player.getAttribute("data-z55-frame")).toBe(String(frame));
+    }
+    const setIn = player.getByRole("button", { name: "Set in", exact: true });
+    await setIn.click();
+    await expect.poll(() => player.getAttribute("data-z55-start-frame")).toBe("6");
+    await expect.poll(() => setIn.isEnabled()).toBe(true);
+    await player.getByRole("button", { name: "Close the clip player" }).click();
+    await page.reload();
+    await expect.poll(() => place.innerText(), { timeout: 20_000 }).toBe("Place in script…");
+    await caret(page, rows[2]!, 0, "Another".length);
+    await expect.poll(() => place.innerText()).toMatch(/^⚠ Add · [\d.]+s too short$/u);
+    expect(await player.count()).toBe(0);
+    await place.click();
+    await expect.poll(async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = document.activeDraft.blocks.find(block => block.id === rows[2]);
+      return row?.type === "narration" && row.primaryVisualSequence?.slots.some(slot =>
+        slot.kind === "content" && slot.payload.kind === "visual" &&
+        slot.payload.researchClip?.clipId === clip.id &&
+        slot.payload.sourceUsage?.sourceInFrame === 6);
+    }, { timeout: 20_000 }).toBe(true);
+    expect(await player.count()).toBe(0);
+  });
+}, 120_000);
+
 it("drags a pinned Library clip onto the exact retained words after Library search (#2476)", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const page = await open("owner", "&panel=library");

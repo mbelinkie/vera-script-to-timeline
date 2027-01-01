@@ -33,6 +33,7 @@ export function storedTrimChoice(key, storage) {
     if (!saved || !uuid.test(saved.mediaReferenceId) || !positive(saved.numerator) || !positive(saved.denominator) ||
         !validRange(saved.range, saved.total)) return null;
     return { mediaReferenceId: saved.mediaReferenceId, totalFrames: saved.total,
+      frameRate: { numerator: saved.numerator, denominator: saved.denominator },
       normal: { start: saved.range.start, end: saved.range.end } };
   } catch { return null; }
 }

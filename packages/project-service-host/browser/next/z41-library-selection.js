@@ -28,6 +28,16 @@ function trimEntry(document, model, source, create = false) {
   return owner.clips.get(key) ?? null;
 }
 
+function placementTrimEntry(document, model, source) {
+  const entry = trimEntry(document, model, source);
+  if (entry || !source || !model) return entry;
+  const owner = trimOwners.get(document);
+  try {
+    const stored = storedTrimChoice(trimKey(owner?.actorId, model.projectId, source), document.defaultView?.localStorage);
+    return stored ? { description: stored, normal: stored.normal } : null;
+  } catch { return null; }
+}
+
 export function libraryTrimMemory(document, model, source, description, normal, held) {
   const entry = trimEntry(document, model, source, true);
   if (!entry) return null;
@@ -44,14 +54,7 @@ export function libraryTrimMemory(document, model, source, description, normal, 
 export async function libraryTrimForIntent(document, model, intent) {
   const source = intent?.kind === "library-picker" && intent.media === "clip" ? intent.source :
     ["library-selected", "library-unattached", "library-gap"].includes(intent?.kind) ? intent.source : null;
-  let entry = trimEntry(document, model, source);
-  if (!entry && source && model) {
-    const owner = trimOwners.get(document);
-    let stored = null;
-    try { stored = storedTrimChoice(trimKey(owner?.actorId, model.projectId, source), document.defaultView?.localStorage); }
-    catch { /* inaccessible local preferences are not media authority */ }
-    if (stored) entry = { description: stored, normal: stored.normal };
-  }
+  const entry = placementTrimEntry(document, model, source);
   if (!entry) return { ok: true };
   if (entry.pending && !await entry.pending) return { ok: false };
   const destination = intent.kind === "library-picker" ? intent.destination?.target : intent.target;
@@ -175,7 +178,7 @@ export function clearLibraryPlacementWarning(button) {
 function libraryShortfallSeconds(document, model, card, held, wpm) {
   const source = { projectId: card.getAttribute("data-z41-project"), clipId: card.getAttribute("data-z41-card"),
     clipVersion: Number(card.getAttribute("data-z41-version")) };
-  const entry = trimEntry(document, model, source);
+  const entry = placementTrimEntry(document, model, source);
   if (entry?.description) {
     const { totalFrames, frameRate } = entry.description;
     const point = entry.selected?.words === wordsIdentity(held) ? entry.selected : { edge: "start", frame: entry.normal.start };
