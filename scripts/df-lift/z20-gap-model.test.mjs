@@ -99,7 +99,7 @@ test("all row types permit insertion but direction, note and excluded narration 
   }
 });
 
-test("structural eligibility matches the classic single full-row muted clip rule on either side", () => {
+test("structural eligibility matches the classic single full-row clip rule on either side", () => {
   const variants = [
     [narration("x"), true], [clip("x"), true],
     [{ ...narration("x"), state: "excluded" }, false],
@@ -109,7 +109,8 @@ test("structural eligibility matches the classic single full-row muted clip rule
     [{ ...clip("x"), additionalVisuals: [{}] }, false],
     [{ ...clip("x"), payload: { ...payload(), pictureKind: "image" } }, false],
     [{ ...clip("x"), payload: { ...payload(), pictureKind: "wall_of_text" } }, false],
-    [{ ...clip("x"), payload: { ...payload(), audioPolicy: "quiet" } }, false],
+    [{ ...clip("x"), payload: { ...payload(), audioPolicy: "quiet" } }, true],
+    [{ ...clip("x"), payload: { ...payload(), audioPolicy: "full" } }, true],
     [{ ...clip("x"), payload: { kind: "on_camera" } }, false],
   ];
   for (const change of [
@@ -118,6 +119,7 @@ test("structural eligibility matches the classic single full-row muted clip rule
     slot => { slot.boundaryBefore.kind = "spoken_word"; },
     slot => { slot.playoutPolicy = "complete_logged_clip"; },
     slot => { slot.payload.audioPolicy = "full"; },
+    slot => { slot.payload.audioPolicy = "quiet"; },
   ]) {
     const row = narration("x");
     change(row.primaryVisualSequence.slots[0]);
@@ -200,12 +202,12 @@ test("#1854 section titles and menus follow r36 and the old editor", async () =>
   for (const edits of [undefined, { writable: false }]) assert.doesNotThrow(() => mountSectionControls(null, null, edits)());
 });
 
-test("Full standalone sound explains an otherwise eligible transition without allowing it", () => {
-  const full = { ...clip("b"), payload: { ...payload(), audioPolicy: "full" } };
-  const d = document(clip("a"), full);
-  assert.equal(resolveGap(d, captureGap(d, gap)).transitionUnavailableReason, "Switch this clip to No sound to add a transition.");
-  assert.equal(add(d, captureGap(d, gap)), null);
-  const muted = document(clip("a"), clip("b"));
-  assert.equal(resolveGap(muted, captureGap(muted, gap)).transitionUnavailableReason, undefined);
-  assert.ok(add(muted, captureGap(muted, gap)));
+test("Full standalone sound permits an exact transition at either or both endpoints", () => {
+  for (const [left, right] of [["full", "mute"], ["mute", "full"], ["full", "full"], ["mute", "mute"]]) {
+    const d = document({ ...clip("a"), payload: { ...payload(), audioPolicy: left } },
+      { ...clip("b"), payload: { ...payload(), audioPolicy: right } });
+    const capture = captureGap(d, gap);
+    assert.equal(resolveGap(d, capture).canAdd, true);
+    assert.ok(add(d, capture));
+  }
 });

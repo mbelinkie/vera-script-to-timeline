@@ -26,6 +26,9 @@ IMAGE_MOTION_IDENTITIES = (STUDIO_21_1_1, STUDIO_21_2_0, STUDIO_21_2_1)
 EXPANDED_STILL_OTIO_IDENTITIES = (STUDIO_21_2_0, STUDIO_21_2_1)
 BAR_REMOVAL_IDENTITIES = (STUDIO_21_2_0, STUDIO_21_2_1)
 SOURCE_AUDIO_IDENTITIES = (STUDIO_21_2_0,)
+# (Studio identity, exact applied effect set followed by exact Full gain set).
+# Empty until Claude records the actual 24 fps mono sidecar native readback.
+SOURCE_AUDIO_24FPS_PROFILES: tuple[tuple[tuple[str, str], tuple[str, ...]], ...] = ()
 UPDATE_IN_PLACE_IDENTITIES = (STUDIO_21_1_1, STUDIO_21_2_0, STUDIO_21_2_1)
 RETIME_IDENTITIES = (STUDIO_21_2_0, STUDIO_21_2_1)
 

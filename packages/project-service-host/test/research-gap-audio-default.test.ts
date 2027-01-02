@@ -9,6 +9,7 @@ import { handleResearchMedia } from "../src/research-media-authoring.js";
 
 it.each([
   { mode: "fresh audio", policy: "full", status: 200 },
+  { mode: "fresh audio with transition", policy: "full", status: 200 },
   { mode: "verified no audio", policy: "mute", status: 200 },
   { mode: "legacy audio", policy: "mute", status: 200 },
   { mode: "unknown audio", policy: "mute", status: 422 },
@@ -32,6 +33,9 @@ it.each([
     if (mode === "legacy audio") document.activeDraft.blocks = [researchOccurrence(990100, false)];
     const row = document.activeDraft.blocks[0];
     if (row?.type !== "visual_only") throw Error("Expected clip");
+    if (mode === "fresh audio with transition") document.rowTransitions = [{ id: researchId(990300),
+      toRowId: row.id, effect: "Cross Dissolve", settings: { alignment: "right", durationFrames: 12 }, state: "active" }];
+    const savedTransitions = structuredClone(document.rowTransitions);
     const binding = { clipId: candidate.id, clipVersion: candidate.version, mediaReferenceId: researchId(990200),
       loggedStartFrame: 0, loggedEndFrame: 96 };
     const hash = "sha256:" + "a".repeat(64);
@@ -77,6 +81,7 @@ it.each([
       expect(head.document.activeDraft.blocks[0]).toMatchObject({ frameBinding: binding, payload: { audioPolicy: policy },
         visualOnlyTiming: { selectedSourceRange: { startFrame: 0, durationFrames: 96 } } });
       expect(head.document.activeDraft.blocks[0]).not.toHaveProperty("researchGapAudioDefaultPending");
+      expect(head.document.rowTransitions).toEqual(savedTransitions);
       expect((await post()).status).toBe(200);
       expect(writes()).toBe(1);
     } else {

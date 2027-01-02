@@ -658,6 +658,25 @@ describe("#677 ordinary row transitions", () => {
     expect(session.apply({ kind: "delete_rows", rowIds: [a.id] }).ok).toBe(true);
   });
 
+  it.each([["full", "mute"], ["mute", "full"], ["full", "full"], ["quiet", "full"]] as const)(
+    "saves an exact picture transition between standalone %s and %s clips, with Undo", (left, right) => {
+      const a = visualOnly(10000), b = visualOnly(20000);
+      a.payload.pictureKind = b.payload.pictureKind = "clip";
+      a.payload.audioPolicy = left;
+      b.payload.audioPolicy = right;
+      a.visualOnlyTiming.selectedSourceRange = b.visualOnlyTiming.selectedSourceRange = { startFrame: 24, durationFrames: 48 };
+      const initial = documentWith([a, b]);
+      const add = commandFor(a, b);
+      const session = transitionSession(initial);
+      const result = session.apply(add);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document.rowTransitions).toEqual([intentFor(add)]);
+      expect(result.document.activeDraft.blocks).toEqual(initial.activeDraft.blocks);
+      expect(session.undo().document.rowTransitions).toBeUndefined();
+      expect(session.redo().document.rowTransitions).toEqual([intentFor(add)]);
+      refuse(result.document, { ...add, transitionId: id(99002) }, "ROW_TRANSITION_PAIR_OCCUPIED");
+    });
+
   it("refuses unsupported clip-root shapes on either side", () => {
     const a = clipRow(10000), b = clipRow(20000);
     const still = clipRow(20000);

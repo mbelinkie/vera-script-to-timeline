@@ -57,14 +57,38 @@ describe("verified standalone clip sound", () => {
     expect(f.reduce(f.command, { row: f.row, audio: "audible" }, 1).ok).toBe(false);
   });
 
-  it.each(["active", "needs_review"] as const)("refuses enabling audio across a %s transition", state => {
-    const f = fixture();
-    f.document.rowTransitions = [{ id: researchId(920500), toRowId: f.row.id,
-      effect: "Cross Dissolve", settings: { alignment: "right", durationFrames: 24 }, state }];
-    const result = f.reduce(f.command, { row: f.row, audio: "audible" });
-    expect(result.ok).toBe(false);
-    expect(result.diagnostics[0]?.code).toBe("CLIP_SOUND_TRANSITION");
-    expect(result.document).toBe(f.document);
+  it.each(["active", "needs_review"] as const)("switches sound without changing a %s transition", state => {
+    for (const edge of ["opening", "incoming", "outgoing", "both"] as const) {
+      const f = fixture();
+      const before = researchOccurrence(920010), after = researchOccurrence(920300);
+      f.document.activeDraft.blocks = edge === "opening" || edge === "both" ? [f.row, after] : [before, f.row, after];
+      const transition = { effect: "Cross Dissolve" as const, settings: { alignment: "center", durationFrames: 12 }, state };
+      f.document.rowTransitions = [
+        ...(edge === "opening" || edge === "both" ? [{ ...transition, id: researchId(920500), toRowId: f.row.id, settings: { alignment: "right", durationFrames: 12 } }] :
+          edge === "incoming" ? [{ ...transition, id: researchId(920500), fromRowId: before.id, toRowId: f.row.id }] : []),
+        ...(edge === "outgoing" || edge === "both" ? [{ ...transition, id: researchId(920501), fromRowId: f.row.id, toRowId: after.id }] : []),
+      ];
+      const saved = structuredClone(f.document.rowTransitions);
+      for (const evidence of [undefined, { row: f.row, audio: "silent" as const },
+        { row: { ...f.row, version: f.row.version + 1 }, audio: "audible" as const }]) {
+        const refused = f.reduce(f.command, evidence);
+        expect(refused.ok).toBe(false);
+        expect(refused.document).toBe(f.document);
+      }
+      const result = f.reduce(f.command, { row: f.row, audio: "audible" });
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document.rowTransitions).toEqual(saved);
+      expect(result.document.activeDraft.blocks.find(row => row.id === f.row.id)).toMatchObject({
+        payload: { audioPolicy: "full" }, version: f.row.version + 1,
+      });
+      const mute = applyRowEditV2(result.document, 1, { ...f.command, expectedRowVersion: f.row.version + 1,
+        expectedPolicy: "full", policy: "mute" });
+      expect(mute.ok, JSON.stringify(mute.diagnostics)).toBe(true);
+      expect(mute.document.rowTransitions).toEqual(saved);
+      expect(mute.document.activeDraft.blocks.find(row => row.id === f.row.id)).toMatchObject({ payload: { audioPolicy: "mute" } });
+      expect(f.document.rowTransitions).toEqual(saved);
+      expect(f.row.payload.audioPolicy).toBe("mute");
+    }
   });
 
   it("allows Quiet only with exact authorized history", () => {

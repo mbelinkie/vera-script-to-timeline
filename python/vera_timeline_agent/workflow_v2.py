@@ -14,6 +14,7 @@ import os
 import platform
 import re
 import stat
+import wave
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
@@ -73,6 +74,7 @@ from .resolve_studio_versions import (
     OPENING_FADE_IDENTITIES,
     RESTRICTED_TRANSITION_IDENTITIES,
     ROW_AUDIO_IDENTITIES,
+    SOURCE_AUDIO_24FPS_PROFILES,
     SOURCE_AUDIO_IDENTITIES,
     STILL_WITH_MUSIC_IDENTITIES,
     STUDIO_21_2_1,
@@ -1696,6 +1698,251 @@ def _native_source_audio_profile_qualified(
     return True
 
 
+def _source_audio_24fps_candidate(
+    package: VerifiedPackageV2,
+    *,
+    existing_project: str | None,
+    native_otio: bool,
+    external_scripting: str | None,
+    qualified_route: object | None,
+) -> tuple[str, ...] | None:
+    """Check signed 24 fps geometry independently of native qualification.
+
+    Only the mono 48 kHz exact-frame profile is staged. A measured runtime
+    identity/effect/gain profile is still required before any Resolve writes.
+    """
+    manifest, view = package.manifest, package.view
+    if (
+        _frame_rate(view["timeline"]) != (24, 1)
+        or (
+            view["timeline"]["startFrame"],
+            view["timeline"]["width"],
+            view["timeline"]["height"],
+        )
+        != (0, 1920, 1080)
+        or existing_project is not None
+        or native_otio
+        or external_scripting != "Local"
+        or qualified_route is not QUALIFIED_CLI_ROUTE
+        or package.intro_outro
+        or any(
+            e.get("barRemoval", {}).get("decision") == "apply" for e in view["events"]
+        )
+        or any(
+            e["kind"] not in {"primary_visual", "narration", "source_audio"}
+            or e.get("pictureTreatment") is not None
+            for e in view["events"]
+        )
+        or any(s["kind"] not in {"video", "audio"} for s in view["sources"])
+        or any(
+            s["narrationAudio"]["channels"] != 1
+            for s in manifest["sources"]
+            if s.get("narrationAudio") is not None
+        )
+    ):
+        return None
+    plans = manifest.get("transitions", [])
+    if not plans and not package.swish_cut:
+        return None
+    applied = [p for p in plans if p["disposition"] == "apply"]
+    if any("outgoingEventId" not in p for p in applied):
+        return None
+    effects = tuple(
+        sorted(
+            {
+                "Edge Wipe"
+                if is_edge_wipe(p)
+                else "Swish"
+                if is_swish(p)
+                else "Cross Dissolve"
+                for p in applied
+            }
+        )
+    )
+    if not effects:
+        effects = ("Cut",)
+    if any(is_edge_wipe(p) for p in applied) and any(
+        not is_edge_wipe(p) for p in applied
+    ):
+        return None
+    sources = {s["id"]: s for s in view["sources"]}
+    bindings = {b["requirementKey"]: b for b in manifest["preparationBindings"]}
+    used_visuals: set[str] = set()
+    gains: set[str] = set()
+    try:
+        receipt = _read_package_json(
+            package.root, f"Builds/{manifest['buildId']}/package-verification.json"
+        )
+        for event in view["events"]:
+            if event["kind"] != "source_audio":
+                continue
+            original = event["v2Event"]
+            audio = original["audio"]
+            provenance = original["provenance"]
+            mapping = original["sourceTimeMapping"]
+            (stream,) = mapping["sourceFrameMap"]["sourceAudioStreamMappings"]
+            record_range = event["recordRange"]
+            source_range = event["sourceRange"]
+            source = sources[event["sourceId"]]
+            video = sources[provenance["sourceId"]]
+            if (
+                event["id"] != event["sourceId"]
+                or source["kind"] != "audio"
+                or not source["path"].endswith(".wav")
+                or video["kind"] != "video"
+                or provenance["deliveredSourceHash"] != video["contentHash"]
+                or original["trackRole"] != "source_audio"
+                or audio["audioPolicy"] != "full"
+                or audio["gainDb"] not in (0, -0.1)
+                or event["gainDb"] != audio["gainDb"]
+                or stream["sampleRate"] != 48000
+                or stream["streamIndex"] != audio["streamIndex"]
+                or stream["audioHash"] != audio["audioHash"]
+                or provenance["originalSourceHash"] != audio["audioHash"]
+                or any(
+                    provenance.get(k) is not None
+                    for k in ("sequenceId", "slotId", "overlayEventId")
+                )
+                or source_range["durationFrames"] != record_range["durationFrames"]
+            ):
+                return None
+            matches = [
+                e
+                for e in view["events"]
+                if e["kind"] == "primary_visual"
+                and e["sourceId"] == video["id"]
+                and e["recordRange"] == record_range
+                and e["sourceRange"]["durationFrames"] == record_range["durationFrames"]
+                and e["v2Event"]["trackRole"] == "primary_root"
+                and e["v2Event"]["sourceTimeMapping"] == mapping
+                and e["v2Event"]["preparationBindingHash"]
+                == original["preparationBindingHash"]
+                and all(
+                    e["v2Event"]["provenance"].get(k) == provenance.get(k)
+                    for k in (
+                        "blockId",
+                        "payloadId",
+                        "documentId",
+                        "sourceId",
+                        "sequenceId",
+                        "slotId",
+                        "overlayEventId",
+                        "deliveredSourceHash",
+                    )
+                )
+            ]
+            if len(matches) != 1 or matches[0]["id"] in used_visuals:
+                return None
+            used_visuals.add(matches[0]["id"])
+            records = [
+                (key, pin)
+                for key, pin in receipt["preparations"].items()
+                if pin["bindingHash"] == original["preparationBindingHash"]
+            ]
+            if len(records) != 1:
+                return None
+            key, pin = records[0]
+            prep_bytes = _read_regular(
+                _package_path(package.root, pin["path"], "source audio preparation"),
+                "source audio preparation",
+                max_bytes=128 * 1024 * 1024,
+            )
+            if pin["receiptHash"] != "sha256:" + _digest(prep_bytes):
+                return None
+            prep = _strict_object(prep_bytes, "source audio preparation")
+            binding = bindings[key]
+            sidecar = prep["audio"]
+            (probe,) = sidecar["probe"]["streams"]
+            if (
+                prep["binding"] != binding
+                or prep["requirementKey"] != key
+                or binding["mode"] != "verified_reuse"
+                or binding["originalSource"]["contentHash"]
+                != matches[0]["v2Event"]["provenance"]["originalSourceHash"]
+                or binding["timeMapping"] != mapping
+                or binding["verification"]["sourceAudio"]["status"] != "aligned"
+                or binding["verification"]["deliveredHash"] != video["contentHash"]
+                or sidecar["sourceAudioHash"] != audio["audioHash"]
+                or sidecar["contentHash"] != source["contentHash"]
+                or probe["codec_name"] != "pcm_s24le"
+                or str(probe["sample_rate"]) != "48000"
+                or probe["channels"] != 1
+            ):
+                return None
+            sample_start, sample_duration = _manifest_range(
+                audio["sampleRange"], "source audio samples"
+            )
+
+            # Independently derive both signed base starts from the preparation
+            # clock. Reused picture and trimmed WAV do not share a local origin.
+            def rational(value: Mapping[str, Any]) -> Fraction:
+                return Fraction(value["numerator"], value["denominator"])
+
+            frame_map = mapping["sourceFrameMap"]
+            request = binding["requestedRange"]
+            logical_time = rational(frame_map["loggedTimeAtPackageFrameZero"]) + (
+                Fraction(
+                    request["sourceInFrame"] - frame_map["packageFrameZeroLogicalFrame"]
+                )
+                / rational(mapping["sourceRate"])
+            )
+            video_start = (
+                rational(mapping["deliveredOrigin"])
+                + logical_time
+                - rational(mapping["sourceOrigin"])
+            ) * 24
+            if (
+                rational(mapping["sourceRate"]) != 24
+                or rational(mapping["deliveredRate"]) != 24
+                or rational(request["duration"]) * 24 != record_range["durationFrames"]
+                or video_start != matches[0]["sourceRange"]["startFrame"]
+                or (logical_time - rational(stream["loggedTimeAtPackageOrigin"]))
+                * 48000
+                != sample_start
+                or sidecar["channels"] != 1
+                or stream["probeHash"] != binding["originalSource"]["probeHash"]
+                or binding["verification"]["sourceAudio"]["sampleRate"] != 48000
+            ):
+                return None
+            with wave.open(
+                str(_package_path(package.root, source["path"], "source audio WAV")),
+                "rb",
+            ) as wav:
+                if (
+                    wav.getnchannels() != 1
+                    or wav.getsampwidth() != 3
+                    or wav.getframerate() != 48000
+                    or wav.getnframes() != sidecar["decodedSamples"]
+                ):
+                    return None
+            first = sidecar["resampledFirstSample"]
+            local_start = sample_start - first
+            if (
+                sample_start < sidecar["sourceFirstSample"]
+                or sample_start + sample_duration > sidecar["sourceExclusiveSample"]
+                or local_start != source_range["startFrame"] * 2000
+                or sample_duration != source_range["durationFrames"] * 2000
+                or local_start < 0
+                or local_start + sample_duration > sidecar["decodedSamples"]
+            ):
+                return None
+            gains.add(str(float(audio["gainDb"])))
+    except (
+        KeyError,
+        TypeError,
+        ValueError,
+        OSError,
+        AttributeError,
+        ZeroDivisionError,
+        wave.Error,
+        EOFError,
+    ):
+        return None
+    if not used_visuals:
+        return None
+    return (*effects, *sorted(gains))
+
+
 def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Derive required empty OTIO lanes for sparse V4/A5-A8 native imports."""
     tracks = [dict(track) for track in view["tracks"]]
@@ -2086,7 +2333,8 @@ def _bind_native_otio_media_to_host(
         audio_index = 0
         for track in list(tracks):
             if track["kind"] == "Audio":
-                # Match AppendToTimeline's stereo track and mono narration patch.
+                # Match the measured stereo track / mono narration patch;
+                # #2572 additionally requires a hash-bound mono WAV sidecar.
                 track["metadata"]["Resolve_OTIO"] = {
                     "Audio Type": "Stereo",
                     "Locked": False,
@@ -2907,6 +3155,62 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 discrepancies.append("edge-wipe-angle")
             self._verify_edge_wipe_audio(discrepancies)
 
+    def _check_24fps_source_audio(
+        self,
+        event: Mapping[str, Any],
+        item: Any,
+        *,
+        check_gain: bool,
+    ) -> None:
+        """Read the exact mono sidecar, not a clip with embedded or linked sound."""
+        track = next(t for t in self._v2_tracks if t["id"] == event["trackId"])
+        source = event["sourceRange"]
+        record = event["recordRange"]
+        start = source["startFrame"]
+        exclusive = start + source["durationFrames"]
+        expected_mapping = {
+            "embedded_audio_channels": 1,
+            "linked_audio": {},
+            "track_mapping": {"1": {"channel_idx": [1], "mute": False, "type": "mono"}},
+        }
+        try:
+            if (
+                track["kind"] != "audio"
+                or self.timeline.GetTrackSubType("audio", track["index"]) != "stereo"
+                or not self.timeline.GetIsTrackEnabled("audio", track["index"])
+                or item.GetType() == "transition"
+                or item.GetStart(False) != record["startFrame"]
+                or item.GetDuration(False) != record["durationFrames"]
+                or item.GetMediaPoolItem().GetMediaId()
+                != self.media_id_by_source[event["sourceId"]]
+                or item.GetSourceStartFrame() != start
+                or item.GetSourceEndFrame() != exclusive - 1
+                or not _audio_time_is_nearest_sample(
+                    item, "GetSourceStartTime", Fraction(start, 24)
+                )
+                or not _audio_time_is_nearest_sample(
+                    item, "GetSourceEndTime", Fraction(exclusive, 24)
+                )
+                or not _audio_speed_matches(item)
+                or json.loads(item.GetSourceAudioChannelMapping()) != expected_mapping
+                or item.GetFades() != {"FadeIn": 0, "FadeOut": 0}
+            ):
+                raise WorkflowV2Error(
+                    "24 fps source audio trim, routing or fades differ"
+                )
+            if check_gain:
+                props = item.GetProperties()
+                if (
+                    not isinstance(props, Mapping)
+                    or not _property_equal(props.get("AudioVolumeEnabled"), True)
+                    or not _property_equal(props.get("AudioVolume"), event["gainDb"])
+                ):
+                    raise WorkflowV2Error("24 fps source audio gain differs")
+        except WorkflowV2Error:
+            raise
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise WorkflowV2Error("24 fps source audio readback differs") from error
+
     def _verify_edge_wipe_audio(self, discrepancies: list[str]) -> None:
         expected = {
             "embedded_audio_channels": 1,
@@ -2981,7 +3285,25 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self._bind_imported_media(view)
         self._check_imported_items(view)
         for event in view["events"]:
-            if event["kind"] in _SOUND_KINDS:
+            if event["kind"] == "source_audio":
+                track = next(t for t in view["tracks"] if t["id"] == event["trackId"])
+                items = self.timeline.GetItemListInTrack(track["kind"], track["index"])
+                item = next(
+                    i
+                    for i in items
+                    if i.GetStart(False) == event["recordRange"]["startFrame"]
+                )
+                self._check_24fps_source_audio(event, item, check_gain=False)
+                properties = {
+                    "AudioVolumeEnabled": True,
+                    "AudioVolume": event["gainDb"],
+                }
+                self.assert_current_target()
+                if item.SetProperties(properties) is not True:
+                    raise WorkflowV2Error("Resolve refused imported source audio gain")
+                self._check_24fps_source_audio(event, item, check_gain=True)
+                self.expected_properties[event["id"]] = properties
+            elif event["kind"] in _SOUND_KINDS:
                 self._configure_native_music(event)
             elif event["kind"] in {"quote_box", "lower_third", "table"}:
                 track = next(
@@ -3051,6 +3373,9 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     "DynamicZoomEnabled": motion.get("mode") == "native_dynamic_zoom",
                     "Scaling": _native_otio_scaling(framing),
                 }
+            elif event["kind"] == "source_audio":
+                if event_id not in self.expected_properties:
+                    raise WorkflowV2Error("native source audio was not configured")
             elif event["kind"] in _SOUND_KINDS:
                 # _configure_native_music wrote and read back these exact
                 # values on the independently checked A5-A8 item above.
@@ -3578,6 +3903,11 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 for key, value in expected_properties.items()
             ):
                 raise WorkflowV2Error("Resolve did not retain v2 event properties")
+        if event["kind"] == "source_audio" and self._v2_timeline.get("frameRate") == {
+            "numerator": 24,
+            "denominator": 1,
+        }:
+            self._check_24fps_source_audio(event, item, check_gain=True)
         event_id = cast(str, event["id"])
         self.expected_events[event_id] = event
         self.expected_stamps[event_id] = custom_data
@@ -4121,6 +4451,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                         **observe_item_details(item),
                                     }
                                 )
+                        if event["kind"] == "source_audio" and is_24fps_source_clock:
+                            try:
+                                self._check_24fps_source_audio(
+                                    event, item, check_gain=True
+                                )
+                            except WorkflowV2Error:
+                                discrepancies.append("source-audio-24fps-readback")
                         expected_properties = self.expected_properties.get(event_id, {})
                         if expected_properties:
                             actual_properties = item.GetProperties()
@@ -5014,6 +5351,7 @@ def _require_studio_2121_build(
     bar_removal: bool,
     swish_only: bool,
     quote_background: bool = False,
+    source_audio_24fps_qualified: bool = False,
 ) -> None:
     """Keep 21.2.1 admission at the profiles exercised in #2334 and #2550."""
     if existing_project is not None or (
@@ -5037,6 +5375,24 @@ def _require_studio_2121_build(
         for source in manifest["sources"]
         if source.get("narrationAudio") is not None
     )
+    # #2572: only an independently measured, exact 24 fps source-audio
+    # candidate can extend the existing plain video/narration composition.
+    # Never strip source_audio from the actual delivery view or bypass the
+    # effect-specific guards (including the Edge Wipe import route).
+    if (
+        source_audio_24fps_qualified
+        and "source_audio" in kinds
+        and not bar_removal
+        and mono_narration
+        and _plain_video_timeline(
+            {
+                **view,
+                "events": [e for e in events if e["kind"] != "source_audio"],
+            }
+        )
+    ):
+        return
+
     # #2550 measured pictures, narration and quote boxes. A separate picture
     # overlay outside the effect intervals uses ordinary video placement.
     if (
@@ -5419,12 +5775,37 @@ def run_workflow_delivery_v2(
             # A Swish can't follow a whole-timeline import, so with one, or with an
             # Intro or Outro, music is placed the way narration is (#2559).
             native_otio = False
+        transition_plans = tuple(
+            cast(list[Mapping[str, Any]], manifest.get("transitions", []))
+        )
+        wipe_plans = [plan for plan in transition_plans if is_edge_wipe(plan)]
+        applied_wipes = [plan for plan in wipe_plans if plan["disposition"] == "apply"]
+        direct_transitions = [
+            plan
+            for plan in transition_plans
+            if not is_edge_wipe(plan) and plan["disposition"] == "apply"
+        ]
+        source_audio_24fps_profile = (
+            _source_audio_24fps_candidate(
+                package,
+                existing_project=existing_project,
+                native_otio=native_otio,
+                external_scripting=external_scripting,
+                qualified_route=qualified_route,
+            )
+            if has_source_audio
+            else None
+        )
+        source_audio_24fps_admitted = source_audio_24fps_profile is not None and any(
+            profile == source_audio_24fps_profile
+            for _, profile in SOURCE_AUDIO_24FPS_PROFILES
+        )
         source_audio_profile_qualified = _native_source_audio_profile_qualified(
             timeline,
             view,
             allow_fractional_native=allow_fractional_native,
             existing_project=existing_project,
-            native_otio=native_otio,
+            native_otio=native_otio or bool(applied_wipes),
         )
         result["sourceAudioPresent"] = has_source_audio
         result["sourceAudioNativeQualified"] = False
@@ -5432,9 +5813,11 @@ def run_workflow_delivery_v2(
             has_source_audio
             and action == "build"
             and not source_audio_profile_qualified
+            and not source_audio_24fps_admitted
         ):
             raise WorkflowV2Error(
-                "native source-audio requires a full 24000/1001 new-project pair"
+                "native source-audio requires a measured new-project pair; "
+                "24 fps transition source audio awaits native qualification"
             )
         # Every placed sound shares the music gates; A6-A8 have narrower ones too.
         has_music = any(event.get("kind") in _SOUND_KINDS for event in view["events"])
@@ -5481,29 +5864,30 @@ def run_workflow_delivery_v2(
             raise WorkflowV2Error(
                 "a picture treatment lacks a qualified native mapping"
             )
-        transition_plans = tuple(
-            cast(list[Mapping[str, Any]], manifest.get("transitions", []))
-        )
-        wipe_plans = [plan for plan in transition_plans if is_edge_wipe(plan)]
-        applied_wipes = [plan for plan in wipe_plans if plan["disposition"] == "apply"]
-        direct_transitions = [
-            plan
-            for plan in transition_plans
-            if not is_edge_wipe(plan) and plan["disposition"] == "apply"
-        ]
         wipe_incompatible = bool(applied_wipes) and (
             native_otio
             or has_bar_removal_candidate
             or bool(direct_transitions)
             or timeline["startFrame"] != 0
             or any(
-                event["kind"] not in {"primary_visual", "narration"}
+                event["kind"]
+                not in (
+                    {"primary_visual", "narration", "source_audio"}
+                    if source_audio_24fps_admitted
+                    else {"primary_visual", "narration"}
+                )
                 for event in view["events"]
             )
             or any(
                 source["kind"] not in {"video", "audio"} for source in view["sources"]
             )
-            or any(event["gainDb"] is not None for event in view["events"])
+            or any(
+                event["gainDb"] is not None
+                and not (
+                    source_audio_24fps_admitted and event["kind"] == "source_audio"
+                )
+                for event in view["events"]
+            )
             or any(
                 source["narrationAudio"]["channels"] != 1
                 for source in manifest["sources"]
@@ -5702,10 +6086,15 @@ def run_workflow_delivery_v2(
             result["sourceAudioNativeQualified"] = (
                 source_audio_profile_qualified
                 and connected_identity in SOURCE_AUDIO_IDENTITIES
+            ) or (
+                source_audio_24fps_profile is not None
+                and (connected_identity, source_audio_24fps_profile)
+                in SOURCE_AUDIO_24FPS_PROFILES
             )
             if action == "build" and not result["sourceAudioNativeQualified"]:
                 raise WorkflowV2Error(
-                    "native source-audio requires measured Studio 21.2.0 build 6"
+                    "native source-audio requires a measured Studio identity "
+                    "and exact route"
                 )
         if (
             native_otio
@@ -5838,6 +6227,11 @@ def run_workflow_delivery_v2(
                     bar_removal=has_bar_removal_candidate,
                     swish_only=swish_only,
                     quote_background=graphic_background is not None,
+                    source_audio_24fps_qualified=(
+                        source_audio_24fps_profile is not None
+                        and (connected_identity, source_audio_24fps_profile)
+                        in SOURCE_AUDIO_24FPS_PROFILES
+                    ),
                 )
             except WorkflowV2Error as error:
                 result["refusal"] = str(error)

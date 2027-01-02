@@ -30,11 +30,7 @@ export function gapBoundary(document, requested) {
       [intent.fromRowId, intent.toRowId].some(id => id === from.id || id === to.id)));
   // The Intro's row has no words, and still swishes out (#2558).
   const introRow = !!document.introOutro?.some(item => item.kind === "intro" && item.rowId === from.id);
-  const full = row => row.type === "visual_only" && transitionClipRow(row, "full");
-  const soundBlocked = !occupied && (full(from) || full(to)) &&
-    (introRow || transitionRow(from) || full(from)) && (transitionRow(to) || full(to));
   return { gap, from, to, saved: saved ?? null,
-    ...(soundBlocked ? { transitionUnavailableReason: "Switch this clip to No sound to add a transition." } : {}),
     // The Swish that came with the Intro (#2558). It is an ordinary transition, drawn as the Intro's own.
     introSwish: saved?.effect === "Swish" && introRow,
     canAdd: !occupied && (introRow || transitionRow(from)) && transitionRow(to) };
