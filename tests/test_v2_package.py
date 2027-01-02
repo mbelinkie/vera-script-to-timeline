@@ -3692,14 +3692,17 @@ def test_picture_transition_package_trims_generated_pcm_handles(tmp_path: Path) 
     template = json.loads(
         (
             Path(__file__).parent
-            / "data/authoring_v2/issue_173/compiler/selected-clip-ntsc.manifest.golden.json"
+            / "data/authoring_v2/issue_173/compiler"
+            / "selected-clip-ntsc.manifest.golden.json"
         ).read_text()
     )
     event = next(item for item in template["events"] if item["kind"] == "source_audio")
     event["audio"]["sampleRange"] = {"startFrame": 48000, "endFrame": 240000}
     event["audio"]["audioHash"] = inspection.audio_hash
     event["recordRange"] = {"startFrame": 96, "endFrame": 192}
-    stream = event["sourceTimeMapping"]["sourceFrameMap"]["sourceAudioStreamMappings"][0]
+    stream = event["sourceTimeMapping"]["sourceFrameMap"]["sourceAudioStreamMappings"][
+        0
+    ]
     stream.update({"sampleRate": 48000, "audioHash": inspection.audio_hash})
     with wave.open(str(source.audio_path), "rb") as original:
         original.setpos(48000)
@@ -3735,21 +3738,38 @@ def test_picture_transition_package_trims_generated_pcm_handles(tmp_path: Path) 
         )
         event_id = event["eventId"]
         artifact = _InputArtifact(
-            f"event:{event_id}", attempt / "audio.wav",
-            f"Media/Resolved/{event_id}.wav", audio["contentHash"], "audio"
+            f"event:{event_id}",
+            attempt / "audio.wav",
+            f"Media/Resolved/{event_id}.wav",
+            audio["contentHash"],
+            "audio",
         )
         manifest = {
             "timeline": {
                 "frameRate": {"numerator": 24, "denominator": 1},
-                "startFrame": 0, "durationFrames": 192,
+                "startFrame": 0,
+                "durationFrames": 192,
             },
-            "tracks": [{"id": event["trackId"], "index": 1,
-                        "kind": "audio", "name": "Source audio"}],
-            "sources": [], "events": [event], "composition": {},
+            "tracks": [
+                {
+                    "id": event["trackId"],
+                    "index": 1,
+                    "kind": "audio",
+                    "name": "Source audio",
+                }
+            ],
+            "sources": [],
+            "events": [event],
+            "composition": {},
         }
         view = _delivery_view(
-            manifest, {}, {prep.requirement_key: prep}, {artifact.key: artifact},
-            document={}, report={}, validate=False,
+            manifest,
+            {},
+            {prep.requirement_key: prep},
+            {artifact.key: artifact},
+            document={},
+            report={},
+            validate=False,
         )
         native = view["events"][0]["sourceRange"]
         assert native == {"startFrame": pre, "durationFrames": 96}
