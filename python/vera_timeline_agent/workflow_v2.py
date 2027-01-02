@@ -1714,6 +1714,12 @@ def _source_audio_24fps_candidate(
     manifest, view = package.manifest, package.view
     if (
         _frame_rate(view["timeline"]) != (24, 1)
+        or (
+            view["timeline"]["startFrame"],
+            view["timeline"]["width"],
+            view["timeline"]["height"],
+        )
+        != (0, 1920, 1080)
         or existing_project is not None
         or native_otio
         or external_scripting != "Local"
@@ -1724,7 +1730,14 @@ def _source_audio_24fps_candidate(
         )
         or any(
             e["kind"] not in {"primary_visual", "narration", "source_audio"}
+            or e.get("pictureTreatment") is not None
             for e in view["events"]
+        )
+        or any(s["kind"] not in {"video", "audio"} for s in view["sources"])
+        or any(
+            s["narrationAudio"]["channels"] != 1
+            for s in manifest["sources"]
+            if s.get("narrationAudio") is not None
         )
     ):
         return None
@@ -1843,6 +1856,9 @@ def _source_audio_24fps_candidate(
             if (
                 prep["binding"] != binding
                 or prep["requirementKey"] != key
+                or binding["mode"] != "verified_reuse"
+                or binding["originalSource"]["contentHash"]
+                != matches[0]["v2Event"]["provenance"]["originalSourceHash"]
                 or binding["timeMapping"] != mapping
                 or binding["verification"]["sourceAudio"]["status"] != "aligned"
                 or binding["verification"]["deliveredHash"] != video["contentHash"]
@@ -2317,7 +2333,8 @@ def _bind_native_otio_media_to_host(
         audio_index = 0
         for track in list(tracks):
             if track["kind"] == "Audio":
-                # Match AppendToTimeline's stereo track and mono narration patch.
+                # Match the measured stereo track / mono narration patch;
+                # #2572 additionally requires a hash-bound mono WAV sidecar.
                 track["metadata"]["Resolve_OTIO"] = {
                     "Audio Type": "Stereo",
                     "Locked": False,
@@ -3189,6 +3206,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     or not _property_equal(props.get("AudioVolume"), event["gainDb"])
                 ):
                     raise WorkflowV2Error("24 fps source audio gain differs")
+        except WorkflowV2Error:
+            raise
         except (AttributeError, KeyError, TypeError, ValueError) as error:
             raise WorkflowV2Error("24 fps source audio readback differs") from error
 
@@ -5332,6 +5351,7 @@ def _require_studio_2121_build(
     bar_removal: bool,
     swish_only: bool,
     quote_background: bool = False,
+    source_audio_24fps_qualified: bool = False,
 ) -> None:
     """Keep 21.2.1 admission at the profiles exercised in #2334 and #2550."""
     if existing_project is not None or (
@@ -5355,6 +5375,24 @@ def _require_studio_2121_build(
         for source in manifest["sources"]
         if source.get("narrationAudio") is not None
     )
+    # #2572: only an independently measured, exact 24 fps source-audio
+    # candidate can extend the existing plain video/narration composition.
+    # Never strip source_audio from the actual delivery view or bypass the
+    # effect-specific guards (including the Edge Wipe import route).
+    if (
+        source_audio_24fps_qualified
+        and "source_audio" in kinds
+        and not bar_removal
+        and mono_narration
+        and _plain_video_timeline(
+            {
+                **view,
+                "events": [e for e in events if e["kind"] != "source_audio"],
+            }
+        )
+    ):
+        return
+
     # #2550 measured pictures, narration and quote boxes. A separate picture
     # overlay outside the effect intervals uses ordinary video placement.
     if (
@@ -6189,6 +6227,11 @@ def run_workflow_delivery_v2(
                     bar_removal=has_bar_removal_candidate,
                     swish_only=swish_only,
                     quote_background=graphic_background is not None,
+                    source_audio_24fps_qualified=(
+                        source_audio_24fps_profile is not None
+                        and (connected_identity, source_audio_24fps_profile)
+                        in SOURCE_AUDIO_24FPS_PROFILES
+                    ),
                 )
             except WorkflowV2Error as error:
                 result["refusal"] = str(error)

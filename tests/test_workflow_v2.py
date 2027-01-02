@@ -7495,7 +7495,7 @@ def test_issue2572_signed_candidate_and_route(
     result, adapter = run(("21.2.0", "6"))
     assert not result["verified"] and "create_project" not in adapter.calls
     result, adapter = run(identity)
-    assert result["verified"], result
+    assert result["verified"], json.dumps(result, indent=2)
     if effect == "Edge Wipe":
         assert adapter.calls.count("import_verified_otio") == 1
         assert "place_event" not in adapter.calls
