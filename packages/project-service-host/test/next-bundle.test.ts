@@ -41,6 +41,8 @@ it("lists content-named files the front door passes on, each served to be kept",
     const response = await get(path);
     expect(response.status, path).toBe(200);
     expect(response.headers.get("cache-control"), path).toBe(forever);
+    // A browser may decline to keep a very large file, and would then fetch it at every start.
+    expect((await response.clone().arrayBuffer()).byteLength, path).toBeLessThan(5_000_000);
     expect(response.headers.get("content-security-policy"), path).toContain("script-src 'self'");
     expect(response.headers.get("x-content-type-options"), path).toBe("nosniff");
     expect(response.headers.get("cross-origin-resource-policy"), path).toBe("same-origin");
@@ -85,7 +87,8 @@ it("rewrites the project page to load the named files, with its loading message"
 it("joins the exact stylesheet texts, and keeps worker and generated-module addresses", async () => {
   const path = built.files.find(file => file.startsWith("/next/styles."))!;
   const payload = built.named.get(path)!.body;
-  const sheets = JSON.parse(JSON.parse(payload.slice("export default JSON.parse(".length, -");\n".length)) as string) as Record<string, string>;
+  const module = await import("data:text/javascript;base64," + Buffer.from(payload).toString("base64")) as { default: Record<string, string> };
+  const sheets = module.default;
   expect(Object.keys(sheets)).toEqual(expect.arrayContaining(["dfz-body-row.generated.css", "z20-row.generated.css"]));
   for (const [name, css] of Object.entries(sheets)) expect(css, name).toBe(await readFile(new URL(name, source), "utf8"));
   const scripts = [...built.named].filter(([name]) => name.endsWith(".js") && name !== path).map(([, file]) => file.body).join("\n");

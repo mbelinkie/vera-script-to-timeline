@@ -5,6 +5,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
+import { gzipSync } from "node:zlib";
 import { build, type Plugin } from "esbuild";
 import { INTER_FACES, createInterFaceCache } from "./next-font.js";
 import { readPublicFile, regionIndex } from "./next-assets.js";
@@ -121,7 +122,11 @@ export async function buildNextBundle(rootAsset: RootAsset,
     // As the browser's response.text() reads it.
     base[name] = new TextDecoder().decode(body);
   }
-  const payload = `export default JSON.parse(${JSON.stringify(JSON.stringify(base))});\n`;
+  // These repeat themselves: about 15 MB as text, more than a browser may keep, and 0.5 MB packed.
+  // Packed here, not by Content-Encoding, which Research's front door does not pass on.
+  const packed = gzipSync(JSON.stringify(base), { level: 9 }).toString("base64");
+  const payload = `const packed = Uint8Array.from(atob("${packed}"), part => part.charCodeAt(0));\n` +
+    'export default await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).json();\n';
   const payloadPath = `/next/styles.${digest(payload)}.js`;
   named.set(payloadPath, { body: payload, type: JS });
 
