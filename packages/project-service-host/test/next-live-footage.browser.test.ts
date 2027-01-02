@@ -1188,9 +1188,16 @@ it("binds verified footage for both people", async () => {
   });
 }, 120_000);
 
-it("#2569/#2570 changes verified standalone sound for two signed-in writers without undoing the other writer's words", async () => {
+it.each([false, true])("#2569/#2570/#2572 changes verified standalone sound for two signed-in writers (saved transition: %s)", async (withTransition) => {
   await footage(true, async ({ h, rows, open, errors }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const transition = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.rowTransitions ?? [];
+    const original = await transition();
+    expect(original).toHaveLength(withTransition ? 1 : 0);
+    if (withTransition) {
+      const gap = a.locator(`[data-z20-gap-from="${rows[1]!}"][data-z20-gap-to="${rows[2]!}"]`);
+      await gap.locator("[data-z20-transition-id]").waitFor();
+    }
     const selector = `[data-z31-footage][data-z31-placement="${rows[1]}"]`;
     const sound = (page: Page) => page.locator(selector).locator("[data-z31-sound]").innerText();
     const trigger = (page: Page) => page.locator(selector).locator("[data-vmore]");
@@ -1207,25 +1214,32 @@ it("#2569/#2570 changes verified standalone sound for two signed-in writers with
     expect(await policy()).toBe("full");
     await choose(a, "No sound");
     await expect.poll(policy, { timeout: 20_000 }).toBe("mute");
+    expect(await transition()).toEqual(original);
     await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("No sound");
     // Change the clip back while another signed-in writer edits a different row.
     await caret(b, rows[0]!, 0);
     await Promise.all([choose(a, "Full sound"), b.keyboard.type("Oh ")]);
     await expect.poll(policy, { timeout: 30_000 }).toBe("full");
+    expect(await transition()).toEqual(original);
     await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("Full sound");
     await expect.poll(async () => (await savedTexts(h))[0], { timeout: 20_000 }).toMatch(/^Oh /u);
     await a.locator("[data-undo]").click();
     await expect.poll(policy, { timeout: 30_000 }).toBe("mute");
+    expect(await transition()).toEqual(original);
     await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("No sound");
     await expect.poll(async () => (await savedTexts(h))[0], { timeout: 20_000 }).toMatch(/^Oh /u);
     await a.keyboard.press("ControlOrMeta+Shift+z");
     await expect.poll(policy, { timeout: 30_000 }).toBe("full");
     await b.reload();
     await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("Full sound");
+    expect(await transition()).toEqual(original);
     const viewer = await open("viewer");
     await expect.poll(() => sound(viewer), { timeout: 20_000 }).toBe("Full sound");
     expect(await trigger(viewer).count()).toBe(0);
     expect(errors).toEqual([]);
+  }, quoteText, false, document => {
+    if (withTransition) document.rowTransitions = [{ id: randomUUID(), fromRowId: document.activeDraft.blocks[1]!.id,
+      toRowId: document.activeDraft.blocks[2]!.id, effect: "Swish", settings: { durationFrames: 16, alignment: "center" }, state: "active" }];
   });
 }, 180_000);
 
