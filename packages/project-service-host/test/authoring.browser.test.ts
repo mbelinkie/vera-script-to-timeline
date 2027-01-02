@@ -9566,6 +9566,8 @@ describe("browser authoring over the local project service", () => {
         seeded.document.rowAudioSpans = [long, over];
         await saveDocumentFixture(page, projectId, seeded.document);
         await page.goto(`${origin}/next/?project=${projectId}`);
+        // Measured once loading is over: the Library's arrival draws the script again.
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
         const spine = (id: string) => page.locator(`[data-z23-part="spine"][data-z23-bed="${id}"]`);
         await expect.poll(() => spine(over.id).count()).toBe(1);
         // r11: `right: 2 + rail * 12`, a 2 px rail with 5 px of padding on each side.

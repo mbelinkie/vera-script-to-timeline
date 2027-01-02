@@ -1,5 +1,5 @@
 import { soundOwner } from "./z31-footage-model.js";
-import { gapRow, pendingGapRow, pendingWordsClip, wordsClip } from "./gap-clip-preparation.js";
+import { gapRow, pendingGapRow, pendingWordsClip, preparedFrom, preparedWordsVisuals, wordsClip } from "./gap-clip-preparation.js";
 import { normalizeResearchStillPage } from "../research-still-panel.js";
 // DF-50 (#1157): typing and Undo on /next/. The same local-mode write path the
 // classic editor uses (browser/app.js applyBrowserCommand, saveDocument, undo):
@@ -1054,7 +1054,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // still match, including the sound policy, placement and source range.
       const restoredSound = researchHistory && row.frameBinding && currentRow?.version > row.version &&
         same({ ...currentRow, version: row.version }, row);
-      if (!same(currentRow, row) && !restoredSound)
+      // Undo stops a preparation still under way, but the host may have saved it already, or
+      // save it while this Undo is on its way. That row is still this person's own placement.
+      const prepared = researchHistory && preparedFrom(row, currentRow, same);
+      if (!same(currentRow, row) && !restoredSound && !prepared)
         return { ...refuse("The " + name + " row changed or was removed."), incompatible: true };
       blocks.splice(index, 1);
     } else {
@@ -1100,7 +1103,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // Undo and Redo of a clip placed on words, saved through the host: the binding
   // replaces the row's visuals in the shared script, so the page's own step
   // would no longer reach them. Only that row's visuals change here.
-  const visualsContent = visuals => JSON.stringify(visuals ?? null, (key, value) => key === "version" ? undefined : value);
+  const visualsContent = visuals => JSON.parse(JSON.stringify(visuals ?? null,
+    (key, value) => key === "version" ? undefined : value));
   async function replayResearchWords(direction, history) {
     let result;
     for (let attempt = 0; attempt < savedAttempts; attempt++) {
@@ -1108,7 +1112,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!at || !read().writable) return refuse("The script must be saved and editable to change the footage.");
       const row = at.document.activeDraft.blocks.find(block => block.id === history.rowId);
       const [expected, desired] = direction === "undo" ? [history.after, history.before] : [history.before, history.after];
-      if (!row || visualsContent(row.primaryVisualSequence) !== visualsContent(expected))
+      const current = visualsContent(row?.primaryVisualSequence);
+      // Undo stops a preparation still under way, but the host may have saved it already.
+      const prepared = direction === "undo" &&
+        preparedWordsVisuals(expected, row?.primaryVisualSequence, history.payloadId);
+      if (!row || !same(current, visualsContent(expected)) && !(prepared && same(current, visualsContent(prepared))))
         return { ...refuse("The footage row changed or was removed."), incompatible: true };
       const changed = { ...row, version: row.version + 1, primaryVisualSequence: desired };
       if (desired === undefined) delete changed.primaryVisualSequence;
@@ -2129,14 +2137,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   async function localBinding(basis, owner, focus, automatic = null) {
     if (!await acknowledged() || basis.document !== document || basis.revision !== revision || basis.digest !== digest ||
         automatic && !currentGap(automatic, document))
-      return refuse("The saved script changed. Reopen this footage.");
+      // A preparation nobody asked for stays quiet when it cannot finish.
+      return automatic ? { ok: false } : refuse("The saved script changed. Reopen this footage.");
     trustedPending = true; changed();
     const unconfirmed = async () => {
       if (automatic && !disposed) {
         try {
           const head = await readPresenterHead();
           if (head?.revision === revision && head.digest === digest && same(head.document, document))
-            return refuse("Binding was not confirmed.");
+            return { ok: false };
         } catch { /* unknown saved state still needs protection */ }
       }
       return refuse("Binding could not be confirmed. Reload the saved script.", true);
@@ -2148,8 +2157,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       }, automatic?.controller.signal, 125_000);
       if (disposed) return { ok: false };
       if (!response.ok) {
-        if (automatic && response.status >= 500) return await unconfirmed();
-        return refuse("Binding was not confirmed.", ![400, 401, 403, 404, 422, ...(automatic ? [409] : [])].includes(response.status));
+        if (automatic) return response.status >= 500 || response.status === 408 ? await unconfirmed() : { ok: false };
+        return refuse("Binding was not confirmed.", ![400, 401, 403, 404, 422].includes(response.status));
       }
       const receipt = await response.json();
       if (receipt.bound && receipt.revision === revision && receipt.digest === digest) return { ok: !automatic };
@@ -2695,16 +2704,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     /** A clip on words that was never prepared is prepared when it is opened. */
     prepareFootage({ payloadId }) {
+      // Opening the clip again is another try.
+      if (gapBindings.get(payloadId)?.status === "failed") gapBindings.delete(payloadId);
       return read().writable ? prepareWords(latest(), payloadId) : undefined;
     },
     bindFootage(basis, owner, focus) {
       const automatic = gapBindings.get(owner.clipRowId ?? owner.payloadId);
-      if (automatic?.status === "pending" && currentGap(automatic, latest())) return automatic.promise;
-      return run(async () => {
+      const pressed = () => run(async () => {
         group = null;
         if (live) return liveBinding(basis, owner);
         return localBinding(basis, owner, focus);
       });
+      // A press joins a preparation under way. If that one fails, the press tries itself and says why.
+      return automatic?.status === "pending" && currentGap(automatic, latest())
+        ? automatic.promise.then(result => result.ok ? result : pressed()) : pressed();
     },
     trim(basis, command, focus, onRetryAcknowledged) {
       return run(async () => {
@@ -4058,7 +4071,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (saved.stale && await refreshPresenterHead().catch(() => null)) throw scriptMoved;
           if (!saved.ok) return saved;
           const history = pendingRow ? { row: structuredClone(pendingRow), task: null } : { task: null,
-            rowId: use.rowId, after: structuredClone(pendingWords.row.primaryVisualSequence),
+            rowId: use.rowId, payloadId: pendingWords.payload.payloadId, after: structuredClone(pendingWords.row.primaryVisualSequence),
             before: structuredClone(before.activeDraft.blocks.find(row => row.id === use.rowId).primaryVisualSequence) };
           const prepared = () => pendingRow ? prepareGap(latest(), use, history)
             : prepareWords(latest(), use.placementId, history);

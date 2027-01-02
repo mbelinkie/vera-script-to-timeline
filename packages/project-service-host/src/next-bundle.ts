@@ -29,8 +29,6 @@ export type RootAsset = (path: string) => URL | undefined;
 const ORIGIN = "http://next.invalid";
 const JS = "text/javascript; charset=utf-8";
 const CSS = "text/css; charset=utf-8";
-// Written by a route, not read from a file: the page keeps importing these by address.
-const DYNAMIC = new Set(["/collaboration-client.js", "/ev24-lower-third-schema.js", "/ev24-table-schema.js"]);
 const NEXT_FILE = /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(?:js|css))$/u;
 // The weights the header and script draw first; without them their words are invisible.
 const FIRST_PAINT = ["Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Bold"];
@@ -44,9 +42,16 @@ const digest = (...parts: (string | Uint8Array)[]): string => {
   return hash.digest("hex").slice(0, 16);
 };
 
-export async function buildNextBundle(rootAsset: RootAsset,
+/** `written` holds the modules the host writes rather than reads from a file, by address. */
+export async function buildNextBundle(rootAsset: RootAsset, written: Readonly<Record<string, string>>,
   directory = new URL("../browser/next/", import.meta.url)): Promise<NextBundle> {
   if (!(await lstat(fileURLToPath(directory))).isDirectory()) throw new Error("Not a page directory");
+  const named = new Map<string, { body: string; type: string }>();
+  const writtenPaths = new Map(Object.entries(written).map(([path, body]) => {
+    const name = `/next/${basename(path, ".js")}.${digest(body)}.js`;
+    named.set(name, { body, type: JS });
+    return [path, name];
+  }));
   let workerPath = "";
   const text = async (path: string): Promise<string> => {
     if (path === "/next/regions-index.js") return regionIndex(directory);
@@ -68,7 +73,8 @@ export async function buildNextBundle(rootAsset: RootAsset,
         if (!/^(?:\/|\.\.?\/)/u.test(path)) throw new Error("Not a page address: " + path);
         const url = new URL(path, ORIGIN + (importer.startsWith("/") ? importer : "/"));
         if (url.origin !== ORIGIN || url.search || url.hash) throw new Error("Not a page address: " + path);
-        return DYNAMIC.has(url.pathname) ? { path: url.pathname, external: true } :
+        const own = writtenPaths.get(url.pathname);
+        return own ? { path: own, external: true } :
           { path: url.pathname, namespace: "vera-page" };
       });
       builder.onLoad({ filter: /./, namespace: "vera-page" }, async ({ path }) => ({
@@ -87,9 +93,12 @@ export async function buildNextBundle(rootAsset: RootAsset,
   const worker = await join(WORKER, "worker");
   if (worker.length !== 1) throw new Error("The spelling checker's script was not built");
   workerPath = "/next/" + basename(worker[0]!.path);
-  const named = new Map<string, { body: string; type: string }>();
-  for (const output of await join("/next/app.js", "bundle")) named.set("/next/" + basename(output.path), { body: output.text, type: JS });
-  const scripts = [...named.keys()];
+  const scripts: string[] = [];
+  for (const output of await join("/next/app.js", "bundle")) {
+    const path = "/next/" + basename(output.path);
+    named.set(path, { body: output.text, type: JS });
+    scripts.push(path);
+  }
   const entry = scripts.find(path => path.startsWith("/next/bundle."));
   if (!entry) throw new Error("The page script was not built");
   named.set(workerPath, { body: worker[0]!.text, type: JS });
@@ -158,7 +167,8 @@ export async function buildNextBundle(rootAsset: RootAsset,
   const html = index.replace(STYLESHEET, "").replace(SCRIPT, head.join("\n  "))
     .replace('data-next-files="/next/"',
       `data-next-files="/next/" data-next-styles="${payloadPath}" data-next-style-version="${stamp}"`);
-  return { html, named, stamp, styles, files: [entry, ...scripts.filter(path => path !== entry), payloadPath, pagePath, ...preloads, workerPath] };
+  return { html, named, stamp, styles, files: [entry, ...scripts.filter(path => path !== entry), payloadPath, pagePath, ...preloads, workerPath,
+    ...writtenPaths.values()] };
 }
 
 async function publicText(file: URL): Promise<string> {

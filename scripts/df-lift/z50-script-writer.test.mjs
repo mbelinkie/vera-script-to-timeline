@@ -3364,7 +3364,9 @@ test("#2569 gap retry recognizes its own saved receipt after a lost reply, witho
   assert.equal(f.getHead().document.activeDraft.blocks.filter(row => row.id === f.rowId).length, 1);
 });
 
-test("#2594 a clip placed on words saves its frame range and stays one Undo", async () => {
+for (const refused of [false, true])
+test(refused ? "#2594 a preparation that cannot finish says nothing; opening or pressing tries again"
+  : "#2594 a clip placed on words saves its frame range and stays one Undo", async () => {
   const f = dragFixture();
   const payloadId = dragId(131), slotId = dragId(133), mediaReferenceId = dragId(132);
   let head = { document: f.document, revision: 4, digest: "sha256:" + "4".repeat(64) };
@@ -3395,6 +3397,7 @@ test("#2594 a clip placed on words saves its frame range and stays one Undo", as
       if (init.method === "GET") return response(head);
       assert.equal(path, "/authoring/research-media");
       binds.push(body);
+      if (refused) return response({ error: "research_media_unavailable" }, 422);
       const next = structuredClone(head.document), slot = next.activeDraft.blocks[1].primaryVisualSequence.slots[0];
       slot.payload = { ...slot.payload, pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId },
         frameBinding: { clipId: f.item.clipId, clipVersion: f.item.clipVersion, mediaReferenceId },
@@ -3407,7 +3410,18 @@ test("#2594 a clip placed on words saves its frame range and stays one Undo", as
     expectedSequenceVersion: 7, startTokenId: dragId(12), endTokenId: dragId(22) });
   const placed = await w.drag({ ...f.copy, target });
   assert.equal(placed.ok, true, w.read().message);
-  assert.equal((await placed.preparation).ok, true);
+  assert.equal((await placed.preparation).ok, !refused);
+  if (refused) {
+    assert.equal(w.read().message, "");
+    assert.equal(w.read().save, "saved");
+    assert.equal(w.read().document.activeDraft.blocks[1].primaryVisualSequence.slots[0].payload.pictureKind, "unresolved_visual");
+    assert.equal((await w.prepareFootage({ payloadId })).ok, false);
+    assert.equal(binds.length, 2);
+    assert.equal(w.read().message, "");
+    assert.equal((await w.bindFootage(w.read(), { payloadId })).ok, false);
+    assert.ok(w.read().message);
+    return;
+  }
   assert.deepEqual(binds.map(({ payloadId, action }) => ({ payloadId, action })), [{ payloadId, action: "bind" }]);
   const slot = () => w.read().document.activeDraft.blocks[1].primaryVisualSequence.slots[0];
   assert.equal(slot()?.payload.selectedSourceRange.durationFrames, 48);

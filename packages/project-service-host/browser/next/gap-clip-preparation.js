@@ -21,6 +21,20 @@ export function pendingGapRow(script, rowId) {
     ? row : null;
 }
 
+// Whether `row` is `pending` exactly as the host's own preparation saves it (research-media-authoring.ts
+// `attach`), with nothing changed since: a later sound, trim or other edit differs in its version or range.
+export function preparedFrom(pending, row, same) {
+  const binding = row?.frameBinding, audioPolicy = row?.payload?.audioPolicy;
+  if (!pending?.researchGapAudioDefaultPending || !binding || !["full", "mute"].includes(audioPolicy) ||
+      binding.clipId !== pending.researchClip.clipId || binding.clipVersion !== pending.researchClip.clipVersion) return false;
+  const { researchGapAudioDefaultPending: _consumed, ...kept } = pending;
+  return same(row, { ...kept, version: pending.version + 1, frameBinding: binding,
+    payload: { ...pending.payload, audioPolicy, pictureKind: "clip",
+      source: { kind: "media_reference", mediaReferenceId: binding.mediaReferenceId } },
+    visualOnlyTiming: { ...pending.visualOnlyTiming,
+      selectedSourceRange: { startFrame: 0, durationFrames: binding.loggedEndFrame } } });
+}
+
 /** The one clip on narration words with this slot or payload id. */
 export function wordsClip(script, id) {
   const found = (script?.activeDraft?.blocks ?? []).flatMap(row => row.type !== "narration" ? [] :
@@ -36,6 +50,17 @@ export function pendingWordsClip(script, id) {
   return payload?.researchClip && !("transcriptEvidence" in payload.researchClip) && !payload.frameBinding &&
     payload.source?.kind === "unresolved_visual" &&
     !script.stashGroups?.some(group => group.rowIds.includes(found.row.id)) ? found : null;
+}
+
+// The words' visuals `pending` as the host saves them once it has bound this clip, or null.
+export function preparedWordsVisuals(pending, current, payloadId) {
+  const binding = current?.slots?.find(slot => slot.payload?.payloadId === payloadId)?.payload.frameBinding;
+  if (!binding || !pending) return null;
+  return { ...pending, slots: pending.slots.map(slot => slot.payload?.payloadId !== payloadId ? slot : { ...slot,
+    payload: { ...slot.payload, frameBinding: binding, pictureKind: "clip",
+      source: { kind: "media_reference", mediaReferenceId: binding.mediaReferenceId },
+      selectedSourceRange: { startFrame: 0, durationFrames: binding.loggedEndFrame },
+      sourceUsage: { sourceInFrame: 0 } } }) };
 }
 
 // Never put a preparation card over a different payload or a playable picture.

@@ -16,6 +16,8 @@ const get = async (path: string) => (await host.handle(new Request(origin + path
 const pageFile = /^\/next\/(?:[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*\.(?:js|css)|fonts\/[A-Za-z-]+\.ttf|saira-extra-condensed-semibold\.ttf|youtube-logo\.svg)$/u;
 const forever = "private, max-age=31536000, immutable";
 const entry = "f0703a65-5e23-578d-b195-7ba6d5643394";
+const written = Object.fromEntries(["collaboration-client", "ev24-lower-third-schema", "ev24-table-schema"]
+  .map(name => [`/${name}.js`, "export default 1;\n"]));
 let built: NextBundle;
 
 beforeAll(async () => {
@@ -84,7 +86,7 @@ it("rewrites the project page to load the named files, with its loading message"
   expect(bare).toContain('data-state="idle"');
 });
 
-it("joins the exact stylesheet texts, and keeps worker and generated-module addresses", async () => {
+it("joins the exact stylesheet texts, and names the worker and the modules the host writes", async () => {
   const path = built.files.find(file => file.startsWith("/next/styles."))!;
   const payload = built.named.get(path)!.body;
   const module = await import("data:text/javascript;base64," + Buffer.from(payload).toString("base64")) as { default: Record<string, string> };
@@ -94,8 +96,14 @@ it("joins the exact stylesheet texts, and keeps worker and generated-module addr
   const scripts = [...built.named].filter(([name]) => name.endsWith(".js") && name !== path).map(([, file]) => file.body).join("\n");
   expect(scripts).toContain(JSON.stringify(built.files.find(file => file.startsWith("/next/worker."))));
   expect(scripts).not.toContain("./spellcheck-worker.js");
-  expect(scripts).toContain('import("/collaboration-client.js")');
-  expect(scripts).toContain('import("/ev24-table-schema.js")');
+  for (const name of ["collaboration-client", "ev24-lower-third-schema", "ev24-table-schema"]) {
+    const own = built.files.find(file => file.startsWith(`/next/${name}.`))!;
+    expect(scripts).toContain(`import("${own}")`);
+    expect(scripts).not.toContain(`"/${name}.js"`);
+  }
+  // The same modules, still at their plain addresses for a page that loads separate files.
+  const table = built.files.find(file => file.startsWith("/next/ev24-table-schema."))!;
+  expect(await (await get(table)).text()).toBe(await (await get("/ev24-table-schema.js")).text());
 });
 
 it("gives changed page files new names", async () => {
@@ -104,8 +112,8 @@ it("gives changed page files new names", async () => {
     await cp(fileURLToPath(source), temp, { recursive: true });
     await appendFile(join(temp, "app.js"), "\nglobalThis.veraSynthetic = 1;\n");
     await appendFile(join(temp, "z20-row.generated.css"), "\n.vera-synthetic { color: red; }\n");
-    const changed = await buildNextBundle(nextRootAsset, pathToFileURL(temp + "/"));
-    for (const stem of ["/next/bundle.", "/next/styles."]) {
+    const changed = await buildNextBundle(nextRootAsset, { ...written, "/ev24-table-schema.js": "export default 2;\n" }, pathToFileURL(temp + "/"));
+    for (const stem of ["/next/bundle.", "/next/styles.", "/next/ev24-table-schema."]) {
       expect(changed.files.find(path => path.startsWith(stem))).not.toBe(built.files.find(path => path.startsWith(stem)));
     }
     expect(changed.stamp).not.toBe(built.stamp);
@@ -113,7 +121,7 @@ it("gives changed page files new names", async () => {
 }, 60_000);
 
 it("serves the separate files when they cannot be joined", async () => {
-  await expect(buildNextBundle(() => undefined)).rejects.toThrow();
+  await expect(buildNextBundle(() => undefined, written)).rejects.toThrow();
   const none = Promise.resolve(undefined);
   const serve = async (path: string) => (await serveNextAsset(new Request(origin + path), source, undefined, none))!;
   expect(await (await serve("/next/bundle-files.js")).text()).toBe("[]");

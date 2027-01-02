@@ -60,6 +60,7 @@ import { authorizedResearchClip, prepareResearchReplacement } from "./research-c
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { hostNextBundle, isProjectEntry, serveNextAsset } from "./next-assets.js";
+import { collaborationClient } from "./collaboration-client.js";
 import { buildNextBundle } from "./next-bundle.js";
 import { createScriptPreviewHttp, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
 import { handlePreview, isPreviewRoute, type ScriptSpeech } from "./preview-authoring.js";
@@ -159,10 +160,49 @@ export function nextRootAsset(path: string): URL | undefined {
   return asset && new URL(`../browser/${asset[0]}`, import.meta.url);
 }
 
+const lowerThirdSchemaModule = (): string => {
+  try { ev24AutomaticText ??= readEv24AutomaticText(); } catch { /* Resolve remains responsible for automatic text. */ }
+  const schema = { revision: EV24_SETTING_HASH, minimumFrames: EV24_MINIMUM_FRAMES,
+    values: scriptDocumentSchema.$defs.LowerThirdValuesV2, automatic: ev24AutomaticText };
+  return `export default ${JSON.stringify(schema)};\n`;
+};
+const tableSchemaModule = (): string => {
+  const defs = scriptDocumentSchema.$defs;
+  const schema = {
+    revision: EV24_TABLE_SETTING_HASH,
+    values: {
+      ...defs.TableValuesV2,
+      // Keep the value schema independently compilable, including highlightWord.
+      $defs: {
+        WordInpointAnchor: defs.WordInpointAnchor,
+        EntityId: defs.EntityId,
+        EntityVersion: defs.EntityVersion,
+        PositiveSafeInteger: defs.PositiveSafeInteger,
+      },
+    },
+    defaults: EV24_TABLE_DEFAULTS,
+    limits: {
+      single: { maxColumns: EV24_TABLE_LIMITS.single.maxColumns, maxRows: EV24_TABLE_LIMITS.single.maxBodyRows },
+      twoGroups: {
+        minColumns: EV24_TABLE_LIMITS.two_groups.minColumns,
+        maxColumns: EV24_TABLE_LIMITS.two_groups.maxColumns,
+        maxRows: EV24_TABLE_LIMITS.two_groups.maxBodyRows,
+      },
+    },
+  };
+  return `export default ${JSON.stringify(schema)};\n`;
+};
+/** Page modules written here rather than read from a file, by address. */
+const SCHEMA_MODULES: ReadonlyMap<string, () => string> = new Map([
+  ["/ev24-lower-third-schema.js", lowerThirdSchemaModule], ["/ev24-table-schema.js", tableSchemaModule]]);
+
 /** Join the page's files, once per process. The host commands call this at start, so the first
  * visitor does not wait; a host that tests or review tools build serves the separate files. */
 export function startNextBundle(): void {
-  void hostNextBundle(() => buildNextBundle(nextRootAsset));
+  void hostNextBundle(async () => buildNextBundle(nextRootAsset, {
+    "/collaboration-client.js": await collaborationClient(),
+    ...Object.fromEntries([...SCHEMA_MODULES].map(([path, body]) => [path, body()])),
+  }));
 }
 
 /** Page files read from the checkout. They use no account, API or database, so
@@ -1396,39 +1436,9 @@ export function createAuthoringHandler(
   }
   const handle = async (request: Request, researchMedia = defaultResearchMedia): Promise<Response | undefined> => {
     const url = new URL(request.url);
-    if (request.method === "GET" && url.pathname === "/ev24-lower-third-schema.js") {
-      try { ev24AutomaticText ??= readEv24AutomaticText(); } catch { /* Resolve remains responsible for automatic text. */ }
-      const schema = { revision: EV24_SETTING_HASH, minimumFrames: EV24_MINIMUM_FRAMES,
-        values: scriptDocumentSchema.$defs.LowerThirdValuesV2, automatic: ev24AutomaticText };
-      return new Response(`export default ${JSON.stringify(schema)};\n`, {
-        headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
-      });
-    }
-    if (request.method === "GET" && url.pathname === "/ev24-table-schema.js") {
-      const defs = scriptDocumentSchema.$defs;
-      const schema = {
-        revision: EV24_TABLE_SETTING_HASH,
-        values: {
-          ...defs.TableValuesV2,
-          // Keep the value schema independently compilable, including highlightWord.
-          $defs: {
-            WordInpointAnchor: defs.WordInpointAnchor,
-            EntityId: defs.EntityId,
-            EntityVersion: defs.EntityVersion,
-            PositiveSafeInteger: defs.PositiveSafeInteger,
-          },
-        },
-        defaults: EV24_TABLE_DEFAULTS,
-        limits: {
-          single: { maxColumns: EV24_TABLE_LIMITS.single.maxColumns, maxRows: EV24_TABLE_LIMITS.single.maxBodyRows },
-          twoGroups: {
-            minColumns: EV24_TABLE_LIMITS.two_groups.minColumns,
-            maxColumns: EV24_TABLE_LIMITS.two_groups.maxColumns,
-            maxRows: EV24_TABLE_LIMITS.two_groups.maxBodyRows,
-          },
-        },
-      };
-      return new Response(`export default ${JSON.stringify(schema)};\n`, {
+    const schemaModule = request.method === "GET" ? SCHEMA_MODULES.get(url.pathname) : undefined;
+    if (schemaModule) {
+      return new Response(schemaModule(), {
         headers: { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff" },
       });
     }
