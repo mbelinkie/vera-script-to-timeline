@@ -408,6 +408,9 @@ async function finishInitialLibrary(load, read, accessAtOpen) {
     accessAtOpen.admissionGeneration === admissionGeneration &&
     accessAtOpen.csrfToken === requestHeaders?.["X-VERA-CSRF"];
   load.library = { ...(current && catalog), libraryPending: false };
+  // The Library's cards can need styles the page doesn't have yet. Read them while the script stays
+  // up: a redraw clears it first, and would leave the page blank for the wait. A failure is the redraw's to report.
+  await runtime.prepareView({ ...savedProject, ...load.library }, params).catch(() => {});
   while (activeLoad === load && load.library) {
     if (!await redrawView()) await new Promise(resolve => setTimeout(resolve, 40));
   }

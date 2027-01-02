@@ -1,4 +1,4 @@
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { createAuthoringHandler } from "../src/authoring.js";
 
@@ -36,12 +36,20 @@ async function loading(reducedMotion: "reduce" | "no-preference") {
   }));
   return { context, tab, read };
 }
+/** How far the logo and words together sit from the middle of the window, across and down, in whole pixels. */
+const offCentre = (tab: Page) => tab.locator("#next-status").evaluate(status => {
+  const words = document.createRange();
+  words.selectNodeContents(status);
+  const { left, right, top, bottom } = words.getBoundingClientRect();
+  return [(left + right - innerWidth) / 2, (top + bottom - innerHeight) / 2].map(off => Math.abs(Math.round(off)));
+});
 const research = { fill: "#c49b50", d: "M4 8H15L27 40H16Z" };
 const authoring = { fill: "#76a5dc", d: "M33 8H44L32 40H29.5L25.25 28.67Z" };
 
 it("shows the logo while a project loads, its two sides taking turns", async () => {
   const { context, tab, read } = await loading("no-preference");
   const state = await read();
+  expect(await offCentre(tab)).toEqual([0, 0]);
   expect(state.logoShown).toBe(true);
   expect(state.sides).toEqual([
     { ...research, animationName: "vera-loading", animationDelay: "0s" },
@@ -79,6 +87,7 @@ it("serves the loading message in the project page itself, before its script run
   await tab.goto(page);
   expect(await tab.locator("#next-status").textContent()).toBe("Loading project…");
   expect(await tab.locator("#next-status .vera-logo").isVisible()).toBe(true);
+  expect(await offCentre(tab)).toEqual([0, 0]);
   // The bundled Inter hides its words until it arrives; the message must not wait for it.
   expect(await tab.locator("#next-status").evaluate(status => getComputedStyle(status).fontFamily)).not.toContain("Inter");
   await context.close();

@@ -114,6 +114,26 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
   } finally { await rm(root, { recursive: true, force: true }); }
 }
 
+it("keeps the script on screen while the Library arrives (#2605)", async () => {
+  await footage(true, async ({ open }) => {
+    const page = await open("editor", "", tab => tab.addInitScript(() => {
+      const seen = { shown: 0, lost: 0 };
+      Object.assign(window, { veraSeen: seen });
+      const sample = () => {
+        const script = !!document.querySelector("#z20-script [data-prose]");
+        if (script) seen.shown += 1;
+        else if (seen.shown) seen.lost += 1;
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }));
+    await page.getByText(quoteText).first().waitFor();
+    const seen = await page.evaluate(() => (window as unknown as { veraSeen: { shown: number; lost: number } }).veraSeen);
+    expect(seen.shown).toBeGreaterThan(0);
+    expect(seen.lost).toBe(0);
+  });
+}, 90_000);
+
 it("opens the exact additional wordless logged footage by click and keyboard without editing its range (#2246)", async () => {
   await footage(true, async ({ h, open }) => {
     const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
