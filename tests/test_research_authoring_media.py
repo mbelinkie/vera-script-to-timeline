@@ -925,9 +925,11 @@ def test_library_segment_refuses_changed_or_cancelled_private_copy(
 
 @pytest.mark.parametrize(("bounded", "threads"), [(False, "4"), (True, "1")])
 def test_preview_encodes_with_the_fast_preset(bounded: bool, threads: str) -> None:
-    geometry = SimpleNamespace(
-        rate=Fraction(25),
+    geometry = binder.CutGeometry(
+        content_hash="sha256:" + "a" * 64,
+        manifest_hash="sha256:" + "b" * 64,
         frame_count=100,
+        rate=Fraction(25),
         audio_origin=None,
         sample_rate=None,
         pts_origin=Fraction(0),
