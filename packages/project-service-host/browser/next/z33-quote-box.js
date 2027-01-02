@@ -3,7 +3,8 @@
 // changes: the narration and the saved quote in the Library stay as they are.
 import { canEditAuthoring, scriptPageRole } from "./authoring-role.js";
 import { setGraphicNote } from "./z33-graphics.js";
-import { FIELDS, changedWords, labelOf, placedBox, quoteBoxBasis } from "./z33-quote-box-action.js";
+import { FIELDS, changedWords, labelOf, placedBox, quoteBoxBasis, quotePageTarget } from "./z33-quote-box-action.js";
+import { openPageFraming } from "./z32-page-capture.js";
 import { graphicBackgroundControls } from "./z33-graphic-background-controls.js";
 import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
@@ -162,11 +163,60 @@ function createSession(document) {
 
   const toggle = card => { if (open?.basis.eventId === card.getAttribute("data-z33-card")) close(); else show(card); };
 
+  // A separate, native button leaves the card's existing text editor and menu
+  // activation alone. Resolve again on activation in case the writer's head moved.
+  function mountFraming(card) {
+    const rowId = card.closest("[data-rowid]")?.getAttribute("data-rowid");
+    const eventId = card.getAttribute("data-z33-card");
+    const target = () => quotePageTarget(liveDocument(), rowId, eventId);
+    const initial = quotePageTarget(ctx.savedProject.head.document, rowId, eventId);
+    const controls = document.createElement("div");
+    controls.className = "z32-page-capture";
+    controls.setAttribute("data-z33-page-framing", "");
+    if (initial) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "z32-page-primary";
+      button.textContent = "Cues and framing";
+      button.setAttribute("aria-label", "Cues and framing for quote background");
+      const status = document.createElement("span");
+      status.setAttribute("role", "status");
+      button.addEventListener("click", async event => {
+        event.stopPropagation();
+        if (!ctx.edits.writable) return;
+        const stillTarget = () => {
+          const now = target();
+          return !!now && now.occurrenceId === initial.occurrenceId && now.payloadId === initial.payloadId && now.pin === initial.pin;
+        };
+        const page = [...script().querySelectorAll("[data-z32-occurrence]")].find(node =>
+          node.getAttribute("data-z32-row") === initial.rowId &&
+          node.getAttribute("data-z32-occurrence") === initial.occurrenceId &&
+          node.getAttribute("data-z32-payload") === initial.payloadId);
+        status.textContent = "";
+        if (!page || !stillTarget() || !await openPageFraming(page, stillTarget, button)) {
+          status.textContent = "Could not open Cues and framing. Reopen the quote or its background page card.";
+        }
+      });
+      // The card's key handler must not treat a button key as card activation.
+      button.addEventListener("keydown", event => event.stopPropagation());
+      controls.append(button, status);
+    } else {
+      controls.textContent = "No saved page behind this quote box. Use Add a page on the background Web Capture card. If needed, first change the background picture card’s type to Web Capture.";
+    }
+    card.append(controls);
+    return () => controls.remove();
+  }
+
   function mount(next) {
     ctx = next;
     carried = false;
     const root = script();
-    for (const card of root.querySelectorAll("[data-z33-quote]")) setGraphicNote(card, null);
+    const framing = [];
+    for (const card of root.querySelectorAll("[data-z33-quote]")) {
+      setGraphicNote(card, null);
+      framing.push(mountFraming(card));
+    }
+    const removeFraming = () => framing.forEach(remove => remove());
     const click = event => {
       const card = event.target.closest("[data-z33-quote]");
       if (card && !event.target.closest("[data-z33-quote-editor],button")) toggle(card);
@@ -183,8 +233,11 @@ function createSession(document) {
     };
     root.addEventListener("click", click);
     root.addEventListener("keydown", keydown);
-    ctx.defer(ctx.edits.subscribe(() => { if (!ctx.edits.writable) close(false); }));
+    ctx.defer(ctx.edits.subscribe(() => {
+      if (!ctx.edits.writable) { removeFraming(); close(false); }
+    }));
     ctx.defer(() => {
+      removeFraming();
       root.removeEventListener("click", click);
       root.removeEventListener("keydown", keydown);
       if (!carried) close(false);

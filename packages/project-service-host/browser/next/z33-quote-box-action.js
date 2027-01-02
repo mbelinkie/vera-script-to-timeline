@@ -28,3 +28,23 @@ export function quoteBoxRequest(document, { basis, field, was, value } = {}) {
   return { rowId: basis.rowId, expectedRowVersion: found.row.version, overlayId: basis.eventId,
     expectedOverlayVersion: found.event.version, edit: { [field]: value } };
 }
+
+// The quote explicitly names its background payload. Never guess from card order,
+// overlapping words, another quote, or the row's first page.
+export function quotePageTarget(document, rowId, eventId) {
+  const found = placedBox(document, rowId, eventId);
+  const payloadId = found?.event.quoteBox.backgroundPayloadId;
+  if (!payloadId) return null;
+  const slots = found.row.primaryVisualSequence?.slots?.filter(slot =>
+    slot.kind === "content" && slot.payload?.payloadId === payloadId) ?? [];
+  if (slots.length !== 1) return null;
+  const { id: occurrenceId, payload } = slots[0];
+  const source = payload.source;
+  if (payload.pictureKind !== "capture") return null;
+  const pin = source?.kind === "capture_revision" && source.identity
+    ? [source.captureId, source.revisionId, source.identity.rasterDigest]
+    : source?.kind === "research_page_revision"
+      ? [source.captureId, source.revisionHash, source.rasterDigest] : null;
+  if (!pin?.every(value => typeof value === "string" && value.length)) return null;
+  return { rowId, occurrenceId, payloadId, pin: JSON.stringify(pin) };
+}
