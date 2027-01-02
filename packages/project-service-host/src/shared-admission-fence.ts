@@ -179,7 +179,8 @@ function permittedBoundary(
  * same lock: seven per web request made pages time out, and the once-a-second
  * background pass kept the worker from ever getting a turn. It only matters
  * after a power cut, which ends every request and piece of background work
- * anyway. The gate itself, startup and the broker keep theirs. */
+ * anyway. The gate itself, startup and the broker keep theirs. The limit is
+ * RS#1326: 95% of session checks under 0.3 s on the Mac, none over 1 s. */
 const mustFlush = (boundary: AdmissionBoundary) =>
   boundary === "startup" || boundary === "broker";
 async function privateDirectory(path: string) {
