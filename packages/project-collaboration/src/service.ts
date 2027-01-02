@@ -28,7 +28,7 @@ import * as Y from "yjs";
 import { captureLiveCommentAnchor, commentDocument } from "./comment-selection.js";
 
 import {
-  applyRootChange, characterKey, discardRepeatedJoin, prepareJoinCopies, findDraftRowText, lostAppendAnchor, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, checkRowRemovals, upgradeRows,
+  applyRootChange, characterKey, discardRepeatedJoin, prepareJoinCopies, findDraftRowText, lostAppendAnchor, splitConflictsWithAccepted, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, checkRowRemovals, upgradeRows,
   type JsonObject,
 } from "./tree.js";
 
@@ -597,7 +597,7 @@ export class ProjectCollaborationService {
     let decoded: ReturnType<typeof Y.decodeUpdate>;
     try {
       decoded = Y.decodeUpdate(update);
-      if (lostAppendAnchor(room.doc, decoded)) throw new CollaborationError("update_refused");
+      if (lostAppendAnchor(room.doc, decoded) || splitConflictsWithAccepted(room.doc, decoded)) throw new CollaborationError("update_refused");
       unguardedWriters = checkRowRemovals(room.doc, decoded);
       const { structs, ds } = decoded;
       deleted = ds;

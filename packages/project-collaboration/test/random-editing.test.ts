@@ -323,6 +323,89 @@ it.each(joinOverlaps)("#2524 repeated Join: online=%s, edited writer first=%s, r
   } finally { a.destroy(); b.destroy(); await h.hub.close(); }
 }, 20_000);
 
+// A saved peer continuation changes the last origin before the split.
+it.each([[false, false], [true, false], [false, true], [true, true]] as const)(
+  "#2524 split: earlier split=%s, append accepted first=%s", async (earlier, appendFirst) => {
+    const h = await harness(["red blue green", "untouched row"]);
+    const drafts: RetainedRestoreDraft[][] = [[], []];
+    const store = (index: number) => ({
+      load: () => drafts[index]!, save: (draft: RetainedRestoreDraft) => { drafts[index]!.push(structuredClone(draft)); },
+    });
+    const a = new CollaborationClient({ restoreDraftStore: store(0) });
+    const b = new CollaborationClient({ restoreDraftStore: store(1) });
+    a.doc.clientID = 100; b.doc.clientID = 200;
+    const [first, untouched] = h.rowIds as [string, string];
+    const source = earlier ? randomUUID() : first;
+    const tail = randomUUID();
+    const prefix = earlier ? [{ id: first, text: "red" }] : [];
+    const original = earlier ? "blue green" : "red blue green";
+    const rest = [{ id: untouched, text: "untouched row" }];
+    try {
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      const lb = await link(h.hub, h.projectId, h.editor, b);
+      await settle(la, lb);
+      if (earlier) {
+        applyCommand(b, { kind: "split_row", rowId: first, newRowId: source,
+          at: { beforeTokenId: rows(b)[0]!.tokens[1]!.id } });
+        await settle(la, lb);
+      }
+      la.drop();
+      editRow(a, source, text => text + " ALICE");
+      checkWords(documentOf(a), [...prefix, { id: source, text: original + " ALICE" }, ...rest], "offline");
+      editRow(b, source, text => text + " BOB");
+      await settle(lb);
+      const held: Uint8Array[] = [];
+      const send = lb.connection.receive.bind(lb.connection);
+      const hold = appendFirst ? vi.spyOn(lb.connection, "receive").mockImplementation(bytes => {
+        if (decodeMessage(bytes)?.type === "clientUpdate") held.push(bytes);
+        else send(bytes);
+      }) : undefined;
+      applyCommand(b, { kind: "split_row", rowId: source, newRowId: tail,
+        at: { beforeTokenId: rows(b).find(row => row.id === source)!.tokens[1]!.id } });
+      const split = [...prefix, { id: source, text: earlier ? "blue" : "red" },
+        { id: tail, text: earlier ? "green BOB" : "blue green BOB" }, ...rest];
+      checkWords(documentOf(b), split, "local split");
+      await settle(lb);
+      const again = await link(h.hub, h.projectId, h.owner, a);
+      await settle(again, lb);
+      if (hold) {
+        expect(held.length).toBeGreaterThan(0);
+        hold.mockRestore();
+        held.forEach(send);
+        await settle(again, lb);
+      }
+      // Refusal deliberately closes the old connection and reloads accepted
+      // state, as the browser reconnect loop does.
+      const refusedWriter = appendFirst ? b : a;
+      expect(refusedWriter.updateRefusals).toBe(1);
+      await settle(await link(h.hub, h.projectId, appendFirst ? h.editor : h.owner, refusedWriter));
+      const acceptedText = rows(a).find(row => row.id === source)!.text;
+      if (appendFirst) expect([original + " ALICE BOB", original + " BOB ALICE"]).toContain(acceptedText);
+      const accepted = appendFirst ? [...prefix, { id: source, text: acceptedText }, ...rest] : split;
+      const refused = appendFirst ? 1 : 0;
+      const local = appendFirst ? split : [...prefix, { id: source, text: original + " ALICE" }, ...rest];
+      for (const writer of [a, b]) {
+        checkWords(documentOf(writer), accepted, "accepted writer");
+        expect(writer.state).toBe("synced");
+      }
+      expect(drafts[refused]).toHaveLength(1);
+      expect(drafts[1 - refused]).toHaveLength(0);
+      expect(drafts[refused]![0]!.reason).toBe("update_refused");
+      checkWords(drafts[refused]![0]!.root.document as unknown as ScriptDocumentV2, local, "complete refused draft");
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      checkWords((await h.documents.getDocument(h.projectId, h.viewer)).document, accepted, "stored");
+      await h.hub.close(true);
+      const restarted = server(h.db);
+      const reader = new CollaborationClient({ restoreDraftStore: store(refused) });
+      try {
+        await settle(await link(restarted.hub, h.projectId, h.viewer, reader));
+        checkWords(documentOf(reader), accepted, "restarted reader");
+        expect(reader.retainedRestoreDrafts).toHaveLength(1);
+        checkWords(reader.retainedRestoreDrafts[0]!.root.document as unknown as ScriptDocumentV2, local, "reloaded copy");
+      } finally { reader.destroy(); await restarted.hub.close(); }
+    } finally { a.destroy(); b.destroy(); await h.hub.close(); }
+  }, 20_000);
+
 it("#2524 preserves a backspace accepted in a separate frame before the other Join", async () => {
   const h = await harness(["red blue green", "gray gold"]);
   const a = new CollaborationClient({ undoCaptureMs: 0 }), b = new CollaborationClient({ undoCaptureMs: 0 });

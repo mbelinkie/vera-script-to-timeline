@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
 import {
-  applyRootChange, characterKey, findDraftRowText, prepareJoinCopies, positionBetween, readRoot, sameJson, seedRoot, upgradeRows, type JsonObject,
+  applyRootChange, characterKey, findDraftRowText, lostAppendAnchor, splitConflictsWithAccepted, prepareJoinCopies, positionBetween, readRoot, sameJson, seedRoot, upgradeRows, type JsonObject,
 } from "../src/tree.js";
 import { scriptFor } from "./helpers.js";
 
@@ -147,6 +147,60 @@ describe("#2524 Join copy identities", () => {
     const candidate = copy(head);
     expect(() => applyJoinUpdate(candidate, early)).toThrow("Continuation of a discarded Join would move");
     expect(narration(head, 0).text).toBe("first row\nsecond paragrap");
+  });
+});
+
+describe("#2524 split generation identities", () => {
+  function splitAt(doc: Y.Doc, index: number) {
+    const before = readRoot(doc), script = draft(doc);
+    const row = narration(doc, 0);
+    const result = applyRowEditV2(script, script.rowEditRevision ?? 0,
+      { kind: "split_row", rowId: row.id, newRowId: randomUUID(), at: { beforeTokenId: row.tokens[index]!.id } });
+    expect(result.ok).toBe(true);
+    doc.transact(() => applyRootChange(doc, before, { ...before, document: result.document as unknown as JsonObject }));
+  }
+
+  it("covers the earlier terminal origin, not just the peer's new end, in both directions", () => {
+    const base = shared(scriptFor(randomUUID(), ["same same end"]));
+    const alice = copy(base), bob = copy(base);
+    const state = Y.encodeStateVector(base);
+    edit(alice, next => { (next.activeDraft.blocks[1] as NarrationBlockV2).text += " ALICE"; });
+    edit(bob, next => { (next.activeDraft.blocks[1] as NarrationBlockV2).text += " BOB"; });
+    const bobAppend = Y.encodeStateAsUpdate(bob, state);
+    Y.applyUpdate(base, bobAppend);
+    const beforeSplit = Y.encodeStateVector(base);
+    const oldOrigin = characterKey(findDraftRowText(base, narration(base, 0).id)!, "same same end".length - 1);
+    const headIds = Array.from({ length: 4 }, (_, i) => characterKey(findDraftRowText(base, narration(base, 0).id)!, i));
+    splitAt(bob, 1);
+    const splitBytes = Y.encodeStateAsUpdate(bob, beforeSplit);
+    const appendBytes = Y.encodeStateAsUpdate(alice, state);
+    const split = Y.decodeUpdate(splitBytes), append = Y.decodeUpdate(appendBytes);
+    expect(bob.getMap("vera-splits").has(oldOrigin!)).toBe(false);
+    expect(lostAppendAnchor(alice, append, split)).toBe(true);
+    const splitFirst = copy(base);
+    Y.applyUpdate(splitFirst, splitBytes);
+    expect(lostAppendAnchor(splitFirst, append)).toBe(true);
+    expect(Array.from({ length: 4 }, (_, i) => characterKey(findDraftRowText(splitFirst, narration(base, 0).id)!, i))).toEqual(headIds);
+    Y.applyUpdate(base, appendBytes);
+    expect(splitConflictsWithAccepted(base, split)).toBe(true);
+    expect(narration(base, 0).text).toMatch(/^same same end (ALICE BOB|BOB ALICE)$/u);
+  });
+
+  it("allows deliberate typing after a known split, but not a later unseen generation on the same origin", () => {
+    const base = shared(scriptFor(randomUUID(), ["one two three four"]));
+    splitAt(base, 2);
+    const alice = copy(base), bob = copy(base);
+    const state = Y.encodeStateVector(base);
+    edit(alice, next => { (next.activeDraft.blocks[1] as NarrationBlockV2).text += " ALICE"; });
+    const append = Y.decodeUpdate(Y.encodeStateAsUpdate(alice, state));
+    expect(alice.getMap("vera-after-split").size).toBe(1);
+    expect(alice.getMap("vera-append-basis").size).toBe(1);
+    expect(lostAppendAnchor(base, append)).toBe(false);
+    edit(bob, next => { (next.activeDraft.blocks[1] as NarrationBlockV2).text += " BOB"; });
+    splitAt(bob, 1);
+    const splitBytes = Y.encodeStateAsUpdate(bob, state);
+    expect(lostAppendAnchor(alice, append, Y.decodeUpdate(splitBytes))).toBe(true);
+    expect(lostAppendAnchor(bob, append)).toBe(true);
   });
 });
 

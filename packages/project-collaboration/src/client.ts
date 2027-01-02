@@ -5,7 +5,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, lostAppendAnchor, overlappingJoin, readRoot, ROOT_KEY, undoRemovalRow, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, lostAppendAnchor, splitConflictsWithAccepted, overlappingJoin, readRoot, ROOT_KEY, undoRemovalRow, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -298,7 +298,9 @@ export class CollaborationClient {
    * checkpoint was restored since: those edits have no place in this document.
    */
   adopt({ update, restoreRevision }: { update: Uint8Array; restoreRevision: number }): boolean {
-    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision || lostAppendAnchor(this.doc, Y.decodeUpdate(update))) return false;
+    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision) return false;
+    const decoded = Y.decodeUpdate(update);
+    if (lostAppendAnchor(this.doc, decoded) || splitConflictsWithAccepted(this.doc, decoded)) return false;
     Y.applyUpdate(this.doc, update, this.earlierOrigin);
     return true;
   }
@@ -488,17 +490,19 @@ export class CollaborationClient {
           }
           return;
         }
-        if (incoming.ds.clients.size && incoming.structs.some(item => item instanceof Y.Item && (item.parent as unknown) === "vera-splits")) {
-          if (pending && lostAppendAnchor(this.doc, Y.decodeUpdate(pending.update), incoming)) {
-            // Keep typing on the original line until the server decides. A
-            // refusal must retain even keys typed while its reply was in flight.
-            this.deferredConflict = message.update;
-            return;
-          } else if (!this.handshaken && this.batch.some(update => lostAppendAnchor(this.doc, Y.decodeUpdate(update), incoming))) {
+        if (pendingUpdates.some(update => {
+          const local = Y.decodeUpdate(update);
+          return lostAppendAnchor(this.doc, local, incoming) ||
+            lostAppendAnchor(this.doc, incoming, local, true);
+        })) {
+          // Keep the original writer's version, including later keys, until
+          // the host decides which of the two conflicting updates was first.
+          if (this.handshaken) this.deferredConflict = message.update;
+          else {
             this.retainRestoreDraft("update_refused");
             this.notify();
-            return;
           }
+          return;
         }
       }
       Y.applyUpdate(this.doc, message.update, REMOTE);

@@ -523,27 +523,81 @@ export function findDraftRowText(doc: Y.Doc, rowId: string, field: "text" | "tit
   return text instanceof Y.Text ? text : undefined;
 }
 
+const SPLIT_GENERATIONS = "vera-split-generations";
+const APPEND_BASIS = "vera-append-basis";
+interface SplitRange { client: number; clock: number; length: number }
+interface SplitGeneration { row: string; text: string; basis: Uint8Array; ranges: SplitRange[] }
+
+function splitGeneration(value: unknown): SplitGeneration | undefined {
+  if (!isObject(value) || typeof value.row !== "string" || typeof value.text !== "string" ||
+      !clockId(value.text) || !(value.basis instanceof Uint8Array) || !Array.isArray(value.ranges)) return;
+  const ranges: SplitRange[] = [];
+  for (const range of value.ranges as unknown[]) {
+    if (!isObject(range) || typeof range.client !== "number" || typeof range.clock !== "number" ||
+        typeof range.length !== "number" || !Number.isSafeInteger(range.client) || range.client < 0 ||
+        !Number.isSafeInteger(range.clock) || range.clock < 0 || !Number.isSafeInteger(range.length) ||
+        range.length <= 0 || !Number.isSafeInteger(range.clock + range.length)) return;
+    ranges.push({ client: range.client, clock: range.clock, length: range.length });
+  }
+  if (ranges.length) return { row: value.row, text: value.text, basis: value.basis, ranges };
+}
+
+function inSplitTail(split: SplitGeneration, id: Y.ID): boolean {
+  return split.ranges.some(range => range.client === id.client &&
+    range.clock <= id.clock && id.clock < range.clock + range.length);
+}
+
 /** Only a tail moved into a new row invalidates an append. A character
- * deleted in place (for example punctuation) still has a useful position. */
-function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefined): void {
-  if (!isObject(before) || !isObject(after) || !isObject(before.activeDraft) || !isObject(after.activeDraft)) return;
-  const old = before.activeDraft.blocks, next = after.activeDraft.blocks;
-  if (!Array.isArray(old) || !Array.isArray(next) || next.length <= old.length || !keyable(old) || !keyable(next)) return;
+ * deleted in place (for example punctuation) still has a useful position.
+ * Record the source text's incarnation and actual Yjs clock intervals, not
+ * just the last visible character (which may have been a peer continuation).
+ */
+function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefined): ExactDraftTextEdit | undefined {
+  const old = draftBlocks(before), next = draftBlocks(after);
+  if (!old || !next || next.length <= old.length) return;
   const byId = new Map(old.map(row => [row.id, row]));
   const added = next.filter(row => row.type === "narration" && !byId.has(row.id));
+  let edit: ExactDraftTextEdit | undefined;
   for (const row of next) {
-    const source = byId.get(row.id)?.text, head = row.text;
-    if (typeof source !== "string" || typeof head !== "string" || !source.startsWith(head)) continue;
+    const prior = byId.get(row.id), source = prior?.text, head = row.text;
+    if (!prior || typeof row.id !== "string" || typeof source !== "string" ||
+        typeof head !== "string" || !source.startsWith(head)) continue;
+    const text = findDraftRowText(doc, row.id);
+    if (!text) continue;
     const tail = source.slice(head.length).trim();
     if (!tail || !added.some(part => typeof part.text === "string" && part.text.trim() === tail)) continue;
-    const text = findDraftRowText(doc, row.id as string);
-    const anchor = text && characterKey(text, source.length - 1);
+    // Retain the old conservative refusal markers even for a legacy snapshot
+    // whose moved-token identity cannot be verified. They never authorize a
+    // relocation or deletion.
+    const anchor = characterKey(text, source.length - 1);
     if (anchor) doc.getMap("vera-splits").set(anchor, true);
-    // An append can follow a previously backspaced character past the visible end.
-    let last = text?._start;
+    let last = text._start;
     while (last?.right) last = last.right;
     if (last?.deleted) doc.getMap("vera-splits").set(idKey(last.lastId), true);
+    if (prior.type !== "narration" || row.type !== "narration" ||
+        !consistentTokens(source, prior.tokens) || !consistentTokens(head, row.tokens)) continue;
+    const tokens = prior.tokens, headTokens = row.tokens;
+    const candidates = added.filter(part => typeof part.text === "string" &&
+      source.slice(head.length).trimStart() === part.text && consistentTokens(part.text, part.tokens) &&
+      sameJson(tokens.map(token => token.id),
+        [...headTokens, ...part.tokens].map(token => token.id)));
+    if (candidates.length !== 1 || !row.tokens.length || row.tokens.length >= tokens.length) continue;
+    if (!text._item || text.toJSON() !== source) continue;
+    const ranges: SplitRange[] = [];
+    let offset = 0;
+    for (let item = text._start; item; item = item.right) {
+      if (!item.countable && !item.deleted) continue;
+      const start = item.deleted ? (offset >= head.length ? 0 : item.length) : Math.max(0, head.length - offset);
+      if (start < item.length) ranges.push({ client: item.id.client, clock: item.id.clock + start, length: item.length - start });
+      if (!item.deleted) offset += item.length;
+    }
+    const key = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
+    doc.getMap(SPLIT_GENERATIONS).set(key, {
+      row: row.id, text: idKey(text._item.id), basis: Y.encodeStateVector(doc), ranges,
+    });
+    edit = { target: text, rowId: row.id, startOffset: head.length, endOffset: source.length, insertedText: "" };
   }
+  return edit;
 }
 
 const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
@@ -617,28 +671,98 @@ export function checkRowRemovals(doc: Y.Doc, update: DecodedUpdate): () => Set<n
   };
 }
 
-export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate): boolean {
+function newSplitGenerations(update: DecodedUpdate): [Y.ID, SplitGeneration][] {
+  const result: [Y.ID, SplitGeneration][] = [];
+  for (const item of update.structs) {
+    if (!(item instanceof Y.Item) || (item.parent as unknown) !== SPLIT_GENERATIONS) continue;
+    const split = splitGeneration(item.content.getContent()[0]);
+    if (split && item.parentSub === idKey(item.id)) result.push([item.id, split]);
+  }
+  return result;
+}
+
+function sees(basis: Map<number, number>, id: Y.ID): boolean {
+  return id.clock < (basis.get(id.client) ?? 0);
+}
+
+/** Refuse a split delivered second if the accepted source has an unseen
+ * continuation in the tail being removed. Never delete or relocate its
+ * author's items just to make the split converge. */
+export function splitConflictsWithAccepted(doc: Y.Doc, update: DecodedUpdate): boolean {
+  for (const receipt of update.structs) {
+    if (!(receipt instanceof Y.Item) || (receipt.parent as unknown) !== SPLIT_GENERATIONS) continue;
+    const id = receipt.id;
+    if (id.clock < Y.getState(doc.store, id.client)) continue;
+    const split = splitGeneration(receipt.content.getContent()[0]);
+    if (!split || receipt.parentSub !== idKey(id)) return true;
+    const basis = Y.decodeStateVector(split.basis);
+    if ((basis.get(id.client) ?? 0) !== id.clock || !sees(basis, clockId(split.text)!) ||
+        split.ranges.some(range => !sees(basis, Y.createID(range.client, range.clock + range.length - 1)))) return true;
+    const text = findDraftRowText(doc, split.row);
+    if (!text?._item || idKey(text._item.id) !== split.text) continue;
+    let moved = false;
+    for (let item = text._start; item; item = item.right) {
+      if (inSplitTail(split, item.id) || inSplitTail(split, item.lastId)) moved = true;
+      if (!item.deleted && item.countable && !sees(basis, item.lastId) &&
+          (moved || item.origin && inSplitTail(split, item.origin))) return true;
+    }
+  }
+  return false;
+}
+
+/** A merged update can carry a string and a DeleteSet covering only
+ * part of it. Check the whole new interval, not just its first/last key. */
+function hasLiveAppend(item: Y.Item, update: DecodedUpdate, known: number): boolean {
+  const end = item.id.clock + item.length;
+  let cursor = Math.max(item.id.clock, known);
+  if (cursor >= end) return false;
+  for (const range of update.ds.clients.get(item.id.client) ?? []) {
+    if (range.clock > cursor) return true;
+    cursor = Math.max(cursor, range.clock + range.len);
+    if (cursor >= end) return false;
+  }
+  return true;
+}
+
+export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate,
+  skipKnown = !incoming): boolean {
   const splits = doc.getMap("vera-splits");
-  if (!incoming && !splits.size) return false;
+  const generations = incoming ? newSplitGenerations(incoming) :
+    [...doc.getMap(SPLIT_GENERATIONS)].flatMap(([key, value]) => {
+      const id = clockId(key), split = splitGeneration(value);
+      return id && split ? [[id, split] as [Y.ID, SplitGeneration]] : [];
+    });
+  if (!generations.length && (incoming ? !incoming.structs.some(item =>
+    item instanceof Y.Item && (item.parent as unknown) === "vera-splits") : !splits.size)) return false;
   const backspaced = new Map<string, Y.Item>();
   const intentional = new Set<string>();
+  const bases = new Map<string, Map<number, number>>();
   for (const part of update.structs) {
     if (!(part instanceof Y.Item)) continue;
     if ((part.parent as unknown) === "vera-after-split" && part.parentSub) intentional.add(part.parentSub);
+    if ((part.parent as unknown) === APPEND_BASIS && part.parentSub) {
+      const basis: unknown = part.content.getContent()[0];
+      if (basis instanceof Uint8Array) bases.set(part.parentSub, Y.decodeStateVector(basis));
+    }
     if (part.origin && !part.rightOrigin && Y.isDeleted(update.ds, part.id)) backspaced.set(idKey(part.lastId), part);
   }
   return update.structs.some(item => {
     if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
-        item.rightOrigin || Y.isDeleted(update.ds, item.id)) return false;
-    if (!incoming && item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+        item.rightOrigin || !hasLiveAppend(item, update, skipKnown ? Y.getState(doc.store, item.id.client) : 0)) return false;
     // Follow a run of offline typos back to the shared end of the row.
     let append = item;
-    while (append.origin && !intentional.has(idKey(append.id))) {
-      const key = idKey(append.origin);
-      if (incoming ? incoming.structs.some(marker => marker instanceof Y.Item &&
-          (marker.parent as unknown) === "vera-splits" && marker.parentSub === key)
-        : splits.has(key) && append.origin.clock < Y.getState(doc.store, append.origin.client) &&
-          Y.getItem(doc.store, append.origin).deleted) return true;
+    while (append.origin) {
+      const key = idKey(append.origin), insertion = idKey(append.id);
+      const basis = bases.get(insertion);
+      const matching = generations.filter(([, split]) => inSplitTail(split, append.origin!));
+      if (matching.some(([generation]) => !basis || !sees(basis, generation))) return true;
+      // A legacy boolean can only exempt legacy markers, never an unseen
+      // generation on an anchor that was already used for an earlier split.
+      if (!matching.length && !intentional.has(insertion) &&
+          (incoming ? incoming.structs.some(marker => marker instanceof Y.Item &&
+            (marker.parent as unknown) === "vera-splits" && marker.parentSub === key)
+            : splits.has(key) && append.origin.clock < Y.getState(doc.store, append.origin.client) &&
+              Y.getItem(doc.store, append.origin).deleted)) return true;
       const earlier = backspaced.get(key);
       if (!earlier || earlier.id.client !== append.id.client || earlier.id.clock >= append.id.clock) break;
       append = earlier;
@@ -1227,11 +1351,16 @@ function textEdits(before: string, after: string): TextEdit[] {
 function insertText(text: Y.Text, at: number, value: string): void {
   const doc = text.doc;
   const clock = doc && at === text.length ? Y.getState(doc.store, doc.clientID) : undefined;
+  const basis = doc && clock !== undefined && doc.getMap(SPLIT_GENERATIONS).size ? Y.encodeStateVector(doc) : undefined;
   text.insert(at, value);
   if (!doc || clock === undefined) return;
   // Yjs can use the deleted tail as the left neighbour even when the writer
   // saw the split and deliberately typed at the end of the shorter row.
   const origin = Y.getItem(doc.store, Y.createID(doc.clientID, clock)).origin;
+  if (origin && basis && [...doc.getMap(SPLIT_GENERATIONS).values()].some(value => {
+    const split = splitGeneration(value);
+    return split && inSplitTail(split, origin);
+  })) doc.getMap(APPEND_BASIS).set(`${doc.clientID}:${clock}`, basis);
   if (origin && doc.getMap("vera-splits").has(`${origin.client}:${origin.clock}`))
     doc.getMap("vera-after-split").set(`${doc.clientID}:${clock}`, true);
 }
@@ -1386,11 +1515,11 @@ function longestIncreasing(positions: (string | undefined)[]): Set<number> {
  */
 export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObject, draftEdit?: DraftTextEdit): void {
   upgradeRows(doc);
-  recordSplit(doc, before.document, after.document);
+  const split = !draftEdit ? recordSplit(doc, before.document, after.document) : undefined;
   const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
   const join = !draftEdit ? planJoinCopy(doc, before.document, after.document) : undefined;
   applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
-    draftEdit && target ? { ...draftEdit, target } : join?.edit);
+    draftEdit && target ? { ...draftEdit, target } : split ?? join?.edit);
   if (join) recordJoinCopy(doc, join);
 }
 
