@@ -106,9 +106,33 @@ describe("a shared script that is still saving (a slow save is not a refusal)", 
       expect(await toast(page).count()).toBe(0);
       link.release();
       await expect.poll(() => toast(page).innerText()).toContain(`Add ${name} completed.`);
+      link.hold();
       await toast(page).locator("[data-cmt-undo]").click();
+      await page.waitForTimeout(1_000);
+      expect(await saveState(page)).toBe("saving");
+      expect(await toast(page).count()).toBe(0);
+      link.release();
       await expect.poll(() => toast(page).innerText()).toContain("Action undone.");
       if (name === "Outro") await expect.poll(() => item(h, "outro")).toBeUndefined();
+    });
+  });
+
+  it("never offers to Undo words typed while the action was still saving", async () => {
+    const { h, rows } = await fixture(false);
+    await opened(h, async ({ open }) => {
+      const link = heldSaves();
+      const page = await open("owner", "", link.beforeLoad);
+      link.hold();
+      await page.locator(`[data-addvisual="${rows[1]!}"]`).click();
+      await page.getByRole("menuitem", { name: "Need to Find" }).click();
+      await page.locator(`[data-prose="${rows[0]!}"]`).click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" Typed meanwhile.");
+      await page.waitForTimeout(14_000);
+      link.release();
+      await expect.poll(() => toast(page).innerText()).toContain("Add Need to Find completed.");
+      expect(await toast(page).locator("[data-cmt-undo]").count()).toBe(0);
+      expect((await shown(page))[0]).toContain("Typed meanwhile.");
     });
   });
 

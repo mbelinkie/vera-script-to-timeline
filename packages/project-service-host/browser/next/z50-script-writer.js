@@ -344,7 +344,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let saving = null, dirty = false, failure = null, saveRefused = false, refusal = "", trustedPending = false, pendingTrim = null;
   let audioPending = false;
   let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
-  const historyChanged = () => { undoEpoch = ++historyEpoch; };
+  // The newest change made by a command rather than by live typing, so a command's receipt
+  // never offers to Undo words typed while its save was still on the way.
+  let actionEpoch = 0;
+  const historyChanged = () => { undoEpoch = actionEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
   const gapBindings = new Map();
@@ -611,7 +614,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // A command can still be applying after the preceding PUT finishes.
     // Do not announce a saved revision until the entire command queue drains.
     queued += 1;
-    const result = queue.then(live ? () => onLatestScript(task) : task).finally(() => {
+    const step = live ? () => onLatestScript(task) : task;
+    // Commands run one at a time, so a new action epoch during this one is its own.
+    const result = queue.then(isEdit ? step : async () => {
+      const before = actionEpoch, done = await step();
+      return actionEpoch !== before && (done?.ok || done?.committed) ? { ...done, undoToken: actionEpoch } : done;
+    }).finally(() => {
       queued -= 1;
       if (live) document = latest();
       changed();
@@ -1946,7 +1954,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       }
       if (matches) rememberTyping(basis, committed, rowId);
     }
-    historyChanged();
+    undoEpoch = ++historyEpoch;
     if (!queued) document = live.document();
     group = kind && !cleared && row.type === "narration"
       ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;

@@ -158,7 +158,6 @@ export function createEdits({ document, status, remount }) {
     if (loggedClip && result.ok && first.undoEpoch !== result.undoToken) return;
     // "Committed" with nothing to say is an edit still on its way when the writer stopped waiting for it.
     const applied = result.ok || result.committed && !result.message;
-    const undoToken = result.undoToken ?? first.undoEpoch;
     const report = state => {
       if (!applied || !result.saved && state.save !== "saved") {
         // A clip acquisition refusal belongs to the action; the save strip still
@@ -166,7 +165,7 @@ export function createEdits({ document, status, remount }) {
         publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
           state.message || result.message || "The action could not be completed." });
       } else {
-        publish({ kind: "action", message, undoToken, ...(addNote && { addNote }) });
+        publish({ kind: "action", message, undoToken: result.undoToken, ...(addNote && { addNote }) });
       }
     };
     if (applied) whenSaved(owner, sequence, report);
