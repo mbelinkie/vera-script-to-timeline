@@ -1316,6 +1316,101 @@ it("prepares an unprepared clip on words when it is clicked, with no Bind step (
     payloadId = slot?.kind === "content" && slot.payload.kind === "visual" ? slot.payload.payloadId : "";
   });
 }, 120_000);
+// A clip placed on the first word of the third row, as Library places it.
+function placingOnWords(h: Fixture, page: Page, rowId: string) {
+  const documentNow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+  const narrated = async () => {
+    const row = (await documentNow()).activeDraft.blocks.find(block => block.id === rowId);
+    if (row?.type !== "narration") throw new Error("Missing fixture words");
+    return row;
+  };
+  const onWords = async () => ((await narrated()).primaryVisualSequence?.slots ?? []).flatMap(slot =>
+    slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.researchClip ? [slot.payload] : []);
+  const place = async () => {
+    const token = (await narrated()).tokens[0]!;
+    await caret(page, rowId, token.startOffset, token.endOffset);
+    const button = page.locator(`[data-z41-card="${researchCandidate().id}"] [data-fplace]`);
+    await expect.poll(() => button.innerText()).toMatch(/Add to selected words|too short/);
+    await button.click();
+  };
+  return { narrated, onWords, place };
+}
+
+it("Undo of a second clip over the same words brings the first back once (#2594)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const { narrated, onWords, place } = placingOnWords(h, page, rows[2]!);
+    await place();
+    await expect.poll(async () => (await onWords())[0]?.frameBinding, { timeout: 30_000 }).toBeTruthy();
+    const first = (await onWords())[0]!.payloadId;
+    await place();
+    await expect.poll(async () => (await onWords()).filter(item => item.payloadId !== first && item.frameBinding).length,
+      { timeout: 30_000 }).toBe(1);
+    expect((await narrated()).unattachedVisuals?.map(item => item.payload.payloadId)).toContain(first);
+    await page.locator("[data-undo]").click();
+    await expect.poll(async () => (await onWords()).map(item => item.payloadId), { timeout: 20_000 }).toEqual([first]);
+    expect((await narrated()).unattachedVisuals ?? []).toEqual([]);
+    expect(await status(page)).toBe("");
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(async () => (await onWords()).filter(item => item.payloadId !== first && item.frameBinding).length,
+      { timeout: 30_000 }).toBe(1);
+  });
+}, 120_000);
+
+it("Undo still removes a placement whose preparation failed and was then bound by pressing Bind (#2594)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    let failing = true, refused = 0;
+    await page.route("**/authoring/research-media", route => {
+      if (!failing || (route.request().postDataJSON() as { action?: string }).action !== "bind") return route.fallback();
+      refused++;
+      return route.fulfill({ status: 422, contentType: "application/json", body: '{"error":"research_media_unavailable"}' });
+    });
+    const { onWords, place } = placingOnWords(h, page, rows[2]!);
+    await place();
+    await expect.poll(() => refused, { timeout: 30_000 }).toBe(1);
+    const payloadId = (await onWords())[0]!.payloadId;
+    await page.locator(`[data-z31-footage][data-z31-payload="${payloadId}"]`).first().click({ timeout: 20_000 });
+    await panel(page).waitFor();
+    // Opening Footage tries once more by itself; that one fails too.
+    await expect.poll(() => refused, { timeout: 30_000 }).toBe(2);
+    const bind = panel(page).locator("[data-occurrence-bind]");
+    await expect.poll(() => bind.isEnabled(), { timeout: 20_000 }).toBe(true);
+    failing = false;
+    await bind.click();
+    await expect.poll(async () => (await onWords())[0]?.frameBinding, { timeout: 30_000 }).toBeTruthy();
+    await expect.poll(() => range(page), { timeout: 20_000 }).toContain("Frames 0–8");
+    await panel(page).locator("[data-occurrence-preview-close]").click();
+    await page.locator("[data-undo]").click();
+    await expect.poll(onWords, { timeout: 20_000 }).toEqual([]);
+  });
+}, 120_000);
+
+it("Undo removes a placement whose footage was saved but whose answer never arrived (#2594)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    let lost = 0;
+    const replies: string[] = [];
+    await page.route("**/authoring/research-media", async route => {
+      if ((route.request().postDataJSON() as { action?: string }).action !== "bind") return route.fallback();
+      // The browser adds these itself; a request replayed by the test needs them said.
+      const asked = route.request();
+      const reply = await route.fetch({ headers: { ...await asked.allHeaders(), origin: new URL(asked.url()).origin,
+        "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors" } });
+      replies.push(`${reply.status()} ${await reply.text()}`.slice(0, 200));
+      lost++;
+      return route.abort();
+    });
+    const { onWords, place } = placingOnWords(h, page, rows[2]!);
+    await place();
+    await expect.poll(() => lost, { timeout: 30_000 }).toBe(1);
+    expect(replies[0]).toMatch(/^200 /u);
+    await expect.poll(async () => (await onWords())[0]?.frameBinding, { timeout: 20_000 }).toBeTruthy();
+    await page.locator("[data-undo]").click();
+    await expect.poll(onWords, { timeout: 20_000 }).toEqual([]);
+  });
+}, 120_000);
+
 it("binds verified footage for both people", async () => {
   await footage(false, async ({ h, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);

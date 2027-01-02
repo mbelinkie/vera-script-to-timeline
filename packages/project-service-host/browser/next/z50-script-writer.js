@@ -1105,6 +1105,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // would no longer reach them. Only that row's visuals change here.
   const visualsContent = visuals => JSON.parse(JSON.stringify(visuals ?? null,
     (key, value) => key === "version" ? undefined : value));
+  const rowVisuals = row => ({ primaryVisualSequence: row.primaryVisualSequence, unattachedVisuals: row.unattachedVisuals });
   async function replayResearchWords(direction, history) {
     let result;
     for (let attempt = 0; attempt < savedAttempts; attempt++) {
@@ -1112,21 +1113,23 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!at || !read().writable) return refuse("The script must be saved and editable to change the footage.");
       const row = at.document.activeDraft.blocks.find(block => block.id === history.rowId);
       const [expected, desired] = direction === "undo" ? [history.after, history.before] : [history.before, history.after];
-      const current = visualsContent(row?.primaryVisualSequence);
+      // Placing over a clip parks the old one in the row's waiting visuals, so both are restored together.
+      const current = row && visualsContent(rowVisuals(row));
       // Undo stops a preparation still under way, but the host may have saved it already.
       const prepared = direction === "undo" &&
-        preparedWordsVisuals(expected, row?.primaryVisualSequence, history.payloadId);
-      if (!row || !same(current, visualsContent(expected)) && !(prepared && same(current, visualsContent(prepared))))
+        preparedWordsVisuals(expected.primaryVisualSequence, row?.primaryVisualSequence, history.payloadId);
+      if (!row || !same(current, visualsContent(expected)) &&
+          !(prepared && same(current, visualsContent({ ...expected, primaryVisualSequence: prepared }))))
         return { ...refuse("The footage row changed or was removed."), incompatible: true };
-      const changed = { ...row, version: row.version + 1, primaryVisualSequence: desired };
-      if (desired === undefined) delete changed.primaryVisualSequence;
+      const changed = { ...row, version: row.version + 1, ...desired };
+      for (const key of Object.keys(desired)) if (desired[key] === undefined) delete changed[key];
       result = await saveGuardedDocument(at, { ...at.document, rowEditRevision: (at.document.rowEditRevision ?? 0) + 1,
         activeDraft: { ...at.document.activeDraft,
           blocks: at.document.activeDraft.blocks.map(block => block === row ? changed : block) } }, {
         confirmStale: true, stale: "The script changed before the footage could be restored.",
         refused: "The footage change was refused.", unconfirmed: "The footage change could not be confirmed.",
       });
-      if (result.ok && direction === "undo") history.after = row.primaryVisualSequence;
+      if (result.ok && direction === "undo") history.after = rowVisuals(row);
       if (!result.stale) return result;
       const fresh = await refreshPresenterHead().catch(() => null);
       if (!fresh || fresh.revision <= at.revision) break;
@@ -2222,7 +2225,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (boundHead?.revision === receipt.revision && boundHead.digest === receipt.digest &&
               confirmed(boundHead.document, item)) {
             const row = structuredClone(savedRow(boundHead.document, item));
-            if (item.words) item.history.after = row.primaryVisualSequence;
+            if (item.words) item.history.after = rowVisuals(row);
             else item.history.row = row;
           }
         }
@@ -4071,8 +4074,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (saved.stale && await refreshPresenterHead().catch(() => null)) throw scriptMoved;
           if (!saved.ok) return saved;
           const history = pendingRow ? { row: structuredClone(pendingRow), task: null } : { task: null,
-            rowId: use.rowId, payloadId: pendingWords.payload.payloadId, after: structuredClone(pendingWords.row.primaryVisualSequence),
-            before: structuredClone(before.activeDraft.blocks.find(row => row.id === use.rowId).primaryVisualSequence) };
+            rowId: use.rowId, payloadId: pendingWords.payload.payloadId, after: structuredClone(rowVisuals(pendingWords.row)),
+            before: structuredClone(rowVisuals(before.activeDraft.blocks.find(row => row.id === use.rowId))) };
           const prepared = () => pendingRow ? prepareGap(latest(), use, history)
             : prepareWords(latest(), use.placementId, history);
           const transitions = (before.rowTransitions ?? []).filter(item => item.state === "active" &&
