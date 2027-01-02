@@ -1617,7 +1617,7 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
       try {
         return transitionRootSide(row, dependencies, swish);
       } catch (error) {
-        throw new RangeError(`${pair.effect} before row ${rowNumber} cannot be built: ${error instanceof Error ? error.message : String(error)}`);
+        throw new RangeError(`${pair.effect} before row ${rowNumber} cannot be built: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
       }
     };
     const outgoing = side(rows[fromIndex]!);
