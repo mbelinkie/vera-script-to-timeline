@@ -21,6 +21,20 @@ export function pendingGapRow(script, rowId) {
     ? row : null;
 }
 
+// Whether `row` is `pending` exactly as the host's own preparation saves it (research-media-authoring.ts
+// `attach`), with nothing changed since: a later sound, trim or other edit differs in its version or range.
+export function preparedFrom(pending, row, same) {
+  const binding = row?.frameBinding, audioPolicy = row?.payload?.audioPolicy;
+  if (!pending?.researchGapAudioDefaultPending || !binding || !["full", "mute"].includes(audioPolicy) ||
+      binding.clipId !== pending.researchClip.clipId || binding.clipVersion !== pending.researchClip.clipVersion) return false;
+  const { researchGapAudioDefaultPending: _consumed, ...kept } = pending;
+  return same(row, { ...kept, version: pending.version + 1, frameBinding: binding,
+    payload: { ...pending.payload, audioPolicy, pictureKind: "clip",
+      source: { kind: "media_reference", mediaReferenceId: binding.mediaReferenceId } },
+    visualOnlyTiming: { ...pending.visualOnlyTiming,
+      selectedSourceRange: { startFrame: 0, durationFrames: binding.loggedEndFrame } } });
+}
+
 // Never put a preparation card over a different payload or a playable picture.
 export function preparationPlan(plan, preparation = []) {
   if (!preparation.length) return plan;

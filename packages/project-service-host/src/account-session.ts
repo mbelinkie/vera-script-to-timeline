@@ -6,10 +6,7 @@ import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { isPresenterImportRoute } from "./presenter-import.js";
 import { isNativePresenterVideo, isPresenterMediaRoute } from "./presenter-media.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
 import type { StashWordPlacementV2 } from "@vera/contracts/authoring-v2";
-import { browserStructureValidator } from "@vera/contracts/authoring-v2-structure";
 import type { PrincipalRef } from "@vera/contracts";
 import type { ProjectBuildRequestService } from "@vera/project-builds";
 import type { FootageReplacementRequest, FootageReplacementSave, ProjectDocumentService, PrompterExportStore } from "@vera/project-documents";
@@ -18,6 +15,7 @@ import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityP
 import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
 import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, isSettingsBrowserRead, isPresenterTakesRead, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
+import { collaborationClient } from "./collaboration-client.js";
 import { createScriptPreviewHttp, isScriptPreviewByteRead, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
 import { ScriptPreviewQueue } from "./script-preview-media.js";
 import type { ScriptSpeech } from "./preview-authoring.js";
@@ -217,7 +215,6 @@ export function createAccountAuthoringHandler(
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, playsMedia);
   const collaboration = mode.sessions && (!auth.sharedCatalog || mode.scriptPresence !== false) ?
     createBrowserCollaboration(origin, mode, auth) : undefined;
-  let collaborationBundle: Promise<string> | undefined;
   const sameOriginBrowser = (request: Request) => {
     const suppliedOrigin = request.headers.get("origin");
     return new URL(request.url).origin === origin &&
@@ -245,26 +242,7 @@ export function createAccountAuthoringHandler(
     const signOut = url.pathname === "/authoring/account/sign-out";
     const ticket = TICKET_PATH.exec(url.pathname);
     if (request.method === "GET" && url.pathname === "/collaboration-client.js" && !url.search && collaboration) {
-      collaborationBundle ??= build({
-        entryPoints: [fileURLToPath(new URL("./collaboration-browser.ts", import.meta.url))],
-        bundle: true, platform: "browser", format: "esm", write: false, logLevel: "silent",
-        alias: { "node:crypto": fileURLToPath(new URL("./collaboration-browser-crypto.ts", import.meta.url)) },
-        plugins: [{
-          name: "authoring-structure-validator",
-          setup(builder) {
-            builder.onResolve({ filter: new RegExp("authoring-v2-structure\\.js$") }, () =>
-              ({ path: "script-document-v2", namespace: "authoring-schema" }));
-            builder.onLoad({ filter: new RegExp("."), namespace: "authoring-schema" }, () => ({
-              contents: browserStructureValidator(),
-              resolveDir: fileURLToPath(new URL(".", import.meta.url)),
-            }));
-          },
-        }],
-      }).then((result) => result.outputFiles[0]!.text).catch((error: unknown) => {
-        collaborationBundle = undefined;
-        throw error;
-      });
-      return new Response(await collaborationBundle, { headers: {
+      return new Response(await collaborationClient(), { headers: {
         "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff",
         "Cross-Origin-Resource-Policy": "same-origin",
       } });
