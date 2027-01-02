@@ -6797,9 +6797,16 @@ def test_issue1076_applied_wipe_dispatches_checked_host_otio(
     assert _tree_digest(package.root) == before
 
 
-def test_issue1034_native_otio_binding_and_reopened_readback(tmp_path: Path) -> None:
+@pytest.mark.parametrize("source_audio", [False, True])
+def test_issue1034_native_otio_binding_and_reopened_readback(
+    tmp_path: Path, source_audio: bool
+) -> None:
     attestation, digest, _ = _make_package(
-        tmp_path, frame_rate=(24, 1), source_audio=True, visual_event_count=2
+        tmp_path,
+        frame_rate=(24, 1),
+        source_audio=True,
+        visual_event_count=2,
+        source_audio_gain=0,
     )
     package = workflow_v2.load_verified_package_v2(attestation, digest)
     view = package.view
@@ -6811,7 +6818,10 @@ def test_issue1034_native_otio_binding_and_reopened_readback(tmp_path: Path) -> 
         event["v2Event"]["sourceTimeMapping"] = {
             "deliveredRate": view["timeline"]["frameRate"]
         }
-    narration.update(kind="narration", gainDb=None)
+    if not source_audio:
+        narration.update(kind="narration", gainDb=None)
+    else:
+        narration["sourceRange"]["startFrame"] = 12
     audio_track = next(track for track in view["tracks"] if track["kind"] == "audio")
     audio_track.update(index=3, name="Narration")
     wipe = {
@@ -6884,8 +6894,23 @@ def test_issue1034_native_otio_binding_and_reopened_readback(tmp_path: Path) -> 
             stamps[event_id] = args[-1]
             return True
 
+        properties: dict[str, Any] = {}
+
+        def set_properties(values: dict[str, Any]) -> bool:
+            properties.update(values)
+            return True
+
+        source_start = event["sourceRange"]["startFrame"]
         return SimpleNamespace(
             GetUniqueId=lambda: event_id,
+            GetSourceStartFrame=lambda: source_start,
+            GetSourceEndFrame=lambda: source_start + 71,
+            GetSourceStartTime=lambda: source_start / 24,
+            GetSourceEndTime=lambda: (source_start + 72) / 24,
+            GetSpeed=lambda: {"Percentage": 100},
+            GetFades=lambda: {"FadeIn": 0, "FadeOut": 0},
+            GetProperties=lambda: dict(properties),
+            SetProperties=set_properties,
             GetType=lambda: "clip",
             GetStart=lambda _: event["recordRange"]["startFrame"],
             GetDuration=lambda _: 72,
@@ -6993,6 +7018,11 @@ def test_issue1034_native_otio_binding_and_reopened_readback(tmp_path: Path) -> 
     adapter._v2_tracks = tuple(view["tracks"])
     adapter._v2_transition_plans = (wipe,)
     adapter.import_verified_otio(bound_path, view, "T")
+    if source_audio:
+        assert adapter.expected_properties[narration["id"]] == {
+            "AudioVolumeEnabled": True,
+            "AudioVolume": 0,
+        }
     assert stamps == {
         event["id"]: workflow_v2._stamp(event) for event in view["events"]
     }
@@ -7000,6 +7030,17 @@ def test_issue1034_native_otio_binding_and_reopened_readback(tmp_path: Path) -> 
     adapter.save_close_reopen("P")
     assert calls == ["import", "save", "close", "reopen"]
     assert adapter.timeline is not timeline
+    if source_audio:
+        (reopened_audio,) = adapter.timeline.GetItemListInTrack("audio", 3)
+        adapter._check_24fps_source_audio(narration, reopened_audio, check_gain=True)
+        reopened_audio.SetProperties({"AudioVolume": -18})
+        with pytest.raises(
+            workflow_v2.WorkflowV2Error, match="24 fps source audio gain"
+        ):
+            adapter._check_24fps_source_audio(
+                narration, reopened_audio, check_gain=True
+            )
+        reopened_audio.SetProperties({"AudioVolume": 0})
 
     def discrepancies() -> list[str]:
         found: list[str] = []
@@ -7370,7 +7411,7 @@ def test_issue2572_exact_native_audio_readback(failure: str | None) -> None:
     item.GetSourceEndTime = lambda: 22 / 24
     item.GetSpeed = lambda: {"Percentage": 100}
     item.GetType = lambda: "clip"
-    mapping = {
+    mapping: dict[str, Any] = {
         "embedded_audio_channels": 1,
         "linked_audio": {},
         "track_mapping": {"1": {"channel_idx": [1], "mute": False, "type": "mono"}},
@@ -7380,6 +7421,13 @@ def test_issue2572_exact_native_audio_readback(failure: str | None) -> None:
     item.properties = {"AudioVolumeEnabled": True, "AudioVolume": -0.1}
     adapter.timeline.GetTrackSubType = lambda *_: "stereo"
     adapter.timeline.GetIsTrackEnabled = lambda *_: True
+    rate = {"numerator": 24, "denominator": 1}
+    adapter._v2_timeline["frameRate"] = view["timeline"]["frameRate"] = rate
+    adapter.place_event(event)
+    assert adapter.pool.infos[0]["mediaType"] == 2
+    assert adapter.pool.infos[0]["startFrame"] == 12
+    assert adapter.pool.infos[0]["endFrame"] == 22
+    assert adapter.verify(view) == ()
     if failure == "media":
         adapter.media_id_by_source[event["sourceId"]] = "wrong"
     elif failure == "source-start":
@@ -7409,6 +7457,7 @@ def test_issue2572_exact_native_audio_readback(failure: str | None) -> None:
     else:
         with pytest.raises(workflow_v2.WorkflowV2Error, match="24 fps source audio"):
             adapter._check_24fps_source_audio(event, item, check_gain=True)
+        assert "source-audio-24fps-readback" in adapter.verify(view)
 
 
 @pytest.mark.parametrize(
@@ -7425,21 +7474,29 @@ def test_issue2572_signed_candidate_and_route(
     # Real generated media, compiler, preparation receipts, package and
     # attestation; only Resolve's API and process-local qualification are fake.
 
-    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
-    from issue2572_source_audio_case import prepare
+    from importlib import import_module
 
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    prepare = cast(
+        Callable[[Path, str, str], Path],
+        import_module("issue2572_source_audio_case").prepare,
+    )
     root = prepare(tmp_path / "fixture", effect, side)
     attestation = attest_package_v2(root, tmp_path / "attestation.json")
     digest = sha256(attestation)
     package = workflow_v2.load_verified_package_v2(attestation, digest)
-    kwargs = {
-        "existing_project": None,
-        "native_otio": False,
-        "external_scripting": "Local",
-        "qualified_route": workflow_v2.QUALIFIED_CLI_ROUTE,
-    }
+
+    def profile_for(candidate: workflow_v2.VerifiedPackageV2) -> tuple[str, ...] | None:
+        return workflow_v2._source_audio_24fps_candidate(
+            candidate,
+            existing_project=None,
+            native_otio=False,
+            external_scripting="Local",
+            qualified_route=workflow_v2.QUALIFIED_CLI_ROUTE,
+        )
+
     profile = (effect, "0.0")
-    assert workflow_v2._source_audio_24fps_candidate(package, **kwargs) == profile
+    assert profile_for(package) == profile
     events = [e for e in package.view["events"] if e["kind"] == "source_audio"]
     assert len(events) == (2 if side == "both" else 1)
     for event in events:
@@ -7463,7 +7520,7 @@ def test_issue2572_signed_candidate_and_route(
                 QUALIFIED_EFFECT if effect == "Edge Wipe" else QUALIFIED_EDGE_WIPE
             )
             candidate.manifest["transitions"].append(other)
-        assert workflow_v2._source_audio_24fps_candidate(candidate, **kwargs) is None
+        assert profile_for(candidate) is None
     visual_ids = tuple(
         e["eventId"]
         for e in package.manifest["events"]
