@@ -16,8 +16,28 @@ function expectedUsage(saved) {
     console.log(JSON.stringify(indexResearchClipUsageV2(JSON.parse(readFileSync(0, "utf8")))));
   `], { cwd: REPOSITORY_ROOT, input: JSON.stringify(saved.document), encoding: "utf8" }));
 }
-async function assertCards(next, viewport, expected) {
-  const actual = await next.locator(selector).evaluateAll(nodes => nodes.map(node => ({
+// Only a clip placed and bound in the script has a verified cut in the seed. The others ask for
+// a YouTube thumbnail, which the capture browser cannot reach, so they stay without a picture.
+const cutClips = saved => new Set(saved.document.activeDraft.blocks.flatMap(block => [
+  ...(block.frameBinding ? [block.researchClip?.clipId] : []),
+  ...(block.primaryVisualSequence?.slots ?? []).filter(slot => slot.payload?.frameBinding)
+    .map(slot => slot.payload.researchClip?.clipId),
+]));
+async function assertCards(next, viewport, expected, cut = new Set()) {
+  for (const card of expected.filter(c => cut.has(c.id))) {
+    await next.locator(cardSelector(card.id) + '[data-z41-media="frame"]').waitFor({ state: "attached", timeout: 60_000 });
+  }
+  const actual = await next.locator(selector).evaluateAll(nodes => Promise.all(nodes.map(async node => {
+    // A card may say "frame" only with a picture this browser can decode in its thumbnail.
+    let painted = node.querySelector("[data-fthumb]").style.backgroundImage;
+    const source = /^url\("(data:image\/png;base64,[^"]+)"\)$/u.exec(painted)?.[1];
+    if (source) {
+      const image = new globalThis.Image();
+      image.src = source;
+      await image.decode();
+      painted = image.naturalWidth > 0 && image.naturalHeight > 0;
+    }
+    return { painted,
     id: node.getAttribute("data-z41-card"), projectId: node.getAttribute("data-z41-project"),
     version: Number(node.getAttribute("data-z41-version")),
     title: node.querySelector("[data-ftitle]").textContent.trim(),
@@ -38,8 +58,10 @@ async function assertCards(next, viewport, expected) {
         ["data-fpill", "data-fplace", "data-flabfilter", "data-flabadd", "data-flabrm"].some(name => b.hasAttribute(name)))),
     unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true]") ||
       node.querySelector("[data-ftrmark]").textContent !== "",
+    };
   })));
-  assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, media: "unavailable",
+  assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, media: cut.has(card.id) ? "frame" : "unavailable",
+    painted: cut.has(card.id) ? true : "",
     owner: "Project footage", soundOnly: [["Place audio only", false]],
     stashSound: [["Add audio only to Stash", false]], inert: true, unsafe: false })));
 }
@@ -400,7 +422,9 @@ export default {
     assert.ok(expected.some(c => c.scriptCount === 0 && c.stashCount === 0), "unplaced catalog clip");
     assert.ok(expected.some(c => c.scriptCount > 1), "multiple saved uses");
     assert.ok(expected.some(c => c.labels.length > 1), "several labels");
-    await assertCards(next, viewport, expected);
+    const cut = cutClips(saved);
+    assert.ok(expected.some(c => cut.has(c.id)) && expected.some(c => !cut.has(c.id)), "cut and uncut clips");
+    await assertCards(next, viewport, expected, cutClips(saved));
     const before = requests.length, framesBefore = frames.length, url = next.url();
     await assertLayout(next, viewport);
     const cards = next.locator(selector);
@@ -437,7 +461,7 @@ export default {
       await scrollOwners.dispose();
     }
     await assertRest(next);
-    await assertCards(next, viewport, expected);
+    await assertCards(next, viewport, expected, cutClips(saved));
     assert.equal(next.url(), url);
     assert.equal(requests.length, before, "keyboard, pointer and jump make no requests");
     assert.equal(frames.length, framesBefore, "no new frame reads");
@@ -445,12 +469,13 @@ export default {
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
     assert.ok(requests.every(r => r.method === "GET" && new URL(r.url).origin === origin));
     state.expected = expected;
+    state.cut = cutClips(saved);
   },
   async resized({ next, viewport }, state) {
     // setViewportSize can resolve before the matchMedia change dispatch. Wait
     // for the actual new card mount, then verify the entire catalog as before.
     await next.locator(selector + '[data-df-variant="' + viewport + '"]').first().waitFor({ state: "attached" });
-    await assertCards(next, viewport, state.expected);
+    await assertCards(next, viewport, state.expected, state.cut);
     await assertLayout(next, viewport);
   },
   async empty({ next, emptySaved }) {

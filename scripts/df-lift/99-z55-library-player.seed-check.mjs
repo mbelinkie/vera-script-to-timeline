@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { writeFile } from "node:fs/promises";
-import { isNextLibraryRead } from "./measure-seed.mjs";
+import { isNextLibraryRead, isThumbnailRequest } from "./measure-seed.mjs";
 import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 const player = ".z55-player";
@@ -62,7 +62,7 @@ export default {
       const media = [], unexpected = [], errors = [];
       page.on("pageerror", error => errors.push(error.message));
       page.on("request", request => {
-        if (request.url().startsWith("blob:")) return;
+        if (request.url().startsWith("blob:") || isThumbnailRequest(request)) return;
         if (request.method() === "GET" && request.url().startsWith(origin + "/")) return;
         if (request.method() === "POST" && request.url() === origin + "/authoring/research-media" &&
             request.postDataJSON().action === "frame") return;

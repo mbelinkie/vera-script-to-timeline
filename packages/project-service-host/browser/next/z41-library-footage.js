@@ -166,6 +166,8 @@ export function mountLibraryFootage(ctx) {
   const labels = mountLibraryLabels(ctx, list, ownedLibraryCard, colors);
   ctx.defer(labels.dispose);
   ctx.defer(controller.dispose);
+  // Opening the Library asks again for a cut that was missing; a resize redraw does not.
+  let opening = true;
   function render() {
     const target = ctx.slots.get("libraryFootage");
     if (!target) { dispose(); return; }
@@ -188,9 +190,10 @@ export function mountLibraryFootage(ctx) {
     if (pictures) for (const node of next) {
       const card = ownedLibraryCard(node);
       void researchClipPicture(pictures, project?.projectId, { ...card, researchProjectId: card.projectId,
-        plain: Boolean(card.form) }, true).then(url => { if (nodes === next && url) paintLibraryPicture(node, url); });
+        plain: Boolean(card.form) }, opening).then(url => { if (nodes === next && url) paintLibraryPicture(node, url); });
     }
   }
   render();
+  opening = false;
   ctx.onResize(render);
 }

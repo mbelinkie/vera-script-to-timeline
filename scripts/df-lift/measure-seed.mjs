@@ -21,6 +21,12 @@ export function isNextFrameRequest(request, origin) {
   try { return JSON.parse(request.postData())?.action === "frame"; } catch { return false; }
 }
 
+// The one off-origin read: a public clip's thumbnail, which LAUNCH_ARGS keeps off the network.
+export function isThumbnailRequest(request) {
+  return request.method() === "GET" &&
+    /^https:\/\/i\.ytimg\.com\/vi\/[A-Za-z0-9_-]{11}\/mqdefault\.jpg$/u.test(request.url());
+}
+
 // DF-55 adds an explicitly read-only catalog media POST. Do not classify any
 // other action, extra field, non-canonical identity or invalid bound as a read.
 export function isNextLibraryRead(request, origin) {
@@ -75,14 +81,19 @@ export function unexpectedCaptureRequests(requests, origin, plan) {
 // Records /next/ traffic. The two exact read-only media exceptions are tracked
 // separately; every other request stays in requests for the GET-only assertions.
 export function recordNextRequests(page, origin, { allowLibraryReads = false } = {}) {
-  const requests = [], frames = [], libraryReads = [], pending = new Set();
+  const requests = [], frames = [], libraryReads = [], thumbnails = [], pending = new Set();
   page.on("request", request => {
     // A navigation drops the old document's reads.
     if (request.isNavigationRequest()) pending.clear();
     const entry = { url: request.url(), method: request.method() };
     if (isNextFrameRequest(request, origin)) frames.push(entry);
     else if (allowLibraryReads && isNextLibraryRead(request, origin)) libraryReads.push(entry);
-    else { requests.push(entry); return; }
+    else if (isThumbnailRequest(request)) thumbnails.push(entry);
+    else {
+      requests.push(entry);
+      // A clip's picture is still a counted read, but nothing is measured while it is in flight.
+      if (!/\/clips\/[0-9a-f-]{36}\/picture\?version=\d+$/u.test(request.url())) return;
+    }
     pending.add(request);
   });
   page.on("requestfinished", request => pending.delete(request));
@@ -97,7 +108,7 @@ export function recordNextRequests(page, origin, { allowLibraryReads = false } =
     await page.evaluate(() => new Promise(resolve =>
       globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
   };
-  const recorder = { requests, frames, libraryReads, settled };
+  const recorder = { requests, frames, libraryReads, thumbnails, settled };
   recorders.set(page, recorder);
   return recorder;
 }
