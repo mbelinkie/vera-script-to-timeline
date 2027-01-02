@@ -2443,6 +2443,135 @@ function transitionRowsFixture(mode: "apply" | "short" | "cut"): { doc: ScriptDo
   return { doc, deps };
 }
 
+/** Two real standalone intervals at 24 fps; preparation includes only picture handles. */
+function standaloneTransitionFixture(effect: "Cross Dissolve" | "Edge Wipe" | "Swish",
+  sound: "outgoing" | "incoming" | "both" | "neither", mode: "apply" | "cut" | "short") {
+  const { doc, deps } = transitionRowsFixture("cut");
+  const half = effect === "Swish" ? 8 : 12;
+  const settings = { durationFrames: half * 2, alignment: "center" as const,
+    ...(effect === "Edge Wipe" ? { angle: 180 } : {}) };
+  const rational = (frames: number) => {
+    const gcd = (a: number, b: number): number => b === 0 ? a : gcd(b, a % b);
+    const factor = gcd(frames, 24);
+    return { numerator: frames / factor, denominator: 24 / factor };
+  };
+  doc.activeDraft.blocks = doc.activeDraft.blocks.map((row, index): VisualOnlyBlockV2 => {
+    const descriptor = deps.occurrenceResolutions[index]!;
+    const binding = deps.preparedMedia[index]!;
+    const start = index === 0 ? 24 : 48;
+    const full = sound === "both" || sound === (index === 0 ? "outgoing" : "incoming");
+    const pre = mode === "apply" && index === 1 ? half : 0;
+    const post = mode === "apply" && index === 0 ? half : 0;
+    descriptor.owner = { kind: "visual_only_block", blockId: row.id };
+    descriptor.occurrenceSourceInFrame = start;
+    descriptor.selectedSourceRange = { startFrame: start, endFrame: start + 96 };
+    descriptor.logicalSourceBounds = { startFrame: 0, endFrame: mode === "short" && index === 0 ? 122 : 240,
+      frameRate: deps.timeline.frameRate };
+    Object.assign(descriptor.sourceFrameMap, {
+      decodedPackageFrameRate: deps.timeline.frameRate,
+      packageVideoTimeBase: { numerator: 1, denominator: 24 },
+      sourceAudioStreamMappings: [{
+        streamIndex: 1, sampleRate: 48000,
+        packagePtsOrigin: { numerator: 0, denominator: 1 },
+        loggedTimeAtPackageOrigin: { numerator: 0, denominator: 1 },
+        audioHash: digest("signed standalone audio " + index), probeHash: descriptor.sourceSnapshot.probeHash,
+      }],
+    });
+    binding.requestedRange = { sourceInFrame: start, duration: rational(96), preHandle: rational(pre), postHandle: rational(post) };
+    binding.timeMapping.sourceOrigin = rational(start - pre);
+    binding.timeMapping.sourceRate = deps.timeline.frameRate;
+    binding.timeMapping.sourceFrameMap = structuredClone(descriptor.sourceFrameMap);
+    binding.verification.decodedFrameCount = 96 + pre + post;
+    binding.verification.sourceAudio = { status: "aligned", offset: rational(0), maxDrift: rational(0), sampleRate: 48000 };
+    return { type: "visual_only", id: row.id, orderKey: row.orderKey, version: 1,
+      payload: { kind: "visual", payloadId: descriptor.payloadId, pictureKind: "clip",
+        source: { kind: "media_reference", mediaReferenceId: descriptor.mediaReferenceId },
+        audioPolicy: full ? "full" : "mute", framingPolicy: "contain" },
+      visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: start, durationFrames: 96 } } };
+  });
+  deps.narrationTimingMaps = [];
+  deps.document.textHash = digest("");
+  deps.tracks.push({ id: "source-audio", kind: "audio", index: 5, name: "Source audio" });
+  deps.roles.sourceAudioTrackIds = ["source-audio"];
+  const divider = { transitionId: id(200), fromRowId: doc.activeDraft.blocks[0]!.id, toRowId: doc.activeDraft.blocks[1]!.id };
+  if (mode !== "cut") doc.rowTransitions = [{ id: divider.transitionId, fromRowId: divider.fromRowId,
+    toRowId: divider.toRowId, effect, settings, state: "active" }];
+  return { doc, deps, divider, settings, half };
+}
+
+describe("#2572 picture-only transitions beside standalone sound", () => {
+  const effects = ["Cross Dissolve", "Edge Wipe", "Swish"] as const;
+  const sides = ["outgoing", "incoming", "both"] as const;
+  const compile = (fixture: ReturnType<typeof standaloneTransitionFixture>) => {
+    const result = compileTimelineV2(fixture.doc, fixture.deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    return result;
+  };
+  it.each(effects.flatMap(effect => sides.map(side => [effect, side] as const)))(
+    "%s with Full on %s preserves exactly the Cut's signed samples and record interval", (effect, side) => {
+      const fixture = standaloneTransitionFixture(effect, side, "apply");
+      const cut = compile(standaloneTransitionFixture(effect, side, "cut"));
+      const applied = compile(fixture);
+      const audio = (result: typeof applied) => result.manifest.events.filter(event => event.kind === "source_audio");
+      const picture = applied.manifest.events.filter(event => event.kind === "primary_visual");
+      expect(applied.manifest.transitions).toMatchObject([{ disposition: "apply", boundaryFrame: 96,
+        startFrame: 96 - fixture.half, endFrame: 96 + fixture.half }]);
+      expect(picture).toHaveLength(2);
+      expect(audio(applied)).toHaveLength(side === "both" ? 2 : 1);
+      expect(audio(applied).map(event => ({ id: event.eventId, record: event.recordRange, audio: event.audio })))
+        .toEqual(audio(cut).map(event => ({ id: event.eventId, record: event.recordRange, audio: event.audio })));
+      for (const event of audio(applied)) {
+        const index = event.provenance.blockId === fixture.divider.fromRowId ? 0 : 1;
+        const start = index === 0 ? 48000 : 96000;
+        expect(event).toMatchObject({ recordRange: { startFrame: index * 96, endFrame: (index + 1) * 96 },
+          sourceRange: null, audio: { audioPolicy: "full", gainDb: 0, streamIndex: 1,
+            audioHash: digest("signed standalone audio " + index), sampleRange: { startFrame: start, endFrame: start + 192000 } } });
+        expect(event.provenance.originalSourceHash).toBe(event.audio!.audioHash);
+        const video = picture.find(item => item.provenance.payloadId === event.provenance.payloadId)!;
+        expect(event.recordRange).toEqual(video.recordRange);
+        expect(event.preparationBindingHash).toBe(video.preparationBindingHash);
+        expect(video.sourceRange).toEqual({ startFrame: index * fixture.half, endFrame: index * fixture.half + 96 });
+      }
+      if (effect !== "Edge Wipe") {
+        expect(resolveAuthoringTransitionSettingsV2(fixture.doc, fixture.deps, fixture.divider, fixture.settings))
+          .toMatchObject({ ok: true, mediaQualification: "verified_delivered" });
+        const missing = structuredClone(fixture.deps);
+        missing.preparedMedia = [];
+        expect(resolveAuthoringTransitionSettingsV2(fixture.doc, missing, fixture.divider, fixture.settings))
+          .toMatchObject({ ok: true, mediaQualification: "requires_preparation" });
+      }
+      const needs = resolveMediaRequirementsV2(fixture.doc, { timing: [], defaults: fixture.deps.authoringDefaults,
+        sourceDescriptors: fixture.deps.occurrenceResolutions, frameRate: fixture.deps.timeline.frameRate });
+      if (!needs.ok) throw new Error(JSON.stringify(needs.diagnostics));
+      expect(needs.requirements.map(item => item.requestedRange)).toEqual(fixture.deps.preparedMedia.map(item => item.requestedRange));
+    });
+  it.each(effects)("%s keeps the named short-handle Cut reason and base audio", effect => {
+    const full = compile(standaloneTransitionFixture(effect, "both", "short"));
+    const silent = compile(standaloneTransitionFixture(effect, "neither", "short"));
+    const cut = compile(standaloneTransitionFixture(effect, "both", "cut"));
+    expect(full.manifest.transitions).toMatchObject([{ disposition: "cut_insufficient_handles" }]);
+    expect(full.manifest.transitions).toEqual(silent.manifest.transitions);
+    expect(full.report.diagnostics.filter(item => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES"))
+      .toEqual(silent.report.diagnostics.filter(item => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES"));
+    expect(full.report.diagnostics.some(item => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES")).toBe(true);
+    expect(full.manifest.events.filter(event => event.kind === "source_audio").map(event => event.audio))
+      .toEqual(cut.manifest.events.filter(event => event.kind === "source_audio").map(event => event.audio));
+  });
+  it("does not attest delivered Full sound with missing stream, stale binding or bad sync", () => {
+    for (const alter of [
+      (deps: CompilerDependenciesV2) => { deps.occurrenceResolutions[0]!.sourceFrameMap.sourceAudioStreamMappings = []; },
+      (deps: CompilerDependenciesV2) => { deps.preparedMedia[0]!.timeMapping.sourceFrameMap.sourceAudioStreamMappings[0]!.audioHash = digest("wrong audio"); },
+      (deps: CompilerDependenciesV2) => { deps.preparedMedia[0]!.verification.sourceAudio.offset = { numerator: 1, denominator: 10 }; },
+      (deps: CompilerDependenciesV2) => { deps.roles.sourceAudioTrackIds = []; },
+    ]) {
+      const { doc, deps, divider, settings } = standaloneTransitionFixture("Cross Dissolve", "both", "apply");
+      alter(deps);
+      expect(compileTimelineV2(doc, deps).ok).toBe(false);
+      expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, settings)).not.toMatchObject({ mediaQualification: "verified_delivered" });
+    }
+  });
+});
+
 function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof compileTimelineV2>, { ok: true }>): void {
   const path = fixture(`issue_88/${name}.golden.json`);
   const actual = `${JSON.stringify({ transitions: compiled.manifest.transitions ?? [],
