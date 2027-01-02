@@ -1,3 +1,4 @@
+import { isPaintablePicture } from "./clip-pictures.js";
 import { condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { resolveScriptUse } from "./saved-research-uses.js";
 import { markThumbnail } from "./view-thumbnails.js";
@@ -179,7 +180,7 @@ function mediaSlot(node) {
 // Paint exactly as S03 r36 draws a clip thumbnail, into the captured slot only.
 export function paintFootageFrame(element, card, url) {
   const slot = mediaSlot(element);
-  if (!slot || typeof url !== "string" || !url.startsWith("data:image/")) return false;
+  if (!slot || !isPaintablePicture(url)) return false;
   Object.assign(slot.style, { backgroundColor: "#0f1116", backgroundImage: `url("${url}")`,
     backgroundSize: "cover", backgroundPosition: "center" });
   // r36 thumbAria: a shown picture is named by its clip's words.

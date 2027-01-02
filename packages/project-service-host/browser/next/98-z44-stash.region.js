@@ -1,3 +1,4 @@
+import { researchClipPicture } from "./clip-pictures.js";
 import { putPendingRowBack } from "./z56-pending-stash.js";
 import { rehomeStashNoteEditor } from "./z57-stash-placement.js";
 import { mountStashAdd } from "./z44-stash-add.js";
@@ -268,12 +269,16 @@ export default {
         const row = entry.kind === "clip" ? entry.row : entry.attachment?.row;
         const path = stashPictureRequest(row, saved.project?.projectId);
         if (!path) continue;
-        if (!reads.has(path)) reads.set(path, []);
-        reads.get(path).push(row.id);
+        if (!reads.has(path)) reads.set(path, { pin: row.researchClip, rowIds: [] });
+        reads.get(path).rowIds.push(row.id);
       }
     }
-    const settled = Promise.allSettled([...reads].map(async ([path, rowIds]) => {
-      const picture = await saved.pictures.loadClipPicture(path);
+    const settled = Promise.allSettled([...reads.values()].map(async ({ pin, rowIds }) => {
+      const picture = await researchClipPicture(saved.pictures, saved.project?.projectId, {
+        researchProjectId: pin.researchProjectId, clipId: pin.clipId, clipVersion: pin.clipVersion,
+        youtubeVideoId: pin.video?.youtubeVideoId ?? pin.source?.youtubeVideoId,
+        plain: "transcriptEvidence" in pin,
+      });
       if (disposed || !picture) return;
       for (const rowId of rowIds) {
         pictures.set(rowId, picture);

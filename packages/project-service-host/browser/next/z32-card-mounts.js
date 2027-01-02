@@ -1,6 +1,7 @@
 import { insertCard } from "./z20-card-order.js";
 import { z32Rows } from "./z32-card-model.js";
-import { createZ32Card } from "./z32-card-renderer.js";
+import { createZ32Card, paintStillPicture } from "./z32-card-renderer.js";
+import { stillPicturePath } from "./clip-pictures.js";
 import { pagePayload, mountPageCapture } from "./z32-page-capture.js";
 import { mountReselectHover } from "./z51-reselect-hover.js";
 
@@ -82,6 +83,10 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
           tile.setAttribute("data-view-thumbnail", "frame");
           element.setAttribute("data-z32-media", "ready");
         });
+      }
+      const stillPath = card.stillPin && stillPicturePath(savedDocument.projectId, card.stillPin);
+      if (stillPath && pictures?.loadStillPicture) {
+        void pictures.loadStillPicture(stillPath).then(url => paintStillPicture(element, url));
       }
       const payload = pagePayload(savedDocument, card);
       if (payload && (payload.source.kind !== "unresolved_visual" || writable))

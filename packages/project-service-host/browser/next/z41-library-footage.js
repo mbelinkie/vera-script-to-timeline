@@ -7,6 +7,7 @@ import { labelColors, loggedDate } from "./z41-library-data.js";
 import { canEditAuthoring } from "./authoring-role.js";
 import { mountLibraryLabels } from "./z41-library-labels.js";
 import { mountFootagePlacement } from "./z41-footage-placement.js";
+import { isPaintablePicture, researchClipPicture } from "./clip-pictures.js";
 
 // r36 has one card; the lifted samples differ only in the usage footer. Labels
 // repeat the lifted label chip, as r36's sc-for does.
@@ -139,6 +140,14 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
   return root;
 }
 
+// Into the card's own thumbnail button, which keeps its name.
+export function paintLibraryPicture(node, url) {
+  const thumb = node.querySelector("[data-fthumb]");
+  if (!thumb || !isPaintablePicture(url)) return;
+  Object.assign(thumb.style, { backgroundImage: `url("${url}")`, backgroundSize: "cover", backgroundPosition: "center" });
+  node.setAttribute("data-z41-media", "frame");
+}
+
 // Z40 owns the list. No competing panel or list, even if it is not installed.
 export function mountLibraryFootage(ctx) {
   const catalog = ctx.savedProject?.libraryFootage;
@@ -175,6 +184,12 @@ export function mountLibraryFootage(ctx) {
     target.append(...next);
     nodes = next;
     controller.refresh?.();
+    const { pictures, project } = ctx.savedProject;
+    if (pictures) for (const node of next) {
+      const card = ownedLibraryCard(node);
+      void researchClipPicture(pictures, project?.projectId, { ...card, researchProjectId: card.projectId,
+        plain: Boolean(card.form) }).then(url => { if (nodes === next && url) paintLibraryPicture(node, url); });
+    }
   }
   render();
   ctx.onResize(render);

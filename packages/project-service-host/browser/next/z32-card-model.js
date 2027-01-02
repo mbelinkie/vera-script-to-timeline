@@ -46,6 +46,8 @@ export function z32CardData(payload, pin) {
     credit: kind === "still" && !pending ? text(payload.researchStill?.credit) : null,
     ...(kind === "still" && !pending && payload.researchStill ? {
       stillCredit: { show: payload.showResearchStillCredit === true },
+      stillPin: { researchProjectId: payload.researchStill.researchProjectId,
+        itemId: payload.researchStill.itemId, itemVersion: payload.researchStill.itemVersion },
     } : {}),
     url: selected && source.kind === "url" ? source.url : null,
   };

@@ -238,6 +238,18 @@ function removeEditControls(document, root, card) {
   }
 }
 
+// The kept still, drawn into the design's own 16:9 tile, which keeps its label.
+export function paintStillPicture(element, url) {
+  const tile = element.querySelector("[data-view-thumbnail]");
+  if (!url || !element.isConnected || !tile) return;
+  Object.assign(tile.style, { backgroundImage: `url("${url}")`, backgroundSize: "cover", backgroundPosition: "center" });
+  tile.replaceChildren();
+  tile.setAttribute("data-view-thumbnail", "frame");
+  element.setAttribute("data-z32-media", "ready");
+  const Event = element.ownerDocument.defaultView?.CustomEvent;
+  if (Event) element.dispatchEvent(new Event("vera-thumbnail-painted", { bubbles: true }));
+}
+
 export function createZ32Card(document, card, viewport, role, edits, mounted) {
   if (card.kind === "wall-of-text") return createWallOfTextCard(document, card, edits);
   const template = z32Template(card, role);

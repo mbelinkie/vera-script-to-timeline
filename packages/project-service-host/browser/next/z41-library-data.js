@@ -55,7 +55,8 @@ function plainFootageCard(projectId, clip, uses) {
   const words = plainResearchCard(clip);
   if (!words) return null;
   const clipId = key(clip.clipId), matching = uses.filter(u => matchesLibraryUse(u, { projectId, clipId }));
-  return { form: clip.form, projectId: key(projectId), clipId, clipVersion: clip.clipVersion,
+  return { ...(clip.source.youtubeVideoId ? { youtubeVideoId: clip.source.youtubeVideoId } : {}),
+    form: clip.form, projectId: key(projectId), clipId, clipVersion: clip.clipVersion,
     title: text(words.title) || "Untitled clip", transcript: text(words.words) || "No saved transcript",
     startMs: clip.startMs, endMs: clip.endMs, range: words.range, loggedAt: null, ...libraryLogger(null, null), labels: [],
     scriptCount: matching.filter(u => u.surface === "script").length,
@@ -78,6 +79,7 @@ export function footageCatalogCards(projectId, clips, uses = [], plainClips = []
     const provenance = importMark(clip.importProvenance, clip.importedByName, projectId, clipId);
     cards.push({
       ...(provenance ? { importMark: provenance } : {}),
+      ...(clip.video?.youtubeVideoId ? { youtubeVideoId: clip.video.youtubeVideoId } : {}),
       projectId: key(projectId), clipId, clipVersion: clip.version,
       title: text(clip.notes) || text(clip.video?.title) || "Saved footage",
       transcript: text(clip.englishText) || text(clip.selection?.text) || "No saved transcript",
