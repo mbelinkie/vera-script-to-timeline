@@ -160,6 +160,30 @@ def test_prompter_export_directions_and_inline_labels_leave_the_spoken_rows() ->
     assert pt.engine_script(SCRIPT) == SCRIPT  # hand-written guides still count
 
 
+def test_literal_camera_named_directions_do_not_switch_camera() -> None:
+    source = (
+        "[OC] Hello [Direction: VO] there.\n\n"
+        "[Direction: OC]\n\n"
+        "[VO] Next [Direction: OC] line.\n\n"
+        "[OC] Back.\n"
+    )
+    passages = pt.script_passages(source, set())
+    assert [(p.id, p.camera, p.cameras) for p in passages] == [
+        ("row-1", "on", ("on", "on")),
+        ("row-2", "off", ("off", "off")),
+        ("row-3", "on", ("on",)),
+    ]
+    heard = parse_prompter(pt.engine_script(source), set())
+    assert [w["display"] for w in heard.words] == [
+        "Hello",
+        "there",
+        "Next",
+        "line",
+        "Back",
+    ]
+    assert not any("guide" in w for w in heard.words)
+
+
 @pytest.mark.parametrize("name", ["acceptance", "legacy"])
 def test_real_prompter_export_reads_back_as_its_companion_data(name: str) -> None:
     data = Path(__file__).parent / "data/issue_37"

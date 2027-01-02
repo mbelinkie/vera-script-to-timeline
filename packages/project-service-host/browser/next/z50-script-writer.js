@@ -439,7 +439,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     if (disposed) throw new Error("The script editor has closed.");
     const response = await send(path, "POST", body, undefined, timeout);
     const result = await response.json();
-    if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message || result?.error);
+    if (!response.ok || !result?.ok || result.document?.projectId !== projectId)
+      throw Object.assign(new Error(result?.diagnostics?.[0]?.message || result?.error),
+        { code: result?.ok === false ? result.diagnostics?.[0]?.code : undefined });
     evidence?.(result.evidence);
     return result.document;
   };
@@ -3645,7 +3647,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
             next = await apply(before, edit, edit.kind === "edit_row" ? {} : edit.blockId === undefined
               ? { expectedRowEditRevision: before.rowEditRevision ?? 0 }
               : { expectedSequenceVersion: cardIntent.basis.sequenceVersion });
-          } catch (error) { return refuse(error.message || "This card edit was refused."); }
+          } catch (error) {
+            // Re-selecting a genuinely hand-set framing is a harmless no-op.
+            // Only the canonical command can distinguish it from implicit Wide.
+            if (cardIntent.kind === "camera_framing_intent" && cardIntent.basis.framing === cardIntent.framing &&
+                error.code === "FRAMING_UNCHANGED") return { ok: true, unchanged: true };
+            return refuse(error.message || "This card edit was refused.");
+          }
           if (blocked() || !read().writable) return refuse("The script is no longer writable.");
           if (cardIntent.kind === "graphic_delete_intent" && (next.id !== before.id || same(next, before)))
             return refuse("This graphic was not deleted.");

@@ -465,6 +465,28 @@ describe("matching details", () => {
     expect(outcomes(document, reading("T1", words.slice(0, 4)), reading("T2", words.slice(4)))).toEqual(["T1 0-3 + T2 0-1"]);
   });
 
+  it.each(["The count was — 5 foxes.", "The count was - 5 foxes.", "It ranged from 3 – 5 foxes."])(
+    "keeps number punctuation across takes in %s", (text) => {
+      const document = docOf(rowOf(1, text));
+      const words = wordsOf(document);
+      const at = words.findIndex((word) => word.text === "5");
+      const dash = words[at - 1]!.text;
+      const takes = [reading("T1", words.slice(0, at)), reading("T2", words.slice(at))];
+      expect(outcomes(document, ...takes)).toEqual([`T1 0-${at - 1} + T2 0-${words.length - at - 1}`]);
+      const changed = retype(document, `${dash} `, "");
+      expect(outcomes(changed, ...takes)).toEqual(["changed"]);
+      expect(outcomesAfter([document, changed], ...takes)).toEqual(["changed"]);
+    },
+  );
+
+  it("keeps a numeric dash when selected ranges of full readings meet", () => {
+    const document = docOf(rowOf(1, "The count was — 5 foxes."));
+    const words = wordsOf(document);
+    const takes = [reading("T1", words, 0, 3), reading("T2", words, 4, 5)];
+    expect(outcomes(document, ...takes)).toEqual(["T1 0-3 + T2 4-5"]);
+    expect(outcomes(retype(document, "— ", ""), ...takes)).toEqual(["changed"]);
+  });
+
   it("does not ask for a recording of symbols alone", () => {
     expect(outcomes(docOf(rowOf(1, "Great job! 🎉")))).toEqual(["not_linked", "wordless"]);
     expect(spokenWords("🎉")).toEqual([]);

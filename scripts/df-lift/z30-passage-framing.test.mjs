@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { test } from "node:test";
 import { savedCardSlots } from "../../packages/project-service-host/browser/next/z20-card-order.js";
-import { cameraAppearances, fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
+import { cameraAppearances, captureCameraFraming, fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 import { projectReturnCards } from "../../packages/project-service-host/browser/next/z35-data.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
@@ -121,4 +121,30 @@ test("the page's writer sends one framing command and undoes and redoes it as on
   await writer.settled();
   assert.deepEqual(writer.read().document, after);
   assert.equal(writer.read().save, "saved");
+});
+
+test("re-selecting a hand-set framing does not save or add Undo; other refusals remain visible", async () => {
+  const before = documentOf("WWWW"), row = rowOf(before);
+  const basis = captureCameraFraming(before, row.id, fullCameraCards(row)[0]);
+  assert.ok(basis);
+  const commands = [];
+  let code = "FRAMING_UNCHANGED";
+  const writer = createScriptWriter({ projectId: id(2), head: { document: before, revision: 1, digest: "sha256:" + "1".repeat(64) },
+    headers: {}, now: () => 1000, request: async (_path, options) => {
+      assert.equal(options.method, "POST", "a no-op must not persist anything");
+      commands.push(JSON.parse(options.body));
+      return { ok: false, status: 409, json: async () => ({ ok: false, diagnostics: [{ code, message: code }] }) };
+    } });
+  const intent = { kind: "camera_framing_intent", basis, framing: "wide" };
+  assert.deepEqual(await writer.visual(row.id, intent, "Set On Camera Wide"), { ok: true, unchanged: true });
+  await writer.settled();
+  assert.deepEqual(commands.map(body => body.command), [
+    { kind: "set_on_camera_framing", blockId: row.id, slotId: basis.slotId, framing: "wide" },
+  ]);
+  assert.deepEqual(writer.read().document, before);
+  assert.equal(writer.read().undo.length, 0);
+  code = "SEQUENCE_VERSION_STALE";
+  assert.equal((await writer.visual(row.id, intent, "Set On Camera Wide")).ok, false);
+  assert.equal(writer.read().message, code);
+  assert.equal(writer.read().undo.length, 0);
 });

@@ -400,7 +400,17 @@ describe("#577 derived coverage and Attach to words recovery", () => {
     expect(cards(result.document)).toEqual(["S1 0-7", "OC tight 7-17", "S2 17-22"]);
     expect(session.undoDepth).toBe(1);
     expect(rowIn(session.undo().document)).toEqual(rowIn(start));
-    expectRefused(start, { kind: "set_on_camera_framing", blockId: ROW, slotId: SLOT.OC1, framing: "wide" }, "FRAMING_UNCHANGED");
+    // Choosing the displayed default Wide is a deliberate hand-set choice (#2547).
+    const wide = { kind: "set_on_camera_framing", blockId: ROW, slotId: SLOT.OC1, framing: "wide" } as const;
+    const wideResult = session.applyVisualEdit(wide);
+    expect(wideResult.ok).toBe(true);
+    expectCoherent(wideResult.document);
+    expect(cards(wideResult.document)).toEqual(cards(start));
+    expect(stored(wideResult.document, "OC1")).toMatchObject({ payload: { kind: "on_camera", framing: "wide" } });
+    expect(stored(wideResult.document, "OC1")).not.toHaveProperty("payload.framingBy", "vera");
+    expect(session.undoDepth).toBe(1);
+    expectRefused(wideResult.document, wide, "FRAMING_UNCHANGED");
+    expect(rowIn(session.undo().document)).toEqual(rowIn(start));
     expectRefused(start, { kind: "set_on_camera_framing", blockId: ROW, slotId: SLOT.S1, framing: "tight" }, "FRAMING_SLOT_MISSING");
   });
 

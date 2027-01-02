@@ -420,11 +420,11 @@ export function setOnCameraFramingV2(
       while (runs[last + 1]?.framing === run.framing && runs[last + 1]!.start === runs[last]!.end) last++;
       for (const adjacent of runs.slice(first, last + 1)) shown.add(adjacent);
     }
-    if (shown.size > 0 && [...shown].every((run) => run.framing === framing && run.chosen !== "vera")) return unchanged;
+    if (shown.size > 0 && [...shown].every((run) => run.framing === framing && run.chosen === "hand")) return unchanged;
     const passages = runs.map((run): Passage => runPassage(run, shown.has(run) ? { framing, chosen: "hand" } : {}));
     const slots = buildSlots(row, { ...layout, passages }, layout.visuals);
     if (!isCoverageRefusalV2(slots)) return outcome(sequence.slots, slots, [], []);
-  } else if (onCameraFramingV2(target.payload) === framing && target.payload.framingBy !== "vera") {
+  } else if (target.payload.framing === framing && target.payload.framingBy !== "vera") {
     return unchanged;
   }
   const reframed = sequence.slots.map((slot): Slot => slot.id !== slotId || slot.kind !== "content" || slot.payload.kind !== "on_camera"

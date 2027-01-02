@@ -3,7 +3,7 @@ import {
   attachVisualV2, derivedCoverageIdV2, emptyRowCoverageV2, isCoverageRefusalV2,
   normalizeCoverageV2, onCameraFramingV2, placedVisualsAsUnattachedV2,
   reconcileNarrationTextCoverageV2, redistributeCoverageV2, removeVisualV2,
-  setOnCameraFramingV2, setVisualRangeV2,
+  setOnCameraFramingV2, setOnCameraFramingRangeV2, setVisualRangeV2,
   type CoverageEditOutcomeV2, type CoverageRefusalV2,
 } from "./authoring-v2-coverage.js";
 import { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
@@ -216,6 +216,34 @@ describe("direct coverage edits", () => {
     expect(normalizeCoverageV2(next)).toBeNull();
   });
 
+  it("claims a default Wide passage and its return without changing their identities", () => {
+    const r = { ...row(), unattachedVisuals: [waiting(200)] };
+    const placed = apply(r, success(attachVisualV2(r, id(200), token(r, 2), token(r, 4))), id(200));
+    const next = apply(placed, success(setOnCameraFramingV2(placed, id(12), "wide")));
+    expect(slots(next)[0]).toMatchObject({ id: id(12), payload: camera("wide"), version: 2 });
+    expect(slots(next).slice(1)).toEqual(slots(placed).slice(1));
+    expect(owners(next)).toEqual(owners(placed));
+    refused(setOnCameraFramingRangeV2(next, token(next, 0), token(next, 7), "tight", "vera"), "FRAMING_SET_BY_HAND");
+    refused(setOnCameraFramingV2(next, id(12), "wide"), "FRAMING_UNCHANGED", id(12));
+    expect(normalizeCoverageV2(next)).toBeNull();
+  });
+
+  it("claims a default Wide camera cutaway without moving its surrounding picture", () => {
+    const r = row();
+    const original = withSlots(r, [
+      content(r, 200, picture(300)),
+      content(r, 12, camera(), 2, id(200)),
+      { id: id(205), kind: "return", parentSlotId: id(200), inpoint: anchor(r, 5), version: 1 },
+    ]);
+    valid(original);
+    const next = apply(original, success(setOnCameraFramingV2(original, id(12), "wide")));
+    expect(slots(next)[1]).toEqual({ ...slots(original)[1], payload: camera("wide"), version: 2 });
+    expect(slots(next)[0]).toEqual(slots(original)[0]);
+    expect(slots(next)[2]).toEqual(slots(original)[2]);
+    refused(setOnCameraFramingRangeV2(next, token(next, 2), token(next, 4), "tight", "vera"), "FRAMING_SET_BY_HAND");
+    refused(setOnCameraFramingV2(next, id(12), "wide"), "FRAMING_UNCHANGED", id(12));
+  });
+
   it("removes a wordless picture and provides a deterministic empty camera", () => {
     const r = row(10, []);
     const original = withSlots(r, [content(r, 200, picture(300))]);
@@ -227,7 +255,7 @@ describe("direct coverage edits", () => {
 
   it("refuses missing, inappropriate, reversed and unchanged selections without mutation", () => {
     const r = row();
-    const original = withSlots(r, [content(r, 200, picture(300)), content(r, 12, camera(), 3)], [waiting(201)]);
+    const original = withSlots(r, [content(r, 200, picture(300)), content(r, 12, camera("wide"), 3)], [waiting(201)]);
     const before = structuredClone(original);
     const missing = { ...original };
     delete missing.primaryVisualSequence;
