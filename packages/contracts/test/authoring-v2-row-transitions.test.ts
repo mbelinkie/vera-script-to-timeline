@@ -6,7 +6,7 @@ import type {
 import {
   qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2,
 } from "../src/authoring-v2-row-transitions.js";
-import { anchor, clipRow, id, rowOf } from "./support/helper-examples-v2.js";
+import { anchor, clipRow, docOf, id, rowOf } from "./support/helper-examples-v2.js";
 
 const section = (n: number): SectionBlock => ({
   type: "section", id: id(n), orderKey: `a${n}`, title: "Next chapter", version: 1,
