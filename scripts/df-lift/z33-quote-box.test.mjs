@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
 import { createGraphicCard, graphicTemplate } from "../../packages/project-service-host/browser/next/z33-graphics.js";
 import { mountQuoteBoxes } from "../../packages/project-service-host/browser/next/z33-quote-box.js";
-import { quoteBoxBasis, quoteBoxRequest } from "../../packages/project-service-host/browser/next/z33-quote-box-action.js";
+import { quoteBoxBasis, quoteBoxRequest, quotePageTarget } from "../../packages/project-service-host/browser/next/z33-quote-box-action.js";
+import { mountPageCapture, openPageFraming } from "../../packages/project-service-host/browser/next/z32-page-capture.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 const PROJECT = "11111111-2222-4333-8444-555555555555";
@@ -21,6 +22,38 @@ function script(change = () => {}) {
   change(saved.activeDraft.blocks[0]);
   return saved;
 }
+const pageSource = { kind: "research_page_revision", pageId: "page", captureId: "capture", revision: 1,
+  revisionHash: "sha256:revision", rasterDigest: "sha256:raster" };
+const pageSlot = (id, payloadId, source = pageSource) => ({ kind: "content", id, relation: { kind: "base" },
+  payload: { kind: "visual", payloadId, pictureKind: "capture", source: structuredClone(source) } });
+function pagesBehindQuote(row) {
+  row.primaryVisualSequence = { slots: [pageSlot("other-slot", "other"), pageSlot("background-slot", "still")] };
+}
+test("framing targets only the quote's exact saved page, in its own active row", () => {
+  const target = doc => quotePageTarget(doc, "row", "quote-event");
+  const saved = script(pagesBehindQuote);
+  assert.deepEqual(target(saved), { rowId: "row", occurrenceId: "background-slot", payloadId: "still",
+    pin: JSON.stringify(["capture", "sha256:revision", "sha256:raster"]) });
+  const local = script(row => {
+    pagesBehindQuote(row);
+    row.primaryVisualSequence.slots[1].payload.source = { kind: "capture_revision", captureId: "local",
+      revisionId: "local-revision", identity: { rasterDigest: "sha256:local" } };
+  });
+  assert.deepEqual(target(local), { rowId: "row", occurrenceId: "background-slot", payloadId: "still",
+    pin: JSON.stringify(["local", "local-revision", "sha256:local"]) });
+  for (const change of [
+    row => { row.primaryVisualSequence.slots.pop(); },
+    row => { row.primaryVisualSequence.slots.push(pageSlot("duplicate", "still")); },
+    row => { row.primaryVisualSequence.slots[1].payload.pictureKind = "image"; },
+    row => { row.primaryVisualSequence.slots[1].payload.source = { kind: "url", url: "https://example.org" }; },
+    row => { row.primaryVisualSequence.slots[1].payload.source = { kind: "capture_revision", revisionId: "missing" }; },
+    row => { row.primaryVisualSequence.slots[1].kind = "return"; },
+    row => { row.state = "stashed"; },
+    row => { row.overlayEvents.shift(); },
+  ]) assert.equal(target(script(row => { pagesBehindQuote(row); change(row); })), null);
+  assert.equal(quotePageTarget(saved, "another-row", "quote-event"), null);
+});
+
 const intent = (document, field, value, was = box[field]) => ({ basis: quoteBoxBasis(document, "row", "quote-event"), field, was, value });
 
 test("one field of the placed box is asked for with the row's and box's present versions", () => {
@@ -114,6 +147,7 @@ class Node {
   hasAttribute(name) { return name in this.attrs; }
   removeAttribute(name) { delete this.attrs[name]; }
   append(...nodes) { for (const node of nodes) { const child = typeof node === "string" ? Object.assign(new Node("#text"), { text: node }) : node; child.parent?.drop(child); child.parent = this; this.children.push(child); } }
+  replaceChildren(...nodes) { for (const child of [...this.children]) this.drop(child); this.append(...nodes); }
   drop(child) { this.children = this.children.filter(node => node !== child); child.parent = undefined; }
   remove() {
     const active = page.activeElement;
@@ -143,13 +177,17 @@ class Node {
   focus() { const left = page.activeElement; if (left === this) return; page.activeElement = this; left?.fire?.("focusout", { relatedTarget: this }); }
   setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
 }
-function studio({ role = "editor", save } = {}) {
-  page = { createElement: tag => new Node(tag), createElementNS: (_, tag) => new Node(tag), createTextNode: text => Object.assign(new Node("#text"), { text }), defaultView: {} };
+function studio({ role = "editor", save, withPages = false, projectPage } = {}) {
+  page = { createElement: tag => new Node(tag), createElementNS: (_, tag) => new Node(tag), createTextNode: text => Object.assign(new Node("#text"), { text }), defaultView: { AbortController: globalThis.AbortController } };
   page.body = new Node("body");
   page.activeElement = page.body;
-  let state = script(), session, disposals, root, held = 0;
-  const kept = [], sent = [], measured = [], watchers = new Set();
-  const edits = { writable: role === "editor", state: () => ({ document: state }), retain: text => kept.push(text),
+  let state = script(withPages ? pagesBehindQuote : undefined), session, disposals, root, held = 0;
+  const kept = [], sent = [], measured = [], requested = [], watchers = new Set();
+  const edits = { writable: role === "editor", article: null,
+    beginArticle() { if (!this.writable || this.article) return null; return this.article = {}; },
+    endArticle(token) { if (this.article === token) this.article = null; },
+    async articlePresentation(card) { requested.push(card.payloadId); return projectPage ? await projectPage() : null; },
+    state: () => ({ document: state }), retain: text => kept.push(text),
     holdBlurRefresh() { held++; return async () => { held--; }; },
     subscribe(watch) { watchers.add(watch); return () => watchers.delete(watch); },
     async panel(rowId, command, label) {
@@ -173,13 +211,22 @@ function studio({ role = "editor", save } = {}) {
     const cell = new Node("div");
     cell.setAttribute("data-rowid", "row");
     root.append(cell);
+    for (const slot of state.activeDraft.blocks[0].primaryVisualSequence?.slots ?? []) {
+      const card = new Node("div"), payloadId = slot.payload.payloadId;
+      card.setAttribute("data-z32-row", "row");
+      card.setAttribute("data-z32-occurrence", slot.id);
+      card.setAttribute("data-z32-payload", payloadId);
+      cell.append(card);
+      disposals.push(mountPageCapture(card, slot.payload, edits.writable ? edits : null,
+        { rowId: "row", occurrenceId: slot.id, payloadId, placement: "content", rowWords: true }, root));
+    }
     for (const item of savedGraphics(state)) cell.append(createGraphicCard(page, item, "1280x800", graphicTemplate(receipt())));
     session = mountQuoteBoxes({ document: page, edits, savedProject: receipt(), requireSlot: () => root,
       slots: new Map([["measureConnectors", () => measured.push("again")]]), defer: dispose => disposals.push(dispose) }, carried);
   }
   draw();
   const card = id => root.querySelector(`[data-z33-card="${id}"]`), field = name => root.querySelector(`[data-q30ed-f="${name}"]`);
-  return { card, field, sent, kept, draw, measured, held: () => held, root: () => root, change: edit => { const next = structuredClone(state); edit(next.activeDraft.blocks[0]); state = next; },
+  return { card, field, sent, kept, draw, measured, requested, held: () => held, root: () => root, change: edit => { const next = structuredClone(state); edit(next.activeDraft.blocks[0]); state = next; },
     lock() { edits.writable = false; for (const watch of watchers) watch(); },
     type(name, text) { field(name).focus(); field(name).value = text; } };
 }
@@ -301,4 +348,85 @@ test("a graphic without fields and a reader's cards say so plainly, and open not
     }
     assert.equal(s.field("text"), null);
   }
+});
+
+
+test("the quote's native framing button routes to the mounted background editor, not an adjacent page", async () => {
+  const s = studio({ withPages: true });
+  const card = s.card("quote-event"), control = card.querySelector('[aria-label="Cues and framing for quote background"]');
+  assert.equal(control.tag, "button");
+  assert.equal(control.type, "button");
+  control.fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, ["still"]);
+  assert.match(card.textContent, /Could not open Cues and framing/);
+  assert.equal(card.getAttribute("aria-expanded"), "false");
+  // A native button's keyboard activation dispatches a click; the enclosing
+  // quote editor must not also toggle on its keydown.
+  control.focus();
+  assert.equal(control.fire("keydown", { key: "Enter" }).stopped, true);
+  control.fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, ["still", "still"]);
+  card.fire("click");
+  s.field("text").fire("click");
+  s.field("text").fire("keydown", { key: "Enter" });
+  card.querySelector('[aria-label="Blur"]').fire("click");
+  assert.deepEqual(s.requested, ["still", "still"]);
+  assert.equal(card.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(s.sent, []);
+});
+
+test("missing, retargeted, disposed and read-only quote backgrounds cannot open a different page", async () => {
+  const missing = studio();
+  const note = missing.card("quote-event").querySelector("[data-z33-page-framing]");
+  assert.match(note.textContent, /No saved page.*Add a page.*Web Capture/);
+  assert.equal(note.querySelector("button"), null);
+  const s = studio({ withPages: true });
+  const control = s.card("quote-event").querySelector('[aria-label="Cues and framing for quote background"]');
+  const oldPage = s.root().querySelector('[data-z32-occurrence="background-slot"]');
+  s.change(row => { row.overlayEvents[0].quoteBox.backgroundPayloadId = "other"; });
+  control.fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, [], "retargeting before a redraw refuses the stale button");
+  s.draw();
+  assert.equal(await openPageFraming(oldPage), false, "disposed page cannot be reopened");
+  const next = s.card("quote-event").querySelector('[aria-label="Cues and framing for quote background"]');
+  s.change(row => { row.primaryVisualSequence.slots[0].payload.source.revisionHash = "changed"; });
+  next.fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, [], "a changed saved capture is not the one displayed");
+  s.lock();
+  assert.equal(s.card("quote-event").querySelector("[data-z33-page-framing]"), null);
+  next.fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, []);
+  const viewer = studio({ role: "viewer", withPages: true });
+  assert.equal(!!viewer.card("quote-event").querySelector("[data-z33-page-framing]"), false);
+  assert.equal(await openPageFraming(viewer.root().querySelector('[data-z32-occurrence="background-slot"]')), false);
+  assert.deepEqual(viewer.requested, []);
+});
+
+test("a detached quote button and a changed background during projection cannot open framing", async () => {
+  let resolve;
+  const s = studio({ withPages: true, projectPage: () => new Promise(done => { resolve = done; }) });
+  const framing = () => s.card("quote-event").querySelector('[aria-label="Cues and framing for quote background"]');
+  const old = framing();
+  s.draw();
+  old.fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, [], "a detached control cannot open the new mount");
+  framing().fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, ["still"]);
+  s.change(row => { row.overlayEvents[0].quoteBox.backgroundPayloadId = "other"; });
+  // A stale projection must be discarded before the editor can even inspect it.
+  let inspected = false;
+  resolve(new Proxy({}, { get(_, property) {
+    if (property === "then") return undefined;
+    inspected = true; throw new Error("Stale projection was inspected");
+  } }));
+  await quiet();
+  assert.equal(inspected, false);
+  assert.match(s.card("quote-event").textContent, /Could not open Cues and framing/);
 });

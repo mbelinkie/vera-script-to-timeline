@@ -94,6 +94,13 @@ function keepPicture(view) {
   return kept;
 }
 
+// Other cards may open the exact mounted page editor, never a second editor or a
+// synthetic click on a neighbouring card. Disposal revokes that capability.
+const framingOpeners = new WeakMap();
+export function openPageFraming(root, stillTarget, returnFocus) {
+  return framingOpeners.get(root)?.(false, stillTarget, returnFocus) ?? Promise.resolve(false);
+}
+
 export function mountPageCapture(root, payload, edits, card = {}, frame) {
   const doc = root.ownerDocument;
   const local = payload.source.kind === "capture_revision" ? payload.source.identity : null;
@@ -114,20 +121,23 @@ export function mountPageCapture(root, payload, edits, card = {}, frame) {
     session.unsubscribe?.();
     session.dispose?.();
     edits.endArticle(session.token, refresh && session.changed);
-    if (!disposed && !session.changed) focus("presentation");
+    if (!disposed && !session.changed) {
+      if (session.returnFocus?.isConnected) session.returnFocus.focus();
+      else focus("presentation");
+    }
   }
-  async function openArticle(play = false) {
-    if (!articleEligible || disposed || articleSession || state.busy || state.comparing) return;
+  async function openArticle(play = false, stillTarget = () => true, returnFocus) {
+    if (!articleEligible || disposed || articleSession || state.busy || state.comparing || !edits.writable || !stillTarget()) return false;
     const token = edits.beginArticle();
-    if (!token) return;
-    const session = { token, abort: new AbortController(), changed: false, working: true };
+    if (!token) return false;
+    const session = { token, abort: new AbortController(), changed: false, working: true, returnFocus };
     articleSession = session;
     articleError = "";
-    const current = () => !disposed && articleSession === session && edits.article === token && edits.writable;
+    const current = () => !disposed && articleSession === session && edits.article === token && edits.writable && stillTarget();
     let projection;
     try {
       projection = await edits.articlePresentation(card, session.abort.signal);
-      if (!current()) { closeArticle(false); return; }
+      if (!current()) { closeArticle(false); return false; }
       if (!projection) throw Error("The saved article or its narration is unavailable.");
       const transact = async (before, action) => {
         if (!current() || before !== projection || session.working) return { ok: false };
@@ -169,11 +179,13 @@ export function mountPageCapture(root, payload, edits, card = {}, frame) {
           closeArticle(); redraw();
         }
       });
+      return true;
     } catch (error) {
       if (articleSession === session) {
         articleError = error.message || "Page presentation unavailable.";
         closeArticle(); redraw();
       }
+      return false;
     }
   }
 
@@ -522,6 +534,7 @@ export function mountPageCapture(root, payload, edits, card = {}, frame) {
     void openArticle(true);
   };
   if (articleEligible) {
+    framingOpeners.set(root, openArticle);
     root.addEventListener("click", activateShot);
     root.addEventListener("keydown", activateShot);
   }
@@ -549,6 +562,7 @@ export function mountPageCapture(root, payload, edits, card = {}, frame) {
     observer?.disconnect();
     if (state.view === view) { state.view = null; state.held = heldHere(); }
     disposed = true;
+    framingOpeners.delete(root);
     closeArticle(false);
     root.removeEventListener("click", activateShot); root.removeEventListener("keydown", activateShot);
     dialog?.parentNode?.remove();
