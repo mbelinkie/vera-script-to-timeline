@@ -57,11 +57,9 @@ function lines(png: PNG, left: number, top: number, height: number): [number, nu
 
 describe.each([1400, 1024])("the approved pictures at %i wide", width => {
   const panelTop = 104, height = 580;
-  // The pictures came before the strip a Producer has above the script (#2046), which moves the panel down 33 px.
+  // #2613 puts the Producer's lock in the existing header, so no strip needs hiding.
   async function openAsDrawn(h: Host) {
-    const page = await open(h, { width });
-    await page.locator("#next-script-lock").evaluate(strip => { strip.style.display = "none"; });
-    return page;
+    return open(h, { width });
   }
   async function compare(page: Page, picture: string) {
     await page.evaluate(() => { (document.activeElement as HTMLElement | null)?.blur(); });

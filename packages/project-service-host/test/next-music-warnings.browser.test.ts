@@ -156,8 +156,7 @@ it.each(viewports)("#2520 refreshes reports on return, save and access failure a
     const warningUrl = h.origin + "/authoring" + path;
     const bodyTop = () => page.locator("#next-body-row").evaluate(body => body.getBoundingClientRect().top);
     const precedingBottom = () => page.evaluate(() =>
-      (document.querySelector("#next-script-lock") ?? document.querySelector("#next-z10-header")!.parentElement!)
-        .getBoundingClientRect().bottom);
+      document.querySelector("#next-z10-header")!.parentElement!.getBoundingClientRect().bottom);
     let releaseInitial!: () => void;
     const initialGate = new Promise<void>(resolve => { releaseInitial = resolve; });
     await page.route(warningUrl, async route => { await initialGate; await route.continue(); });
