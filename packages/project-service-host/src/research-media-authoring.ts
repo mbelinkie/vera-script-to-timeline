@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2, youtubePresentationModeV2, spokenTokensV2,
-  hasPendingResearchGapAudioDefaultV2, verifiedResearchGapAudioPolicyV2, hasSavedRowTransitionV2,
+  hasPendingResearchGapAudioDefaultV2, verifiedResearchGapAudioPolicyV2,
 } from "@vera/contracts/authoring-v2";
 import { standaloneClipSoundOwnerV2 } from "@vera/contracts/authoring-v2-rows";
 import { isPlainResearchClipV2 } from "@vera/contracts/research-plain-clip";
@@ -804,7 +804,7 @@ export async function handleResearchMedia(
   if (action === "sound") {
     const candidate = head.document.activeDraft.blocks.find(row => row.id === id);
     const row = candidate?.type === "visual_only" && standaloneClipSoundOwnerV2(head.document, id, candidate.payload.payloadId);
-    if (!config || !row || hasSavedRowTransitionV2(head.document, id) ||
+    if (!config || !row ||
         (head.document.stashGroups ?? []).some(group => group.rowIds.includes(id))) return response(422, { error: "research_media_unavailable" });
     const audio = await verifyStandaloneClipSound(config, research, head.document.projectId, row, request.signal);
     const latest = await read();
@@ -893,7 +893,6 @@ export async function handleResearchMedia(
       }
       defaultAudio = verifiedResearchGapAudioPolicyV2(sourceFrameMap);
       if (defaultAudio === undefined) return response(422, { error: "research_media_unavailable" });
-      if (hasSavedRowTransitionV2(head.document, owner.rowId)) defaultAudio = "mute";
     }
     const revision = (head.document.rowEditRevision ?? 0) + 1;
     if (!Number.isSafeInteger(revision) || !owner.attach(verified.binding, defaultAudio)) return stale();

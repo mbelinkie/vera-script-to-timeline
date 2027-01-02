@@ -101,11 +101,6 @@ export function mountGapControls(root, savedDocument, edits, openMenu) {
     } else if (bound.canAdd) {
       surface.append(button("add-transition", "+ Add transition", "add_row_transition",
         "Add transition between " + names.get(bound.from.id) + " and " + names.get(bound.to.id)));
-    } else if (bound.transitionUnavailableReason) {
-      const reason = document.createElement("span");
-      reason.className = "z20-gap-reason";
-      reason.textContent = bound.transitionUnavailableReason;
-      surface.append(reason);
     }
     band.append(surface);
     surfaces.push(surface);

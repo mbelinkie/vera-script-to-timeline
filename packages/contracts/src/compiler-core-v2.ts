@@ -1512,8 +1512,9 @@ function transitionRootClip(row: ProgramRow, dependencies: CompilerDependenciesV
   if (block.type === "narration" && block.overlayEvents.length) throw new RangeError(`Row ${block.id} has overlays; its visible transition boundary is not a single primary-root pair`);
   const slot = block.type === "narration" && block.primaryVisualSequence?.slots.length === 1 ? block.primaryVisualSequence.slots[0] : null;
   const payload = block.type === "visual_only" ? (block.additionalVisuals?.length ? null : block.payload) : slot?.kind === "content" && slot.relation.kind === "base" && slot.boundaryBefore.kind === "row_start" && slot.playoutPolicy === "match_structural_interval" ? slot.payload : null;
-  if (!payload || payload.kind !== "visual" || payload.pictureKind !== "clip" || payload.audioPolicy !== "mute") {
-    throw new RangeError(`Row ${block.id} needs one full-row, muted primary-root video clip for a native picture transition`);
+  if (!payload || payload.kind !== "visual" || payload.pictureKind !== "clip" ||
+      (block.type === "visual_only" ? !["mute", "full", "quiet"].includes(payload.audioPolicy) : payload.audioPolicy !== "mute")) {
+    throw new RangeError(`Row ${block.id} needs one full-row primary-root video clip (muted under narration) for a native picture transition`);
   }
   const narrated = "sourceUsage" in payload ? payload as NarratedVisualPayloadV2 : undefined;
   const matches = dependencies.occurrenceResolutions.filter((item) => item.payloadId === payload.payloadId);
@@ -4020,8 +4021,8 @@ function resolveEffectTransitionSettingsV2(
     const { transitionId, fromRowId, toRowId } = divider;
     const exact = rowTransitionDividerV2(document.activeDraft.blocks, fromRowId, toRowId);
     if (!exact || !transitionRowShapeForEffectV2(exact.to, effect) || exact.from && !transitionRowShapeForEffectV2(exact.from, effect)) {
-      return unavailable(effect === "Swish" ? "Choose an adjacent divider between muted full-row clips or On Camera rows." :
-        "Choose an adjacent divider between qualified muted full-row clips.");
+      return unavailable(effect === "Swish" ? "Choose an adjacent divider between full-row clips (muted under narration) or On Camera rows." :
+        "Choose an adjacent divider between qualified full-row clips (muted under narration).");
     }
     const existing = document.rowTransitions ?? [];
     const selected = existing.find((item) => item.id === transitionId);

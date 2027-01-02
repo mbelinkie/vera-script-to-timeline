@@ -24,22 +24,13 @@ export function transitionRowShapeForEffectV2(row: Row, effect: string | undefin
   return effect === "Swish" && onCameraTransitionSlotV2(row) !== null || qualifiedTransitionRowShapeV2(row);
 }
 
-/** Even a review-state intent must not be invalidated by enabling independent sound. */
-export function hasSavedRowTransitionV2(document: Pick<ScriptDocumentV2, "rowTransitions">, rowId: string): boolean {
-  return (document.rowTransitions ?? []).some(intent => intent.fromRowId === rowId || intent.toRowId === rowId);
-}
-
-/** Sound switches must preserve every saved transition, including review-state intents. */
-export function standaloneClipSoundTransitionReasonV2(document: Pick<ScriptDocumentV2, "rowTransitions">, rowId: string): string | undefined {
-  return hasSavedRowTransitionV2(document, rowId) ? "Remove the transition first." : undefined;
-}
-
 /** Structural eligibility only. The compiler still verifies media and handles. */
 export function qualifiedTransitionRowShapeV2(row: Row): boolean {
   if (row.type === "visual_only") {
     // A source-free Wall of Text is never a qualified clip at either edge.
     return !row.additionalVisuals?.length && row.payload.kind === "visual" &&
-      row.payload.pictureKind === "clip" && row.payload.audioPolicy === "mute";
+      row.payload.pictureKind === "clip" &&
+      ["mute", "full", "quiet"].includes(row.payload.audioPolicy);
   }
   if (row.type !== "narration" || row.state !== "active" || row.plainDirection === true ||
       row.overlayEvents.length !== 0 || row.primaryVisualSequence?.slots.length !== 1) return false;
@@ -47,17 +38,6 @@ export function qualifiedTransitionRowShapeV2(row: Row): boolean {
   return slot?.kind === "content" && slot.relation.kind === "base" &&
     slot.boundaryBefore.kind === "row_start" && slot.playoutPolicy === "match_structural_interval" &&
     slot.payload.kind === "visual" && slot.payload.pictureKind === "clip" && slot.payload.audioPolicy === "mute";
-}
-
-/** If Full is the only structural problem, explain how to make this divider eligible. */
-export function fullSoundTransitionReasonV2(divider: { from?: Row | undefined; to: Row }, effect?: string): string | undefined {
-  const full = (row: Row) => row.type === "visual_only" && !row.additionalVisuals?.length &&
-    row.payload.kind === "visual" && row.payload.pictureKind === "clip" && row.payload.audioPolicy === "full";
-  const rows = divider.from ? [divider.from, divider.to] : [divider.to];
-  if (rows.some(full) && rows.every(row => full(row) || transitionRowShapeForEffectV2(row, effect))) {
-    return "Switch this clip to No sound to add a transition.";
-  }
-  return undefined;
 }
 
 /** The one slot of a row that is On Camera from start to end, without a chosen recorded take. */

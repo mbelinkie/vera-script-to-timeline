@@ -92,16 +92,16 @@ export function gapKey(gap) {
 
 // Mirrors the contract's structural row shape; verified source handles are
 // decided only by the compiler, not by the browser.
-export function transitionClipRow(row, audioPolicy = "mute") {
-  const mutedClip = (payload) => payload?.kind === "visual" &&
-    payload.pictureKind === "clip" && payload.audioPolicy === audioPolicy;
-  if (row.type === "visual_only") return !row.additionalVisuals?.length && mutedClip(row.payload);
+export function transitionClipRow(row) {
+  const clip = payload => payload?.kind === "visual" && payload.pictureKind === "clip";
+  if (row.type === "visual_only") return !row.additionalVisuals?.length && clip(row.payload) &&
+    ["mute", "full", "quiet"].includes(row.payload.audioPolicy);
   if (row.type !== "narration" || row.state !== "active" || row.plainDirection === true ||
       row.overlayEvents?.length !== 0 || row.primaryVisualSequence?.slots.length !== 1) return false;
   const slot = row.primaryVisualSequence.slots[0];
   return slot.kind === "content" && slot.relation.kind === "base" &&
     slot.boundaryBefore.kind === "row_start" && slot.playoutPolicy === "match_structural_interval" &&
-    mutedClip(slot.payload);
+    clip(slot.payload) && slot.payload.audioPolicy === "mute";
 }
 
 // Swish can also join a row that is On Camera from start to end (#2557). A row with

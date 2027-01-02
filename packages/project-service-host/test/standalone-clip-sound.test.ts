@@ -18,6 +18,8 @@ it.each([
     row.frameBinding!.loggedStartFrame = 0;
     if (mode === "mute") row.payload.audioPolicy = "full";
     const document = docOf(row);
+    document.rowTransitions = [{ id: researchId(920600), toRowId: row.id, effect: "Cross Dissolve",
+      settings: { alignment: "right", durationFrames: 12 }, state: "active" }];
     const history = structuredClone(document);
     const old = history.activeDraft.blocks[0]!;
     if (old.type !== "visual_only") throw Error("fixture");
@@ -64,6 +66,7 @@ it.each([
         expect(placed?.type).toBe("visual_only");
         if (placed?.type !== "visual_only") throw Error("Expected visual-only clip");
         expect(placed.payload.audioPolicy).toBe(policy);
+        expect(value.document.rowTransitions).toEqual(document.rowTransitions);
       }
       else expect(value.document).toEqual(document);
     }

@@ -17,7 +17,7 @@ import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, t
   transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { editIntroOutroV2, validIntroOutroCommandV2, type IntroOutroCommandV2 } from "./authoring-v2-intro-outro.js";
-import { standaloneClipSoundTransitionReasonV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
+import { rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -787,7 +787,7 @@ function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocument
         const descriptor = transitionMenuDescriptorV2(action.menuId);
         if (!command.menu.includes(action.menuId) || !descriptor) return fail("ROW_TRANSITION_UNAVAILABLE", "Choose a verified replacement in the proposed menu.");
         if (!divider || !transitionRowShapeForEffectV2(divider.to, descriptor.effect) || divider.from && !transitionRowShapeForEffectV2(divider.from, descriptor.effect)) {
-          return fail("ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip.");
+          return fail("ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row video clip (muted under narration), or On Camera for Swish.");
         }
         const availability = transitionMenuRequestAvailabilityV2(action.menuId, trusted?.target, {
           placement: intent.fromRowId === undefined ? "opening" : "adjacent", ...action.settings,
@@ -2755,8 +2755,7 @@ export function applyRowEditV2(
       const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ||
         command.kind === "edit_row_transition" && transitions[selectedIndex]?.effect === "Swish" ? "Swish" : undefined;
       if (!transitionRowShapeForEffectV2(divider.to, swish) || divider.from && !transitionRowShapeForEffectV2(divider.from, swish)) {
-        return refused(document, "ROW_TRANSITION_INELIGIBLE", (command.kind === "add_row_transition" ? fullSoundTransitionReasonV2(divider, swish) : undefined) ??
-          (swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition."));
+        return refused(document, "ROW_TRANSITION_INELIGIBLE", swish ? "Each row at this divider needs one full-row video clip (muted under narration), or On Camera for the whole row." : "Each row at this divider needs one full-row video clip (muted under narration) for this transition.");
       }
       const fromId = divider.from?.id;
       const toId = divider.to.id;
@@ -3554,8 +3553,6 @@ export function applyRowEditV2(
     }
     if (row.payload.audioPolicy === command.policy) return refused(document, "ROW_EDIT_NO_CHANGE", "The clip already has that sound policy.");
     if (command.policy !== "mute") {
-      const transitionReason = standaloneClipSoundTransitionReasonV2(document, row.id);
-      if (transitionReason) return refused(document, "CLIP_SOUND_TRANSITION", transitionReason);
       if (!trustedStandaloneClipSound || !sameAuthoringJsonV2(trustedStandaloneClipSound.row, row)) {
         return refused(document, "CLIP_SOUND_UNVERIFIED", "Verified clip audio is unavailable.");
       }

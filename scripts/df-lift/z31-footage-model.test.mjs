@@ -172,8 +172,8 @@ test("#2570 sound eligibility follows the exact single bound Draft occurrence", 
   assert.equal(model(saved({ ...row, type: "narration" })), null);
   for (const edge of ["fromRowId", "toRowId"]) {
     const transition = model({ ...doc, rowTransitions: [{ [edge]: row.id, state: "needs_review" }] });
-    assert.equal(transition.fullRefusal, "Remove the transition first.");
-    assert.equal(transition.canCheck, false);
+    assert.equal(transition.fullRefusal, "Verified clip audio is unavailable.");
+    assert.equal(transition.canCheck, true);
   }
   const local = model(saved({ ...row, researchClip: undefined, frameBinding: undefined }));
   assert.equal(local.canCheck, false);

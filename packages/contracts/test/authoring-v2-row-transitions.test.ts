@@ -4,9 +4,9 @@ import type {
   NoteDraftBlock, RowTransitionIntentV2, SectionBlock, VisualOnlyBlockV2,
 } from "@vera/contracts/v2";
 import {
-  hasSavedRowTransitionV2, fullSoundTransitionReasonV2, qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2,
+  qualifiedTransitionRowShapeV2, rowTransitionConflictsV2, rowTransitionDividerV2,
 } from "../src/authoring-v2-row-transitions.js";
-import { anchor, clipRow, docOf, id, rowOf } from "./support/helper-examples-v2.js";
+import { anchor, clipRow, id, rowOf } from "./support/helper-examples-v2.js";
 
 const section = (n: number): SectionBlock => ({
   type: "section", id: id(n), orderKey: `a${n}`, title: "Next chapter", version: 1,
@@ -98,7 +98,7 @@ describe("direct row transition dividers", () => {
 });
 
 describe("direct qualified transition row shape", () => {
-  it("accepts single full-row muted clips in narration and wordless rows, not ordinary or empty rows", () => {
+  it("accepts single full-row muted clips in narration and standalone clips in wordless rows, not ordinary or empty rows", () => {
     const rows = [clipRow(10), wordless(20), rowOf("ordinary", 30), rowOf("", 40), direction(50), note(60)];
     const before = structuredClone(rows);
     expect(rows.map(qualifiedTransitionRowShapeV2)).toEqual([true, true, false, false, false, false]);
@@ -128,6 +128,7 @@ describe("direct qualified transition row shape", () => {
     ["on camera payload", row => { root(row).payload = { kind: "on_camera", presenterChoiceId: null }; }],
     ["still picture", row => { visual(row).pictureKind = "image"; visual(row).sourceUsage = null; }],
     ["quiet clip", row => { visual(row).audioPolicy = "quiet"; }],
+    ["full clip", row => { visual(row).audioPolicy = "full"; }],
   ];
   // Some one-field variants are intentionally invalid documents; these isolate
   // the structural predicate, not the full document validator.
@@ -144,8 +145,6 @@ describe("direct qualified transition row shape", () => {
     ["additional visual", row => { const second = wordless(20);
       row.additionalVisuals = [{ payload: second.payload, visualOnlyTiming: second.visualOnlyTiming }]; }],
     ["still picture", row => { row.payload.pictureKind = "image"; }],
-    ["quiet audio", row => { row.payload.audioPolicy = "quiet"; }],
-    ["full audio", row => { row.payload.audioPolicy = "full"; }],
     ["wall of text", row => { row.payload.pictureKind = "wall_of_text"; row.payload.source = { kind: "wall_of_text", text: "Chapter card" }; }],
   ];
   it.each(standaloneCases)("refuses wordless row with %s", (_name, change) => {
@@ -202,22 +201,10 @@ describe("direct row transition conflicts", () => {
   });
 });
 
-it("protects both endpoints of saved transitions from a fresh audio default", () => {
-  const a = wordless(10), b = wordless(20), c = wordless(30);
-  const document = docOf(a, b, c);
-  expect(hasSavedRowTransitionV2(document, a.id)).toBe(false);
-  document.rowTransitions = [intent(99, a.id, b.id)];
-  expect(hasSavedRowTransitionV2(document, a.id)).toBe(true);
-  expect(hasSavedRowTransitionV2(document, b.id)).toBe(true);
-  expect(hasSavedRowTransitionV2(document, c.id)).toBe(false);
-});
-
-it("explains Full standalone audio without weakening the muted transition rule", () => {
+it.each(["mute", "full", "quiet"] as const)("accepts standalone %s audio at either side of a divider", policy => {
   const from = wordless(301), to = wordless(302);
-  to.payload.audioPolicy = "full";
-  expect(qualifiedTransitionRowShapeV2(to)).toBe(false);
-  expect(fullSoundTransitionReasonV2({ from, to })).toBe("Switch this clip to No sound to add a transition.");
-  to.payload.audioPolicy = "mute";
+  from.payload.audioPolicy = policy;
+  to.payload.audioPolicy = policy;
+  expect(qualifiedTransitionRowShapeV2(from)).toBe(true);
   expect(qualifiedTransitionRowShapeV2(to)).toBe(true);
-  expect(fullSoundTransitionReasonV2({ from, to })).toBeUndefined();
 });

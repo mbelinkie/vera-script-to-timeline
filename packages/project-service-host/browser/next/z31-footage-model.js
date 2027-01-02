@@ -31,9 +31,8 @@ export function standaloneSoundModel(document, rowId, slotId, payloadId) {
       !["mute", "quiet", "full"].includes(row.payload.audioPolicy) ||
       (document.stashGroups ?? []).some(group => group.rowIds.includes(rowId)) ||
       !selectedRange(row.payload, row.researchClip, row.frameBinding, row.visualOnlyTiming.selectedSourceRange)) return null;
-  const transition = (document.rowTransitions ?? []).some(intent => intent.fromRowId === rowId || intent.toRowId === rowId);
-  return { row, policy: row.payload.audioPolicy, fullRefusal: transition ? "Remove the transition first." :
-    "Verified clip audio is unavailable.", canCheck: !transition && !!row.researchClip && row.researchClip.transcriptEvidence !== "none" };
+  return { row, policy: row.payload.audioPolicy, fullRefusal: "Verified clip audio is unavailable.",
+    canCheck: !!row.researchClip && row.researchClip.transcriptEvidence !== "none" };
 }
 
 export function localVideoId({ payload, researchClip, frameBinding }) {

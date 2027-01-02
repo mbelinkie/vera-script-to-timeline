@@ -6564,6 +6564,6 @@ describe("#2559 Intro and Outro", () => {
       expect(needs(order)).toMatchObject({ preHandle: { numerator: 1, denominator: 8 }, postHandle: { numerator: 1, denominator: 3 } });
     }
     const dissolve = { ...pairs[1]!, effect: "Cross Dissolve" };
-    expect(() => needs([pairs[0]!, dissolve])).toThrow(/overlaps another|full-row, muted/);
+    expect(() => needs([pairs[0]!, dissolve])).toThrow(/overlaps another|full-row primary-root video clip/);
   });
 });

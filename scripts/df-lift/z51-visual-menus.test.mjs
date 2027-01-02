@@ -1289,7 +1289,7 @@ test("#2570 sound choices reflect saved Full/No/Quiet, preserving disabled reaso
     const grouped = cardMenu({ ...visual, sound, trim: true, stashBasis: {} }).items;
     assert.deepEqual(grouped.filter(c => ["trim", "sound:full", "sound:mute", "stash"].includes(c.action))
       .map(c => [c.action, !!c.separatorBefore]), [["trim", false], ["sound:full", true], ["sound:mute", false], ["stash", true]]);
-    for (const refusal of ["This clip has no audio.", "Remove the transition first.", "Verified clip audio is unavailable."]) {
+    for (const refusal of ["This clip has no audio.", "Verified clip audio is unavailable."]) {
       const disabled = { ...sound, fullRefusal: refusal };
       const full = cardMenu({ ...visual, sound: disabled }).items.find(c => c.radio);
       assert.equal(full.action, null);
@@ -1313,7 +1313,9 @@ test("#2570 mounted sound radios verify exact saved audio, close no-op and retur
   const oldCSS = globalThis.CSS;
   globalThis.CSS = { escape: value => value };
   t.after(() => { globalThis.CSS = oldCSS; });
-  const f = mountMenuFixture(soundDoc(), [{ rowId: "sound-row", id: "sound-row", marker: "data-z31-unwired" }]);
+  const saved = { ...soundDoc(), rowTransitions: [{ id: "transition", toRowId: "sound-row", effect: "Cross Dissolve",
+    settings: { alignment: "right", durationFrames: 12 }, state: "active" }] };
+  const f = mountMenuFixture(saved, [{ rowId: "sound-row", id: "sound-row", marker: "data-z31-unwired" }]);
   t.after(f.owner);
   f.edits.revision = 3;
   f.edits.digest = "digest";
