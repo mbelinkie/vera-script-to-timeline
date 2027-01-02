@@ -1245,7 +1245,7 @@ export function createResearchClient(options: {
       if (!selection) throw new ResearchReadError(409, "This is no longer a named Music selection.");
       const asset = await audioAsset(selection, false);
       if (asset.status !== "candidate") throw new ResearchReadError(422, asset.status === "relink_required" ?
-        "Relink the original audio file before building." : "The saved Music selection has no kept original.");
+        "Only a short preview was kept. Add this file to Research again." : "The saved Music selection has no kept original.");
       return asset;
     },
 

@@ -14,6 +14,7 @@ from .build_jobs import BuildJobError, publish_immutable_output
 from .build_stage_receipt import hash_file
 from .media_preparation import MediaTools
 from .music_input import (
+    fills_research_range,
     inspect_music,
     music_event_id,
     research_music_cue,
@@ -134,14 +135,15 @@ def prepare_selection(
             timeout=90,
         )
         digest = "sha256:" + hash_file(wav)
-        if inspect_music(wav, digest) != end - start:
+        samples = inspect_music(wav, digest)
+        if not fills_research_range(samples, selection):
             raise BuildJobError(
                 "Kept Research Music cannot supply the exact saved range"
             )
         pin = _source_pin(project_id, selection, digest)
         path = _artifact_path(root, project_id, pin["artifactId"])
         publish_immutable_output(path, wav.read_bytes())
-    return {"source": pin, "durationSamples": end - start}
+    return {"source": pin, "durationSamples": samples}
 
 
 def _logged_clip_source_pin(

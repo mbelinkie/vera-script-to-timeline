@@ -1671,7 +1671,7 @@ function fakeResearchCatalog() {
     quoteLogger: undefined as string | undefined, quoteSourceSubtype: undefined as string | undefined,
     quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT, missingQuote: false, missingQuoteSource: false,
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
-    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
+    transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioOriginal: null as string | null,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
@@ -1724,7 +1724,7 @@ function fakeResearchCatalog() {
     }));
     if (pathname === `${project}/audio/${RESEARCH_AUDIO_SOURCE}`) return Promise.resolve(Response.json({
       durationMs: 1000, playbackDurationMs: 1000, mimeType: "audio/wav", playbackSha256: audioHash,
-      origin: state.audioRelink ? { kind: "file", originalSha256: audioHash } : { kind: "url" }, peaks: Array(256).fill(0.2),
+      origin: state.audioOriginal ? { kind: "file", originalSha256: state.audioOriginal } : { kind: "url" }, peaks: Array(256).fill(0.2),
     }));
     if (pathname === `${project}/audio/${RESEARCH_AUDIO_SOURCE}/playback`) return Promise.resolve(
       new Response(audioBytes, { headers: { "Content-Type": "audio/wav" } }));
@@ -2891,7 +2891,11 @@ describe("saved Research Audio Library", () => {
       ...selection, sourceVersion: 2, playbackHash: "sha256:" + audioHash,
     } }], nextOffset: null });
     const detail = `${base}/${RESEARCH_AUDIO}?version=3`;
-    h.fake.state.audioRelink = true;
+    h.fake.state.audioOriginal = audioHash;
+    expect(await (await h.read(detail)).json()).toEqual({ status: "candidate", selection: {
+      ...selection, sourceVersion: 2, playbackHash: "sha256:" + audioHash,
+    } });
+    h.fake.state.audioOriginal = "b".repeat(64);
     expect(await (await h.read(detail)).json()).toEqual({ status: "relink_required", selection });
     h.fake.state.audioVersion = 4;
     expect((await h.read(detail)).status).toBe(409);

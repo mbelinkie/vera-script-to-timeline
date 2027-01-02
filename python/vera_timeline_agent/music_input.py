@@ -106,6 +106,16 @@ def research_music_error(cue: str, reason: str) -> BuildJobError:
     )
 
 
+def fills_research_range(samples: int, selection: dict[str, Any]) -> bool:
+    """Whether prepared PCM covers a saved range, which is in whole milliseconds.
+
+    A sound rarely ends on a whole millisecond, so its last one may be partly
+    filled: up to 47 samples short at 48 kHz. A whole missing one is refused.
+    """
+    short = (selection["endMs"] - selection["startMs"]) * 48 - samples
+    return 0 <= short < 48
+
+
 def _plain_music_path(raw: str) -> Path:
     path = Path(raw)
     if not path.is_absolute():
@@ -316,10 +326,7 @@ def resolve_music_bindings(
             samples = inspect_music(
                 path, source["contentHash"], research_cue=cue, stereo=stereo
             )
-            if (
-                cue is not None
-                and samples != (selection["endMs"] - selection["startMs"]) * 48
-            ):
+            if cue is not None and not fills_research_range(samples, selection):
                 raise research_music_error(
                     cue, "Prepared Research Music duration differs from its saved range"
                 )

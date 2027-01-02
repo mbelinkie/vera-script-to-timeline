@@ -21,8 +21,12 @@ filter. Each entry contains a **status** and **selection**.
 | Status | Meaning |
 | --- | --- |
 | **candidate** | Research reports a kept original. Selecting it triggers server verification. |
-| **relink_required** | Research has the file's preview. The original requires a workstation Relink handoff. |
+| **relink_required** | Research has only the file's short preview: it was added before whole uploads, or is used by reference from a Mac. Adding the file to Research again keeps all of it. |
 | **unavailable** | The selection has no eligible kept original. |
+
+An uploaded file is a **candidate** only when its kept bytes are the original:
+**playbackSha256** equals **origin.originalSha256** and **playbackDurationMs**
+equals **durationMs**. It then follows the same verified path as link audio.
 
 Show **selection.title** and its **startMs** and **endMs** on the Research
 source clock. Every entry includes **researchProjectId**, **sourceId**,
@@ -47,7 +51,7 @@ Any other audio role is outside this API.
    compares the current item, source and kept hash with the submitted
    selector, verifies the downloaded bytes, and checks again before returning.
    Map **ProjectAuthError** and **ResearchReadError** to the host's normal
-   refusal responses. Offer a reload on 409 and explain the Relink or
+   refusal responses. Offer a reload on 409 and explain the short-preview or
    unavailable state on 422. Continue through the serialized command and
    revision-checked save only after successful resolution.
 4. Construct the domain command with the returned **source**, and supply
@@ -59,9 +63,9 @@ Any other audio role is outside this API.
 5. Keep the existing row-bounded initial cue, −12 dB and legacy fade. The
    prepared WAV begins at **selection.startMs** and ends before
    **selection.endMs**, so source frame zero is the selection's first
-   sample. **durationSamples** is verified at 48 kHz. Resolution refuses a
-   selection that extends past the decoded samples, including a rounded-up
-   final millisecond. Later cue edits can
+   sample. **durationSamples** is the count actually written at 48 kHz. When
+   the selection ends less than 1 ms past the decoded sound, the WAV stops at
+   the sound's real end; 1 ms or more past it is refused. Later cue edits can
    use the existing sample-to-frame helper and the prepared selection as
    their source bounds. Preserve the surrounding document and normal Undo.
    Prove creation, save/reload, refusal and one Undo at both #764 viewports.

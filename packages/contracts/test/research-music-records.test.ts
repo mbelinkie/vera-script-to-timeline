@@ -62,6 +62,19 @@ describe("Research audio record readers", () => {
     expect(readAudioAsset({ ...local, origin: { kind: "file" } }, selection)).toEqual({ status: "unavailable" });
   });
 
+  it("accepts an uploaded file only when the kept bytes are the whole original", () => {
+    const uploaded = { ...manifest, origin: { kind: "file", originalSha256: sha256 } };
+    expect(readAudioAsset(uploaded, selection)).toEqual(candidate);
+    expect(readMusicAsset(uploaded, selection)).toEqual(candidate);
+    for (const preview of [{ ...uploaded, origin: { kind: "file", originalSha256: "b".repeat(64) } },
+      { ...uploaded, playbackDurationMs: 999 }]) {
+      // Even a selection inside the preview stays refused: it is low quality.
+      expect(readAudioAsset(preview, selection)).toEqual({ status: "relink_required" });
+      expect(readMusicAsset(preview, selection)).toEqual({ status: "relink_required" });
+    }
+    expect(readAudioAsset(uploaded, { ...selection, endMs: 1001 })).toEqual({ status: "unavailable" });
+  });
+
   it("refuses malformed assets and selections outside their duration in either projection", () => {
     for (const invalid of [{ ...manifest, origin: undefined }, { ...manifest, origin: { kind: "other" } },
       { ...manifest, durationMs: 399, playbackDurationMs: 399 }, { ...manifest, playbackDurationMs: 999 },

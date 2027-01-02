@@ -56,7 +56,7 @@ export function openRowAudioPicker({ root, row, focus, audioProjects, audioChoic
             });
             item.append(choose);
           } else {
-            item.textContent = `${caption} · ${entry.status === "relink_required" ? "Relink original required" : "Unavailable"}`;
+            item.textContent = `${caption} · ${entry.status === "relink_required" ? "Only a short preview was kept. Add this file to Research again." : "Unavailable"}`;
           }
           choices.append(item);
         }
