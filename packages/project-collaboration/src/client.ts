@@ -5,7 +5,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, lostAppendAnchor, readRoot, ROOT_KEY, undoRemovalRow, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, lostAppendAnchor, overlappingJoin, readRoot, ROOT_KEY, undoRemovalRow, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -95,7 +95,7 @@ export class CollaborationClient {
   private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
   private readonly joins = new WeakMap<object, { id: string; text: string }>();
   private standaloneUndo: { seq: number; before: Uint8Array } | undefined;
-  private deferredSplit: Uint8Array | undefined;
+  private deferredConflict: Uint8Array | undefined;
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
   private refusedByLock = 0;
@@ -347,7 +347,7 @@ export class CollaborationClient {
   detached(): void {
     if (!this.transport) return;
     this.transport = undefined;
-    this.deferredSplit = undefined;
+    this.deferredConflict = undefined;
     this.handshaken = false;
     this.lockAsked = this.finishing = false;
     this.batch = [];
@@ -469,18 +469,30 @@ export class CollaborationClient {
         this.undoManager.clear();
         this.restoreRevision = revision;
       }
-      if (this.deferredSplit) {
-        this.deferredSplit = Y.mergeUpdates([this.deferredSplit, message.update]);
+      if (this.deferredConflict) {
+        this.deferredConflict = Y.mergeUpdates([this.deferredConflict, message.update]);
         return;
       }
       if (this.hasUnsyncedChanges) {
         const incoming = Y.decodeUpdate(message.update);
+        const pending = this.handshaken ? this.unsentUpdate() : undefined;
+        const pendingUpdates = pending ? [pending.update] : this.batch;
+        if (pendingUpdates.some(update => overlappingJoin(this.doc, Y.decodeUpdate(update), incoming))) {
+          // Submit the original offline version without applying the peer's
+          // overlapping copy. On refusal, the retained draft must be the
+          // writer's own version, not a partially merged double paragraph.
+          this.deferredConflict = message.update;
+          if (!this.handshaken) {
+            this.handshaken = true;
+            this.sendBatch();
+          }
+          return;
+        }
         if (incoming.ds.clients.size && incoming.structs.some(item => item instanceof Y.Item && (item.parent as unknown) === "vera-splits")) {
-          const pending = this.handshaken ? this.unsentUpdate() : undefined;
           if (pending && lostAppendAnchor(this.doc, Y.decodeUpdate(pending.update), incoming)) {
             // Keep typing on the original line until the server decides. A
             // refusal must retain even keys typed while its reply was in flight.
-            this.deferredSplit = message.update;
+            this.deferredConflict = message.update;
             return;
           } else if (!this.handshaken && this.batch.some(update => lostAppendAnchor(this.doc, Y.decodeUpdate(update), incoming))) {
             this.retainRestoreDraft("update_refused");
@@ -499,9 +511,9 @@ export class CollaborationClient {
     } else if (message.type === "status") {
       this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);
       if (this.standaloneUndo && this.ackedSeq >= this.standaloneUndo.seq) this.standaloneUndo = undefined;
-      if (!this.hasUnsyncedChanges && this.deferredSplit) {
-        Y.applyUpdate(this.doc, this.deferredSplit, REMOTE);
-        this.deferredSplit = undefined;
+      if (!this.hasUnsyncedChanges && this.deferredConflict) {
+        Y.applyUpdate(this.doc, this.deferredConflict, REMOTE);
+        this.deferredConflict = undefined;
       }
       if (this.status && message.body.status.liveSequence < this.status.liveSequence) return;
       this.status = message.body.status;

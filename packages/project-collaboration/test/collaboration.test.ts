@@ -814,6 +814,9 @@ describe("live collaboration", () => {
       await settle(la);
       await settle(la, await link(h.hub, h.projectId, h.editor, b));
       expect(b.retainedRestoreDrafts.at(-1)?.reason).toBe("update_refused");
+      const kept = b.retainedRestoreDrafts.at(-1)?.root.document as unknown as ScriptDocumentV2;
+      expect(kept.activeDraft.blocks.filter(row => row.type === "narration"))
+        .toMatchObject([{ id: target, text: "first row\nsecond paragraph" }]);
       await settle(la, await link(h.hub, h.projectId, h.editor, b));
       for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
         expect(current.activeDraft.blocks.filter(row => row.type === "narration"))

@@ -8,7 +8,7 @@ import * as Y from "yjs";
 
 import { CollaborationClient, type RetainedRestoreDraft } from "../src/client.js";
 import { decodeMessage } from "../src/protocol.js";
-import { readRoot, type JsonObject } from "../src/tree.js";
+import { characterKey, findDraftRowText, readRoot, type JsonObject } from "../src/tree.js";
 import { editRow, harness, link, server, settle } from "./helpers.js";
 
 function documentOf(client: CollaborationClient) {
@@ -218,6 +218,186 @@ function applyCommand(client: CollaborationClient, command: RowEditCommandV2) {
     command.kind === "edit_narration_text" ? command : undefined);
   return true;
 }
+
+// Both writers make the move from the same two-row snapshot. Vary the
+// delivery order separately from the CRDT's ordering of the inserted copies.
+const joinOverlaps = ([false, true] as const).flatMap(online =>
+  ([false, true] as const).flatMap(editedFirst =>
+    ([false, true] as const).flatMap(reversed =>
+      (["backspace", "append"] as const).map(gesture => [online, editedFirst, reversed, gesture] as const))));
+it.each(joinOverlaps)("#2524 repeated Join: online=%s, edited writer first=%s, reversed IDs=%s, %s", async (online, editedFirst, reversed, gesture) => {
+  const h = await harness(["red blue green", "gray gold"], { materializeDelayMs: 60_000 });
+  const a = new CollaborationClient({ undoCaptureMs: 0 }), b = new CollaborationClient({ undoCaptureMs: 0 });
+  a.doc.clientID = reversed ? 200 : 100;
+  b.doc.clientID = reversed ? 100 : 200;
+  const target = h.rowIds[0]!;
+  try {
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    await settle(la, lb);
+    const late = editedFirst ? lb : la;
+    const early = editedFirst ? la : lb;
+    const held: Uint8Array[] = [];
+    const send = late.connection.receive.bind(late.connection);
+    const hold = online ? vi.spyOn(late.connection, "receive").mockImplementation(bytes => {
+      if (decodeMessage(bytes)?.type === "clientUpdate") held.push(bytes);
+      else send(bytes);
+    }) : undefined;
+    if (!online) late.drop();
+    for (const writer of [a, b]) {
+      assert.equal(applyCommand(writer, {
+        kind: "join_rows", rowId: h.rowIds[1]!, direction: "previous", words: null,
+      }), true);
+      writer.undoManager.stopCapturing();
+    }
+    if (gesture === "backspace") {
+      const row = rows(a)[0]!;
+      applyCommand(a, { kind: "edit_narration_text", rowId: row.id, startOffset: row.text.length - 1,
+        endOffset: row.text.length, insertedText: "", editId: randomUUID() });
+      checkWords(documentOf(a), [{ id: target, text: "red blue green\ngray gol" }], "local backspace");
+    } else {
+      append(a, 0, " FIRST");
+      append(b, 0, " SECOND");
+    }
+    const suffixKeys = (writer: CollaborationClient, suffix: string) => {
+      const shared = findDraftRowText(writer.doc, target)!;
+      const start = shared.toJSON().indexOf(suffix);
+      assert.ok(start >= 0);
+      return Array.from({ length: suffix.length }, (_, i) => characterKey(shared, start + i));
+    };
+    const firstKeys = gesture === "append" ? suffixKeys(a, " FIRST") : [];
+    const secondKeys = gesture === "append" ? suffixKeys(b, " SECOND") : [];
+    await settle(early);
+    if (hold) {
+      expect(held.length).toBeGreaterThan(0);
+      hold.mockRestore();
+      held.forEach(send);
+    }
+    const again = online ? late : editedFirst
+      ? await link(h.hub, h.projectId, h.editor, b)
+      : await link(h.hub, h.projectId, h.owner, a);
+    await settle(early, again);
+    assert.equal((await h.collaboration.flush(h.projectId))?.materialization, "current");
+    await settle(early, again);
+    const text = rows(a)[0]!.text;
+    if (gesture === "append") expect([
+      "red blue green\ngray gold FIRST SECOND", "red blue green\ngray gold SECOND FIRST",
+    ]).toContain(text);
+    const expected = [{ id: target, text: gesture === "backspace" ? "red blue green\ngray gol" : text }];
+    for (const writer of [a, b]) {
+      checkWords(documentOf(writer), expected, "writer");
+      expect(writer.state).toBe("synced");
+      expect(writer.updateRefusals).toBe(0);
+    }
+    checkWords((await h.documents.getDocument(h.projectId, h.viewer)).document, expected, "stored");
+    if (gesture === "append") {
+      for (const writer of [a, b]) {
+        expect(suffixKeys(writer, " FIRST")).toEqual(firstKeys);
+        expect(suffixKeys(writer, " SECOND")).toEqual(secondKeys);
+      }
+      a.undo();
+      await settle(early, again);
+      for (const writer of [a, b]) {
+        checkWords(documentOf(writer), [{ id: target, text: "red blue green\ngray gold SECOND" }], "local suffix Undo");
+        expect(suffixKeys(writer, " SECOND")).toEqual(secondKeys);
+      }
+      // Redo is a new local insertion; the peer's existing item IDs stay.
+      a.redo();
+      await settle(early, again);
+      const redone = rows(a)[0]!.text;
+      expect(["red blue green\ngray gold FIRST SECOND", "red blue green\ngray gold SECOND FIRST"]).toContain(redone);
+      expected[0]!.text = redone;
+      for (const writer of [a, b]) {
+        checkWords(documentOf(writer), expected, "local suffix Redo");
+        expect(suffixKeys(writer, " SECOND")).toEqual(secondKeys);
+      }
+      assert.equal((await h.collaboration.flush(h.projectId))?.materialization, "current");
+      checkWords((await h.documents.getDocument(h.projectId, h.viewer)).document, expected, "stored after Redo");
+    }
+    await h.hub.close(true);
+    const restarted = server(h.db), reader = new CollaborationClient();
+    try {
+      await settle(await link(restarted.hub, h.projectId, h.viewer, reader));
+      checkWords(documentOf(reader), expected, "reopened");
+    } finally { reader.destroy(); await restarted.hub.close(); }
+  } finally { a.destroy(); b.destroy(); await h.hub.close(); }
+}, 20_000);
+
+it("#2524 preserves a backspace accepted in a separate frame before the other Join", async () => {
+  const h = await harness(["red blue green", "gray gold"]);
+  const a = new CollaborationClient({ undoCaptureMs: 0 }), b = new CollaborationClient({ undoCaptureMs: 0 });
+  const [target, source] = h.rowIds as [string, string];
+  try {
+    const la = await link(h.hub, h.projectId, h.owner, a), lb = await link(h.hub, h.projectId, h.editor, b);
+    await settle(la, lb);
+    lb.drop();
+    for (const writer of [a, b]) applyCommand(writer, { kind: "join_rows", rowId: source, direction: "previous", words: null });
+    await settle(la);
+    expect(a.state).toBe("synced");
+    const row = rows(a)[0]!;
+    applyCommand(a, { kind: "edit_narration_text", rowId: target, startOffset: row.text.length - 1,
+      endOffset: row.text.length, insertedText: "", editId: randomUUID() });
+    await settle(la);
+    expect(a.state).toBe("synced");
+    const again = await link(h.hub, h.projectId, h.editor, b);
+    await settle(la, again);
+    const expected = [{ id: target, text: "red blue green\ngray gol" }];
+    for (const writer of [a, b]) {
+      checkWords(documentOf(writer), expected, "writer");
+      expect(writer.updateRefusals).toBe(0);
+    }
+    assert.equal((await h.collaboration.flush(h.projectId))?.materialization, "current");
+    checkWords((await h.documents.getDocument(h.projectId, h.viewer)).document, expected, "stored");
+  } finally { a.destroy(); b.destroy(); await h.hub.close(); }
+}, 20_000);
+
+it("#2524 keeps later keys on a discarded copy in the exact refused draft", async () => {
+  const h = await harness(["red blue green", "gray gold"]);
+  const drafts: RetainedRestoreDraft[] = [];
+  const a = new CollaborationClient({ undoCaptureMs: 0 });
+  const b = new CollaborationClient({ undoCaptureMs: 0, restoreDraftStore: {
+    load: () => drafts, save: draft => { drafts.push(structuredClone(draft)); },
+  } });
+  a.doc.clientID = 100; b.doc.clientID = 200;
+  const [target, source] = h.rowIds as [string, string];
+  try {
+    const la = await link(h.hub, h.projectId, h.owner, a), lb = await link(h.hub, h.projectId, h.editor, b);
+    await settle(la, lb);
+    const receive = b.receive.bind(b), held: Uint8Array[] = [];
+    const hold = vi.spyOn(b, "receive").mockImplementation(bytes => { held.push(bytes); });
+    for (const writer of [a, b]) applyCommand(writer, { kind: "join_rows", rowId: source, direction: "previous", words: null });
+    await settle(la, lb);
+    // The host discarded B's later copy. B has not yet seen that correction.
+    const original = [{ id: target, text: "red blue green\ngray gold" }];
+    checkWords(documentOf(a), original, "accepted Join");
+    const row = rows(b)[0]!;
+    applyCommand(b, { kind: "edit_narration_text", rowId: target, startOffset: row.text.length - 1,
+      endOffset: row.text.length, insertedText: "", editId: randomUUID() });
+    append(b, 0, " later keys");
+    const local = [{ id: target, text: "red blue green\ngray gol later keys" }];
+    checkWords(documentOf(b), local, "unaccepted local version");
+    await settle(la, lb);
+    expect(held.some(bytes => decodeMessage(bytes)?.type === "refused")).toBe(true);
+    hold.mockRestore();
+    held.forEach(receive);
+    await settle(la, lb);
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]?.reason).toBe("update_refused");
+    checkWords(drafts[0]!.root.document as unknown as ScriptDocumentV2, local, "complete refused draft");
+    const again = await link(h.hub, h.projectId, h.editor, b);
+    await settle(la, again);
+    checkWords(documentOf(b), original, "reloaded accepted head");
+    assert.equal((await h.collaboration.flush(h.projectId))?.materialization, "current");
+    checkWords((await h.documents.getDocument(h.projectId, h.viewer)).document, original, "stored");
+    await h.hub.close(true);
+    const restarted = server(h.db), reader = new CollaborationClient({ restoreDraftStore: { load: () => drafts, save: () => {} } });
+    try {
+      await settle(await link(restarted.hub, h.projectId, h.editor, reader));
+      checkWords(documentOf(reader), original, "reopened");
+      checkWords(reader.retainedRestoreDrafts[0]!.root.document as unknown as ScriptDocumentV2, local, "reopened copy");
+    } finally { reader.destroy(); await restarted.hub.close(); }
+  } finally { a.destroy(); b.destroy(); await h.hub.close(); }
+}, 20_000);
 
 function content(doc: ScriptDocumentV2) {
   const copy = { ...doc } as unknown as JsonObject;
