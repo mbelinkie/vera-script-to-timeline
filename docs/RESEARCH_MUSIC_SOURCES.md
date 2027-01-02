@@ -63,9 +63,9 @@ Any other audio role is outside this API.
 5. Keep the existing row-bounded initial cue, −12 dB and legacy fade. The
    prepared WAV begins at **selection.startMs** and ends before
    **selection.endMs**, so source frame zero is the selection's first
-   sample. **durationSamples** is verified at 48 kHz. Resolution refuses a
-   selection that extends past the decoded samples, including a rounded-up
-   final millisecond. Later cue edits can
+   sample. **durationSamples** is the count actually written at 48 kHz. When
+   the selection ends less than 1 ms past the decoded sound, the WAV stops at
+   the sound's real end; 1 ms or more past it is refused. Later cue edits can
    use the existing sample-to-frame helper and the prepared selection as
    their source bounds. Preserve the surrounding document and normal Undo.
    Prove creation, save/reload, refusal and one Undo at both #764 viewports.

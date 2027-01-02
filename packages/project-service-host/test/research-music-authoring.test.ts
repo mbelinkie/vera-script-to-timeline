@@ -26,8 +26,8 @@ const browserHeaders = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin
 const cwd = fileURLToPath(new URL("../../../", import.meta.url));
 const requestUrl = (input: Parameters<typeof fetch>[0]) => new URL(input instanceof Request ? input.url : input);
 
-function generatedWav() {
-  const wav = Buffer.alloc(44 + 5 * 48_000 * 2);
+function generatedWav(samples = 5 * 48_000) {
+  const wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF");
   wav.writeUInt32LE(wav.length - 8, 4);
   wav.write("WAVEfmt ", 8);
@@ -43,8 +43,8 @@ function generatedWav() {
   return wav;
 }
 
-function setup(projects: (request: Request) => Promise<Response> = () => Promise.resolve(new Response(null, { status: 500 }))) {
-  const wav = generatedWav();
+function setup(projects: (request: Request) => Promise<Response> = () => Promise.resolve(new Response(null, { status: 500 })), samples?: number) {
+  const wav = generatedWav(samples);
   const playbackHash = "sha256:" + createHash("sha256").update(wav).digest("hex");
   const item = {
     id: itemId, projectId: researchId, sourceId, version: 3, kind: "audio",
@@ -331,6 +331,26 @@ describe("prepared Speech command", () => {
 });
 
 describe("#804 authorized kept Audio", () => {
+  it("#2635 ends at the sound's real end when the saved end is under 1 ms past it", async () => {
+    // The saved range ends at 4,000 ms, which is sample 192,000.
+    const scratch = await realpath(await mkdtemp(join(tmpdir(), "vera-audio-end-")));
+    const resolve = (samples: number) => {
+      const { config, item, research } = setup(undefined, samples);
+      item.content.role = "sound_effect";
+      config.mediaRoot = scratch;
+      return resolveResearchAudioSource(research, config, timelineId, researchId, itemId, 3, "effects", 2);
+    };
+    try {
+      const prepared = await resolve(192_000 - 47);
+      expect(prepared.durationSamples).toBe(144_000 - 47);
+      const bytes = await readFile(join(scratch, "Research Music", timelineId, prepared.source.artifactId + ".wav"));
+      expect(bytes.readUInt32LE(bytes.indexOf("data") + 4)).toBe((144_000 - 47) * 2);
+      await expect(resolve(192_000 - 48)).rejects.toMatchObject({ status: 422 });
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("pins named and per-use roles, refuses stale source/role and verifies exact bytes", async () => {
     const { config, item, research, selection, source, state } = setup();
     const scratch = await realpath(await mkdtemp(join(tmpdir(), "vera-audio-")));

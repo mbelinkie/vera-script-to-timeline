@@ -125,8 +125,9 @@ export async function resolveResearchAudioSource(
   if (!isDeepStrictEqual(current, await readCurrent())) {
     throw new ResearchReadError(409, "The saved Audio selection changed during preparation.");
   }
-  if (!isDeepStrictEqual(prepared.source.researchSelection, selection) ||
-      prepared.durationSamples !== (selection.endMs - selection.startMs) * 48) {
+  // The sound may end inside the range's last millisecond (48 samples), never a whole one early.
+  const short = (selection.endMs - selection.startMs) * 48 - prepared.durationSamples;
+  if (!isDeepStrictEqual(prepared.source.researchSelection, selection) || !(short >= 0 && short < 48)) {
     throw new ResearchReadError(422, "The prepared audio did not match the saved selection.");
   }
   return { ...prepared, startingLevelRole: current.role === undefined ? "music" : savedRole[current.role] };

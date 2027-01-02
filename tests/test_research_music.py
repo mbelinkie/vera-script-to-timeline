@@ -23,9 +23,14 @@ from vera_timeline_agent.build_timeline_once import (
     package_compiled,
 )
 from vera_timeline_agent.local_media_import import FFmpegDecoder
-from vera_timeline_agent.music_input import DEFAULT_ROW_AUDIO_TREATMENT, music_event_id
+from vera_timeline_agent.music_input import (
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    music_event_id,
+    resolve_music_bindings,
+    verify_music_pins,
+)
 from vera_timeline_agent.prep_media import prepare_project
-from vera_timeline_agent.research_music import prepare_selection
+from vera_timeline_agent.research_music import locate_research_music, prepare_selection
 from vera_timeline_agent.timeline_baseline import finished_row_audio_treatment
 from vera_timeline_agent.update_timeline_cli import UpdateOptions, prepare_current
 from vera_timeline_agent.v2_package import _compiler_hash
@@ -141,6 +146,66 @@ def prepare_fixture(
         ) == (48000, 1, 2, 192000)
         assert wav.readframes(192000) == b"\x34\x12" * 192000
     return handoff, source, audio
+
+
+def _prepare_near_end(media: Path, short: int) -> dict[str, Any]:
+    """Keep 1,000-2,000 ms of a file that ends ``short`` samples before 2,000 ms."""
+    buffer = BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        writer.writeframes(b"\x34\x12" * (96_000 - short))
+    raw = buffer.getvalue()
+    identity = "20000000-0000-4000-8000-00000000000"
+    selection = {
+        "researchProjectId": identity + "1",
+        "itemId": identity + "2",
+        "sourceId": identity + "3",
+        "itemVersion": 3,
+        "sourceVersion": 2,
+        "title": "Generated music",
+        "startMs": 1000,
+        "endMs": 2000,
+        "playbackHash": "sha256:" + hashlib.sha256(raw).hexdigest(),
+    }
+    request = {
+        "projectId": identity + "4",
+        "selection": selection,
+        "mimeType": "audio/wav",
+    }
+    prepared = prepare_selection(media, request, BytesIO(raw))
+    return {
+        "durationSamples": prepared["durationSamples"],
+        "document": {
+            "id": identity + "5",
+            "projectId": identity + "4",
+            "rowAudioSpans": [{"id": identity + "6", "source": prepared["source"]}],
+        },
+    }
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("short", [1, 47])
+def test_selection_ending_under_a_millisecond_late_uses_the_real_end(
+    tmp_path: Path, short: int
+) -> None:
+    media = tmp_path.resolve() / "Media"
+    prepared = _prepare_near_end(media, short)
+    document = prepared["document"]
+    paths: dict[str, Any] = {}
+    assert locate_research_music(document, media, paths)
+    (path,) = paths.values()
+    with wave.open(path, "rb") as wav:
+        assert wav.getnframes() == prepared["durationSamples"] == 48_000 - short
+    resolved = resolve_music_bindings(document, {"roles": {}, "tracks": []}, paths)
+    (binding,) = resolved.dependencies["musicBindings"]
+    assert binding["durationSamples"] == 48_000 - short
+    verify_music_pins(resolved)
+
+
+@pytest.mark.slow
+def test_selection_ending_a_whole_millisecond_late_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(BuildJobError, match="cannot supply the exact saved range"):
+        _prepare_near_end(tmp_path.resolve() / "Media", 48)
 
 
 @pytest.mark.slow
