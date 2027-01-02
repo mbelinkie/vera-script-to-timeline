@@ -146,7 +146,9 @@ export function footageOccurrences(document, commentCounts = new Map(), localFil
       text(pin?.englishText) || text(pin?.loggedSelection?.text) || (isLocalVideo ? title : sourceTitle);
     const comments = footageCommentAnchorId({ kind, placementId: id, payloadId: payload.payloadId })
       ? commentCounts.get(key) : 0;
+    const youtubeVideoId = pin?.video?.youtubeVideoId ?? pin?.source?.youtubeVideoId;
     cards.push({
+      ...(youtubeVideoId ? { youtubeVideoId } : {}),
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
       kind, cue, ordinal, cutaway, title, ...(displayName && !isLocalVideo ? { sourceTitle } : {}),
       displayName, transcript, selected, clipKey: clipKey(pin),

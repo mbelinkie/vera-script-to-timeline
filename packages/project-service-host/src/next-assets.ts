@@ -19,8 +19,9 @@ const headers = {
     // Like classic, the Stash Clip player can embed only YouTube's privacy-enhanced player.
     "frame-src https://www.youtube-nocookie.com; " +
     // 'self': the script preview's clips play straight from this host, a range at a time (#1921).
-    // Only the two provider avatar hosts, not arbitrary HTTPS URLs from comments.
-    "media-src 'self' blob:; img-src 'self' data: blob: https://yt3.ggpht.com https://yt3.googleusercontent.com; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    // Only the two provider avatar hosts and YouTube's thumbnail host (a clip with no
+    // picture of its own), not arbitrary HTTPS URLs from comments.
+    "media-src 'self' blob:; img-src 'self' data: blob: https://yt3.ggpht.com https://yt3.googleusercontent.com https://i.ytimg.com; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "Cross-Origin-Resource-Policy": "same-origin",
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",

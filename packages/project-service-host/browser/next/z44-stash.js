@@ -1,3 +1,4 @@
+import { isPaintablePicture } from "./clip-pictures.js";
 import { renderPendingStash, renderStashDrop, sortingStashWritable } from "./z56-pending-stash.js";
 import { debt, condition, markUnavailable, controlDescriptor } from "./unavailable-control.js";
 import { wireStashSize } from "./view-preferences.js";
@@ -411,9 +412,7 @@ function renderEntry(document, viewport, entry, model, fold = null, complete = n
 // Only the authorized picture service's encoded raster images may be painted.
 // Keep the existing buttons and rows (including a live Z57 menu) intact.
 export function paintZ44Picture(document, viewport, root, rowId, picture) {
-  if (typeof picture !== "string" ||
-      !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u.test(picture) ||
-      picture.trim() !== picture) return;
+  if (!isPaintablePicture(picture) || picture.trim() !== picture) return;
   let thumb = [...root.querySelectorAll("[data-z44-picture-row]")]
     .find(node => node.getAttribute("data-z44-picture-row") === rowId);
   if (!thumb) return;

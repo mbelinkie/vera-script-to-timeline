@@ -675,3 +675,23 @@ test("#2269 live checkbox intent uses exact saved identity and does not pretend 
   }
   assert.deepEqual(calls, []);
 });
+test("a hand-marked clip's row shows its YouTube thumbnail, and a clip with no picture says so", async () => {
+  const saved = pictureSample(), frames = [], videos = [];
+  const thumbnail = "https://i.ytimg.com/vi/aaaaaaaaaaa/mqdefault.jpg";
+  const rows = saved.head.document.stash[0].rows;
+  // Hand-marked: no transcript evidence. The other two keep their transcript pins, with no cut yet.
+  Object.assign(rows[5].researchClip, { transcriptEvidence: "none", clipVersion: 5, source: { youtubeVideoId: "aaaaaaaaaaa" } });
+  saved.pictures = { loadClipPicture: async url => { frames.push(url); return null; },
+    loadThumbnail: async id => { videos.push(id); return id ? thumbnail : null; } };
+  const h = mountContext(saved);
+  await region.mount(h.ctx);
+  const root = mountedBody(h.slot);
+  assert.equal(rowThumb(root, "nested-clip").style.backgroundImage, 'url("' + thumbnail + '")');
+  assert.ok(!rowThumb(root, "nested-clip").hasAttribute("data-z44-nothumb"));
+  assert.ok(videos.includes("aaaaaaaaaaa"));
+  // The two transcript clips have no cut and no video here, so their rows keep the text tile.
+  assert.equal(rowThumb(root, "root-clip").style.backgroundImage, undefined);
+  assert.equal(root.querySelectorAll("[data-clipopen]")[1].textContent, "No thumbnailnight.mov0:08 · logged 0:12–0:20");
+  assert.deepEqual(frames, [path + "2", path + "3"], "the hand-marked clip's frame is never asked for");
+  h.dispose();
+});

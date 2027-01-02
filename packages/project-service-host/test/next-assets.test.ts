@@ -196,7 +196,7 @@ it("serves only the named YouTube logo SVG with restricted avatar image sources"
   expect((await get("/next/other.svg"))?.status).toBe(404);
   expect((await get("/next/youtube-logo.svg", "POST"))?.status).toBe(404);
   const csp = (await get("/next/"))?.headers.get("content-security-policy");
-  expect(csp?.split(";").map(part => part.trim()).find(part => part.startsWith("img-src"))).toBe("img-src 'self' data: blob: https://yt3.ggpht.com https://yt3.googleusercontent.com");
+  expect(csp?.split(";").map(part => part.trim()).find(part => part.startsWith("img-src"))).toBe("img-src 'self' data: blob: https://yt3.ggpht.com https://yt3.googleusercontent.com https://i.ytimg.com");
 });
 
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {

@@ -1,8 +1,7 @@
 /* DF-41 (#1152): Library footage cards, on top of the lifted r30 styles.
    The lift captures each card at rest; r36's style-hover and style-focus are here. */
 
-/* r36 r12Thumb for a clip with no picture: Authoring has no picture for an
-   unplaced catalog clip yet. */
+/* r36 r12Thumb for a clip with no picture. */
 #next-side-panel [data-z41-media="unavailable"] [data-fthumb] {
   background: #dfe2e6;
   border: 1px dashed #8b929e;

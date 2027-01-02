@@ -62,7 +62,8 @@ const CONTEXT_OPTIONS = {
 // --disable-smooth-scrolling: a setup's key press (ArrowUp) scrolls at once, not as an
 // animation that can stall mid-way and settle as "stable" with the part still under the
 // sticky header (#1144: the z23 spine at 1024 after DF-34 made its row taller).
-export const LAUNCH_ARGS = ["--disable-gpu", "--disable-partial-raster", "--disable-lcd-text", "--force-color-profile=srgb",
+// Footage cards without a verified cut ask YouTube for a thumbnail; no capture may depend on that.
+export const LAUNCH_ARGS = ["--host-resolver-rules=MAP i.ytimg.com ~NOTFOUND", "--disable-gpu", "--disable-partial-raster", "--disable-lcd-text", "--force-color-profile=srgb",
   "--font-render-hinting=none", "--disable-smooth-scrolling"];
 export const STAGING_ROOT = path.join(REPOSITORY_ROOT, "out", "fidelity-staged");
 const APP_HOST = "packages/project-service-host/test/fidelity-app-host.ts";

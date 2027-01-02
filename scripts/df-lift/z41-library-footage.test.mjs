@@ -537,7 +537,7 @@ test("Z41 resize assertion waits for the real asynchronous viewport transition, 
         layoutChecks++;
         return layoutErrors;
       }
-      return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", soundOnly: [["Place audio only", false]], stashSound: [["Add audio only to Stash", false]], inert: true, unsafe: false }));
+      return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", painted: "", owner: "Project footage", soundOnly: [["Place audio only", false]], stashSound: [["Add audio only to Stash", false]], inert: true, unsafe: false }));
     } };
   } };
   await seedCheck.resized({ next, viewport: "1280x800" }, { expected });
@@ -590,4 +590,14 @@ test("imported footage renders durable plain-text mark at both sizes without ori
     // r3: the mark takes the place of who logged it and when.
     assert.equal(content(mark.parentElement ?? walk(imported).find(node => node.children?.includes(mark))), "2.2s · From <Project> · Dana Pell · 9 Aug 2025");
   }
+});
+
+test("opening the Library asks again for a missing cut; a resize redraw does not", () => {
+  const list = new Node("div"), resizes = [], retries = [];
+  mountLibraryFootage({ document, viewport: () => "1280x800", slots: new Map([["libraryFootage", list]]),
+    savedProject: { project: { projectId: t }, libraryFootage: { status: "available", cards: footageCatalogCards(a, [clip]) },
+      pictures: { loadClipPicture: (_, retry) => { retries.push(retry); return Promise.resolve(null); } } },
+    defer() {}, onResize: fn => resizes.push(fn) });
+  resizes[0]();
+  assert.deepEqual(retries, [true, false]);
 });

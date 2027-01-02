@@ -1,6 +1,9 @@
 // Card pictures for /next/. Reads go only through existing authorized host
-// routes with the same verified headers readProject used. Any failure is null,
-// so callers keep the design's own empty look.
+// routes with the same verified headers readProject used, except a YouTube
+// clip's public thumbnail. Any failure is null, so callers keep the design's
+// own empty look.
+import { youtubeThumbnailUrl } from "./clip-pictures.js";
+
 const pictureTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
 const authoringPath = /^\/authoring\/[a-z0-9-]+(?:\/[a-z0-9-]+)*$/u;
 
@@ -10,6 +13,9 @@ const clipPicturePath = new RegExp(
   "/clips/" + uuidPart + "/picture\\?version=([1-9][0-9]*)$", "u");
 const quotePicturePath = new RegExp(
   "^/authoring/research/" + uuidPart + "/quote-pictures/" + uuidPart + "\\?revision=" + uuidPart + "$", "u");
+const stillPicturePath = new RegExp(
+  "^/authoring/research/" + uuidPart + "/projects/" + uuidPart +
+  "/stills/" + uuidPart + "/thumbnail\\?version=[1-9][0-9]*$", "u");
 const validClipPicturePath = path => {
   if (typeof path !== "string") return false;
   const match = clipPicturePath.exec(path);
@@ -43,12 +49,27 @@ function decodeBeforeAbort(decode, blob, signal) {
   });
 }
 
-export function createCardPictures({ headers, request = fetch, timeoutMs = 45_000, decode = decodeRaster }) {
+// A video YouTube no longer has answers with a 120 px placeholder, which is no picture.
+function showsPicture(url, signal) {
+  return new Promise(resolve => {
+    const image = new Image();
+    image.onload = () => resolve(image.naturalWidth > 120);
+    image.onerror = () => resolve(false);
+    signal.addEventListener("abort", () => resolve(false), { once: true });
+    image.referrerPolicy = "no-referrer";
+    image.src = url;
+  });
+}
+
+export function createCardPictures({ headers, request = fetch, timeoutMs = 45_000, decode = decodeRaster,
+  probe = showsPicture }) {
   const cache = new Map();
+  // Reads the host refused or never answered, as opposed to a picture that would not decode.
+  const unanswered = new Set();
   const controller = new AbortController();
   const queue = [];
   let running = 0;
-  async function fetchPicture(path, body, method = "POST") {
+  async function fetchPicture(path, body, method = "POST", missed) {
     if (running < picturesAtOnce) running++;
     else await new Promise(resolve => queue.push(resolve));
     try {
@@ -61,6 +82,7 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
         credentials: "same-origin", cache: "no-store", redirect: "error",
         signal,
       });
+      if (!response.ok) missed?.();
       const type = (response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
       if (!response.ok || !pictureTypes.has(type)) {
         // A denied Viewer frame can otherwise stay in flight until the abort timer.
@@ -79,6 +101,7 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
       for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
       return `data:${type};base64,${btoa(binary)}`;
     } catch {
+      missed?.();
       return null;
     } finally {
       // The next in line takes this place over.
@@ -86,6 +109,16 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
       if (next) next();
       else running--;
     }
+  }
+  // A refused or dropped read is tried again on the next redraw.
+  function loadRetried(pattern, path) {
+    if (controller.signal.aborted || typeof path !== "string" || !pattern.test(path)) return Promise.resolve(null);
+    const key = "GET\n" + path;
+    if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET").then(url => {
+      if (!url) cache.delete(key);
+      return url;
+    }));
+    return cache.get(key);
   }
   return {
     /** Resolves to a data: URL for an allowed image, otherwise null. Never throws. */
@@ -96,25 +129,34 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
       if (!cache.has(key)) cache.set(key, fetchPicture(path, body));
       return cache.get(key);
     },
-    /** Read the current verified cut picture for one saved version, or null. */
-    loadClipPicture(path) {
+    /** Read the current verified cut picture for one saved version, or null. A view being
+     * opened asks with `retry`, since a cut may have been made since a refused read. */
+    loadClipPicture(path, retry = false) {
       if (controller.signal.aborted || !validClipPicturePath(path)) return Promise.resolve(null);
       const key = "GET\n" + path;
-      if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET"));
+      if (retry && unanswered.delete(key)) cache.delete(key);
+      if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET", () => unanswered.add(key)));
       return cache.get(key);
     },
     loadQuotePicture(path) {
-      if (controller.signal.aborted || typeof path !== "string" || !quotePicturePath.test(path)) return Promise.resolve(null);
-      const key = "GET\n" + path;
-      if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET").then(url => {
-        if (!url) cache.delete(key);
-        return url;
-      }));
-      return cache.get(key);
+      return loadRetried(quotePicturePath, path);
+    },
+    /** Read one kept Research still's picture, or null. */
+    loadStillPicture(path) {
+      return loadRetried(stillPicturePath, path);
+    },
+    /** A YouTube video's public thumbnail address, once it is known to show a picture. */
+    loadThumbnail(videoId) {
+      const url = youtubeThumbnailUrl(videoId);
+      if (controller.signal.aborted || !url) return Promise.resolve(null);
+      if (!cache.has(url)) cache.set(url, probe(url, AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]))
+        .then(ok => ok ? url : null, () => null));
+      return cache.get(url);
     },
     dispose() {
       controller.abort();
       cache.clear();
+      unanswered.clear();
     },
   };
 }

@@ -5,6 +5,7 @@ import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { cardCommentCount } from "../comment-model.js";
 import { cardCommentEvidence } from "./z45-comments-model.js";
 import { localFileStore } from "./z46-local-files-store.js";
+import { researchClipPicture } from "./clip-pictures.js";
 
 // The shared read validates the entire receipt, but its Z22 projection retains
 // text anchors only. Keep just counts for exact supported saved card anchors.
@@ -44,10 +45,17 @@ export default {
   mount(ctx) {
     const { head, project, pictures } = ctx.savedProject;
     const localFiles = localFileStore(ctx.savedProject);
+    // A clip with a saved range shows its selected start frame, or its YouTube thumbnail
+    // when that frame can't be read. Any other Research clip shows its logged clip's picture.
     const picture = (pictures || localFiles) && (card => {
       if (card.localVideoId) return card.hasLocalPicture ? localFiles.picture(card.localVideoId) : null;
       const body = footageFrameRequest(card, project?.projectId, head);
-      return body ? pictures?.load("/authoring/research-media", body) : null;
+      if (body) return pictures?.load("/authoring/research-media", body)
+        .then(frame => frame ?? pictures.loadThumbnail?.(card.youtubeVideoId) ?? null);
+      return card.clipKey ? researchClipPicture(pictures, project?.projectId, {
+        researchProjectId: JSON.parse(card.clipKey)[0], clipId: card.clipId, clipVersion: card.clipVersion,
+        youtubeVideoId: card.youtubeVideoId, plain: Boolean(card.plain),
+      }) : null;
     });
     const root = ctx.requireSlot("z20Root");
     const mounted = mountFootage(root, head.document, ctx.viewport(), scriptPageRole(ctx.savedProject),
