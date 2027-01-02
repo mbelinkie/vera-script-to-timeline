@@ -33,6 +33,9 @@ it("lists content-named files the front door passes on, each served to be kept",
   expect(files.some(path => /^\/next\/styles\.[0-9a-f]{16}\.js$/u.test(path))).toBe(true);
   expect(files.some(path => /^\/next\/page\.[0-9a-f]{16}\.css$/u.test(path))).toBe(true);
   expect(files.filter(path => path.startsWith("/next/fonts/"))).toHaveLength(4);
+  expect(files.filter(path => /^\/next\/worker\.[A-Z0-9]+\.js$/u.test(path))).toHaveLength(1);
+  // Research fetches these ahead, and ignores a list longer than this.
+  expect(files.length).toBeLessThanOrEqual(40);
   for (const path of files) {
     expect(path.split("?")[0], path).toMatch(pageFile);
     const response = await get(path);
@@ -86,7 +89,8 @@ it("joins the exact stylesheet texts, and keeps worker and generated-module addr
   expect(Object.keys(sheets)).toEqual(expect.arrayContaining(["dfz-body-row.generated.css", "z20-row.generated.css"]));
   for (const [name, css] of Object.entries(sheets)) expect(css, name).toBe(await readFile(new URL(name, source), "utf8"));
   const scripts = [...built.named].filter(([name]) => name.endsWith(".js") && name !== path).map(([, file]) => file.body).join("\n");
-  expect(scripts).toContain('"/spellcheck-controller.js"');
+  expect(scripts).toContain(JSON.stringify(built.files.find(file => file.startsWith("/next/worker."))));
+  expect(scripts).not.toContain("./spellcheck-worker.js");
   expect(scripts).toContain('import("/collaboration-client.js")');
   expect(scripts).toContain('import("/ev24-table-schema.js")');
 });

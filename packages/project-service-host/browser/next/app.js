@@ -167,13 +167,13 @@ function finishLoad(load, mounted) {
   });
 }
 function showReady() { frame.dataset.state = "ready"; }
-// Uncovers the mounted script once its reads have settled and its words can be drawn. Bounded:
-// a slow read or a font that never arrives must not keep the script hidden.
-async function showOpened(settled) {
+// Uncovers the mounted script once its words can be drawn. Panels still reading fill in afterwards.
+// Bounded: a font that never arrives must not keep the script hidden.
+async function showOpened() {
   let timer;
   const fonts = [400, 500, 600, 700].map(weight => document.fonts.load(`${weight} 16px Inter`));
-  await Promise.race([Promise.allSettled([settled, ...fonts]),
-    new Promise(resolve => { timer = setTimeout(resolve, 3000); })]);
+  await Promise.race([Promise.allSettled(fonts),
+    new Promise(resolve => { timer = setTimeout(resolve, 1000); })]);
   clearTimeout(timer);
   if (frame.dataset.state === "error") return;
   delete frame.dataset.opening;
@@ -761,7 +761,7 @@ async function start() {
       }, { once: true });
       document.head.append(sheet);
     }
-    const shown = showOpened(settled);
+    const shown = showOpened();
     const catalogMounted = libraryRead && finishInitialLibrary(load, libraryRead, {
       membershipVersion: verifiedMembershipVersion,
       admissionGeneration: accountAccess?.admissionGeneration,

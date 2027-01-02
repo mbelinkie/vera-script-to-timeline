@@ -211,7 +211,8 @@ it("the other everyday actions work at the root address: split, join, Undo, a vi
     await checkpoint.locator("[data-r32cp-restore]").click();
     await page.locator("[data-z62-restore-confirm]").click();
     await both(start);
-    expect(await status(page)).toBe("");
+    // The restore reopens the page: its rows are drawn just before the loading message goes.
+    await expect.poll(() => status(page)).toBe("");
     expect(new URL(page.url()).pathname).toBe("/");
   });
 }, 90_000);

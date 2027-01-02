@@ -33,6 +33,8 @@ const DYNAMIC = new Set(["/collaboration-client.js", "/ev24-lower-third-schema.j
 const NEXT_FILE = /^\/next\/([a-zA-Z0-9][a-zA-Z0-9_-]*(?:\.[a-zA-Z0-9_-]+)*\.(?:js|css))$/u;
 // The weights the header and script draw first; without them their words are invisible.
 const FIRST_PAINT = ["Inter-Regular", "Inter-Medium", "Inter-SemiBold", "Inter-Bold"];
+// The spelling checker's own script: a worker, so the browser asks for it apart from the page's.
+const WORKER = "/spellcheck-worker.js", WORKER_OWNER = "/spellcheck-controller.js", WORKER_LINK = '"./spellcheck-worker.js"';
 const SCRIPT = '<script type="module" src="/next/app.js"></script>';
 const STYLESHEET = /[ \t]*<link rel="stylesheet" href="([^"]+)">\n/gu;
 const digest = (...parts: (string | Uint8Array)[]): string => {
@@ -44,13 +46,17 @@ const digest = (...parts: (string | Uint8Array)[]): string => {
 export async function buildNextBundle(rootAsset: RootAsset,
   directory = new URL("../browser/next/", import.meta.url)): Promise<NextBundle> {
   if (!(await lstat(fileURLToPath(directory))).isDirectory()) throw new Error("Not a page directory");
+  let workerPath = "";
   const text = async (path: string): Promise<string> => {
     if (path === "/next/regions-index.js") return regionIndex(directory);
     const next = NEXT_FILE.exec(path)?.[1];
     const file = next ? new URL(next, directory) : rootAsset(path);
     const body = file && await readPublicFile(file);
     if (!body) throw new Error("Not a public page file: " + path);
-    return new TextDecoder().decode(body);
+    const source = new TextDecoder().decode(body);
+    if (path !== WORKER_OWNER || !workerPath) return source;
+    if (!source.includes(WORKER_LINK)) throw new Error("The spelling checker's script is not where it was");
+    return source.replace(WORKER_LINK, JSON.stringify(workerPath));
   };
   // Addresses resolve as the browser resolves them, and only through the public routes.
   const publicFiles = (moduleUrl: (path: string) => string): Plugin => ({
@@ -71,17 +77,21 @@ export async function buildNextBundle(rootAsset: RootAsset,
     },
   });
 
-  const joined = await build({
-    entryPoints: [{ in: "/next/app.js", out: "bundle" }], bundle: true, splitting: true, format: "esm",
+  const join = async (file: string, name: string) => (await build({
+    entryPoints: [{ in: file, out: name }], bundle: true, splitting: true, format: "esm",
     platform: "browser", outdir: "/vera-next", entryNames: "[name].[hash]", chunkNames: "chunk.[hash]",
     minifyWhitespace: true, legalComments: "none", charset: "utf8", write: false, logLevel: "silent",
     plugins: [publicFiles(path => `new URL(${JSON.stringify(path)}, import.meta.url).href`)],
-  });
+  })).outputFiles;
+  const worker = await join(WORKER, "worker");
+  if (worker.length !== 1) throw new Error("The spelling checker's script was not built");
+  workerPath = "/next/" + basename(worker[0]!.path);
   const named = new Map<string, { body: string; type: string }>();
-  for (const output of joined.outputFiles) named.set("/next/" + basename(output.path), { body: output.text, type: JS });
+  for (const output of await join("/next/app.js", "bundle")) named.set("/next/" + basename(output.path), { body: output.text, type: JS });
   const scripts = [...named.keys()];
   const entry = scripts.find(path => path.startsWith("/next/bundle."));
   if (!entry) throw new Error("The page script was not built");
+  named.set(workerPath, { body: worker[0]!.text, type: JS });
 
   const styles = new Map<string, Uint8Array<ArrayBuffer>>();
   for (const name of (await readdir(directory)).sort()) {
@@ -143,7 +153,7 @@ export async function buildNextBundle(rootAsset: RootAsset,
   const html = index.replace(STYLESHEET, "").replace(SCRIPT, head.join("\n  "))
     .replace('data-next-files="/next/"',
       `data-next-files="/next/" data-next-styles="${payloadPath}" data-next-style-version="${stamp}"`);
-  return { html, named, stamp, styles, files: [entry, ...scripts.filter(path => path !== entry), payloadPath, pagePath, ...preloads] };
+  return { html, named, stamp, styles, files: [entry, ...scripts.filter(path => path !== entry), payloadPath, pagePath, ...preloads, workerPath] };
 }
 
 async function publicText(file: URL): Promise<string> {
