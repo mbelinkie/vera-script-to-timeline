@@ -747,7 +747,9 @@ it("shows exact /next/ presence labels for a selected row and visual", async () 
     await expect.poll(label).toBe(name + " selected row 2");
     const visual = second.locator("[data-next-card-slot]");
     expect(await visual.count()).toBe(1);
-    await visual.click();
+    // Select the card by its non-editing title, not its centre (which can hit
+    // Wide and deliberately save hand-set framing, #2547).
+    await visual.getByText("On Camera", { exact: true }).click();
     await expect.poll(label).toBe(name + " selected visual 1 in row 2");
     await second.locator("[data-leftcell]").click();
     await expect.poll(label).toBe(name + " selected row 2");
