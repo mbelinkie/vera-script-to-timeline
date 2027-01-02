@@ -1,4 +1,3 @@
-import { researchClipPicture } from "./clip-pictures.js";
 import { putPendingRowBack } from "./z56-pending-stash.js";
 import { rehomeStashNoteEditor } from "./z57-stash-placement.js";
 import { mountStashAdd } from "./z44-stash-add.js";
@@ -273,12 +272,10 @@ export default {
         reads.get(path).rowIds.push(row.id);
       }
     }
-    const settled = Promise.allSettled([...reads.values()].map(async ({ pin, rowIds }) => {
-      const picture = await researchClipPicture(saved.pictures, saved.project?.projectId, {
-        researchProjectId: pin.researchProjectId, clipId: pin.clipId, clipVersion: pin.clipVersion,
-        youtubeVideoId: pin.video?.youtubeVideoId ?? pin.source?.youtubeVideoId,
-        plain: "transcriptEvidence" in pin,
-      });
+    const settled = Promise.allSettled([...reads].map(async ([path, { pin, rowIds }]) => {
+      // A hand-marked clip has no cut the host can read a frame from.
+      let picture = "transcriptEvidence" in pin ? null : await saved.pictures.loadClipPicture(path, firstMount);
+      picture ??= await saved.pictures.loadThumbnail?.(pin.video?.youtubeVideoId ?? pin.source?.youtubeVideoId);
       if (disposed || !picture) return;
       for (const rowId of rowIds) {
         pictures.set(rowId, picture);

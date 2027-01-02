@@ -64,10 +64,12 @@ function showsPicture(url, signal) {
 export function createCardPictures({ headers, request = fetch, timeoutMs = 45_000, decode = decodeRaster,
   probe = showsPicture }) {
   const cache = new Map();
+  // Reads the host refused or never answered, as opposed to a picture that would not decode.
+  const unanswered = new Set();
   const controller = new AbortController();
   const queue = [];
   let running = 0;
-  async function fetchPicture(path, body, method = "POST") {
+  async function fetchPicture(path, body, method = "POST", missed) {
     if (running < picturesAtOnce) running++;
     else await new Promise(resolve => queue.push(resolve));
     try {
@@ -80,6 +82,7 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
         credentials: "same-origin", cache: "no-store", redirect: "error",
         signal,
       });
+      if (!response.ok) missed?.();
       const type = (response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
       if (!response.ok || !pictureTypes.has(type)) {
         // A denied Viewer frame can otherwise stay in flight until the abort timer.
@@ -98,6 +101,7 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
       for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
       return `data:${type};base64,${btoa(binary)}`;
     } catch {
+      missed?.();
       return null;
     } finally {
       // The next in line takes this place over.
@@ -125,11 +129,13 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
       if (!cache.has(key)) cache.set(key, fetchPicture(path, body));
       return cache.get(key);
     },
-    /** Read the current verified cut picture for one saved version, or null. */
-    loadClipPicture(path) {
+    /** Read the current verified cut picture for one saved version, or null. A view being
+     * opened asks with `retry`, since a cut may have been made since a refused read. */
+    loadClipPicture(path, retry = false) {
       if (controller.signal.aborted || !validClipPicturePath(path)) return Promise.resolve(null);
       const key = "GET\n" + path;
-      if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET"));
+      if (retry && unanswered.delete(key)) cache.delete(key);
+      if (!cache.has(key)) cache.set(key, fetchPicture(path, undefined, "GET", () => unanswered.add(key)));
       return cache.get(key);
     },
     loadQuotePicture(path) {
@@ -150,6 +156,7 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
     dispose() {
       controller.abort();
       cache.clear();
+      unanswered.clear();
     },
   };
 }

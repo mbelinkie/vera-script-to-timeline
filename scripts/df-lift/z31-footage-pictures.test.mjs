@@ -176,3 +176,23 @@ test("the region asks the shared loader for the research-media frame of each sav
   region.mount({ ...ctx, requireSlot: () => bare.root, savedProject: { ...ctx.savedProject, pictures: undefined } });
   assert.equal(bare.root.querySelectorAll("[data-z31-footage]").length, 3);
 });
+
+test("a bound card shows its YouTube thumbnail when the saved frame is refused", async () => {
+  const { root } = fixture();
+  const blocks = structuredClone(rows);
+  blocks[1].researchClip.video = { youtubeVideoId: "aaaaaaaaaaa", title: "Pier" };
+  const asked = [];
+  const deferred = [];
+  region.mount({ savedProject: { project: { projectId: "proj" },
+    head: { ...head, document: { ...head.document, activeDraft: { blocks } } }, headerContext: { role: "producer" },
+    pictures: { load: () => Promise.resolve(null),
+      loadThumbnail: id => { asked.push(id); return Promise.resolve(id ? "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg" : null); } } },
+    requireSlot: () => root, viewport: () => "1280x800", defer: fn => deferred.push(fn), onResize() {} });
+  await tick();
+  const card = root.querySelectorAll("[data-z31-footage]").find(node => node.getAttribute("data-z31-placement") === "b");
+  assert.equal(card.getAttribute("data-z31-media"), "frame");
+  assert.equal(card.querySelector("[data-view-thumbnail]").style.backgroundImage,
+    'url("https://i.ytimg.com/vi/aaaaaaaaaaa/mqdefault.jpg")');
+  assert.ok(asked.includes("aaaaaaaaaaa"));
+  for (const fn of deferred) fn();
+});

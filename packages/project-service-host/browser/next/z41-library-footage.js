@@ -188,7 +188,7 @@ export function mountLibraryFootage(ctx) {
     if (pictures) for (const node of next) {
       const card = ownedLibraryCard(node);
       void researchClipPicture(pictures, project?.projectId, { ...card, researchProjectId: card.projectId,
-        plain: Boolean(card.form) }).then(url => { if (nodes === next && url) paintLibraryPicture(node, url); });
+        plain: Boolean(card.form) }, true).then(url => { if (nodes === next && url) paintLibraryPicture(node, url); });
     }
   }
   render();

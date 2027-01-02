@@ -45,12 +45,13 @@ export default {
   mount(ctx) {
     const { head, project, pictures } = ctx.savedProject;
     const localFiles = localFileStore(ctx.savedProject);
-    // A clip with a saved range shows its selected start frame. Any other Research
-    // clip shows its logged clip's picture.
+    // A clip with a saved range shows its selected start frame, or its YouTube thumbnail
+    // when that frame can't be read. Any other Research clip shows its logged clip's picture.
     const picture = (pictures || localFiles) && (card => {
       if (card.localVideoId) return card.hasLocalPicture ? localFiles.picture(card.localVideoId) : null;
       const body = footageFrameRequest(card, project?.projectId, head);
-      if (body) return pictures?.load("/authoring/research-media", body);
+      if (body) return pictures?.load("/authoring/research-media", body)
+        .then(frame => frame ?? pictures.loadThumbnail?.(card.youtubeVideoId) ?? null);
       return card.clipKey ? researchClipPicture(pictures, project?.projectId, {
         researchProjectId: JSON.parse(card.clipKey)[0], clipId: card.clipId, clipVersion: card.clipVersion,
         youtubeVideoId: card.youtubeVideoId, plain: Boolean(card.plain),

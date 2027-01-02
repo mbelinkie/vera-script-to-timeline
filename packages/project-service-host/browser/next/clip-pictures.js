@@ -9,10 +9,12 @@ const research = (timelineId, researchProjectId, id) => [timelineId, researchPro
 export const youtubeThumbnailUrl = id => typeof id === "string" && /^[A-Za-z0-9_-]{11}$/u.test(id)
   ? "https://i.ytimg.com/vi/" + id + "/mqdefault.jpg" : null;
 
+export const isYouTubeThumbnail = url => typeof url === "string" &&
+  /^https:\/\/i\.ytimg\.com\/vi\/[A-Za-z0-9_-]{11}\/mqdefault\.jpg$/u.test(url);
+
 /** Only the picture reader's own answers may be painted. */
 export const isPaintablePicture = url => typeof url === "string" &&
-  (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u.test(url) ||
-    /^https:\/\/i\.ytimg\.com\/vi\/[A-Za-z0-9_-]{11}\/mqdefault\.jpg$/u.test(url));
+  (/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u.test(url) || isYouTubeThumbnail(url));
 
 export function stillPicturePath(timelineId, pin) {
   const base = research(timelineId, pin?.researchProjectId, pin?.itemId);
@@ -21,9 +23,9 @@ export function stillPicturePath(timelineId, pin) {
 }
 
 export async function researchClipPicture(pictures, timelineId,
-  { researchProjectId, clipId, clipVersion, youtubeVideoId, plain = false }) {
+  { researchProjectId, clipId, clipVersion, youtubeVideoId, plain = false }, retry = false) {
   const base = !plain && research(timelineId, researchProjectId, clipId);
   const frame = base && version(clipVersion)
-    ? await pictures?.loadClipPicture?.(base + "/clips/" + clipId.toLowerCase() + "/picture?version=" + clipVersion) : null;
+    ? await pictures?.loadClipPicture?.(base + "/clips/" + clipId.toLowerCase() + "/picture?version=" + clipVersion, retry) : null;
   return frame ?? await pictures?.loadThumbnail?.(youtubeVideoId) ?? null;
 }

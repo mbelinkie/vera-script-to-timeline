@@ -79,3 +79,25 @@ it("draws the picture into the design's tile, and leaves it alone without one", 
     expect(node.style).toMatchObject({ backgroundImage: `url("${thumbnail}")`, backgroundSize: "cover" });
   }
 });
+
+it("asks for a missing cut again when its view is reopened, and keeps an unreadable picture", async () => {
+  let status = 404, reads = 0, decodes = false;
+  const pictures = createCardPictures({ headers: {}, probe: () => Promise.resolve(true), decode: () => Promise.resolve(decodes),
+    request: () => { reads++; return Promise.resolve(new Response(new Uint8Array([1]), { status, headers: { "Content-Type": "image/png" } })); } });
+  expect(await researchClipPicture(pictures, timeline, clip, true)).toBe(thumbnail);
+  status = 200;
+  // A redraw does not ask again; reopening does, until the host answers.
+  expect(await researchClipPicture(pictures, timeline, clip)).toBe(thumbnail);
+  expect(reads).toBe(1);
+  expect(await researchClipPicture(pictures, timeline, clip, true)).toBe(thumbnail);
+  expect(await researchClipPicture(pictures, timeline, clip, true)).toBe(thumbnail);
+  expect(reads).toBe(2);
+  decodes = true;
+  const next = { ...clip, clipVersion: 3 };
+  status = 404;
+  await researchClipPicture(pictures, timeline, next, true);
+  status = 200;
+  expect(await researchClipPicture(pictures, timeline, next, true)).toBe("data:image/png;base64,AQ==");
+  expect(await researchClipPicture(pictures, timeline, next)).toBe("data:image/png;base64,AQ==");
+  expect(reads).toBe(4);
+});
