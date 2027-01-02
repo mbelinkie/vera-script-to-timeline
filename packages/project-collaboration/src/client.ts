@@ -5,7 +5,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, lostAppendAnchor, readRoot, ROOT_KEY, undoRemovalRow, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, lostAppendAnchor, splitConflictsWithAccepted, overlappingJoin, readRoot, ROOT_KEY, undoRemovalRow, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -95,7 +95,7 @@ export class CollaborationClient {
   private syncGeneration: { refusal?: "restore_epoch_mismatch" | "script_locked" | "update_refused" } = {};
   private readonly joins = new WeakMap<object, { id: string; text: string }>();
   private standaloneUndo: { seq: number; before: Uint8Array } | undefined;
-  private deferredSplit: Uint8Array | undefined;
+  private deferredConflict: Uint8Array | undefined;
   private pendingDraft: RetainedRestoreDraft | undefined;
   private pendingDraftMissedRestore = false;
   private refusedByLock = 0;
@@ -298,7 +298,9 @@ export class CollaborationClient {
    * checkpoint was restored since: those edits have no place in this document.
    */
   adopt({ update, restoreRevision }: { update: Uint8Array; restoreRevision: number }): boolean {
-    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision || lostAppendAnchor(this.doc, Y.decodeUpdate(update))) return false;
+    if (!this.isDocumentReady || restoreRevision !== this.restoreRevision) return false;
+    const decoded = Y.decodeUpdate(update);
+    if (lostAppendAnchor(this.doc, decoded) || splitConflictsWithAccepted(this.doc, decoded)) return false;
     Y.applyUpdate(this.doc, update, this.earlierOrigin);
     return true;
   }
@@ -347,7 +349,7 @@ export class CollaborationClient {
   detached(): void {
     if (!this.transport) return;
     this.transport = undefined;
-    this.deferredSplit = undefined;
+    this.deferredConflict = undefined;
     this.handshaken = false;
     this.lockAsked = this.finishing = false;
     this.batch = [];
@@ -469,24 +471,38 @@ export class CollaborationClient {
         this.undoManager.clear();
         this.restoreRevision = revision;
       }
-      if (this.deferredSplit) {
-        this.deferredSplit = Y.mergeUpdates([this.deferredSplit, message.update]);
+      if (this.deferredConflict) {
+        this.deferredConflict = Y.mergeUpdates([this.deferredConflict, message.update]);
         return;
       }
       if (this.hasUnsyncedChanges) {
         const incoming = Y.decodeUpdate(message.update);
-        if (incoming.ds.clients.size && incoming.structs.some(item => item instanceof Y.Item && (item.parent as unknown) === "vera-splits")) {
-          const pending = this.handshaken ? this.unsentUpdate() : undefined;
-          if (pending && lostAppendAnchor(this.doc, Y.decodeUpdate(pending.update), incoming)) {
-            // Keep typing on the original line until the server decides. A
-            // refusal must retain even keys typed while its reply was in flight.
-            this.deferredSplit = message.update;
-            return;
-          } else if (!this.handshaken && this.batch.some(update => lostAppendAnchor(this.doc, Y.decodeUpdate(update), incoming))) {
+        const pending = this.handshaken ? this.unsentUpdate() : undefined;
+        const pendingUpdates = pending ? [pending.update] : this.batch;
+        if (pendingUpdates.some(update => overlappingJoin(this.doc, Y.decodeUpdate(update), incoming))) {
+          // Submit the original offline version without applying the peer's
+          // overlapping copy. On refusal, the retained draft must be the
+          // writer's own version, not a partially merged double paragraph.
+          this.deferredConflict = message.update;
+          if (!this.handshaken) {
+            this.handshaken = true;
+            this.sendBatch();
+          }
+          return;
+        }
+        if (pendingUpdates.some(update => {
+          const local = Y.decodeUpdate(update);
+          return lostAppendAnchor(this.doc, local, incoming) ||
+            lostAppendAnchor(this.doc, incoming, local, true);
+        })) {
+          // Keep the original writer's version, including later keys, until
+          // the host decides which of the two conflicting updates was first.
+          if (this.handshaken) this.deferredConflict = message.update;
+          else {
             this.retainRestoreDraft("update_refused");
             this.notify();
-            return;
           }
+          return;
         }
       }
       Y.applyUpdate(this.doc, message.update, REMOTE);
@@ -499,9 +515,9 @@ export class CollaborationClient {
     } else if (message.type === "status") {
       this.ackedSeq = Math.max(this.ackedSeq, message.body.ackedSeq);
       if (this.standaloneUndo && this.ackedSeq >= this.standaloneUndo.seq) this.standaloneUndo = undefined;
-      if (!this.hasUnsyncedChanges && this.deferredSplit) {
-        Y.applyUpdate(this.doc, this.deferredSplit, REMOTE);
-        this.deferredSplit = undefined;
+      if (!this.hasUnsyncedChanges && this.deferredConflict) {
+        Y.applyUpdate(this.doc, this.deferredConflict, REMOTE);
+        this.deferredConflict = undefined;
       }
       if (this.status && message.body.status.liveSequence < this.status.liveSequence) return;
       this.status = message.body.status;

@@ -814,6 +814,9 @@ describe("live collaboration", () => {
       await settle(la);
       await settle(la, await link(h.hub, h.projectId, h.editor, b));
       expect(b.retainedRestoreDrafts.at(-1)?.reason).toBe("update_refused");
+      const kept = b.retainedRestoreDrafts.at(-1)?.root.document as unknown as ScriptDocumentV2;
+      expect(kept.activeDraft.blocks.filter(row => row.type === "narration"))
+        .toMatchObject([{ id: target, text: "first row\nsecond paragraph" }]);
       await settle(la, await link(h.hub, h.projectId, h.editor, b));
       for (const current of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
         expect(current.activeDraft.blocks.filter(row => row.type === "narration"))
@@ -853,6 +856,101 @@ describe("live collaboration", () => {
       expect(draft?.reason).toBe("update_refused");
       const original = draft?.root.document as unknown as ScriptDocumentV2;
       expect(original.activeDraft.blocks.find(block => block.id === row)).toMatchObject({ text: "one two three four" + later });
+    } finally { await h.hub.close(); }
+  });
+
+  it("#2524 refuses a later unseen split even when typing intentionally followed an earlier split", async () => {
+    const h = await harness(["one two three four"]);
+    const row = h.rowIds[0]!, oldTail = randomUUID(), newTail = randomUUID();
+    const copies: RetainedRestoreDraft[] = [];
+    const a = client({ restoreDraftStore: {
+      load: () => copies, save: draft => { copies.push(structuredClone(draft)); },
+    } }), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a), lb = await link(h.hub, h.projectId, h.editor, b);
+    const split = (writer: CollaborationClient, index: number, newRowId: string) => {
+      const doc = documentOf(writer);
+      const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: row,
+        newRowId, at: { beforeTokenId: narrationOf(writer, row).tokens[index]!.id } });
+      expect(result.ok).toBe(true);
+      writer.change(root => { root.document = result.document as unknown as JsonObject; });
+    };
+    try {
+      await settle(la, lb);
+      split(b, 2, oldTail);
+      await settle(la, lb);
+      // Alice deliberately appends to the head of a known split. That
+      // intention does not exempt a later unseen split of the same head.
+      const send = la.connection.receive.bind(la.connection), held: Uint8Array[] = [];
+      const outgoing = vi.spyOn(la.connection, "receive").mockImplementation(bytes => {
+        if (decodeMessage(bytes)?.type === "clientUpdate") held.push(bytes);
+        else send(bytes);
+      });
+      editRow(a, row, text => text + " ALICE");
+      await settle(la);
+      // One batch so the split conflict arrives before the peer's text can
+      // be merged into the local copy.
+      editRow(b, row, text => text + " BOB");
+      split(b, 1, newTail);
+      await settle(lb);
+      editRow(a, row, text => text + " later keys");
+      await settle(la);
+      expect(held.length).toBeGreaterThanOrEqual(2);
+      outgoing.mockRestore();
+      held.forEach(send);
+      await settle(la, lb);
+      expect(a.updateRefusals).toBe(1);
+      const again = await link(h.hub, h.projectId, h.owner, a);
+      await settle(again, lb);
+      expect(copies).toHaveLength(1);
+      const kept = copies[0]!.root.document as unknown as ScriptDocumentV2;
+      expect(kept.activeDraft.blocks.filter(block => block.type === "narration")).toMatchObject([
+        { id: row, text: "one two ALICE later keys" }, { id: oldTail, text: "three four" },
+      ]);
+      expect(copies[0]!.reason).toBe("update_refused");
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      const accepted = [{ id: row, text: "one" }, { id: newTail, text: "two BOB" }, { id: oldTail, text: "three four" }];
+      for (const doc of [documentOf(a), documentOf(b), (await h.documents.getDocument(h.projectId, h.viewer)).document]) {
+        expect(doc.activeDraft.blocks.filter(block => block.type === "narration")).toMatchObject(accepted);
+      }
+      editRow(a, row, text => text + " after both splits");
+      await settle(again, lb);
+      expect(rowText(b, row)).toBe("one after both splits");
+      expect(copies).toHaveLength(1);
+    } finally { await h.hub.close(); }
+  });
+
+  it("#2524 refuses to adopt an offline continuation against a newly split head without consuming the original copy", async () => {
+    const h = await harness(["one two three"]);
+    const row = h.rowIds[0]!, tail = randomUUID();
+    const a = client(), b = client();
+    const la = await link(h.hub, h.projectId, h.owner, a), lb = await link(h.hub, h.projectId, h.editor, b);
+    try {
+      await settle(la, lb);
+      const basis = Y.encodeStateAsUpdate(a.doc);
+      la.drop();
+      editRow(a, row, text => text + " ALICE");
+      const kept = a.unsentUpdate()!;
+      editRow(b, row, text => text + " BOB");
+      await settle(lb);
+      const doc = documentOf(b);
+      const result = applyRowEditV2(doc, doc.rowEditRevision ?? 0, { kind: "split_row", rowId: row,
+        newRowId: tail, at: { beforeTokenId: narrationOf(b, row).tokens[1]!.id } });
+      expect(result.ok).toBe(true);
+      b.change(root => { root.document = result.document as unknown as JsonObject; });
+      await settle(lb);
+      const reopened = client();
+      await settle(await link(h.hub, h.projectId, h.owner, reopened));
+      expect(reopened.adopt(kept)).toBe(false);
+      expect(reopened.hasUnsyncedChanges).toBe(false);
+      expect(documentOf(reopened).activeDraft.blocks.filter(block => block.type === "narration"))
+        .toMatchObject([{ id: row, text: "one" }, { id: tail, text: "two three BOB" }]);
+      const original = new Y.Doc();
+      try {
+        Y.applyUpdate(original, basis);
+        Y.applyUpdate(original, kept.update);
+        expect((readRoot(original).document as unknown as ScriptDocumentV2).activeDraft.blocks.filter(block => block.type === "narration"))
+          .toMatchObject([{ id: row, text: "one two three ALICE" }]);
+      } finally { original.destroy(); }
     } finally { await h.hub.close(); }
   });
 

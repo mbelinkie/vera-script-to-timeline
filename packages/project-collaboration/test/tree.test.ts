@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 
 import {
-  applyRootChange, findDraftRowText, positionBetween, readRoot, sameJson, seedRoot, upgradeRows, type JsonObject,
+  applyRootChange, characterKey, findDraftRowText, lostAppendAnchor, splitConflictsWithAccepted, prepareJoinCopies, positionBetween, readRoot, sameJson, seedRoot, upgradeRows, type JsonObject,
 } from "../src/tree.js";
 import { scriptFor } from "./helpers.js";
 
@@ -39,6 +39,170 @@ function merge(a: Y.Doc, b: Y.Doc): void {
 const draft = (doc: Y.Doc) => (readRoot(doc) as unknown as { document: ScriptDocumentV2 }).document;
 const narration = (doc: Y.Doc, index: number) =>
   draft(doc).activeDraft.blocks.filter((block) => block.type === "narration")[index] as NarrationBlockV2;
+
+// Exercise the same pre-merge proof and correction used under the server
+// lock, with a disposable candidate (a refusal never commits the candidate).
+function joinPrevious(doc: Y.Doc) {
+  const before = readRoot(doc);
+  const script = draft(doc);
+  const result = applyRowEditV2(script, script.rowEditRevision ?? 0,
+    { kind: "join_rows", rowId: narration(doc, 1).id, direction: "previous", words: null });
+  expect(result.ok).toBe(true);
+  doc.transact(() => applyRootChange(doc, before, { ...before, document: result.document as unknown as JsonObject }));
+}
+
+function applyJoinUpdate(head: Y.Doc, writer: Y.Doc) {
+  const update = Y.encodeStateAsUpdate(writer, Y.encodeStateVector(head));
+  const proof = prepareJoinCopies(head, Y.decodeUpdate(update), readRoot(head).document);
+  try {
+    Y.applyUpdate(head, update);
+    head.transact(() => proof.correct());
+  } finally { proof.close(); }
+}
+
+describe("#2524 Join copy identities", () => {
+  it("keeps intentionally repeated words and the original moved tokens", () => {
+    const head = shared(scriptFor(randomUUID(), ["same here", "same here"]));
+    const left = copy(head), right = copy(head);
+    const moved = narration(head, 1).tokens.map(token => token.id);
+    const target = narration(head, 0).id;
+    const original = findDraftRowText(head, target)!;
+    const baseIds = Array.from({ length: original.length }, (_, i) => characterKey(original, i));
+    joinPrevious(left); joinPrevious(right);
+    applyJoinUpdate(head, left); applyJoinUpdate(head, right);
+    expect(narration(head, 0).text).toBe("same here\nsame here");
+    expect(narration(head, 0).tokens.slice(2).map(token => token.id)).toEqual(moved);
+    expect(Array.from({ length: baseIds.length }, (_, i) => characterKey(original, i))).toEqual(baseIds);
+  });
+
+  it("does not treat a split recreating the same row ID as the previous move", () => {
+    const head = shared(scriptFor(randomUUID(), ["first row", "second paragraph"]));
+    const source = narration(head, 1).id, target = narration(head, 0).id;
+    const first = copy(head);
+    joinPrevious(first); applyJoinUpdate(head, first);
+    const splitter = copy(head), before = readRoot(splitter), script = draft(splitter);
+    const split = applyRowEditV2(script, script.rowEditRevision ?? 0, { kind: "split_row", rowId: target,
+      newRowId: source, at: { beforeTokenId: narration(splitter, 0).tokens[2]!.id } });
+    expect(split.ok).toBe(true);
+    splitter.transact(() => applyRootChange(splitter, before, { ...before, document: split.document as unknown as JsonObject }));
+    applyJoinUpdate(head, splitter);
+    expect(narration(head, 1).id).toBe(source);
+    const again = copy(head);
+    joinPrevious(again); applyJoinUpdate(head, again);
+    expect(narration(head, 0).text).toBe("first row\nsecond paragraph");
+    expect(head.getMap("vera-join-accepted").size).toBe(2);
+  });
+
+  it.each([false, true])("refuses a repeated Join when a copy is missing (first missing: %s)", firstMissing => {
+    const head = shared(scriptFor(randomUUID(), ["first row", "second paragraph"]));
+    const left = copy(head), right = copy(head);
+    joinPrevious(left); joinPrevious(right);
+    applyJoinUpdate(head, left);
+    if (firstMissing) {
+      const editor = copy(head);
+      edit(editor, doc => { (doc.activeDraft.blocks[1] as NarrationBlockV2).text = "first row"; });
+      applyJoinUpdate(head, editor);
+    } else {
+      edit(right, doc => { (doc.activeDraft.blocks[1] as NarrationBlockV2).text = "first row"; });
+    }
+    const saved = narration(head, 0).text;
+    const candidate = copy(head);
+    expect(() => applyJoinUpdate(candidate, right)).toThrow("Ambiguous repeated Join");
+    expect(narration(head, 0).text).toBe(saved);
+    expect(saved).toBe(firstMissing ? "first row" : "first row\nsecond paragraph");
+  });
+
+  it("rejects a malformed move interval before accepting any copy", () => {
+    const head = shared(scriptFor(randomUUID(), ["first row", "second paragraph"]));
+    const writer = copy(head);
+    joinPrevious(writer);
+    const actions = writer.getMap<Record<string, unknown>>("vera-join-actions");
+    const [key, value] = [...actions.entries()][0]!;
+    actions.set(key, { ...value, length: -1 });
+    expect(() => applyJoinUpdate(head, writer)).toThrow("Invalid Join copy identity");
+    expect(narration(head, 1).text).toBe("second paragraph");
+  });
+
+  it("refuses a later deletion addressed to a discarded copy", () => {
+    const head = shared(scriptFor(randomUUID(), ["first row", "second paragraph"]));
+    const first = copy(head), late = copy(head);
+    first.clientID = 100; late.clientID = 200;
+    joinPrevious(first); joinPrevious(late);
+    applyJoinUpdate(head, first); applyJoinUpdate(head, late);
+    expect(narration(head, 0).text).toBe("first row\nsecond paragraph");
+    edit(late, doc => { (doc.activeDraft.blocks[1] as NarrationBlockV2).text = "first row\nsecond paragrap"; });
+    expect(() => applyJoinUpdate(head, late)).toThrow("Edit to a discarded Join copy");
+    expect(narration(head, 0).text).toBe("first row\nsecond paragraph");
+  });
+
+  it("refuses a continuation that would precede the retained copy", () => {
+    const head = shared(scriptFor(randomUUID(), ["first row", "second paragraph"]));
+    const early = copy(head), edited = copy(head);
+    early.clientID = 100; edited.clientID = 200;
+    joinPrevious(early); joinPrevious(edited);
+    edit(edited, doc => { (doc.activeDraft.blocks[1] as NarrationBlockV2).text = "first row\nsecond paragrap"; });
+    applyJoinUpdate(head, early); applyJoinUpdate(head, edited);
+    expect(narration(head, 0).text).toBe("first row\nsecond paragrap");
+    edit(early, doc => { (doc.activeDraft.blocks[1] as NarrationBlockV2).text += " late"; });
+    const candidate = copy(head);
+    expect(() => applyJoinUpdate(candidate, early)).toThrow("Continuation of a discarded Join would move");
+    expect(narration(head, 0).text).toBe("first row\nsecond paragrap");
+  });
+});
+
+describe("#2524 split generation identities", () => {
+  function splitAt(doc: Y.Doc, index: number) {
+    const before = readRoot(doc), script = draft(doc);
+    const row = narration(doc, 0);
+    const result = applyRowEditV2(script, script.rowEditRevision ?? 0,
+      { kind: "split_row", rowId: row.id, newRowId: randomUUID(), at: { beforeTokenId: row.tokens[index]!.id } });
+    expect(result.ok).toBe(true);
+    doc.transact(() => applyRootChange(doc, before, { ...before, document: result.document as unknown as JsonObject }));
+  }
+
+  it("covers the earlier terminal origin, not just the peer's new end, in both directions", () => {
+    const base = shared(scriptFor(randomUUID(), ["same same end"]));
+    const alice = copy(base), bob = copy(base);
+    const state = Y.encodeStateVector(base);
+    edit(alice, next => { (next.activeDraft.blocks[1] as NarrationBlockV2).text += " ALICE"; });
+    edit(bob, next => { (next.activeDraft.blocks[1] as NarrationBlockV2).text += " BOB"; });
+    const bobAppend = Y.encodeStateAsUpdate(bob, state);
+    Y.applyUpdate(base, bobAppend);
+    const beforeSplit = Y.encodeStateVector(base);
+    const oldOrigin = characterKey(findDraftRowText(base, narration(base, 0).id)!, "same same end".length - 1);
+    const headIds = Array.from({ length: 4 }, (_, i) => characterKey(findDraftRowText(base, narration(base, 0).id)!, i));
+    splitAt(bob, 1);
+    const splitBytes = Y.encodeStateAsUpdate(bob, beforeSplit);
+    const appendBytes = Y.encodeStateAsUpdate(alice, state);
+    const split = Y.decodeUpdate(splitBytes), append = Y.decodeUpdate(appendBytes);
+    expect(bob.getMap("vera-splits").has(oldOrigin!)).toBe(false);
+    expect(lostAppendAnchor(alice, append, split)).toBe(true);
+    const splitFirst = copy(base);
+    Y.applyUpdate(splitFirst, splitBytes);
+    expect(lostAppendAnchor(splitFirst, append)).toBe(true);
+    expect(Array.from({ length: 4 }, (_, i) => characterKey(findDraftRowText(splitFirst, narration(base, 0).id)!, i))).toEqual(headIds);
+    Y.applyUpdate(base, appendBytes);
+    expect(splitConflictsWithAccepted(base, split)).toBe(true);
+    expect(narration(base, 0).text).toMatch(/^same same end (ALICE BOB|BOB ALICE)$/u);
+  });
+
+  it("allows deliberate typing after a known split, but not a later unseen generation on the same origin", () => {
+    const base = shared(scriptFor(randomUUID(), ["one two three four"]));
+    splitAt(base, 2);
+    const alice = copy(base), bob = copy(base);
+    const state = Y.encodeStateVector(base);
+    edit(alice, next => { (next.activeDraft.blocks[1] as NarrationBlockV2).text += " ALICE"; });
+    const append = Y.decodeUpdate(Y.encodeStateAsUpdate(alice, state));
+    expect(alice.getMap("vera-after-split").size).toBe(1);
+    expect(alice.getMap("vera-append-basis").size).toBe(1);
+    expect(lostAppendAnchor(base, append)).toBe(false);
+    edit(bob, next => { (next.activeDraft.blocks[1] as NarrationBlockV2).text += " BOB"; });
+    splitAt(bob, 1);
+    const splitBytes = Y.encodeStateAsUpdate(bob, state);
+    expect(lostAppendAnchor(alice, append, Y.decodeUpdate(splitBytes))).toBe(true);
+    expect(lostAppendAnchor(bob, append)).toBe(true);
+  });
+});
 
 describe("shared document mapping", () => {
   it("hands back exactly the script it was given, and the script is valid", () => {

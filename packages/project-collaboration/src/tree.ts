@@ -523,27 +523,81 @@ export function findDraftRowText(doc: Y.Doc, rowId: string, field: "text" | "tit
   return text instanceof Y.Text ? text : undefined;
 }
 
+const SPLIT_GENERATIONS = "vera-split-generations";
+const APPEND_BASIS = "vera-append-basis";
+interface SplitRange { client: number; clock: number; length: number }
+interface SplitGeneration { row: string; text: string; basis: Uint8Array; ranges: SplitRange[] }
+
+function splitGeneration(value: unknown): SplitGeneration | undefined {
+  if (!isObject(value) || typeof value.row !== "string" || typeof value.text !== "string" ||
+      !clockId(value.text) || !(value.basis instanceof Uint8Array) || !Array.isArray(value.ranges)) return;
+  const ranges: SplitRange[] = [];
+  for (const range of value.ranges as unknown[]) {
+    if (!isObject(range) || typeof range.client !== "number" || typeof range.clock !== "number" ||
+        typeof range.length !== "number" || !Number.isSafeInteger(range.client) || range.client < 0 ||
+        !Number.isSafeInteger(range.clock) || range.clock < 0 || !Number.isSafeInteger(range.length) ||
+        range.length <= 0 || !Number.isSafeInteger(range.clock + range.length)) return;
+    ranges.push({ client: range.client, clock: range.clock, length: range.length });
+  }
+  if (ranges.length) return { row: value.row, text: value.text, basis: value.basis, ranges };
+}
+
+function inSplitTail(split: SplitGeneration, id: Y.ID): boolean {
+  return split.ranges.some(range => range.client === id.client &&
+    range.clock <= id.clock && id.clock < range.clock + range.length);
+}
+
 /** Only a tail moved into a new row invalidates an append. A character
- * deleted in place (for example punctuation) still has a useful position. */
-function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefined): void {
-  if (!isObject(before) || !isObject(after) || !isObject(before.activeDraft) || !isObject(after.activeDraft)) return;
-  const old = before.activeDraft.blocks, next = after.activeDraft.blocks;
-  if (!Array.isArray(old) || !Array.isArray(next) || next.length <= old.length || !keyable(old) || !keyable(next)) return;
+ * deleted in place (for example punctuation) still has a useful position.
+ * Record the source text's incarnation and actual Yjs clock intervals, not
+ * just the last visible character (which may have been a peer continuation).
+ */
+function recordSplit(doc: Y.Doc, before: Json | undefined, after: Json | undefined): ExactDraftTextEdit | undefined {
+  const old = draftBlocks(before), next = draftBlocks(after);
+  if (!old || !next || next.length <= old.length) return;
   const byId = new Map(old.map(row => [row.id, row]));
   const added = next.filter(row => row.type === "narration" && !byId.has(row.id));
+  let edit: ExactDraftTextEdit | undefined;
   for (const row of next) {
-    const source = byId.get(row.id)?.text, head = row.text;
-    if (typeof source !== "string" || typeof head !== "string" || !source.startsWith(head)) continue;
+    const prior = byId.get(row.id), source = prior?.text, head = row.text;
+    if (!prior || typeof row.id !== "string" || typeof source !== "string" ||
+        typeof head !== "string" || !source.startsWith(head)) continue;
+    const text = findDraftRowText(doc, row.id);
+    if (!text) continue;
     const tail = source.slice(head.length).trim();
     if (!tail || !added.some(part => typeof part.text === "string" && part.text.trim() === tail)) continue;
-    const text = findDraftRowText(doc, row.id as string);
-    const anchor = text && characterKey(text, source.length - 1);
+    // Retain the old conservative refusal markers even for a legacy snapshot
+    // whose moved-token identity cannot be verified. They never authorize a
+    // relocation or deletion.
+    const anchor = characterKey(text, source.length - 1);
     if (anchor) doc.getMap("vera-splits").set(anchor, true);
-    // An append can follow a previously backspaced character past the visible end.
-    let last = text?._start;
+    let last = text._start;
     while (last?.right) last = last.right;
     if (last?.deleted) doc.getMap("vera-splits").set(idKey(last.lastId), true);
+    if (prior.type !== "narration" || row.type !== "narration" ||
+        !consistentTokens(source, prior.tokens) || !consistentTokens(head, row.tokens)) continue;
+    const tokens = prior.tokens, headTokens = row.tokens;
+    const candidates = added.filter(part => typeof part.text === "string" &&
+      source.slice(head.length).trimStart() === part.text && consistentTokens(part.text, part.tokens) &&
+      sameJson(tokens.map(token => token.id),
+        [...headTokens, ...part.tokens].map(token => token.id)));
+    if (candidates.length !== 1 || !row.tokens.length || row.tokens.length >= tokens.length) continue;
+    if (!text._item || text.toJSON() !== source) continue;
+    const ranges: SplitRange[] = [];
+    let offset = 0;
+    for (let item = text._start; item; item = item.right) {
+      if (!item.countable && !item.deleted) continue;
+      const start = item.deleted ? (offset >= head.length ? 0 : item.length) : Math.max(0, head.length - offset);
+      if (start < item.length) ranges.push({ client: item.id.client, clock: item.id.clock + start, length: item.length - start });
+      if (!item.deleted) offset += item.length;
+    }
+    const key = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
+    doc.getMap(SPLIT_GENERATIONS).set(key, {
+      row: row.id, text: idKey(text._item.id), basis: Y.encodeStateVector(doc), ranges,
+    });
+    edit = { target: text, rowId: row.id, startOffset: head.length, endOffset: source.length, insertedText: "" };
   }
+  return edit;
 }
 
 const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
@@ -617,34 +671,528 @@ export function checkRowRemovals(doc: Y.Doc, update: DecodedUpdate): () => Set<n
   };
 }
 
-export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate): boolean {
+function newSplitGenerations(update: DecodedUpdate): [Y.ID, SplitGeneration][] {
+  const result: [Y.ID, SplitGeneration][] = [];
+  for (const item of update.structs) {
+    if (!(item instanceof Y.Item) || (item.parent as unknown) !== SPLIT_GENERATIONS) continue;
+    const split = splitGeneration(item.content.getContent()[0]);
+    if (split && item.parentSub === idKey(item.id)) result.push([item.id, split]);
+  }
+  return result;
+}
+
+function sees(basis: Map<number, number>, id: Y.ID): boolean {
+  return id.clock < (basis.get(id.client) ?? 0);
+}
+
+/** Refuse a split delivered second if the accepted source has an unseen
+ * continuation in the tail being removed. Never delete or relocate its
+ * author's items just to make the split converge. */
+export function splitConflictsWithAccepted(doc: Y.Doc, update: DecodedUpdate): boolean {
+  for (const receipt of update.structs) {
+    if (!(receipt instanceof Y.Item) || (receipt.parent as unknown) !== SPLIT_GENERATIONS) continue;
+    const id = receipt.id;
+    if (id.clock < Y.getState(doc.store, id.client)) continue;
+    const split = splitGeneration(receipt.content.getContent()[0]);
+    if (!split || receipt.parentSub !== idKey(id)) return true;
+    const basis = Y.decodeStateVector(split.basis);
+    if ((basis.get(id.client) ?? 0) !== id.clock || !sees(basis, clockId(split.text)!) ||
+        split.ranges.some(range => !sees(basis, Y.createID(range.client, range.clock + range.length - 1)))) return true;
+    const text = findDraftRowText(doc, split.row);
+    if (!text?._item || idKey(text._item.id) !== split.text) continue;
+    let moved = false;
+    for (let item = text._start; item; item = item.right) {
+      if (inSplitTail(split, item.id) || inSplitTail(split, item.lastId)) moved = true;
+      if (!item.deleted && item.countable && !sees(basis, item.lastId) &&
+          (moved || item.origin && inSplitTail(split, item.origin))) return true;
+    }
+  }
+  return false;
+}
+
+/** A merged update can carry a string and a DeleteSet covering only
+ * part of it. Check the whole new interval, not just its first/last key. */
+function hasLiveAppend(item: Y.Item, update: DecodedUpdate, known: number): boolean {
+  const end = item.id.clock + item.length;
+  let cursor = Math.max(item.id.clock, known);
+  if (cursor >= end) return false;
+  for (const range of update.ds.clients.get(item.id.client) ?? []) {
+    if (range.clock > cursor) return true;
+    cursor = Math.max(cursor, range.clock + range.len);
+    if (cursor >= end) return false;
+  }
+  return true;
+}
+
+export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: DecodedUpdate,
+  skipKnown = !incoming): boolean {
   const splits = doc.getMap("vera-splits");
-  if (!incoming && !splits.size) return false;
+  const generations = incoming ? newSplitGenerations(incoming) :
+    [...doc.getMap(SPLIT_GENERATIONS)].flatMap(([key, value]) => {
+      const id = clockId(key), split = splitGeneration(value);
+      return id && split ? [[id, split] as [Y.ID, SplitGeneration]] : [];
+    });
+  if (!generations.length && (incoming ? !incoming.structs.some(item =>
+    item instanceof Y.Item && (item.parent as unknown) === "vera-splits") : !splits.size)) return false;
   const backspaced = new Map<string, Y.Item>();
   const intentional = new Set<string>();
+  const bases = new Map<string, Map<number, number>>();
   for (const part of update.structs) {
     if (!(part instanceof Y.Item)) continue;
     if ((part.parent as unknown) === "vera-after-split" && part.parentSub) intentional.add(part.parentSub);
+    if ((part.parent as unknown) === APPEND_BASIS && part.parentSub) {
+      const basis: unknown = part.content.getContent()[0];
+      if (basis instanceof Uint8Array) bases.set(part.parentSub, Y.decodeStateVector(basis));
+    }
     if (part.origin && !part.rightOrigin && Y.isDeleted(update.ds, part.id)) backspaced.set(idKey(part.lastId), part);
   }
   return update.structs.some(item => {
-    if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
-        item.rightOrigin || Y.isDeleted(update.ds, item.id)) return false;
-    if (!incoming && item.id.clock < Y.getState(doc.store, item.id.client)) return false;
+    if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) ||
+        !hasLiveAppend(item, update, skipKnown ? Y.getState(doc.store, item.id.client) : 0)) return false;
+    if (item.rightOrigin) {
+      // Only the reverse client check (a pending local split) defers a peer
+      // insertion within the moved tail. The server's locked preflight decides
+      // whether to refuse; applying it now could corrupt the recovery copy.
+      return !!incoming && skipKnown && generations.some(([, split]) =>
+        inSplitTail(split, item.rightOrigin!) || !!item.origin && inSplitTail(split, item.origin));
+    }
+    if (!item.origin) return false;
     // Follow a run of offline typos back to the shared end of the row.
     let append = item;
-    while (append.origin && !intentional.has(idKey(append.id))) {
-      const key = idKey(append.origin);
-      if (incoming ? incoming.structs.some(marker => marker instanceof Y.Item &&
-          (marker.parent as unknown) === "vera-splits" && marker.parentSub === key)
-        : splits.has(key) && append.origin.clock < Y.getState(doc.store, append.origin.client) &&
-          Y.getItem(doc.store, append.origin).deleted) return true;
+    while (append.origin) {
+      const key = idKey(append.origin), insertion = idKey(append.id);
+      const basis = bases.get(insertion);
+      const matching = generations.filter(([, split]) => inSplitTail(split, append.origin!));
+      if (matching.some(([generation]) => !basis || !sees(basis, generation))) return true;
+      // A legacy boolean can only exempt legacy markers, never an unseen
+      // generation on an anchor that was already used for an earlier split.
+      if (!matching.length && !intentional.has(insertion) &&
+          (incoming ? incoming.structs.some(marker => marker instanceof Y.Item &&
+            (marker.parent as unknown) === "vera-splits" && marker.parentSub === key)
+            : splits.has(key) && append.origin.clock < Y.getState(doc.store, append.origin.client) &&
+              Y.getItem(doc.store, append.origin).deleted)) return true;
       const earlier = backspaced.get(key);
       if (!earlier || earlier.id.client !== append.id.client || earlier.id.clock >= append.id.clock) break;
       append = earlier;
     }
     return false;
   });
+}
+
+const JOIN_ACTIONS = "vera-join-actions";
+const JOIN_ACCEPTED = "vera-join-accepted";
+const JOIN_TOUCHES = "vera-join-touches";
+
+// The action's copy is one half-open UTF-16 clock interval. Row IDs alone
+// are insufficient: Undo and split/rejoin can recreate the same row or token.
+interface JoinCopy {
+  source: string;
+  destination: string;
+  sourceItem: string;
+  destinationItem: string;
+  client: number;
+  clock: number;
+  length: number;
+  separator: string;
+  anchor: string | null;
+  firstToken: string;
+  tokenOffset: number;
+  action: string;
+  basis: Uint8Array;
+}
+
+interface AcceptedJoin { copy: JoinCopy; last: string }
+
+function clockId(value: unknown): Y.ID | undefined {
+  if (typeof value !== "string" || !/^\d+:\d+$/u.test(value)) return;
+  const [client, clock] = value.split(":").map(Number);
+  if (Number.isSafeInteger(client) && Number.isSafeInteger(clock)) return Y.createID(client!, clock!);
+}
+
+function joinCopy(value: unknown): JoinCopy | undefined {
+  if (!isObject(value)) return;
+  const { source, destination, sourceItem, destinationItem, client, clock, length, separator, anchor, firstToken, tokenOffset,
+    action, basis } = value;
+  if (typeof source !== "string" || typeof destination !== "string" || source === destination ||
+      !clockId(sourceItem) || !clockId(destinationItem) || sourceItem === destinationItem ||
+      typeof client !== "number" || !Number.isSafeInteger(client) || client < 0 ||
+      typeof clock !== "number" || !Number.isSafeInteger(clock) || clock < 0 ||
+      typeof length !== "number" || !Number.isSafeInteger(length) || length <= 0 ||
+      !Number.isSafeInteger(clock + length) || typeof separator !== "string" || !["", "\n", " "].includes(separator) ||
+      anchor !== null && !clockId(anchor) || typeof firstToken !== "string" ||
+      typeof tokenOffset !== "number" || !Number.isSafeInteger(tokenOffset) || tokenOffset < separator.length || tokenOffset >= length ||
+      typeof action !== "string" || !clockId(action) || !(basis instanceof Uint8Array)) return;
+  return { source, destination, sourceItem: sourceItem as string, destinationItem: destinationItem as string,
+    client, clock, length, separator, anchor: anchor as string | null, firstToken, tokenOffset, action, basis };
+}
+
+function rowItem(doc: Y.Doc, rowId: string): Y.Item | undefined {
+  return savedRows(doc)?._map.get(rowId);
+}
+
+function draftBlocks(document: Json | undefined): JsonObject[] | undefined {
+  if (isObject(document) && isObject(document.activeDraft) && keyable(document.activeDraft.blocks)) return document.activeDraft.blocks;
+}
+
+interface PlannedJoin {
+  copy: Omit<JoinCopy, "client" | "clock" | "anchor" | "action">;
+  edit: ExactDraftTextEdit;
+  beforeClock: number;
+}
+
+/** Recognize only an exact whole-row append with the actual moved token IDs.
+ * Supply its exact splice, so repeated prose cannot cause a diff to choose a
+ * different insertion point. Other moves continue to use the old path. */
+function planJoinCopy(doc: Y.Doc, before: Json | undefined, after: Json | undefined): PlannedJoin | undefined {
+  const old = draftBlocks(before), next = draftBlocks(after);
+  if (!old || !next || old.length !== next.length + 1) return;
+  const nextById = new Map(next.map(row => [row.id, row]));
+  const removed = old.filter(row => !nextById.has(row.id));
+  if (removed.length !== 1) return;
+  const source = removed[0]!, destination = old[old.indexOf(source) - 1];
+  if (!destination || source.type !== "narration" || destination.type !== "narration" ||
+      typeof source.id !== "string" || typeof destination.id !== "string" ||
+      typeof source.text !== "string" || typeof destination.text !== "string" ||
+      !consistentTokens(source.text, source.tokens) || !consistentTokens(destination.text, destination.tokens) ||
+      !source.tokens.length || !destination.text.length) return;
+  const grown = nextById.get(destination.id);
+  if (!grown || typeof grown.text !== "string" || !consistentTokens(grown.text, grown.tokens)) return;
+  const sourceValue = source.text, destinationValue = destination.text;
+  const separator = ["\n", "", " "].find(seam => grown.text === destinationValue + seam + sourceValue);
+  if (separator === undefined || !sameJson(grown.tokens.map(token => token.id),
+      [...destination.tokens, ...source.tokens].map(token => token.id))) return;
+  const from = rowItem(doc, source.id), to = rowItem(doc, destination.id);
+  const target = findDraftRowText(doc, destination.id), sourceText = findDraftRowText(doc, source.id);
+  if (!from || from.deleted || !to || to.deleted || !target || !sourceText ||
+      target.toJSON() !== destination.text || sourceText.toJSON() !== source.text) return;
+  return {
+    copy: { source: source.id, destination: destination.id, sourceItem: idKey(from.id), destinationItem: idKey(to.id),
+      separator, length: separator.length + source.text.length, firstToken: source.tokens[0]!.id,
+      tokenOffset: separator.length + source.tokens[0]!.startOffset, basis: Y.encodeStateVector(doc) },
+    edit: { rowId: destination.id, target, startOffset: destination.text.length, endOffset: destination.text.length,
+      insertedText: separator + source.text },
+    beforeClock: Y.getState(doc.store, doc.clientID),
+  };
+}
+
+function recordJoinCopy(doc: Y.Doc, plan: PlannedJoin): void {
+  const { copy, edit } = plan;
+  const removed = rowItem(doc, copy.source);
+  if (!removed?.deleted || idKey(removed.id) !== copy.sourceItem) return;
+  const first = clockId(characterKey(edit.target, edit.startOffset));
+  const last = characterKey(edit.target, edit.startOffset + copy.length - 1);
+  if (!first || !last || first.client !== doc.clientID || first.clock < plan.beforeClock ||
+      last !== idKey(Y.createID(first.client, first.clock + copy.length - 1)) ||
+      edit.target.toJSON().slice(edit.startOffset) !== edit.insertedText) return;
+  const item = Y.getItem(doc.store, first);
+  if (!(item instanceof Y.Item) || item.id.clock !== first.clock || item.parent !== edit.target) return;
+  const action = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
+  doc.getMap(JOIN_ACTIONS).set(last, { ...copy, client: first.client, clock: first.clock, action,
+    anchor: item.origin ? idKey(item.origin) : null });
+}
+
+const joinTail = (copy: JoinCopy): string => idKey(Y.createID(copy.client, copy.clock + copy.length - 1));
+
+interface JoinTouch { copy: string; client: number; clock: number; length: number }
+
+function joinTouch(value: unknown): JoinTouch | undefined {
+  if (!isObject(value)) return;
+  const { copy, client, clock, length } = value;
+  if (typeof copy !== "string" || !clockId(copy) ||
+      typeof client !== "number" || !Number.isSafeInteger(client) || client < 0 ||
+      typeof clock !== "number" || !Number.isSafeInteger(clock) || clock < 0 ||
+      typeof length !== "number" || !Number.isSafeInteger(length) || length <= 0 || !Number.isSafeInteger(clock + length)) return;
+  return { copy, client, clock, length };
+}
+
+// Build a row-local index only when move history changes, not on every key.
+// No per-character receipts: a deletion records only its actual overlapping
+// clock intervals. If the host already discarded that copy, a later edit
+// must be refused rather than silently acknowledged against tombstones.
+type JoinRowIndex = Map<number, JoinCopy[]>;
+const joinIndexes = new WeakMap<Y.Doc, { dirty: boolean; rows: Map<string, JoinRowIndex> }>();
+function rowJoinCopies(doc: Y.Doc, row: Y.Item): JoinRowIndex | undefined {
+  const actions = doc.getMap(JOIN_ACTIONS);
+  let index = joinIndexes.get(doc);
+  if (!index) {
+    const created = { dirty: true, rows: new Map<string, JoinRowIndex>() };
+    actions.observe(() => { created.dirty = true; });
+    joinIndexes.set(doc, index = created);
+  }
+  if (index.dirty) {
+    index.rows.clear();
+    for (const value of actions.values()) {
+      const copy = joinCopy(value);
+      if (!copy) continue;
+      const row = index.rows.get(copy.destinationItem) ?? new Map<number, JoinCopy[]>();
+      const list = row.get(copy.client) ?? [];
+      list.push(copy);
+      row.set(copy.client, list);
+      index.rows.set(copy.destinationItem, row);
+    }
+    for (const row of index.rows.values()) for (const list of row.values()) list.sort((a, b) => a.clock - b.clock);
+    index.dirty = false;
+  }
+  return index.rows.get(idKey(row.id));
+}
+
+function* intersectingCopies(copies: JoinCopy[], start: number, end: number) {
+  let low = 0, high = copies.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const copy = copies[middle]!;
+    if (copy.clock + copy.length <= start) low = middle + 1;
+    else high = middle;
+  }
+  for (let i = low; i < copies.length && copies[i]!.clock < end; i++) yield copies[i]!;
+}
+
+function recordJoinTouches(text: Y.Text, at: number, length: number): void {
+  const doc = text.doc;
+  const rowId: unknown = text.parent instanceof Y.Map ? text.parent.get("id") : undefined;
+  if (!doc || typeof rowId !== "string") return;
+  const row = rowItem(doc, rowId);
+  if (!row) return;
+  const copies = rowJoinCopies(doc, row);
+  if (!copies?.size) return;
+  let position = 0;
+  for (let item = text._start; item && position < at + length; item = item.right) {
+    if (item.deleted || !item.countable) continue;
+    const low = item.id.clock + Math.max(0, at - position);
+    const high = item.id.clock + Math.min(item.length, at + length - position);
+    const list = copies.get(item.id.client);
+    if (list && low < high) for (const copy of intersectingCopies(list, low, high)) {
+      const start = Math.max(low, copy.clock), end = Math.min(high, copy.clock + copy.length);
+      if (start >= end) continue;
+      const key = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
+      doc.getMap<JoinTouch>(JOIN_TOUCHES).set(key, { copy: joinTail(copy), client: copy.client, clock: start, length: end - start });
+    }
+    position += item.length;
+  }
+}
+
+function touchCopy(doc: Y.Doc, item: Y.Item): JoinCopy | undefined {
+  if ((item.parent as unknown) === JOIN_ACTIONS) return joinCopy(item.content.getContent()[0]);
+  if ((item.parent as unknown) === JOIN_TOUCHES) {
+    const touch = joinTouch(item.content.getContent()[0]);
+    return touch && joinCopy(doc.getMap(JOIN_ACTIONS).get(touch.copy));
+  }
+  if (item.content instanceof Y.ContentString && item.origin && !item.rightOrigin)
+    return joinCopy(doc.getMap(JOIN_ACTIONS).get(idKey(item.origin)));
+}
+
+/** Keep an unsaved version intact until the host decides an overlapping
+ * Join. This includes later typing/deletions on an already submitted copy. */
+export function overlappingJoin(doc: Y.Doc, pending: DecodedUpdate, incoming: DecodedUpdate): boolean {
+  const affected = new Map<string, Set<string>>();
+  for (const item of pending.structs) {
+    if (!(item instanceof Y.Item)) continue;
+    const copy = touchCopy(doc, item);
+    if (!copy) continue;
+    const keys = affected.get(copy.sourceItem) ?? new Set<string>();
+    keys.add(copy.action);
+    affected.set(copy.sourceItem, keys);
+  }
+  if (!affected.size) return false;
+  return incoming.structs.some(item => {
+    if (!(item instanceof Y.Item) || (item.parent as unknown) !== JOIN_ACTIONS) return false;
+    const copy = joinCopy(item.content.getContent()[0]);
+    if (!copy) return false;
+    const actions = affected.get(copy.sourceItem);
+    return !!actions && !actions.has(copy.action);
+  });
+}
+
+interface VisibleJoinCopy {
+  start: number;
+  end: number;
+  text: string;
+  tailDeleted: boolean;
+  interleaved: boolean;
+}
+
+/** Inspect the actual items, not a substring. A collected last character is
+ * still an Item in the same Y.Text, but its ContentDeleted no longer holds
+ * the character. Only the one terminal deletion is automatically repairable. */
+function visibleJoinCopy(doc: Y.Doc, text: Y.Text, copy: JoinCopy): VisibleJoinCopy | undefined {
+  const endClock = copy.clock + copy.length;
+  if (endClock > Y.getState(doc.store, copy.client)) return;
+  let tailDeleted = false;
+  for (let clock = copy.clock; clock < endClock;) {
+    const item = Y.getItem(doc.store, Y.createID(copy.client, clock));
+    if (!(item instanceof Y.Item) || item.parent !== text ||
+        (clock === copy.clock && (item.id.clock !== clock ||
+          (item.origin ? idKey(item.origin) : null) !== copy.anchor))) return;
+    const end = Math.min(endClock, item.id.clock + item.length);
+    if (end <= clock) return;
+    if (item.deleted) {
+      if (clock !== endClock - 1 || end !== endClock) return;
+      tailDeleted = true;
+    } else if (!(item.content instanceof Y.ContentString)) return;
+    clock = end;
+  }
+  let start: number | undefined, end = 0, position = 0, expectedClock = copy.clock;
+  let value = "", interleaved = false;
+  for (let item = text._start; item; item = item.right) {
+    if (item.deleted || !item.countable) continue;
+    const low = Math.max(copy.clock, item.id.clock), high = Math.min(endClock, item.id.clock + item.length);
+    if (item.id.client === copy.client && low < high) {
+      if (!(item.content instanceof Y.ContentString) || low !== expectedClock) return;
+      const at = position + low - item.id.clock;
+      if (start === undefined) start = at;
+      else if (at !== end) interleaved = true;
+      end = at + high - low;
+      value += item.content.str.slice(low - item.id.clock, high - item.id.clock);
+      expectedClock = high;
+    }
+    position += item.length;
+  }
+  if (start === undefined || expectedClock !== endClock - Number(tailDeleted)) return;
+  return { start, end, text: value, tailDeleted, interleaved };
+}
+
+function sameJoinSource(a: JoinCopy, b: JoinCopy): boolean {
+  return a.source === b.source && a.sourceItem === b.sourceItem && a.destination === b.destination &&
+    a.destinationItem === b.destinationItem && a.length === b.length && a.separator === b.separator &&
+    a.anchor === b.anchor && a.firstToken === b.firstToken && a.tokenOffset === b.tokenOffset;
+}
+
+/** Snapshot the locked pre-merge proof, and protect the server's accepted
+ * receipt map from client writes. A refusal aborts the entire update. */
+export function prepareJoinCopies(doc: Y.Doc, update: DecodedUpdate, previous: Json | undefined) {
+  const accepted = doc.getMap<AcceptedJoin>(JOIN_ACCEPTED);
+  const rows = draftBlocks(previous);
+  const actions: { copy: JoinCopy; prior: AcceptedJoin | undefined; source: JsonObject | undefined;
+    sourceAlreadyRemoved: boolean; oldVisible: VisibleJoinCopy | undefined }[] = [];
+  const receipts = doc.getMap(JOIN_ACTIONS);
+  const touches: JoinTouch[] = [];
+  const newCopies = new Map<string, JoinCopy>();
+  const continuations: { id: Y.ID; copy: JoinCopy; prior: AcceptedJoin }[] = [];
+  for (const item of update.structs) {
+    if (!(item instanceof Y.Item) || item.id.clock < Y.getState(doc.store, item.id.client)) continue;
+    if ((item.parent as unknown) === JOIN_TOUCHES) {
+      const touch = joinTouch(item.content.getContent()[0]);
+      if (!touch || item.parentSub !== idKey(item.id) ||
+          !update.ds.clients.get(touch.client)?.some(range => range.clock <= touch.clock &&
+            range.clock + range.len >= touch.clock + touch.length)) throw new Error("Invalid Join edit identity");
+      touches.push(touch);
+      continue;
+    }
+    if ((item.parent as unknown) !== JOIN_ACTIONS) {
+      if (item.content instanceof Y.ContentString && item.origin && !item.rightOrigin && !Y.isDeleted(update.ds, item.id)) {
+        const copy = joinCopy(receipts.get(idKey(item.origin)));
+        const prior = copy && accepted.get(copy.sourceItem);
+        if (copy && prior && prior.copy.action !== copy.action) continuations.push({ id: item.id, copy, prior });
+      }
+      continue;
+    }
+    const copy = joinCopy(item.content.getContent()[0]);
+    if (!copy || item.parentSub !== joinTail(copy) || copy.action !== idKey(item.id) || copy.client !== item.id.client ||
+        copy.clock < Y.getState(doc.store, copy.client) || copy.clock + copy.length > item.id.clock ||
+        !Y.isDeleted(update.ds, clockId(copy.sourceItem)!)) throw new Error("Invalid Join copy identity");
+    const basis = Y.decodeStateVector(copy.basis);
+    const sourceId = clockId(copy.sourceItem)!, destinationId = clockId(copy.destinationItem)!;
+    if (sourceId.clock >= (basis.get(sourceId.client) ?? 0) || destinationId.clock >= (basis.get(destinationId.client) ?? 0) ||
+        copy.clock < (basis.get(copy.client) ?? 0)) throw new Error("Invalid Join action basis");
+    const prior = accepted.get(copy.sourceItem);
+    const previousAction = prior && clockId(prior.copy.action);
+    if (previousAction && previousAction.clock < (basis.get(previousAction.client) ?? 0))
+      throw new Error("Join action already seen");
+    const from = rowItem(doc, copy.source), to = rowItem(doc, copy.destination);
+    const source = from && !from.deleted && idKey(from.id) === copy.sourceItem
+      ? rows?.find(row => row.id === copy.source) : undefined;
+    const text = to && !to.deleted && idKey(to.id) === copy.destinationItem ? findDraftRowText(doc, copy.destination) : undefined;
+    const oldVisible = prior && text && sameJoinSource(prior.copy, copy) ? visibleJoinCopy(doc, text, prior.copy) : undefined;
+    if (newCopies.has(joinTail(copy))) throw new Error("Duplicate Join action identity");
+    newCopies.set(joinTail(copy), copy);
+    actions.push({ copy, prior, source, sourceAlreadyRemoved: !!from?.deleted && idKey(from.id) === copy.sourceItem, oldVisible });
+  }
+  for (const touch of touches) {
+    const known = joinCopy(receipts.get(touch.copy));
+    const copy = known ?? newCopies.get(touch.copy);
+    if (!copy || copy.client !== touch.client || touch.clock < copy.clock ||
+        touch.clock + touch.length > copy.clock + copy.length) throw new Error("Unproven Join edit interval");
+    const prior = known && accepted.get(copy.sourceItem);
+    if (prior && prior.copy.action !== copy.action) throw new Error("Edit to a discarded Join copy");
+  }
+  let altered = false, observing = true;
+  const observe = () => { altered = true; };
+  accepted.observe(observe);
+  const close = () => { if (observing) { accepted.unobserve(observe); observing = false; } };
+  return {
+    close,
+    correct: (): ((id: Y.ID) => boolean) => {
+      close();
+      if (altered) throw new Error("Client changed accepted Join identities");
+      const handled: JoinCopy[] = [];
+      for (const { id, copy, prior } of continuations) {
+        const text = findDraftRowText(doc, copy.destination);
+        const kept = text && visibleJoinCopy(doc, text, prior.copy);
+        const at = Y.createAbsolutePositionFromRelativePosition(new Y.RelativePosition(null, null, id), doc);
+        if (!kept || at?.type !== text || at.index < kept.end) throw new Error("Continuation of a discarded Join would move");
+      }
+      for (const { copy, prior, source, sourceAlreadyRemoved, oldVisible } of actions) {
+        const from = rowItem(doc, copy.source), to = rowItem(doc, copy.destination);
+        const text = to && !to.deleted && idKey(to.id) === copy.destinationItem ? findDraftRowText(doc, copy.destination) : undefined;
+        // An undone or locally recreated row is not another copy of this move.
+        if (!from?.deleted || idKey(from.id) !== copy.sourceItem || !text) {
+          if (prior) throw new Error("Join row incarnation changed");
+          continue;
+        }
+        const added = visibleJoinCopy(doc, text, copy);
+        const seeds: unknown = text.parent instanceof Y.Map ? text.parent.get(TOKEN_SEEDS) : undefined;
+        const seeded = seeds instanceof Y.Map && seeds.get(idKey(Y.createID(copy.client, copy.clock + copy.tokenOffset))) === copy.firstToken;
+        const origin = copy.anchor === null ? undefined : clockId(copy.anchor);
+        const originItem = origin && origin.clock < Y.getState(doc.store, origin.client) ? Y.getItem(doc.store, origin) : undefined;
+        if (copy.anchor !== null && (!(originItem instanceof Y.Item) || originItem.parent !== text)) {
+          if (prior) throw new Error("Join anchor changed");
+          continue;
+        }
+        if (!prior) {
+          if (sourceAlreadyRemoved) throw new Error("Repeated Join lacks a validated first copy");
+          // A local edit before Join in the same batch may not exist in the
+          // pre-merge snapshot. Do not certify a receipt we cannot verify.
+          if (!source || typeof source.text !== "string" || !consistentTokens(source.text, source.tokens) ||
+              source.tokens[0]?.id !== copy.firstToken || source.tokens[0]?.startOffset !== copy.tokenOffset - copy.separator.length ||
+              !added || !seeded) continue;
+          const original = copy.separator + source.text;
+          const last = original.slice(-1);
+          if (original.length !== copy.length || added.text + (added.tailDeleted ? last : "") !== original) continue;
+          accepted.set(copy.sourceItem, { copy, last });
+          // Leave the proven legacy first-Join recording path intact.
+          continue;
+        }
+        // Both independently authored copies must be present in the same
+        // destination, with the exact same original move. A previously
+        // changed or missing copy is never permission to delete the other.
+        const old = visibleJoinCopy(doc, text, prior.copy);
+        if (!sameJoinSource(prior.copy, copy) || !oldVisible || !old || !added || !seeded ||
+            old.tailDeleted !== oldVisible.tailDeleted || old.text !== oldVisible.text ||
+            old.text + (old.tailDeleted ? prior.last : "") !== added.text + (added.tailDeleted ? prior.last : "") ||
+            old.tailDeleted && added.tailDeleted || old.interleaved && added.interleaved ||
+            old.start < added.end && added.start < old.end) throw new Error("Ambiguous repeated Join");
+        const keepOld = old.tailDeleted || old.interleaved ||
+          (!added.tailDeleted && !added.interleaved && old.start < added.start);
+        const keep = keepOld ? old : added, discard = keepOld ? added : old;
+        if (discard.tailDeleted || discard.interleaved ||
+            // Removing an earlier copy must not strand its continuation
+            // before the surviving paragraph.
+            discard.start < keep.start && discard.end !== keep.start) throw new Error("Join continuation would move");
+        text.delete(discard.start, discard.end - discard.start);
+        const kept = keepOld ? prior.copy : copy;
+        accepted.set(copy.sourceItem, { copy: kept, last: prior.last });
+        // Maintain the old-client lookup for an intact canonical copy.
+        const key = derivedUuid(JSON.stringify([copy.destination, copy.firstToken,
+          keep.text + (keep.tailDeleted ? prior.last : "")]));
+        const legacy = doc.getMap<{ source: string; client: number; clock: number; start: Y.ID }>("vera-joins");
+        const existing = legacy.get(key);
+        if (existing && existing.source === copy.source && idKey(Y.createID(existing.client, existing.clock)) === copy.sourceItem)
+          legacy.set(key, { ...existing, start: Y.createID(kept.client, kept.clock) });
+        handled.push(copy);
+      }
+      return id => handled.some(copy => id.client === copy.client && id.clock >= copy.clock && id.clock < copy.clock + copy.length);
+    },
+  };
 }
 
 /** Record the deleted row incarnation and the exact paragraph revision in the
@@ -811,11 +1359,16 @@ function textEdits(before: string, after: string): TextEdit[] {
 function insertText(text: Y.Text, at: number, value: string): void {
   const doc = text.doc;
   const clock = doc && at === text.length ? Y.getState(doc.store, doc.clientID) : undefined;
+  const basis = doc && clock !== undefined && doc.getMap(SPLIT_GENERATIONS).size ? Y.encodeStateVector(doc) : undefined;
   text.insert(at, value);
   if (!doc || clock === undefined) return;
   // Yjs can use the deleted tail as the left neighbour even when the writer
   // saw the split and deliberately typed at the end of the shorter row.
   const origin = Y.getItem(doc.store, Y.createID(doc.clientID, clock)).origin;
+  if (origin && basis && [...doc.getMap(SPLIT_GENERATIONS).values()].some(value => {
+    const split = splitGeneration(value);
+    return split && inSplitTail(split, origin);
+  })) doc.getMap(APPEND_BASIS).set(`${doc.clientID}:${clock}`, basis);
   if (origin && doc.getMap("vera-splits").has(`${origin.client}:${origin.clock}`))
     doc.getMap("vera-after-split").set(`${doc.clientID}:${clock}`, true);
 }
@@ -832,7 +1385,10 @@ function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTe
     const { startOffset, endOffset, insertedText } = exact;
     if (before.slice(0, startOffset) + insertedText + before.slice(endOffset) === after) {
       // Preserve positions inside repeated text, as supplied by the editor.
-      if (endOffset > startOffset) text.delete(startOffset, endOffset - startOffset);
+      if (endOffset > startOffset) {
+        recordJoinTouches(text, startOffset, endOffset - startOffset);
+        text.delete(startOffset, endOffset - startOffset);
+      }
       if (insertedText) insertText(text, startOffset, insertedText);
       return;
     }
@@ -846,7 +1402,10 @@ function spliceText(text: Y.Text, before: string, after: string, exact?: DraftTe
       at = Math.min(at, live.length);
       remove = 0;
     }
-    if (remove) text.delete(at, remove);
+    if (remove) {
+      recordJoinTouches(text, at, remove);
+      text.delete(at, remove);
+    }
     if (edit.insert) insertText(text, at, edit.insert);
   }
 }
@@ -964,10 +1523,12 @@ function longestIncreasing(positions: (string | undefined)[]): Set<number> {
  */
 export function applyRootChange(doc: Y.Doc, before: JsonObject, after: JsonObject, draftEdit?: DraftTextEdit): void {
   upgradeRows(doc);
-  recordSplit(doc, before.document, after.document);
+  const split = !draftEdit ? recordSplit(doc, before.document, after.document) : undefined;
   const target = draftEdit && findDraftRowText(doc, draftEdit.rowId);
+  const join = !draftEdit ? planJoinCopy(doc, before.document, after.document) : undefined;
   applyFields(doc.getMap(ROOT_KEY), storeRows(before), storeRows(after), ROOT_SHAPE,
-    draftEdit && target ? { ...draftEdit, target } : undefined);
+    draftEdit && target ? { ...draftEdit, target } : split ?? join?.edit);
+  if (join) recordJoinCopy(doc, join);
 }
 
 /** The part of a Yjs DeleteSet this module reads. */
