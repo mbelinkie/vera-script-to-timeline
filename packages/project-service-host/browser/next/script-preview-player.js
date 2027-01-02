@@ -705,7 +705,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   }
   function state(now = position()) {
     const row = heldRowId ?? rowAt(now)?.rowId ?? null;
-    const quiet = [...voices.values()].find(voice => voice.state === "failed" && voice.item.start <= now + EPSILON && now < voice.item.end &&
+    const quiet = [...voices.values()].find(voice => voice.state === "failed" && !media.silent?.(voice.item.picture?.id) && voice.item.start <= now + EPSILON && now < voice.item.end &&
       // What was already handed to the speakers still plays; only a gap at the playhead is a problem.
       ![...voice.nodes.values()].some(entry => entry.zeroAt <= contextTimeAt(now) && contextTimeAt(now) < entry.endsAt));
     return { status, seconds: now, frame: plan ? Math.min(plan.durationFrames, frameAt(now, plan)) : 0, durationFrames: plan?.durationFrames ?? 0, rowId: row,

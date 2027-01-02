@@ -26,6 +26,8 @@ export interface PreviewMediaSource {
    * other file is read and decoded whole, so keep those short.
    */
   sound(request: { sound: PreviewSoundV2; picture: PreviewPictureV2 | null; durationSeconds: number; attempt: number; signal: AbortSignal }): PreviewMediaFile | null | Promise<PreviewMediaFile | null>;
+  /** True for a clip known to have no sound of its own, so its missing sound is not reported as a problem. */
+  silent?(pictureId: string | undefined): boolean;
 }
 
 /** Blocked: the browser or the system refused or stopped the sound. Call `play` again from another press. */

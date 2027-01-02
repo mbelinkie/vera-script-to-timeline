@@ -106,11 +106,9 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     if (verb.data !== label) { verb.data = label; symbol.textContent = active ? "❚❚" : "▶"; }
     for (const element of [play, only]) element.disabled = empty && !pendingGap() && !heldPlay && problem !== messages.failed;
     scrub.disabled = empty;
-    const silent = state.soundProblem && plan.sounds.some(sound => sound.kind === "clip" && media.silent(sound.pictureId) &&
-      sound.startFrame <= state.frame && state.frame < sound.endFrame);
     const preparing = preparation(), relevant = preparing.find(item => item.rowId === currentRow());
     const text = problem ?? (pendingGap() || heldPlay || state.status === "loading" ? gettingClipReady :
-      relevant?.status === "failed" ? clipNeedsFootage : null) ?? (!plan ? messages.loading : empty ? messages.empty : (silent ? null : state.soundProblem) ?? mediaProblem ?? "");
+      relevant?.status === "failed" ? clipNeedsFootage : null) ?? (!plan ? messages.loading : empty ? messages.empty : state.soundProblem ?? mediaProblem ?? "");
     const notice = [text, shownArticleNotice].filter(Boolean).join(" ");
     if (note.textContent !== notice) note.textContent = notice;
     drawTime(state);

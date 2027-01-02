@@ -5,7 +5,7 @@ export interface PreviewMedia {
   picture(request: { picture: PreviewPictureV2; attempt?: number; signal: AbortSignal }): Promise<PreviewMediaFile | null>;
   sound(request: { sound: PreviewSoundV2; picture: PreviewPictureV2 | null; attempt?: number; signal: AbortSignal }): Promise<PreviewMediaFile | null>;
   fetchSound(url: string, init: { signal: AbortSignal; headers?: Record<string, string> }): Promise<Response>;
-  silent(pictureId: string): boolean;
+  silent(pictureId: string | undefined): boolean;
   warm(pictures: readonly PreviewPictureV2[]): Promise<void>;
   close(): void;
 }
