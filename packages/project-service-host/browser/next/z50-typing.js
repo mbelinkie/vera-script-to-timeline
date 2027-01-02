@@ -154,16 +154,36 @@ export function createEdits({ document, status, remount }) {
   async function actionReceipt(owner, sequence, result, message, loggedClip = false, addNote) {
     await owner.settled();
     if (owner !== writer || sequence !== receiptSequence) return;
-    const state = owner.read();
-    if (loggedClip && result.ok && state.undoEpoch !== result.undoToken) return;
-    if (!result.ok || !result.saved && state.save !== "saved") {
-      // A clip acquisition refusal belongs to the action; the save strip still
-      // retains its own unsaved/conflict warning independently.
-      publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
-        state.message || result.message || "The action could not be completed." });
-    } else {
-      publish({ kind: "action", message, undoToken: result.undoToken, ...(addNote && { addNote }) });
-    }
+    const first = owner.read();
+    if (loggedClip && result.ok && first.undoEpoch !== result.undoToken) return;
+    // "Committed" with nothing to say is an edit still on its way when the writer stopped waiting for it.
+    const applied = result.ok || result.committed && !result.message;
+    const report = state => {
+      if (!applied || !result.saved && state.save !== "saved") {
+        // A clip acquisition refusal belongs to the action; the save strip still
+        // retains its own unsaved/conflict warning independently.
+        publish({ kind: "refusal", message: (loggedClip && result.clipAudioRefusal && result.message) ||
+          state.message || result.message || "The action could not be completed." });
+      } else {
+        publish({ kind: "action", message, undoToken: result.undoToken, ...(addNote && { addNote }) });
+      }
+    };
+    if (applied) whenSaved(owner, sequence, report);
+    else report(first);
+  }
+  // A shared script is often still saving once the writer's queue is empty. That is not a
+  // refusal: report when the save ends, either way. The action's caller does not wait.
+  function whenSaved(owner, sequence, report) {
+    let stop;
+    const check = () => {
+      if (owner !== writer || sequence !== receiptSequence) { stop?.(); return true; }
+      const state = owner.read();
+      if (state.save === "saving") return false;
+      stop?.();
+      report(state);
+      return true;
+    };
+    if (!check()) stop = edits.subscribe(check);
   }
   const notify = () => {
     const state = writer?.read();
@@ -1215,10 +1235,11 @@ export function createEdits({ document, status, remount }) {
       if (result.ok || result.refreshCatalog) await redraw(result.focus, { preventScroll: true });
       await owner.settled();
       if (owner === writer && sequence === receiptSequence) {
-        const state = owner.read();
-        publish(result.ok && state.save === "saved"
+        const report = state => publish(result.ok && state.save === "saved"
           ? { kind: "ordinary", message: "Action undone." }
           : { kind: "refusal", message: state.message || "This action is no longer the latest action." });
+        if (result.ok) whenSaved(owner, sequence, report);
+        else report(owner.read());
       }
       return result;
     },

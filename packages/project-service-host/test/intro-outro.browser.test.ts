@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { decodeMessage } from "@vera/project-collaboration";
 import { chromium, type Page } from "playwright";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -63,6 +64,91 @@ async function local(work: (page: Page, h: Fixture, rows: string[]) => Promise<v
     await h.stop();
   }
 }
+
+/** Hold back the host's save confirmations, so this page is still saving; or drop the connection for good. */
+function heldSaves() {
+  const waiting: (() => void)[] = [], open: (() => Promise<void>)[] = [];
+  let held = false, down = false;
+  return {
+    hold: () => { held = true; },
+    release: () => { held = false; for (const send of waiting.splice(0)) send(); },
+    drop: async () => { down = true; await Promise.all(open.map(close => close())); },
+    beforeLoad: (page: Page) => page.routeWebSocket(/\/collaboration/u, socket => {
+      if (down) { void socket.close(); return; }
+      open.push(() => socket.close());
+      const server = socket.connectToServer();
+      server.onMessage(bytes => {
+        const send = () => socket.send(bytes);
+        if (held && typeof bytes !== "string" && decodeMessage(bytes)?.type === "status") waiting.push(send);
+        else send();
+      });
+    }),
+  };
+}
+const toast = (page: Page) => page.locator("[data-cmt-toast]");
+const saveState = (page: Page) => page.locator("#next-frame").getAttribute("data-save");
+
+describe("a shared script that is still saving (a slow save is not a refusal)", () => {
+  // Need to Find waits 12 s for its confirmation before it answers; the Outro does not wait at all.
+  it.each(["Outro", "Need to Find"])("reports %s only once it is saved, with an Undo that works", async name => {
+    const { h, rows } = await fixture(false);
+    await opened(h, async ({ open }) => {
+      const link = heldSaves();
+      const page = await open("owner", "", link.beforeLoad);
+      link.hold();
+      if (name === "Outro") await add(page, rows[5]!, "Outro");
+      else {
+        await page.locator(`[data-addvisual="${rows[1]!}"]`).click();
+        await page.getByRole("menuitem", { name: "Need to Find" }).click();
+      }
+      await page.waitForTimeout(name === "Outro" ? 1_000 : 14_000);
+      expect(await saveState(page)).toBe("saving");
+      expect(await toast(page).count()).toBe(0);
+      link.release();
+      await expect.poll(() => toast(page).innerText()).toContain(`Add ${name} completed.`);
+      link.hold();
+      await toast(page).locator("[data-cmt-undo]").click();
+      await page.waitForTimeout(1_000);
+      expect(await saveState(page)).toBe("saving");
+      expect(await toast(page).count()).toBe(0);
+      link.release();
+      await expect.poll(() => toast(page).innerText()).toContain("Action undone.");
+      if (name === "Outro") await expect.poll(() => item(h, "outro")).toBeUndefined();
+    });
+  });
+
+  it("never offers to Undo words typed while the action was still saving", async () => {
+    const { h, rows } = await fixture(false);
+    await opened(h, async ({ open }) => {
+      const link = heldSaves();
+      const page = await open("owner", "", link.beforeLoad);
+      link.hold();
+      await page.locator(`[data-addvisual="${rows[1]!}"]`).click();
+      await page.getByRole("menuitem", { name: "Need to Find" }).click();
+      await page.locator(`[data-prose="${rows[0]!}"]`).click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" Typed meanwhile.");
+      await page.waitForTimeout(14_000);
+      link.release();
+      await expect.poll(() => toast(page).innerText()).toContain("Add Need to Find completed.");
+      expect(await toast(page).locator("[data-cmt-undo]").count()).toBe(0);
+      expect((await shown(page))[0]).toContain("Typed meanwhile.");
+    });
+  });
+
+  it("still refuses, in the save's own words, when the save fails", async () => {
+    const { h, rows } = await fixture(false);
+    await opened(h, async ({ open }) => {
+      const link = heldSaves();
+      const page = await open("owner", "", link.beforeLoad);
+      link.hold();
+      await add(page, rows[5]!, "Outro");
+      await link.drop();
+      await expect.poll(() => toast(page).innerText()).toContain("Couldn’t save the script.");
+      expect(await toast(page).locator("[data-cmt-undo]").count()).toBe(0);
+    });
+  });
+});
 
 describe("the show's Intro and Outro (#2558)", () => {
   it.each([1280, 1024])("adds, adjusts, undoes, reloads and removes an Intro at %i wide", async width => {
