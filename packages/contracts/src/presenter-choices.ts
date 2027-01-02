@@ -5,7 +5,7 @@ import { markStashOriginEditedV2 } from "./authoring-v2-stash-origin.js";
 import { inspectStageDirectionsV2 } from "./authoring-v2-stage-directions.js";
 import type {
   NarrationBlockV2, NarrationToken, PresenterCutV2, PresenterPickupV2, PresenterReadingChoiceV2,
-  PresenterRemovedSentenceV2, PresenterShortlistedTakeV2, ScriptDocumentV2,
+  PresenterRemovedSentenceV2, PresenterRemovedReadingV2, PresenterShortlistedTakeV2, ScriptDocumentV2,
 } from "./generated/contracts-v2.js";
 import { presenterScript, spokenWords } from "./presenter-sentences.js";
 
@@ -843,6 +843,80 @@ export function settlePresenterChoicesV2(before: ScriptDocumentV2, after: Script
   }
 }
 
+/** Evidence calculated from the exact before/after documents and the project's
+ * immutable recording catalogue. It is deliberately not a take choice. */
+export interface RecordedSentenceRemovalV2 {
+  rowId: string;
+  startTokenId: string;
+  endTokenId: string;
+  readings: readonly PresenterRemovedReadingV2[];
+}
+
+export interface RetainedRecordedSentenceV2 {
+  rowId: string;
+  entry: PresenterRemovedSentenceV2;
+}
+
+/**
+ * Complete the ordinary row model's removal bookkeeping with catalogue
+ * evidence. The ordinary model has no catalogue, so it can only keep chosen
+ * takes. Call this on the exact original and final model-produced documents,
+ * with evidence from recordedSentencesTouchedV2. It never mutates either
+ * document; refusal means the edit cannot safely be committed.
+ */
+export function retainRecordedSentenceRemovalsV2(
+  before: ScriptDocumentV2, proposed: ScriptDocumentV2, removals: readonly RecordedSentenceRemovalV2[],
+): { ok: true; document: ScriptDocumentV2; retained: RetainedRecordedSentenceV2[] } | { ok: false; diagnostic: Problem } {
+  if (removals.length === 0) return { ok: true, document: proposed, retained: [] };
+  const document = structuredClone(proposed);
+  const active = narrationRows(before.activeDraft.blocks);
+  const current = narrationRows(document.activeDraft.blocks);
+  const kept = new Map(current.map((row) => [row.id, row]));
+  const alive = new Set([...current, ...narrationRows(savedRows(document))].flatMap((row) => row.tokens.map((token) => token.id)));
+  const retained: RetainedRecordedSentenceV2[] = [];
+  for (const removal of removals) {
+    const old = active.find((row) => row.id === removal.rowId);
+    const sentence = old && sentencesOf(old).find(({ tokenIds }) =>
+      tokenIds[0] === removal.startTokenId && tokenIds.at(-1) === removal.endTokenId);
+    if (!old || !sentence || sentence.saying.some((id) => alive.has(id)) || removal.readings.length === 0 ||
+        removal.readings.some(({ from, to }) => !Number.isSafeInteger(from) || !Number.isSafeInteger(to) || from < 0 || to < from)) {
+      return { ok: false, diagnostic: problem("RECORDED_SENTENCE_REMOVAL_STALE", "The removed sentence no longer matches the proposed edit.", removal.rowId) };
+    }
+    const same = kept.get(old.id);
+    const index = active.indexOf(old);
+    const previous = active.slice(0, index).findLast((row) => kept.has(row.id));
+    const next = active.slice(index + 1).find((row) => kept.has(row.id));
+    const holder = same ?? kept.get((previous ?? next)?.id ?? "");
+    if (!holder) return { ok: false, diagnostic: problem("RECORDED_SENTENCE_DESTINATION_REQUIRED",
+      "Keep a narration row so the removed recording can be restored.", old.id) };
+    const id = partId(old.id, sentence.tokenIds[0]!);
+    const existing = holder.presenterRemoved?.find((entry) => entry.id === id);
+    const position = old.tokens.findIndex((token) => token.id === sentence.tokenIds[0]);
+    const mine = new Set(holder.tokens.map((token) => token.id));
+    const place = same ? {
+      afterTokenId: old.tokens.slice(0, position).findLast((token) => mine.has(token.id))?.id ?? null,
+      beforeTokenId: old.tokens.slice(position).find((token) => mine.has(token.id))?.id ?? null,
+    } : {
+      afterTokenId: previous ? holder.tokens.at(-1)?.id ?? null : null,
+      beforeTokenId: previous ? null : holder.tokens[0]?.id ?? null,
+    };
+    const readingRefs = removal.readings.map(({ readingId, from, to }) => ({ readingId, from, to }));
+    const entry: PresenterRemovedSentenceV2 = {
+      ...existing, id, text: sentence.text, wordMarks: sentence.tokenIds.map(presenterWordMarkV2).join(""),
+      place, readings: existing?.readings ?? [],
+      recordedEvidence: {
+        tokenIds: sentence.tokenIds as [string, ...string[]],
+        readings: readingRefs as [PresenterRemovedReadingV2, ...PresenterRemovedReadingV2[]],
+      },
+    };
+    writeLists(holder, { presenterRemoved: existing
+      ? (holder.presenterRemoved ?? []).map((item) => item === existing ? entry : item)
+      : [...(holder.presenterRemoved ?? []), entry] });
+    retained.push({ rowId: holder.id, entry });
+  }
+  return { ok: true, document, retained };
+}
+
 // ---- the last check --------------------------------------------------------
 
 /** One entry for every saved decision about every word, whichever item or row holds it. */
@@ -855,7 +929,10 @@ function decisions(row: Row): string[] {
     `cut ${cut.at.tokenId} ${cut.at.fromReadingId} ${cut.at.toReadingId} ${cut.flag?.note} ${cut.keptJumpCut} ${cut.coverPayloadId}`);
   return [
     ...readings(row.presenterReadings), ...pickups(row.presenterPickups), ...cuts(row.presenterCuts),
-    ...(row.presenterRemoved ?? []).flatMap((entry) => [...readings(entry.readings), ...pickups(entry.pickups), ...cuts(entry.cuts)]),
+    ...(row.presenterRemoved ?? []).flatMap((entry) => [
+      ...readings(entry.readings), ...pickups(entry.pickups), ...cuts(entry.cuts),
+      ...(entry.recordedEvidence ? [`removed recording ${entry.id} ${JSON.stringify(entry.recordedEvidence)}`] : []),
+    ]),
   ];
 }
 
@@ -871,7 +948,8 @@ export function lostPresenterChoicesV2(before: ScriptDocumentV2, after: ScriptDo
   const lastRowGone = narrationRows(after.activeDraft.blocks).length === 0;
   let kept: Set<string> | undefined;
   const check = (row: Row, inScript: boolean): Problem | null => {
-    if (!hasPresenterChoicesV2(row) || !afterIds.has(row.id) && (!inScript || lastRowGone)) return null;
+    if (!hasPresenterChoicesV2(row) || !afterIds.has(row.id) && !inScript) return null;
+    if (!afterIds.has(row.id) && lastRowGone && !row.presenterRemoved?.some((entry) => entry.recordedEvidence)) return null;
     kept ??= new Set(afterRows.flatMap(decisions));
     const current = afterRows.find((candidate) => candidate.id === row.id);
     const takes = new Set(current?.presenterShortlist?.map((take) => take.id));

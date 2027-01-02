@@ -551,13 +551,15 @@ const idKey = (id: Y.ID): string => `${id.client}:${id.clock}`;
 type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
 // Outside the Undo scope. Each action keeps its own receipt even if another
 // action restores and removes the same row before the next reconnect.
-export function guardRemoval(doc: Y.Doc, rowId: string): void {
+export function guardRemoval(doc: Y.Doc, rows: string[]): void {
+  if (!rows.length) return;
   const key = idKey(Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
-  doc.getMap("vera-remove-row").set(key, { rowId, seen: Y.encodeStateVector(doc) });
+  const target = rows.length === 1 ? { rowId: rows[0]! } : { rowIds: rows };
+  doc.getMap("vera-remove-row").set(key, { ...target, seen: Y.encodeStateVector(doc) });
 }
 
-export function guardUndoRemoval(doc: Y.Doc, item: Y.Item): void {
-  if (item.parentSub && !item.deleted && item.parent === savedRows(doc)) guardRemoval(doc, item.parentSub);
+export function undoRemovalRow(doc: Y.Doc, item: Y.Item): string | undefined {
+  if (item.parentSub && !item.deleted && item.parent === savedRows(doc)) return item.parentSub;
 }
 
 function* visibleCharacters(row: YMap) {
@@ -579,16 +581,20 @@ export function checkRowRemovals(doc: Y.Doc, update: DecodedUpdate): () => Set<n
     if (!(item instanceof Y.Item) || (item.parent as unknown) !== "vera-remove-row" ||
         item.id.clock < Y.getState(doc.store, item.id.client)) continue;
     const guard: unknown = item.content.getContent()[0];
-    if (!isObject(guard) || typeof guard.rowId !== "string" || !(guard.seen instanceof Uint8Array)) {
+    if (!isObject(guard) || !(guard.seen instanceof Uint8Array)) {
       throw new Error("Missing removal state vector");
     }
-    const row = rows?.get(guard.rowId);
-    if (!(row instanceof Y.Map)) continue;
+    const rowIds: unknown[] = Array.isArray(guard.rowIds) ? guard.rowIds : [guard.rowId];
     const seen = Y.decodeStateVector(guard.seen);
-    for (const id of visibleCharacters(row)) {
-      if (id.clock >= (seen.get(id.client) ?? 0)) throw new Error("Unseen writing in removed row");
+    for (const rowId of rowIds) {
+      if (typeof rowId !== "string") throw new Error("Missing removal row ID");
+      const row = rows?.get(rowId);
+      if (!(row instanceof Y.Map)) continue;
+      for (const id of visibleCharacters(row)) {
+        if (id.clock >= (seen.get(id.client) ?? 0)) throw new Error("Unseen writing in removed row");
+      }
+      checked.add(rowId);
     }
-    checked.add(guard.rowId);
   }
 
   // A legacy or incomplete update can omit a receipt. Preserve authors
@@ -886,10 +892,9 @@ function applyList(listMap: YMap, before: JsonObject[], after: JsonObject[], sha
   // Keep bundle metadata available when a concurrent update sends a row back
   // to a bundle that another update just emptied. Empty bundles are not shown.
   if (!shape.retainRemoved) {
-    for (const id of beforeById.keys()) if (!afterIds.has(id)) {
-      if (shape.element === ROW && listMap.doc) guardRemoval(listMap.doc, id);
-      listMap.delete(prefix + id);
-    }
+    const removed = [...beforeById.keys()].filter(id => !afterIds.has(id));
+    if (shape.element === ROW && listMap.doc) guardRemoval(listMap.doc, removed);
+    for (const id of removed) listMap.delete(prefix + id);
   }
 
   const beforeOrder = before.map((item) => item.id as string).filter((id) => afterIds.has(id));

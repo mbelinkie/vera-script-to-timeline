@@ -83,7 +83,7 @@ describe("asking for one paid job", () => {
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await openPaid(page);
       await mode(page, "approved");
-      expect(await job(page).innerText()).toContain("Sends the source’s audio to the provider, which deletes it afterwards. Choosing Start accepts this.");
+      await expect.poll(() => job(page).innerText()).toContain("Sends the source’s audio to the provider, which deletes it afterwards. Choosing Start accepts this.");
       await job(page).getByRole("button", { name: "Start online transcription, about $0.92" }).click();
       await mode(page, "running");
       expect(await job(page).innerText()).toContain("Started 10:42 · Amazon Transcribe · about $0.92, held against this month’s limit");
@@ -117,6 +117,57 @@ describe("asking for one paid job", () => {
       await mode(page, "released");
       expect(request.state).toBe("released");
       expect(await act(page, "ask").textContent()).toBe("Ask again…");
+    });
+  }, 30_000);
+
+  it("shows the new Producer response after an eligible stopped job", async () => {
+    const fake = paidCatalog();
+    fake.request("wren", "transcription", 0, fake.approval());
+    await using(await fake.open(browser, "wren"), async page => {
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "approved");
+      await expect.poll(() => job(page).innerText()).toContain("Choosing Start accepts this.");
+      await act(page, "start").click();
+      await mode(page, "running");
+      const first = fake.state.started[0]!;
+      fake.batches.set(first, { state: "canceled", blocksStart: false });
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "stopped");
+      await act(page, "ask").click();
+      await page.getByRole("dialog", { name: "Ask again for online transcription" }).getByRole("button", { name: "Send request" }).click();
+      await mode(page, "waiting");
+      await using(await fake.open(browser, "mira"), async producer => {
+        await openPaid(producer);
+        await producer.getByRole("button", { name: "Decline Wren Okafor’s request" }).click();
+        await requests(producer).locator("textarea").fill("Use the original instead.");
+        await requests(producer).locator("[data-req-decline-go]").click();
+        await expect.poll(() => said(producer).textContent()).toContain("Declined Wren’s request");
+      });
+      await page.evaluate(() => (window as unknown as { settings: { paidRequests: { refresh(): Promise<void> } } }).settings.paidRequests.refresh());
+      await mode(page, "declined");
+      expect(await job(page).innerText()).toContain("Use the original instead.");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(await act(page, "ask").textContent()).toBe("Ask again…");
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "declined");
+      expect(await job(page).innerText()).toContain("Use the original instead.");
+      expect(fake.state.started).toEqual([first]);
+      expect(fake.state.charges).toHaveLength(1);
+
+      // An existing blocking receipt still wins, even over this newer answer.
+      fake.batches.set(first, { state: "failed", blocksStart: true });
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "stopped");
+      expect(await job(page).innerText()).toContain("Recover the existing paid work in Research");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(fake.state.charges).toHaveLength(1);
     });
   }, 30_000);
 
@@ -168,12 +219,12 @@ describe("starting one paid job directly", () => {
       await act(page, "online").click();
       fake.state.fault = { path: /^POST \/transcription-batches$/u, how: "drop" };
       await act(page, "start").click();
-      await expect.poll(() => job(page).getByRole("alert").textContent()).toContain("couldn’t confirm");
-      await act(page, "online").click();
-      await act(page, "start").click();
       await mode(page, "running");
+      expect(await job(page).innerText()).toContain("Recovered the existing job");
       expect(fake.state.started).toHaveLength(1);
-      expect(fake.writes[0]!.body).toEqual(fake.writes[1]!.body);
+      expect(fake.state.charges).toHaveLength(1);
+      expect(fake.writes).toHaveLength(1);
+      expect(await act(page, "start").count()).toBe(0);
       expect(fake.writes[0]!.body).toMatchObject({ inputs: [fake.videos[0]!.canonicalUrl], acceptedEstimateMicros: 916_800, sourcePolicy: "force-generate",
         transcriptionConsent: { providerId: "fixture-transcription", service: "transcription", disclosureVersion: 1, consentAccepted: true } });
 
@@ -182,14 +233,130 @@ describe("starting one paid job directly", () => {
       await openPaid(page);
       await mode(page, "done");
 
-      // A job that stopped can be priced and started again, never by itself.
-      fake.batches.set(fake.state.started[0]!, { state: "failed" });
+      // A failed publication can still have a successful paid operation: no new Start.
+      fake.batches.set(fake.state.started[0]!, { state: "failed", blocksStart: true });
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await openPaid(page);
+      await mode(page, "stopped");
+      expect(await act(page, "again").count()).toBe(0);
+      expect(await act(page, "start").count()).toBe(0);
+      expect(await job(page).innerText()).toContain("Recover the existing paid work in Research");
+
+      // An eligible terminal unpaid failure can be priced and started again, never by itself.
+      fake.batches.set(fake.state.started[0]!, { state: "failed", blocksStart: false });
       await page.getByRole("button", { name: "Close", exact: true }).click();
       await openPaid(page);
       await mode(page, "stopped");
       await act(page, "again").click();
       await mode(page, "can");
       expect(fake.state.started).toHaveLength(1);
+      await act(page, "online").click();
+      await mode(page, "confirm");
+      await act(page, "start").click();
+      await mode(page, "running");
+      expect(fake.state.started).toHaveLength(2);
+      expect(fake.state.charges).toHaveLength(2);
+    });
+  }, 30_000);
+
+  it.each(["received", "dropped"] as const)("recovers the same paid job after a %s response, reload and newer other service", async outcome => {
+    const fake = paidCatalog();
+    Object.assign(fake.state.policies, { transcription: "producers_and_editors", translation: "producers_and_editors" });
+    await using(await fake.open(browser, "jonah"), async page => {
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo", "transcription");
+      await mode(page, "can");
+      await act(page, "online").click();
+      await mode(page, "confirm");
+      if (outcome === "dropped") {
+        fake.state.fault = { path: /^POST \/transcription-batches$/u, how: "drop" };
+        // Prevent even same-page recovery: the next lookup fails, then the page is reloaded.
+        await page.route("**/paid-service-jobs?*", route => route.fulfill({ status: 503, json: { error: { code: "internal_error" } } }), { times: 1 });
+      }
+      await act(page, "start").click();
+      await mode(page, outcome === "dropped" ? "lookup-error" : "running");
+      expect(await act(page, "start").count()).toBe(0);
+      const first = fake.state.started[0]!;
+      expect(fake.state.charges).toEqual([{ batchId: first, sourceId: fake.videos[0]!.id, service: "transcription" }]);
+
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo", "transcription");
+      await mode(page, "running");
+      expect(await job(page).innerText()).toContain("existing paid job");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(fake.state.started).toEqual([first]);
+
+      // A separate service is legitimately startable; its newer receipt must not hide the first.
+      await choose(page, "Ferry crew interview, Fogo", "translation");
+      await mode(page, "can");
+      await act(page, "online").click();
+      await mode(page, "confirm");
+      await act(page, "start").click();
+      await mode(page, "running");
+      expect(fake.state.started).toHaveLength(2);
+      const second = fake.state.started[1]!;
+      expect(fake.state.charges).toEqual([
+        { batchId: first, sourceId: fake.videos[0]!.id, service: "transcription" },
+        { batchId: second, sourceId: fake.videos[0]!.id, service: "translation" },
+      ]);
+
+      await page.reload();
+      await openPaid(page);
+      await choose(page, "Ferry crew interview, Fogo", "transcription");
+      await mode(page, "running");
+      expect(await job(page).innerText()).toContain("Transcribing online");
+      expect(await job(page).innerText()).toContain("existing paid job");
+      expect(await act(page, "online").count()).toBe(0);
+      expect(await act(page, "start").count()).toBe(0);
+      expect(fake.state.started).toEqual([first, second]);
+      expect(fake.state.charges.filter(charge => charge.service === "transcription")).toHaveLength(1);
+      expect(fake.writes.filter(write => write.path === "/transcription-batches")).toHaveLength(2);
+
+      await choose(page, "Ferry crew interview, Fogo", "translation");
+      await mode(page, "running");
+      expect(await job(page).innerText()).toContain("Translating online");
+      expect(await act(page, "start").count()).toBe(0);
+      await choose(page, "Fogo fishing cooperative meeting", "transcription");
+      await mode(page, "can");
+    });
+  }, 30_000);
+
+  it("fails closed on an unavailable or malformed lookup and rechecks after another tab starts", async () => {
+    const fake = paidCatalog();
+    fake.state.policies.transcription = "producers_and_editors";
+    await using(await fake.open(browser, "jonah"), async page => {
+      await openPaid(page);
+      fake.state.fault = { path: /^GET \/paid-service-jobs$/u, how: "refuse" };
+      await choose(page, "Ferry crew interview, Fogo");
+      await mode(page, "lookup-error");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(await act(page, "online").count()).toBe(0);
+      await page.route("**/paid-service-jobs?*", route => route.fulfill({ json: { job: null, blocksStart: true } }), { times: 1 });
+      await act(page, "lookup").click();
+      await mode(page, "lookup-error");
+      expect(await act(page, "start").count()).toBe(0);
+      await act(page, "lookup").click();
+      await mode(page, "can");
+      await act(page, "online").click();
+      await mode(page, "confirm");
+
+      await using(await fake.open(browser, "jonah"), async other => {
+        await openPaid(other);
+        await choose(other, "Ferry crew interview, Fogo");
+        await mode(other, "can");
+        await act(other, "online").click();
+        await mode(other, "confirm");
+        await act(other, "start").click();
+        await mode(other, "running");
+      });
+      // The original page had a stale negative lookup. Server guard rejects its new ID.
+      await act(page, "start").click();
+      await mode(page, "running");
+      expect(await act(page, "start").count()).toBe(0);
+      expect(fake.state.started).toHaveLength(1);
+      expect(fake.state.charges).toHaveLength(1);
+      expect(fake.writes.filter(write => write.path === "/transcription-batches")).toHaveLength(2);
     });
   }, 30_000);
 

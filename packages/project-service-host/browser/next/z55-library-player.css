@@ -45,3 +45,10 @@
 
 .z55-player[data-z55-stash-player] .z55-media { background-size: contain; background-position: center; background-repeat: no-repeat; }
 .z55-player[data-z55-stash-player] iframe { display: block; width: 100%; height: 100%; border: 0; }
+
+/* #2476: the point boxes are the controls, not a second row of buttons. */
+.z55-selected-words { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #f4e1b9; }
+.z55-three-point { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.z55-player .z55-three-point button { height: 46px; white-space: normal; line-height: 1.3; }
+.z55-player .z55-three-point[data-pinned-edge="start"] button:first-child, .z55-player .z55-three-point[data-pinned-edge="end"] button:nth-child(2) { color: #f4e1b9; border-color: #c49b50; background: #30281c; }
+.z55-player .z55-three-point[data-pinned-edge="end"] button:first-child, .z55-player .z55-three-point[data-pinned-edge="start"] button:nth-child(2) { color: #ccb9fa; border: 1px dashed #aa8fe9; background: #282238; opacity: 1; }

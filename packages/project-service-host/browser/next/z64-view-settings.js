@@ -8,7 +8,7 @@ export function viewValues(params) {
   return { size: String(size), thumbs: String(thumbs) };
 }
 
-export function renderViewSettings(document, viewport, params, preferences) {
+export function renderViewSettings(document, viewport, params, preferences, recordingWarnings) {
   const values = preferences?.get();
   const { size, thumbs } = values ? { size: String(values.size), thumbs: String(values.thumbs) } : viewValues(params);
   const panel = template.instantiate(document, viewport, {
@@ -28,6 +28,18 @@ export function renderViewSettings(document, viewport, params, preferences) {
     input.setAttribute("step", String(viewRanges[key].step));
   }
   syncRanges(panel, { size: Number(size), thumbs: Number(thumbs) });
+  if (recordingWarnings?.personal) {
+    const label = document.createElement("label");
+    label.className = "recording-warning-setting";
+    const checkbox = document.createElement("input");
+    checkbox.setAttribute("type", "checkbox");
+    checkbox.setAttribute("data-recording-warnings", "");
+    checkbox.checked = recordingWarnings.enabled;
+    const words = document.createElement("span");
+    words.textContent = "Warn before changing a recorded sentence";
+    label.append(checkbox, words);
+    panel.append(label);
+  }
   return panel;
 }
 
@@ -48,18 +60,18 @@ function syncRanges(panel, values) {
 
 // A page's header can be replaced on a breakpoint or a writer remount. Retain
 // only the open state and logical focus target; never retain detached DOM.
-export function createViewSettings({ document, params, preferences = createViewPreferences({ params }), reportOpen = () => false }) {
-  let wrap, row, button, panel, viewport, unsubscribe, open = false, held = null;
+export function createViewSettings({ document, params, preferences = createViewPreferences({ params }), recordingWarnings, reportOpen = () => false }) {
+  let wrap, row, button, panel, viewport, unsubscribe, unsubscribeWarnings, open = false, held = null;
   const focusKey = node => node === button ? "button" :
-    node?.hasAttribute?.("data-topaa") ? "size" : node?.hasAttribute?.("data-topthumb") ? "thumbs" : null;
+    node?.hasAttribute?.("data-recording-warnings") ? "warnings" : node?.hasAttribute?.("data-topaa") ? "size" : node?.hasAttribute?.("data-topthumb") ? "thumbs" : null;
   const focus = key => (key === "button" ? button :
-    panel?.querySelector(key === "thumbs" ? "[data-topthumb]" : "[data-topaa]"))?.focus();
+    panel?.querySelector(key === "warnings" ? "[data-recording-warnings]" : key === "thumbs" ? "[data-topthumb]" : "[data-topaa]"))?.focus();
   function draw() {
     if (!button) return;
     button.setAttribute("aria-expanded", String(open));
     button.lastElementChild.textContent = open ? "▴" : "▾";
     if (open && !panel) {
-      panel = renderViewSettings(document, viewport, params, preferences);
+      panel = renderViewSettings(document, viewport, params, preferences, recordingWarnings);
       wrap.append(panel);
     } else if (!open && panel) { panel.remove(); panel = null; }
   }
@@ -93,7 +105,10 @@ export function createViewSettings({ document, params, preferences = createViewP
       if (!key) return;
       if (!preferences.set(key, Number(event.target.value))) syncRanges(panel, preferences.get());
     },
-    change(event) { handlers.input(event); },
+    change(event) {
+      if (event.target?.hasAttribute?.("data-recording-warnings")) recordingWarnings?.set(event.target.checked);
+      else handlers.input(event);
+    },
     dblclick(event) {
       const key = rangeKey(event.target);
       if (key) preferences.reset(key);
@@ -132,6 +147,10 @@ export function createViewSettings({ document, params, preferences = createViewP
       else if (reportOpen()) { open = false; held = null; }
       draw();
       unsubscribe = preferences.subscribe(values => { if (panel) syncRanges(panel, values); });
+      unsubscribeWarnings = recordingWarnings?.subscribe(() => {
+        const checkbox = panel?.querySelector("[data-recording-warnings]");
+        if (checkbox) checkbox.checked = recordingWarnings.enabled;
+      });
       if (held) focus(held);
       held = null;
     },
@@ -139,6 +158,8 @@ export function createViewSettings({ document, params, preferences = createViewP
       if (!wrap) return;
       unsubscribe?.();
       unsubscribe = undefined;
+      unsubscribeWarnings?.();
+      unsubscribeWarnings = undefined;
       held = inside(document.activeElement) ? focusKey(document.activeElement) : null;
       releaseOverlay(document, close);
       for (const [name, fn] of Object.entries(handlers)) wrap.removeEventListener(name, fn);

@@ -108,3 +108,11 @@
 #z20-script [data-z31-footage][data-z31-unwired][data-z31-row]:has([data-approximate-times][tabindex]:is(:hover, :focus))::after {
   display: none;
 }
+
+/* Standalone sound uses the narrated typography with a whole-pixel line box,
+   so adding the label does not shift subsequent rows by a fractional pixel. */
+#z20-script [data-z31-footage] [data-z31-sound] {
+  display: block;
+  color: #5b626c;
+  font: 400 11.5px/16px ui-monospace, Menlo, monospace;
+}

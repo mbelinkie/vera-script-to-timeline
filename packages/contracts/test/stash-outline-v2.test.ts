@@ -424,7 +424,7 @@ describe("exclusive Stash footage transactions (issue 367 phase 2)", () => {
     expect(referenced.stashOutline).toEqual(doc.stashOutline);
   });
 
-  it("refuses unsupported full-source audio instead of silently muting footage in the note", () => {
+  it("mutes Full when footage is attached to a note, without changing the source document", () => {
     const { doc, note, attached } = attachmentFixture();
     attached.payload.audioPolicy = "full";
     const a = attach(doc, note.id, attached.id);
@@ -433,9 +433,13 @@ describe("exclusive Stash footage transactions (issue 367 phase 2)", () => {
       kind: "place_stash_rows", rowIds: [note.id], destination: gap(null, null, null),
       includeDescendants: false,
     });
-    expect(placed.ok).toBe(false);
-    expect(placed.diagnostics[0]?.code).toBe("STASH_ATTACHMENT_VISUAL_CONFLICT");
-    expect(placed.document).toBe(a.document);
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    const saved = a.document.stash!.flatMap(bundle => bundle.rows).find(row => row.id === note.id) as NarrationBlockV2;
+    expect(saved.attachedFootage!.clip.payload.audioPolicy).toBe("mute");
+    const copied = placed.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(copied.attachedFootage!.clip.payload.audioPolicy).toBe("mute");
+    expect(copied.primaryVisualSequence!.slots[0]).toMatchObject({ payload: { audioPolicy: "mute" } });
+    expect(attached.payload.audioPolicy).toBe("full");
   });
 
   it("retains edited visual content as a separate saved row without overwriting the source note", () => {

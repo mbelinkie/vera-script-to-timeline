@@ -8,12 +8,15 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { ProjectAuthorizationService } from "@vera/project-authorization";
 import { ProjectDocumentService, type DocumentView } from "@vera/project-documents";
+import { createResearchClipOccurrenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { PREVIEW_ROUTE } from "../src/script-preview-http.js";
 import { FRONT_DOOR_HEADER, signHandover } from "../src/front-door.js";
 import { createSharedCatalogPgPool } from "../src/pg-pool.js";
 import { RESEARCH_CREDENTIAL_PATH } from "../src/shared-research.js";
-import { writeReplacementWorker } from "./research-binding-proof-media.js";
+import { makeResearchBindingProofMedia, writeReplacementWorker } from "./research-binding-proof-media.js";
 import { protectedCheckoutRoots } from "../src/serve.js";
 import { builtRelease, nodeProblem, prepareSharedStart } from "../src/serve-shared.js";
 import { createPageAuthoringPort } from "../src/page-authoring.js";
@@ -102,12 +105,18 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
 
   it("retains the explicitly supplied Page authority after ordinary shared startup checks", async () => {
     const port = createPageAuthoringPort({});
-    const prepared = await prepareSharedStart(env, undefined, { pageAuthoringPort: port });
+    const pictures = at("retained-quote-pictures");
+    await mkdir(pictures, { mode: 0o700 });
+    const prepared = await prepareSharedStart({ ...env, VERA_SHARED_PICTURES_ROOT: pictures },
+      undefined, { pageAuthoringPort: port });
     expect(prepared.infrastructure.pageAuthoringPort).toBe(port);
+    expect(prepared.infrastructure.retainedPicturesRoot).toBe(pictures);
     expect(prepared.infrastructure.admission.identity).toEqual(identity);
     // #1186: Show contributions is on in the shared app.
     expect(prepared.infrastructure.contributions).toBe(true);
-    expect((await prepareSharedStart(env)).infrastructure.pageAuthoringPort).toBeUndefined();
+    const previousLauncher = (await prepareSharedStart(env)).infrastructure;
+    expect(previousLauncher.pageAuthoringPort).toBeUndefined();
+    expect(previousLauncher.retainedPicturesRoot).toBeUndefined();
   });
 
   it("starts, serves only the front door, keeps agents out until committed, and drains on SIGTERM", async () => {
@@ -131,6 +140,49 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     expect(await run.exited, run.output()).toBe(0);
     expect(await readdir(join(root, "gate", "leases"))).toEqual([]);
     expect(run.output()).not.toContain(password);
+  });
+
+  it("serves the saved preview plan through the shipped shared start without granting project access", async () => {
+    const personId = await seedPerson(admin, "preview-plan-member");
+    const project = randomUUID(), outsider = randomUUID();
+    for (const id of [project, outsider]) {
+      await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Synthetic Preview')", [id]);
+    }
+    await admin.query("INSERT INTO public.project_members VALUES($1,$2,'viewer',1)", [project, personId]);
+    const run = start();
+    await vi.waitFor(() => { expect(run.output()).toContain("listening"); }, 30_000);
+    const origin = `http://127.0.0.1:${port}`;
+    const session = { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") };
+    const call = (path: string, method = "GET", csrf = session.csrfToken) => fetch(origin + path, {
+      method, headers: { origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": csrf,
+        "content-type": "application/json",
+        [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method, path, issuedAt: Date.now(),
+          expiresAt: Date.now() + 60_000, personId, ...session }) },
+      ...(method === "POST" && { body: "{}" }),
+    });
+    const base = `/authoring/projects/${project}`;
+    expect((await call(base + "/open", "POST")).status).toBe(201);
+    const saved = await (await call(base + "/document")).json() as DocumentView;
+    const check = async (suffix: string) => {
+      const response = await call(base + suffix);
+      expect(response.status, await response.clone().text()).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toMatchObject({ revision: saved.revision, digest: saved.digest,
+        plan: { schemaVersion: "preview-plan/v2", documentId: saved.document.id } });
+    };
+    await check("/preview-plan");
+    await check("/preview-plan/cached");
+    const soundPath = "/preview-narration/computer/" + "a".repeat(64);
+    expect((await call(base + soundPath)).status).toBe(404);
+    expect((await call(base + "/preview-plan", "GET", "wrong")).status).toBe(403);
+    for (const suffix of ["/preview-plan", "/preview-plan/cached", soundPath]) {
+      expect([403, 404]).toContain((await call(`/authoring/projects/${outsider}` + suffix)).status);
+    }
+    expect(await (await call(base + "/document")).json()).toEqual(saved);
+    await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [project, personId]);
+    expect([403, 404]).toContain((await call(base + "/preview-plan")).status);
+    run.child.kill("SIGTERM");
+    expect(await run.exited, run.output()).toBe(0);
   });
 
   it("uses private Research and project-specific media only when the signed-in shared host enables it", async () => {
@@ -175,11 +227,12 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
     const researchOrigin = `http://127.0.0.1:${address.port}`;
     const origin = `http://127.0.0.1:${port}`;
     const session = { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") };
-    const call = (path: string, method = "GET", body?: unknown, writeSessionId?: string) => fetch(origin + path, {
-      method, headers: { origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": session.csrfToken,
-        "content-type": "application/json", ...(writeSessionId && { "x-vera-write-session": writeSessionId }),
+    const call = (path: string, method = "GET", body?: unknown, writeSessionId?: string,
+      extraHeaders: Record<string, string> = {}, signedSession = session) => fetch(origin + path, {
+      method, headers: { origin, "sec-fetch-site": "same-origin", "x-vera-authoring": "1", "x-vera-csrf": signedSession.csrfToken,
+        "content-type": "application/json", ...(writeSessionId && { "x-vera-write-session": writeSessionId }), ...extraHeaders,
         [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method, path, issuedAt: Date.now(),
-          expiresAt: Date.now() + 60_000, personId, ...session }) },
+          expiresAt: Date.now() + 60_000, personId, ...signedSession }) },
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
     const runtime = createSharedCatalogPgPool((await prepareSharedStart(env)).config);
@@ -241,11 +294,107 @@ describe.skipIf(!hasPostgres)("Authoring's shared start command", () => {
       expect(issued.size).toBe(0);
       enabled.child.kill("SIGTERM");
       expect(await enabled.exited).toBe(0);
+
+      // Restart the shipped command with the actual Python media worker, not
+      // the replacement stand-in. The normal Research launcher settings alone
+      // must configure preview across the signed-in person's projects.
+      const previewMedia = at("preview-originals"), exports = at("preview-exports"), proofWork = at("preview-proof");
+      await Promise.all([mkdir(previewMedia), mkdir(exports), mkdir(proofWork)]);
+      const pin = snapshotResearchCandidateV2(clip);
+      const proof = await makeResearchBindingProofMedia(proofWork, pin, randomUUID(), randomUUID());
+      const manifest = join(proof.folder, pin.clipId + ".json");
+      await writeFile(manifest, JSON.stringify({ ...JSON.parse(await readFile(manifest, "utf8")) as object, clipVersion: pin.clipVersion }));
+      await rename(proof.folder, join(exports, `${pin.clipId}-v${pin.clipVersion}`));
+      const previewRun = start({ VERA_STT_SHARED_RESEARCH_ORIGIN: researchOrigin,
+        VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: previewMedia, VERA_STT_SHARED_RESEARCH_EXPORT_ROOT: exports,
+        VERA_STT_SHARED_RESEARCH_PYTHON: proof.python });
+      await vi.waitFor(() => { expect(previewRun.output()).toContain("listening"); }, 30_000);
+      const outsider = randomUUID();
+      await admin.query("INSERT INTO public.projects(id,name) VALUES($1,'Not a member')", [outsider]);
+      // The actual Research adapter strips Cookie and Set-Cookie. All requests
+      // below use only the signed front-door session, including native range reads.
+      const otherSession = { sessionId: randomBytes(32).toString("base64url"), csrfToken: randomBytes(32).toString("base64url") };
+      const native = (path: string, signedSession = session, dest = "audio") => fetch(origin + path, {
+        headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": dest, "sec-fetch-mode": "no-cors",
+          range: "bytes=0-43",
+          [FRONT_DOOR_HEADER]: signHandover(secret, { kind: "http", method: "GET", path, issuedAt: Date.now(),
+            expiresAt: Date.now() + 60_000, personId, ...signedSession }) },
+      });
+      type PreviewAnswer = { handle: string; status: string; audioUrl: string | null; videoUrl: string | null; originalUrl: string | null };
+      for (const project of projects) {
+        const { document, revision } = await documents.getDocument(project, principal);
+        const row = createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(),
+          orderKey: "preview-proof", candidate: clip, frameBinding: proof.binding });
+        document.activeDraft.blocks.push(row);
+        await documents.putDocument(project, principal, { document, expectedRevision: revision, clientMutationId: randomUUID() });
+        const saved = await documents.getDocument(project, principal);
+        const planned = await call(`/authoring/projects/${project}/preview-plan/from/${row.id}`);
+        expect(planned.status, await planned.clone().text()).toBe(200);
+        const answerPlan = await planned.json() as { revision: number; digest: string; plan: PreviewPlanV2 };
+        expect(answerPlan).toMatchObject({ revision: saved.revision, digest: saved.digest,
+          plan: { documentId: saved.document.id } });
+        expect(answerPlan.plan.rows.some(item => item.rowId === row.id)).toBe(true);
+        const basis = { action: "prepare", timelineProjectId: project, expectedRevision: saved.revision, expectedDigest: saved.digest,
+          expectedRowEditRevision: saved.document.rowEditRevision ?? 0, payloadId: row.payload.payloadId, distanceFrames: 0 };
+        const deny = await call(PREVIEW_ROUTE, "POST", { ...basis, timelineProjectId: outsider });
+        expect([403, 404]).toContain(deny.status);
+        expect((await deny.json() as { error: string }).error).not.toBe("preview_unconfigured");
+        expect((await call(PREVIEW_ROUTE, "POST", basis, undefined, { "x-vera-csrf": "wrong" })).status).toBe(403);
+        const prepared = await call(PREVIEW_ROUTE, "POST", basis);
+        expect(prepared.status, await prepared.clone().text()).toBe(200);
+        let answer = await prepared.json() as PreviewAnswer;
+        const describe = { action: "describe", handle: answer.handle };
+        const cancel = { action: "cancel", handle: answer.handle };
+        // A different authenticated session for the very same person cannot
+        // describe, cancel or fetch this handle, even if it has project access.
+        expect((await call(PREVIEW_ROUTE, "POST", describe, undefined, {}, otherSession)).status).toBe(404);
+        expect((await call(PREVIEW_ROUTE, "POST", cancel, undefined, {}, otherSession)).status).toBe(404);
+        await vi.waitFor(async () => {
+          const described = await call(PREVIEW_ROUTE, "POST", describe);
+          expect(described.status, await described.clone().text()).toBe(200);
+          expect(described.headers.get("set-cookie")).toBeNull();
+          answer = await described.json() as PreviewAnswer;
+          expect(answer.status).toBe("ready");
+          expect(answer.audioUrl).toBeTruthy();
+          expect(answer.videoUrl).toBeTruthy();
+          expect(answer.originalUrl).toBeTruthy();
+        }, { timeout: 30_000, interval: 500 });
+        expect(prepared.headers.get("set-cookie")).toBeNull();
+        const bytes = await native(answer.audioUrl!);
+        expect(bytes.status).toBe(206);
+        expect(bytes.headers.get("content-type")).toBe("audio/wav");
+        expect(Buffer.from(await bytes.arrayBuffer()).subarray(0, 4).toString()).toBe("RIFF");
+        for (const path of [answer.videoUrl!, answer.originalUrl!]) {
+          const picture = await native(path, session, "video");
+          expect(picture.status).toBe(206);
+          expect(picture.headers.get("content-type")).toBe("video/mp4");
+          expect((await picture.arrayBuffer()).byteLength).toBe(44);
+          expect((await native(path, otherSession, "video")).status).toBe(404);
+        }
+        expect((await native(answer.audioUrl!, otherSession)).status).toBe(404);
+        // Cookie injection cannot supply front-door proof.
+        expect((await fetch(origin + answer.audioUrl!, {
+          headers: { cookie: "vera-preview-session=" + "a".repeat(64), "sec-fetch-site": "same-origin", "sec-fetch-dest": "audio" },
+        })).ok).toBe(false);
+        // Same-session cancellation works without a cookie and invalidates bytes.
+        const cancellable = await call(PREVIEW_ROUTE, "POST", basis);
+        expect(cancellable.status).toBe(200);
+        const second = await cancellable.json() as PreviewAnswer;
+        expect((await call(PREVIEW_ROUTE, "POST", { action: "cancel", handle: second.handle })).status).toBe(200);
+        expect((await call(PREVIEW_ROUTE, "POST", { action: "describe", handle: second.handle })).status).toBe(404);
+        expect((await native(second.originalUrl!, session, "video")).status).toBe(404);
+        // A live handle must not retain authority after a membership removal.
+        await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [project, personId]);
+        expect([403, 404]).toContain((await native(answer.audioUrl!)).status);
+        expect([403, 404]).toContain((await call(PREVIEW_ROUTE, "POST", describe)).status);
+      }
+      previewRun.child.kill("SIGTERM");
+      expect(await previewRun.exited).toBe(0);
     } finally {
       await runtime.close();
       await new Promise<void>((resolve, reject) => fake.close(error => error ? reject(error) : resolve()));
     }
-  }, 90_000);
+  }, 180_000);
 
   it("files viewer and catalog-only Researcher reports with the token from its private file (#1411)", async () => {
     const token = "synthetic_" + randomBytes(24).toString("hex"), projectId = randomUUID();

@@ -24,6 +24,20 @@ export function validRange(range, total) {
     range.start >= 0 && range.end > range.start && range.end <= total;
 }
 
+// Storage is only a proposed trim. The insertion host must independently verify
+// the immutable media reference and bounds before applying it to the document.
+export function storedTrimChoice(key, storage) {
+  if (!key) return null;
+  try {
+    const saved = JSON.parse(storage?.getItem(key) ?? "null");
+    if (!saved || !uuid.test(saved.mediaReferenceId) || !positive(saved.numerator) || !positive(saved.denominator) ||
+        !validRange(saved.range, saved.total)) return null;
+    return { mediaReferenceId: saved.mediaReferenceId, totalFrames: saved.total,
+      frameRate: { numerator: saved.numerator, denominator: saved.denominator },
+      normal: { start: saved.range.start, end: saved.range.end } };
+  } catch { return null; }
+}
+
 export function createTrimModel(description, key, storage) {
   const { totalFrames: total, frameRate, mediaReferenceId } = description;
   if (!positive(total) || !key || !uuid.test(mediaReferenceId)) throw new Error("Expected verified trim identity");
@@ -57,6 +71,36 @@ export function createTrimModel(description, key, storage) {
   };
 }
 
+
+// Selected words fix the record interval. A source-point edit changes one
+// discriminated point only; it never changes the ordinary personal trim.
+export function createSelectedPointModel(description, initial) {
+  const total = description.totalFrames;
+  const clamp = (edge, frame) => edge === "end" ? Math.max(1, Math.min(total, frame)) :
+    Math.max(0, Math.min(total - 1, frame));
+  let committed = { edge: initial.edge, frame: clamp(initial.edge, initial.frame) }, draft = null;
+  return {
+    point: () => ({ ...(draft ?? committed) }),
+    committedPoint: () => ({ ...committed }),
+    range: () => {
+      const { edge, frame } = draft ?? committed;
+      return edge === "end" ? { start: 0, end: frame } : { start: frame, end: total };
+    },
+    committed: () => committed.edge === "end" ? { start: 0, end: committed.frame } : { start: committed.frame, end: total },
+    begin() { draft = { ...committed }; },
+    update(edge, frame) {
+      if (!draft || !["start", "end"].includes(edge) || !Number.isSafeInteger(frame)) return;
+      draft = { edge, frame: clamp(edge, frame) };
+    },
+    cancel() { draft = null; },
+    commit() {
+      if (!draft) return false;
+      const changed = draft.edge !== committed.edge || draft.frame !== committed.frame;
+      committed = draft; draft = null;
+      return changed;
+    },
+  };
+}
 
 // Called only on a completed edit, never from pointermove, open or seek.
 // The authorization/identity read may finish after the dialog was abandoned.

@@ -392,6 +392,20 @@ class PresenterFramingV2(TypedDict):
     tight: CompilerStillCropV2
 
 
+class IntroBubbleV2(TypedDict):
+    blockId: EntityId
+    title: str
+    animationHash: ContentHash
+    animationRate: RationalRate
+    animationFrames: PositiveSafeInteger
+    pictureHash: ContentHash
+    size: float
+    centerX: float
+    centerY: float
+    angle: float
+    photoBoost: float
+
+
 class NarrationAudioBindingV2(TypedDict):
     narrationAssetId: EntityId
     audioHash: ContentHash
@@ -819,6 +833,19 @@ class MeasuredBoundaryAlgorithmV1(TypedDict):
     parameters: dict[str, Any]
 
 
+class Item(TypedDict):
+    kind: Literal["intro", "outro"]
+    rowId: EntityId
+    version: script_document_v2_schema.IntroOutroVersionPinV2
+
+
+class IntroOutro(TypedDict):
+    items: list[Item]
+    bubble: NotRequired[IntroBubbleV2]
+    outroMinimumFrames: NotRequired[PositiveSafeInteger]
+    musicSpanIds: list[EntityId]
+
+
 class WallOfTextCountdown(TypedDict):
     assetId: EntityId
     contentHash: ContentHash
@@ -868,7 +895,7 @@ class ReadyMusicBindingV2(TypedDict):
     displayFilename: NonEmptyString
     status: Literal["ready"]
     sampleRate: Literal[48000]
-    channels: Literal[1]
+    channels: Literal[1, 2]
     durationSamples: PositiveSafeInteger
 
 
@@ -994,8 +1021,10 @@ class CompilerDependenciesV2(TypedDict):
     youtubePages: NotRequired[list[YouTubePageInputV1]]
     pageSpotlights: NotRequired[list[PageSpotlightInputV1]]
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
+    introOutro: NotRequired[IntroOutro]
     wallOfTextCountdown: NotRequired[WallOfTextCountdown]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
+    tableTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
     productionNotes: NotRequired[list[FrozenProductionNoteV2]]

@@ -1,3 +1,5 @@
+import { paintArticleFrame } from "./article-presentation-player.js";
+import { graphicBackgroundAt } from "../../../contracts/browser/graphic-background-effect.js";
 // Plays a script preview plan (`preview-plan/v2`). Web Audio is the only clock: every picture follows the sound that is
 // being heard. No interface lives here; the panel calls play, pause and seek and is told what happened.
 // See script-preview-player.d.ts for the contract.
@@ -10,6 +12,8 @@ const IMAGE_ELEMENTS = 4;
 const PREROLL = 0.5;
 /** How long Play waits for its picture and sound before it starts without them. */
 const START_WAIT_MS = 1200;
+/** Full clip sound must have decoded samples before the first clock advance. */
+const CLIP_START_WAIT_MS = 120_000;
 const AUDIO_START_WAIT_MS = 1000;
 /** A late picture leaves the previous one up this long before its card appears. */
 const LATE_MS = 200;
@@ -32,6 +36,30 @@ const fps = plan => plan.frameRate.numerator / plan.frameRate.denominator;
 const frameAt = (seconds, plan) => Math.floor(seconds * fps(plan) + 1e-4);
 const playable = item => item.status === "available" || item.status === "unchecked";
 const stopped = () => new DOMException("Stopped", "AbortError");
+
+/**
+ * A still's slow zoom at a project frame, or null. As in Resolve's Dynamic Zoom, the middle point and the reciprocal of
+ * the size move evenly from the picture's first frame to its last. The build accepts no other easing.
+ */
+export function pictureZoomAt(picture, frame) {
+  if (!picture?.zoom) return null;
+  const { start, end } = picture.zoom, last = picture.endFrame - picture.startFrame - 1;
+  const along = last > 0 ? Math.min(1, Math.max(0, (frame - picture.startFrame) / last)) : 0;
+  const between = (from, to) => from + (to - from) * along;
+  return { focusX: between(start.focusX, end.focusX), focusY: between(start.focusY, end.focusY), scale: 1 / between(1 / start.scale, 1 / end.scale) };
+}
+
+/** Paint the same article frame as the editor, on the programme's frame clock. */
+export function paintPreviewArticleAt(ctx, image, picture, frame) {
+  const article = picture?.article;
+  if (!ctx || !article || !Number.isSafeInteger(frame) || frame < article.recordRange.startFrame || frame >= article.recordRange.endFrame ||
+      image.naturalWidth !== article.raster.width || image.naturalHeight !== article.raster.height) return false;
+  const seconds = (frame - article.recordRange.startFrame) * article.frameRate.denominator / article.frameRate.numerator;
+  try {
+    paintArticleFrame(ctx, image, article.input, seconds, ctx.canvas.width, ctx.canvas.height);
+    return true;
+  } catch { return false; }
+}
 
 /** The plan's shots as pictures to put on screen, in seconds. Shots that carry straight on become one. */
 export function previewSegments(plan) {
@@ -58,7 +86,7 @@ function look(picture, shot, rate) {
   }
   const offset = shot.pictureOffsetFrames / rate;
   return { kind: picture.kind === "clip" ? "video" : "image", text: picture.name, offset,
-    key: JSON.stringify([picture.kind, picture.source, picture.mediaReferenceId, picture.framingPolicy ?? null]), inPoint: clipInPoint(picture, rate) };
+    key: JSON.stringify([picture.kind, picture.source, picture.mediaReferenceId, picture.framingPolicy ?? null, picture.article || picture.articleNotice ? picture.payloadId : null]), inPoint: clipInPoint(picture, rate) };
 }
 
 /** Seconds into the source where the picture begins. With the clip's own rate unknown, its frames are read at the project rate. */
@@ -68,12 +96,31 @@ function clipInPoint(picture, rate) {
   return picture.clip.sourceInFrame / (own ? own.numerator / own.denominator : rate);
 }
 
+/** Cap sound at the selected source end, while retaining the plan's picture and row boundaries. */
+export function previewSoundEnd(sound, picture, rate, sourceRate = picture?.clip?.frameRate) {
+  const clip = picture?.clip;
+  const sourceEnd = clip && sourceRate && clip.sourceOutFrame !== null ?
+    sound.startFrame / rate + (clip.sourceOutFrame - clip.sourceInFrame) * sourceRate.denominator / sourceRate.numerator : Infinity;
+  return Math.min(Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate, sourceEnd);
+}
+
+/** A loaded clip's verified source clock supersedes the plan's estimate from rounded logged milliseconds. */
+function useVerifiedSoundClock(item, file, rate) {
+  if (item.sound.kind !== "clip" || !file?.sourceFrameRate) return;
+  const sourceRate = file.sourceFrameRate;
+  if (![sourceRate.numerator, sourceRate.denominator].every(value => Number.isSafeInteger(value) && value > 0))
+    throw new Error("Invalid verified clip sound clock");
+  item.end = previewSoundEnd(item.sound, item.picture, rate, sourceRate);
+}
+
 /** Narration and clip sound, in seconds. Music, ambience, effects and Resolve-only sound are left to Resolve. */
 export function previewSounds(plan, quietGainDb = -18) {
   const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
   return plan.sounds.filter(sound => (sound.kind === "narration" || sound.kind === "clip") && playable(sound)).map(sound => {
     const picture = sound.kind === "clip" ? pictures.get(sound.pictureId) ?? null : null;
-    const end = Math.min(sound.endFrame, picture?.runsOutAtFrame ?? Infinity) / rate;
+    // A picture can occupy the rounded-up final project frame; PCM cannot.
+    // Use the exact selected source range rather than demanding nonexistent tail samples.
+    const end = previewSoundEnd(sound, picture, rate);
     return { start: sound.startFrame / rate, end, sound, picture,
       key: JSON.stringify(picture ? [picture.source, picture.mediaReferenceId, clipInPoint(picture, rate)] : [sound.voice, sound.audioId, sound.sourceStartFrame ?? 0]),
       inPoint: picture ? clipInPoint(picture, rate) : (sound.sourceStartFrame ?? 0) / rate,
@@ -138,6 +185,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   createContext = () => new AudioContext({ sampleRate: SAMPLE_RATE, latencyHint: "interactive" }), output = context => context.destination, closeContext = true }) {
   const doc = host.ownerDocument, win = doc.defaultView;
   let plan = null, segments = [], sounds = [];
+  let backdropGraphics = [], backdropFilter = "";
   let status = "paused";
   let destroyed = false;
   /** Every play, pause and seek gets a new number, so work begun for an earlier one can tell it is out of date. */
@@ -152,7 +200,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   let shown = null, waitingSince = null, reported = "";
 
   const stage = doc.createElement("div");
-  style(stage, { position: "relative", width: "100%", height: "100%", overflow: "hidden", background: "#000", isolation: "isolate" });
+  style(stage, { position: "relative", width: "100%", height: "100%", overflow: "hidden", background: "#000", isolation: "isolate", containerType: "size" });
   stage.className = "script-preview-stage";
   const layer = tag => {
     const element = doc.createElement(tag);
@@ -175,7 +223,24 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   style(card, { display: "flex", alignItems: "center", justifyContent: "center", boxSizing: "border-box", padding: "6%", background: "#2a2f36", color: "#e8eaed",
     font: "600 15px/1.35 Inter, system-ui, sans-serif", textAlign: "center", overflowWrap: "anywhere" });
   const onCamera = silhouette(doc);
-  stage.append(...videos, ...images, card, onCamera.element);
+  const articleCanvas = layer("canvas");
+  articleCanvas.className = "script-preview-article";
+  articleCanvas.width = 960;
+  articleCanvas.height = 540;
+  articleCanvas.setAttribute("aria-hidden", "true");
+  style(articleCanvas, { display: "none", objectFit: "contain", pointerEvents: "none" });
+  const articleContext = articleCanvas.getContext("2d");
+  let paintedArticle = null;
+  function hideArticle() {
+    if (!paintedArticle) return;
+    paintedArticle = null;
+    style(articleCanvas, { display: "none", zIndex: "0" });
+  }
+  // Blurs what is under it. A blur on the picture itself would fade its edges into the black behind it.
+  const backdrop = doc.createElement("div");
+  backdrop.className = "script-preview-backdrop";
+  style(backdrop, { position: "absolute", inset: "0", zIndex: "2", display: "none", pointerEvents: "none" });
+  stage.append(...videos, ...images, card, onCamera.element, articleCanvas, backdrop);
   show(card, "");
   host.append(stage);
 
@@ -375,6 +440,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   function show(element, text) {
     if (element === card && card.textContent !== text) card.textContent = text;
     if (shown === element) return;
+    hideArticle();
     if (shown) shown.style.zIndex = "0";
     element.style.zIndex = "1";
     shown = element;
@@ -396,6 +462,42 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (win.performance.now() - waitingSince >= patience) show(card, `Loading: ${segment.text}`);
   }
 
+  /** The zoom comes from the frame alone, so playing to a frame and scrubbing to it show the same picture. */
+  function zoomPicture(now, frame) {
+    const surface = surfaces.get(segmentAt(now));
+    // A picture kept up while the next one loads stays as it was.
+    if (surface?.kind !== "image" || surface.element !== shown) return;
+    const shot = plan.shots.find(item => item.startFrame <= frame && frame < item.endFrame);
+    if (!shot) return;
+    const { element } = surface, picture = plan.pictures.find(item => item.id === shot.pictureId);
+    if (picture?.article) {
+      if (paintedArticle?.picture === picture && paintedArticle.element === element && paintedArticle.frame === frame) return;
+      if (paintPreviewArticleAt(articleContext, element, picture, frame)) {
+        paintedArticle = { picture, element, frame };
+        style(articleCanvas, { display: "block", zIndex: "1" });
+        return;
+      }
+    }
+    hideArticle();
+    const zoom = pictureZoomAt(picture, frame);
+    let transform = "";
+    if (zoom) {
+      let x = 0, y = 0;
+      if (zoom.focusX !== 0.5 || zoom.focusY !== 0.5) {
+        // The picture's own size as a share of the frame, which its framing decides.
+        const wide = element.naturalWidth / element.naturalHeight / (stage.clientWidth / stage.clientHeight) || 1;
+        const fit = element.style.objectFit === "cover" ? Math.max : Math.min;
+        x = (0.5 - zoom.focusX) * fit(1, wide) * zoom.scale * 100;
+        y = (0.5 - zoom.focusY) * fit(1, 1 / wide) * zoom.scale * 100;
+      }
+      transform = `translate(${x.toFixed(4)}%, ${y.toFixed(4)}%) scale(${zoom.scale.toFixed(6)})`;
+    }
+    if (surface.transform === transform) return;
+    surface.transform = transform;
+    // A moved picture may show its own cropped edges, and black past them, never the picture underneath.
+    style(element, { transform, overflow: transform ? "visible" : "", boxShadow: transform ? "0 0 0 100vmax #000" : "" });
+  }
+
   // ---- sound
 
   function prepareSounds(now) {
@@ -411,11 +513,16 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
   }
   function loadVoice(voice) {
     voice.state = "loading";
+    // A retry is a new verified source request, not permission to reuse old decoded pieces.
+    voice.pieces.clear();
+    voice.wav = undefined;
     askFor(voice);
     const { item } = voice, { signal } = voice.controller;
     void (async () => {
       const file = await locate(voice, options => media.sound({ sound: item.sound, picture: item.picture, durationSeconds: item.end - item.start, attempt: voice.attempts, ...options }));
-      voice.zero = file.startSeconds ?? item.inPoint;
+      // The plan can have been replaced while the file was loading. Use the current entry.
+      useVerifiedSoundClock(voice.item, file, fps(plan));
+      voice.zero = file.startSeconds ?? voice.item.inPoint;
       const response = await fetchSound(file.url, { signal, headers: { Range: `bytes=0-${WAV_HEAD_BYTES - 1}` } });
       if (!response.ok) throw new Error(`Sound could not be read (${response.status})`);
       let bytes = await response.arrayBuffer();
@@ -546,7 +653,20 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (shown !== before) preparePictures(now);
     parkCovered(now);
     // A row played to its end keeps its last picture up, although the playhead is on the next row's first frame.
-    onFrame(Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1)));
+    const frame = Math.max(0, frameAt(now, plan) - (heldRowId === null ? 0 : 1));
+    zoomPicture(now, frame);
+    // Keep the legacy/no-effect playback path free of style writes. A message card stays readable.
+    // A replacement plan may remove the last enabled graphic; clear its filter once.
+    if (backdropGraphics.length || backdropFilter) {
+      const effect = graphicBackgroundAt(frame, backdropGraphics, plan.frameRate);
+      const filter = shown !== card && (effect.blur || effect.darken)
+        ? `blur(${(effect.blur * 100).toFixed(4)}cqh) brightness(${1 - effect.darken})` : "";
+      if (filter !== backdropFilter) {
+        style(backdrop, { backdropFilter: filter, display: filter ? "block" : "none" });
+        backdropFilter = filter;
+      }
+    }
+    onFrame(frame);
     report(now);
     schedule();
   }
@@ -630,6 +750,37 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     });
   }
 
+  function fullClipReadiness(now) {
+    const horizon = Math.min(now + AHEAD, limit());
+    let waiting = false;
+    for (const item of sounds) {
+      if (item.sound.kind !== "clip" || item.sound.level !== "full" || item.start >= horizon || item.end <= now + EPSILON) continue;
+      const voice = voices.get(item);
+      // A permanently unavailable source must not prevent the rest of the script playing.
+      if (voice?.state === "failed" && voice.attempts > RETRIES) continue;
+      if (voice?.state !== "ready") { waiting = true; continue; }
+      const from = Math.max(now, item.start), to = Math.min(horizon, item.end);
+      const numbers = pieceNumbers(voice, from, to);
+      if (!numbers.length) { abandonClipSound(voice); continue; }
+      if (!numbers.every(number => voice.pieces.get(number)?.buffer)) { waiting = true; continue; }
+      // A header or a truncated WAV does not prove the requested source samples exist.
+      const first = voice.pieces.get(numbers[0]), last = voice.pieces.get(numbers.at(-1));
+      if (first.at > voice.zero + from - item.start + EPSILON ||
+          last.at + last.buffer.duration < voice.zero + to - item.start - 1 / context.sampleRate) {
+        abandonClipSound(voice);
+      }
+    }
+    return waiting ? "waiting" : "ready";
+  }
+
+  function abandonClipSound(voice) {
+    // Do not schedule an incomplete clip late after giving up on its start.
+    fail(voice, new Error("Clip sound unavailable"));
+    voice.attempts = RETRIES + 1;
+    voice.pieces.clear();
+    silence(voice);
+  }
+
   async function play({ from, rowOnly = false } = {}) {
     if (destroyed || !plan || !plan.durationFrames) return "nothing_to_play";
     let start = from === undefined ? position() : secondsOf(from);
@@ -655,9 +806,24 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     await Promise.race([resumed, pause(AUDIO_START_WAIT_MS)]);
     if (mine !== run) return "replaced";
     if (context.state !== "running") { stop("blocked"); tick(); return "blocked"; }
-    while (!readyToStart(base) && win.performance.now() - asked < START_WAIT_MS) {
+    for (;;) {
+      const elapsed = win.performance.now() - asked, clip = fullClipReadiness(base);
+      if (clip === "waiting" && elapsed >= CLIP_START_WAIT_MS) {
+        // Bounded readiness wait. Abort only unresolved Full clips in this window,
+        // leaving pictures, already-ready sound and narration available.
+        for (const voice of voices.values()) {
+          if (voice.item.sound.kind !== "clip" || voice.item.sound.level !== "full" ||
+              voice.item.start >= Math.min(base + AHEAD, limit()) || voice.item.end <= base + EPSILON) continue;
+          const numbers = voice.state === "ready" ?
+            pieceNumbers(voice, Math.max(base, voice.item.start), Math.min(base + AHEAD, limit(), voice.item.end)) : [];
+          if (!numbers.length || !numbers.every(number => voice.pieces.get(number)?.buffer)) abandonClipSound(voice);
+        }
+        break;
+      }
+      if (clip === "ready" && (readyToStart(base) || elapsed >= START_WAIT_MS)) break;
       await pause(10);
       if (mine !== run) return "replaced";
+      if (context.state !== "running") { stop("blocked"); tick(); return "blocked"; }
     }
     origin = context.currentTime + SOUND_LEAD * 2;
     latest = base;
@@ -678,6 +844,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     const oldSurfaces = [...surfaces.values()], oldVoices = [...voices.values()];
     if (wasPlaying) origin = contextTimeAt(now);
     plan = next;
+    backdropGraphics = (next.graphics ?? []).filter(graphic => graphic.backgroundEffect?.enabled);
     segments = previewSegments(next);
     sounds = previewSounds(next, quietGainDb);
     base = latest = Math.min(place.seconds, duration());
@@ -702,6 +869,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
       const same = sounds.find(item => !voices.has(item) && item.key === voice.item.key && item.end > base && covers(voice, item));
       voices.set(same ?? voice.item, voice);
       if (!same) continue;
+      useVerifiedSoundClock(same, voice.file, fps(next));
       const aligned = same.gain === voice.item.gain && [...voice.nodes].every(([number, entry]) => {
         const starts = same.start + number * PIECE_SECONDS - voice.zero, end = Math.min(starts + entry.node.buffer.duration, same.end, limit());
         return Math.abs(contextTimeAt(starts) - entry.zeroAt) < 0.002 && Math.abs(contextTimeAt(end) - entry.endsAt) < 0.002;

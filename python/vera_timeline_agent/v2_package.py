@@ -121,6 +121,12 @@ from vera_timeline_agent.still_credit import (
     render_credit,
 )
 from vera_timeline_agent.studio_graphics_runtime import ATLAS
+from vera_timeline_agent.table_native import (
+    TABLE_MINIMUM_FRAMES,
+    TABLE_TEMPLATE_REVISION,
+    TableNativeError,
+    validate_table_snapshot,
+)
 from vera_timeline_agent.text_plus_template import (
     TemplateValidationError,
     validate_text_plus_template,
@@ -175,6 +181,10 @@ _TEMPORARY_PRESENTER_EVENT_MESSAGE = (
     "Temporary presenter still requires manual replacement when an accepted "
     "presenter source is available."
 )
+
+
+INTRO_PICTURE_KEY = "intro-picture"
+INTRO_ANIMATION_KEY = "intro-animation"
 
 
 class V2PackageError(RuntimeError):
@@ -357,13 +367,20 @@ class _CompilerJSONEncoder(json.JSONEncoder):
 # Page positions sit between pixels, and saved fades last part of a second.
 _PDF_DECIMALS = frozenset({"x", "y", "width", "height"})
 _YOUTUBE_DECIMALS = _PDF_DECIMALS | {"textRight", "fadeInSeconds", "fadeOutSeconds"}
+# The Intro's picture is placed in shares of its frame.
+_INTRO_DECIMALS = frozenset({"x", "y", "centerX", "centerY", "size", "photoBoost"})
+_TABLE_DECIMALS = frozenset({"tableTextSize", "columnWidths"})
 _DECIMALS = {
+    "introOutro": _INTRO_DECIMALS,
+    "introBubble": _INTRO_DECIMALS,
     "ordinaryPdfDeliveries": _PDF_DECIMALS,
     "ordinaryPdfComposite": _PDF_DECIMALS,
     "youtubePresentation": _YOUTUBE_DECIMALS,
     "articlePresentation": _PDF_DECIMALS | {"fadeInSeconds", "fadeOutSeconds"},
     "youtubePages": _YOUTUBE_DECIMALS,
     "youtubePageComposite": _YOUTUBE_DECIMALS,
+    "backgroundEffect": frozenset({"blur", "darken"}),
+    "table": _TABLE_DECIMALS,
 }
 _NO_DECIMALS: frozenset[str] = frozenset()
 
@@ -379,7 +396,12 @@ def _compiler_json_values(
             for name, nested in value.items()
         }
     if isinstance(value, list):
-        return [_compiler_json_values(nested, decimals=decimals) for nested in value]
+        # Table widths are a numeric array, unlike the scalar page coordinates.
+        item_key = key if key == "columnWidths" and key in decimals else None
+        return [
+            _compiler_json_values(nested, key=item_key, decimals=decimals)
+            for nested in value
+        ]
     if isinstance(value, float):
         if key in {"fullGainDb", "gainDb"} and value == -0.1:
             return value
@@ -387,8 +409,8 @@ def _compiler_json_values(
             value
         )
         presenter_crop_coordinate = key in {"centerX", "centerY"} and 0 <= value <= 1
-        page_decimal = key in decimals and math.isfinite(value)
-        if image_motion_decimal or presenter_crop_coordinate or page_decimal:
+        schema_decimal = key in decimals and math.isfinite(value)
+        if image_motion_decimal or presenter_crop_coordinate or schema_decimal:
             # JS canonicalJson writes integral 1.0 as 1.
             return int(value) if value.is_integer() and abs(value) < 1e21 else value
         if not math.isfinite(value) or not value.is_integer() or abs(value) > _MAX_SAFE:
@@ -1004,6 +1026,7 @@ def _check_still_background(
 def _validate_manifest_semantics(
     document: JsonObject, dependencies: JsonObject, manifest: JsonObject
 ) -> None:
+    _validate_intro_outro(document, dependencies, manifest)
     # Reconstruct the motion resolution independently of the compiler output.
     # A self-consistent manifest/report hash alone must not authorize dropping
     # an explicit None override or substituting an unrequested native zoom.
@@ -1247,7 +1270,7 @@ def _validate_manifest_semantics(
         and block["payload"]["pictureKind"] == "wall_of_text"
     }
     authored_quotes = {
-        (block["id"], overlay["id"]): overlay["quoteBox"]
+        (block["id"], overlay["id"]): overlay
         for block in document["activeDraft"]["blocks"]
         if block.get("type") == "narration" and block.get("state") == "active"
         for overlay in block.get("overlayEvents", [])
@@ -1256,7 +1279,8 @@ def _validate_manifest_semantics(
     # Independently check the frozen metadata even if a ready report was supplied.
     # Receipt authority and installed bytes are rechecked by the host/native path.
     quote_bindings = dependencies.get("quoteBoxTemplateBindings", [])
-    for quote in authored_quotes.values():
+    for overlay in authored_quotes.values():
+        quote = overlay["quoteBox"]
         revision = quote.get("templateProjectRevisionId")
         if revision is None:
             if (
@@ -1284,6 +1308,18 @@ def _validate_manifest_semantics(
         for overlay in block.get("overlayEvents", [])
         if "lowerThird" in overlay
     }
+    authored_tables = {
+        (block["id"], overlay["id"]): overlay["table"]
+        for block in document["activeDraft"]["blocks"]
+        if block.get("type") == "narration" and block.get("state") == "active"
+        for overlay in block.get("overlayEvents", [])
+        if "table" in overlay
+    }
+    if (
+        authored_tables
+        and dependencies.get("tableTemplateRevision") != TABLE_TEMPLATE_REVISION
+    ):
+        raise _error("Table has no exact frozen EV24 revision")
     music_matches: dict[str, tuple[str, str]] = {}
     for block in document["activeDraft"]["blocks"]:
         if block["type"] != "visual_only":
@@ -1344,13 +1380,14 @@ def _validate_manifest_semantics(
             "overlay_visual",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
         }:
             if track_id not in roles.get("overlayTrackIds", []) or role != "overlay":
                 raise _error(
                     f"overlay event {event_id} is outside a configured overlay track"
                 )
-            if event_kind in {"quote_box", "lower_third"} and (
+            if event_kind in {"quote_box", "lower_third", "table"} and (
                 event_track["index"] != 4
                 or any(
                     event.get(key) is not None
@@ -1366,12 +1403,20 @@ def _validate_manifest_semantics(
                 raise _error(f"{event_kind} {event_id} must be a generated V4 graphic")
             if event_kind == "quote_box":
                 owner = event["provenance"]
-                quote = authored_quotes.pop(
+                overlay = authored_quotes.pop(
                     (owner["blockId"], owner["overlayEventId"]), None
                 )
-                if quote is None or quote != event.get("quoteBox"):
+                if overlay is None or overlay["quoteBox"] != event.get("quoteBox"):
                     raise _error(
                         f"quote box {event_id} differs from its authored overlay"
+                    )
+                effect = overlay.get("backgroundEffect") or {}
+                if (effect if effect.get("enabled") else None) != event.get(
+                    "backgroundEffect"
+                ):
+                    raise _error(
+                        f"quote box {event_id} background differs "
+                        "from its authored overlay"
                     )
             if event_kind == "lower_third":
                 owner = event["provenance"]
@@ -1389,6 +1434,22 @@ def _validate_manifest_semantics(
                         title, badge_asset_id=title["values"]["badgeOverrideAssetId"]
                     )
                 except StudioGraphicError as error:
+                    raise _error(str(error)) from error
+            if event_kind == "table":
+                owner = event["provenance"]
+                table = authored_tables.pop(
+                    (owner["blockId"], owner["overlayEventId"]), None
+                )
+                if table is None or table != event.get("table"):
+                    raise _error(f"Table {event_id} differs from its authored overlay")
+                if record_end - record_start < TABLE_MINIMUM_FRAMES:
+                    raise _error(
+                        f"Table {event_id} requires at least "
+                        f"{TABLE_MINIMUM_FRAMES} frames"
+                    )
+                try:
+                    validate_table_snapshot(table)
+                except TableNativeError as error:
                     raise _error(str(error)) from error
         elif event_kind == "placeholder":
             allowed = {
@@ -1488,6 +1549,7 @@ def _validate_manifest_semantics(
                 "placeholder",
                 "quote_box",
                 "lower_third",
+                "table",
                 "still_credit",
                 "wall_of_text",
             }
@@ -1827,6 +1889,8 @@ def _validate_manifest_semantics(
     if expected_credits:
         raise _error("an authored visible still credit is absent from the build")
 
+    if authored_tables:
+        raise _error("an authored Table is absent from the build")
     if authored_lower_thirds:
         raise _error("an authored lower third is absent from the build")
     if authored_walls:
@@ -2003,6 +2067,7 @@ def _word_pin_frame(
     dependencies: JsonObject,
     rows: list[tuple[str, str | None, int, int]],
     rate: Fraction,
+    narration_ends: Mapping[str, int] | None = None,
 ) -> int:
     if point["kind"] == "frame":
         return _safe_frame(point["frame"], "timeline pin")
@@ -2049,7 +2114,8 @@ def _word_pin_frame(
     if time is None:
         raise _error("timeline pin lacks evidence for the selected word edge")
     frame = row[2] + math.ceil(_fraction(time, "pinned word time") * rate)
-    if not row[2] <= frame <= row[3]:
+    narration_end = narration_ends.get(block_id, row[3]) if narration_ends else row[3]
+    if not row[2] <= frame <= narration_end:
         raise _error("word pin falls outside its narration row")
     return frame
 
@@ -2195,6 +2261,16 @@ def _validate_music_event(
     # Recover anchor positions from the ordinary program events and frozen inputs.
     timing = span.get("timing")
     rows: list[tuple[str, str | None, int, int]] = []
+    prepared = dependencies.get("introOutro") or {}
+    outro = next(
+        (item for item in prepared.get("items", []) if item["kind"] == "outro"), None
+    )
+    minimum = (
+        _safe_frame(prepared["outroMinimumFrames"], "Outro duration", positive=True)
+        if "outroMinimumFrames" in prepared
+        else 0
+    )
+    narration_ends: dict[str, int] = {}
     section: str | None = None
     for block in document["activeDraft"]["blocks"]:
         if block["type"] == "section":
@@ -2225,14 +2301,29 @@ def _validate_music_event(
         ranges = [
             _range(other["recordRange"], "music row timing") for other in possible
         ]
-        rows.append(
-            (
-                block["id"],
-                section,
-                min(pair[0] for pair in ranges),
-                max(pair[1] for pair in ranges),
-            )
-        )
+        row_start = min(pair[0] for pair in ranges)
+        row_end = max(pair[1] for pair in ranges)
+        if (
+            outro is not None
+            and block["id"] == outro["rowId"]
+            and block["type"] == "narration"
+            and minimum > row_end - row_start
+        ):
+            extended_end = row_start + minimum
+            picture_ranges = [
+                _range(other["recordRange"], "Outro picture timing")
+                for other in manifest["events"]
+                if other["kind"] == "primary_visual"
+                and other["trackRole"] == "primary_root"
+                and other["provenance"].get("blockId") == block["id"]
+            ]
+            if picture_ranges != [(row_start, extended_end)]:
+                raise _error("Outro picture differs from its signed row timing")
+            # Absolute and row-edge pins may use the picture tail. Word pins
+            # must still fall within the spoken interval.
+            narration_ends[block["id"]] = row_end
+            row_end = extended_end
+        rows.append((block["id"], section, row_start, row_end))
     record_start, record_end = _range(event["recordRange"], "music recordRange")
     source_start, source_end = _range(event["sourceRange"], "music sourceRange")
     samples = _safe_frame(binding["durationSamples"], "music samples", positive=True)
@@ -2325,7 +2416,9 @@ def _validate_music_event(
     )
     if timing is not None:
         fixed = {
-            key: _word_pin_frame(value, document, dependencies, rows, rate)
+            key: _word_pin_frame(
+                value, document, dependencies, rows, rate, narration_ends
+            )
             if key in {"timelineIn", "timelineOut"}
             else _safe_frame(value, "music source trim")
             for key, value in timing.items()
@@ -2600,6 +2693,22 @@ def _validate_report_semantics(
             "build report event results do not cover the exact manifest event set"
         )
     diagnostics = cast(list[JsonObject], report.get("diagnostics"))
+    expected_table_warnings = sorted(
+        event["provenance"]["overlayEventId"]
+        for event in events.values()
+        if event["kind"] == "table" and "highlightWord" in event["table"]["values"]
+    )
+    table_warnings = [
+        diagnostic
+        for diagnostic in diagnostics
+        if diagnostic["code"] == "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
+    ]
+    if sorted(
+        diagnostic["entity"]["id"] for diagnostic in table_warnings
+    ) != expected_table_warnings or any(
+        diagnostic["severity"] != "warning" for diagnostic in table_warnings
+    ):
+        raise _error("Table highlight words must carry exactly one unapplied warning")
     warned_speech = [
         diagnostic["entity"]["id"]
         for diagnostic in diagnostics
@@ -3557,6 +3666,45 @@ def _wall_countdown_paths(
     return files
 
 
+def intro_picture_path(manifest: Mapping[str, Any], suffix: str) -> str | None:
+    """The bubble picture's package path, and with another suffix its animation's.
+
+    Resolve reads digits in a picture's name as a sequence, so there are none.
+    """
+    for event in manifest["events"]:
+        if "introBubble" in event:
+            stem = native_image_motion.native_still_stem(event["eventId"])
+            return f"{MEDIA_DIRECTORY}/Intro/{stem}{suffix.lower()}"
+    return None
+
+
+def _validate_intro_outro(
+    document: JsonObject, dependencies: JsonObject, manifest: JsonObject
+) -> None:
+    """The bubble a Build makes is the saved Intro's, on its own first shot."""
+    prepared = dependencies.get("introOutro") or {}
+    saved = {item["kind"]: item for item in document.get("introOutro", [])}
+    for item in prepared.get("items", []):
+        own = saved.get(item["kind"], {})
+        if (own.get("rowId"), own.get("version")) != (item["rowId"], item["version"]):
+            raise _error("prepared Intro or Outro differs from the saved script")
+    bubble = prepared.get("bubble")
+    placed = [event for event in manifest["events"] if "introBubble" in event]
+    if bubble is None:
+        if placed:
+            raise _error("Intro bubble has no prepared picture")
+        return
+    if (
+        len(placed) != 1
+        or placed[0]["introBubble"] != bubble
+        or placed[0]["kind"] != "primary_visual"
+        or placed[0]["provenance"].get("blockId") != bubble["blockId"]
+        or saved.get("intro", {}).get("picture", {}).get("contentHash")
+        != bubble["pictureHash"]
+    ):
+        raise _error("Intro bubble differs from the saved Intro")
+
+
 def _wall_title_template() -> _InputArtifact:
     try:
         template = validate_text_plus_template()
@@ -3888,6 +4036,18 @@ def _media_artifacts(
     ).items():
         expected_hashes[key] = (digest, "Countdown", "countdown")
         fixed_paths[key] = relative
+    bubble = (dependencies.get("introOutro") or {}).get("bubble")
+    if bubble is not None:
+        for key, digest in (
+            (INTRO_PICTURE_KEY, bubble["pictureHash"]),
+            (INTRO_ANIMATION_KEY, bubble["animationHash"]),
+        ):
+            supplied = media_paths.get(key)
+            packaged = supplied and intro_picture_path(manifest, supplied.suffix)
+            if not packaged:
+                raise _error("the Intro's picture or animation is missing")
+            expected_hashes[key] = (digest, "Intro", "intro")
+            fixed_paths[key] = packaged
     page_events = [event for event in events.values() if is_page_event(event)]
     for event in page_events:
         expected_hashes[page_key(event)] = (page_digest(event), "Page", "page")
@@ -3975,7 +4135,11 @@ def _media_artifacts(
             if suffix.lower() != ".wav":
                 raise _error(f"music source {identity} must be a PCM WAV")
             try:
-                samples = inspect_music(source_path, expected_hash)
+                samples = inspect_music(
+                    source_path,
+                    expected_hash,
+                    stereo=sources[identity]["musicAudio"]["channels"] == 2,
+                )
             except BuildJobError as error:
                 raise _error(f"music source {identity}: {error}") from error
             if samples != sources[identity]["musicAudio"]["durationSamples"]:
@@ -4001,7 +4165,7 @@ def _media_artifacts(
         composition = _page_composition_artifact(event, prepared, manifest["timeline"])
         artifacts[composition.key] = composition
     for event in events.values():
-        if event["kind"] in {"quote_box", "lower_third"}:
+        if event["kind"] in {"quote_box", "lower_third", "table"}:
             carrier = _fusion_title_carrier(event["eventId"], manifest["timeline"])
             artifacts[carrier.key] = carrier
         elif event["kind"] == "still_credit":
@@ -4305,6 +4469,7 @@ def _delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
         }:
@@ -4464,6 +4629,7 @@ def _delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "narration",
@@ -4606,6 +4772,7 @@ def _validate_delivery_view(
             "placeholder",
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "source_audio",
@@ -4633,7 +4800,8 @@ def _validate_delivery_view(
     quote_ids = {
         event["eventId"]
         for event in manifest["events"]
-        if event["kind"] in {"quote_box", "lower_third", "still_credit", "wall_of_text"}
+        if event["kind"]
+        in {"quote_box", "lower_third", "table", "still_credit", "wall_of_text"}
     }
     pdf_artifacts = {
         cast(str, event["eventId"]): _pdf_artifact(event)
@@ -4792,7 +4960,7 @@ def _validate_delivery_view(
                 )
             artifact_map[credit.key] = credit
             continue
-        if event["kind"] in {"quote_box", "lower_third"}:
+        if event["kind"] in {"quote_box", "lower_third", "table"}:
             carrier = _fusion_title_carrier(event_id, manifest["timeline"])
             source = sources[event_id]
             if (
@@ -4980,6 +5148,7 @@ def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
         ("row_audio", "audio", "A", max(7, highest_sound)),
         ("quote_box", "video", "V", 4),
         ("lower_third", "video", "V", 4),
+        ("table", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -5129,6 +5298,11 @@ def _native_motion_for_event(
                 frame_rate=(
                     cast(int, timeline["frameRate"]["numerator"]),
                     cast(int, timeline["frameRate"]["denominator"]),
+                ),
+                quote_background=any(
+                    graphic["kind"] == "quote_box"
+                    and graphic.get("backgroundEffect", {}).get("enabled")
+                    for graphic in manifest["events"]
                 ),
             )
         qualified = native_image_motion.admit_motion(
@@ -6802,6 +6976,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         if event["kind"] in {
             "quote_box",
             "lower_third",
+            "table",
             "still_credit",
             "wall_of_text",
             "placeholder",
@@ -6901,6 +7076,19 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         expected_inventory.update(
             badge.path.relative_to(project_root).as_posix() for badge in badges.values()
         )
+    bubble = (dependencies.get("introOutro") or {}).get("bubble")
+    if bubble is not None:
+        pictures = {
+            path
+            for path in files_hashes
+            if path == intro_picture_path(manifest, PurePosixPath(path).suffix)
+        }
+        if len(pictures) != 2 or {files_hashes[path] for path in pictures} != {
+            bubble["pictureHash"],
+            bubble["animationHash"],
+        }:
+            raise _error("the packaged Intro picture or animation differs")
+        expected_inventory.update(pictures)
     expected_inventory.update(packaged_article)
     expected_inventory.update(packaged_pdf.values())
     expected_inventory.update(pdf_fills)
@@ -6952,7 +7140,9 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             for music_file in (original_music_file, delivery):
                 try:
                     samples = inspect_music(
-                        music_file, source["musicAudio"]["source"]["contentHash"]
+                        music_file,
+                        source["musicAudio"]["source"]["contentHash"],
+                        stereo=source["musicAudio"]["channels"] == 2,
                     )
                 except BuildJobError as error:
                     raise _error(f"music package {source_id}: {error}") from error

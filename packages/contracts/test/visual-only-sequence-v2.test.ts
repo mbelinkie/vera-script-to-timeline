@@ -288,8 +288,8 @@ describe("#585 visuals-only ordered cards", () => {
     }
   });
 
-  it("#746 refuses full-audio clips while retaining the exact trim of muted clips", () => {
-    for (const audioPolicy of ["full", "mute"] as const) {
+  it("#2569 mutes Full when moved onto narration and preserves Quiet, trim and Undo", () => {
+    for (const audioPolicy of ["full", "mute", "quiet"] as const) {
       const { document } = sequence();
       const row = document.activeDraft.blocks[0] as VisualOnlyBlockV2;
       const clip = row.additionalVisuals![0];
@@ -300,16 +300,13 @@ describe("#585 visuals-only ordered cards", () => {
       const result = session.apply({ kind: "move_wordless_visual", sourceRowId: row.id,
         destinationRowId: target.id, payloadId: clip.payload.payloadId, destinationSlotId: id(74640),
         expectedDestinationSequenceVersion: 1 });
-      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(audioPolicy === "mute");
-      if (audioPolicy === "full") {
-        expect(result.diagnostics.map(d => d.code)).toContain("WORDLESS_TIMING_UNSUPPORTED");
-        expect(result.document).toEqual(document);
-        expect(session.undoDepth).toBe(0);
-      } else {
-        expect(result.document.activeDraft.blocks[1]).toMatchObject({ unattachedVisuals: [{
-          payload: { ...clip.payload, sourceUsage: { sourceInFrame: 10 }, selectedSourceRange: { startFrame: 10, durationFrames: 50 } },
-        }] });
-      }
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document.activeDraft.blocks[1]).toMatchObject({ unattachedVisuals: [{
+        payload: { ...clip.payload, audioPolicy: audioPolicy === "full" ? "mute" : audioPolicy,
+          sourceUsage: { sourceInFrame: 10 }, selectedSourceRange: { startFrame: 10, durationFrames: 50 } },
+      }] });
+      expect(session.undo().document.activeDraft.blocks).toEqual(document.activeDraft.blocks);
+      expect(session.redo().ok).toBe(true);
     }
   });
 

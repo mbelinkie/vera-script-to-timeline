@@ -94,8 +94,17 @@ class BoundaryBefore3(TypedDict):
     controllingSlotId: EntityId
 
 
-class SourceUsage(TypedDict):
+class SourceUsage1(TypedDict):
     sourceInFrame: NonNegativeSafeInteger
+    sourceOutFrame: NotRequired[Any]
+
+
+class SourceUsage2(TypedDict):
+    sourceInFrame: NotRequired[Any]
+    sourceOutFrame: PositiveSafeInteger
+
+
+type SourceUsage = SourceUsage1 | SourceUsage2
 
 
 class MediaReferenceSource(TypedDict):
@@ -478,6 +487,12 @@ class ItalicSpan(TypedDict):
     end: NonNegativeSafeInteger
 
 
+class GraphicBackgroundEffectV2(TypedDict):
+    enabled: bool
+    blur: float
+    darken: float
+
+
 class ResolveClipV2(TypedDict):
     trackKind: Literal["audio", "video"]
     trackIndex: int
@@ -549,19 +564,19 @@ class PresenterShortlistedTakeV2(TypedDict):
     id: EntityId
 
 
+PresenterRemovedReadingV2 = TypedDict(
+    "PresenterRemovedReadingV2",
+    {
+        "readingId": EntityId,
+        "from": NonNegativeSafeInteger,
+        "to": NonNegativeSafeInteger,
+    },
+)
+
+
 class Place(TypedDict):
     afterTokenId: EntityId | None
     beforeTokenId: EntityId | None
-
-
-class PresenterRemovedSentenceV2(TypedDict):
-    id: EntityId
-    text: str | None
-    wordMarks: PresenterWordMarksV2
-    place: Place
-    readings: list[PresenterReadingChoiceV2]
-    pickups: NotRequired[list[PresenterPickupV2]]
-    cuts: NotRequired[list[PresenterCutV2]]
 
 
 class PlacementDuration(TypedDict):
@@ -1033,6 +1048,22 @@ class ResolveCutV2(TypedDict):
     fulfilsRequest: NotRequired[bool]
 
 
+class PresenterRemovedRecordingV2(TypedDict):
+    tokenIds: list[EntityId]
+    readings: list[PresenterRemovedReadingV2]
+
+
+class PresenterRemovedSentenceV2(TypedDict):
+    id: EntityId
+    text: str | None
+    wordMarks: PresenterWordMarksV2
+    place: Place
+    readings: list[PresenterReadingChoiceV2]
+    recordedEvidence: NotRequired[PresenterRemovedRecordingV2]
+    pickups: NotRequired[list[PresenterPickupV2]]
+    cuts: NotRequired[list[PresenterCutV2]]
+
+
 class StashOriginV2(TypedDict):
     kind: Literal["note", "clip", "row"]
     parentRowId: EntityId | None
@@ -1259,6 +1290,7 @@ class StashResearchQuoteV2(TypedDict):
     noteRowId: EntityId | None
     kind: Literal["quote"]
     quote: StashResearchQuoteSnapshotV2
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
     originalQuoteCue: NotRequired[OriginalVisualCueV2]
     background: StashResearchQuoteBackgroundV2
 
@@ -1363,6 +1395,7 @@ class OverlayEventV2(TypedDict):
     quoteBox: NotRequired[QuoteBoxV2]
     lowerThird: NotRequired[LowerThirdV2]
     table: NotRequired[TableV2]
+    backgroundEffect: NotRequired[GraphicBackgroundEffectV2]
     version: EntityVersion
 
 
@@ -1405,6 +1438,7 @@ class VisualOnlyBlockV2(TypedDict):
     orderKey: str
     payload: StandaloneVisualPayloadV2
     visualOnlyTiming: VisualOnlyTimingV2
+    researchGapAudioDefaultPending: NotRequired[Literal[True]]
     additionalVisuals: NotRequired[list[VisualOnlyAdditionalV2]]
     clearedNarration: NotRequired[ClearedNarration]
     stashChecklist: NotRequired[StashChecklistV2]

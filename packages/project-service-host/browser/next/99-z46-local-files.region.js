@@ -1,4 +1,4 @@
-import { shouldMountLibrary } from "./sidebar-navigation.js";
+import { shouldMountLibrary, sidebarPanel } from "./sidebar-navigation.js";
 import { localFileStore, releaseLocalFiles } from "./z46-local-files-store.js";
 import { mountLocalFiles } from "./z46-local-files.js";
 import { localVideoId } from "./z31-footage-model.js";
@@ -13,7 +13,8 @@ export default {
     const saved = ctx.savedProject;
     if (ctx.isolated || saved.headerContext?.mode !== "local") return;
     if (!(writer(saved) && shouldMountLibrary(ctx))) {
-      if (saved.localFiles || !saved.head.document.activeDraft.blocks.some(row => row.type === "visual_only" &&
+      const rows = [...saved.head.document.activeDraft.blocks, ...(saved.head.document.stash ?? []).flatMap(bundle => bundle.rows)];
+      if ((saved.localFiles && sidebarPanel(ctx.params) !== "stash") || !rows.some(row => row.type === "visual_only" &&
         [row, ...(row.additionalVisuals ?? [])].some(localVideoId))) return;
     }
     try {

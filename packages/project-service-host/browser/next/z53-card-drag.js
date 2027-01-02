@@ -1,8 +1,10 @@
 import { captureMoveRow, captureNarratedCard, captureWordlessCard, captureLibraryCard,
   captureWordDrop, resolveUnattachedDrop, planCardMove, captureReplacement } from "./z53-card-drag-model.js";
+import { libraryWords, libraryWordsStale } from "./z41-library-selection.js";
+import { proseRange, readSelection } from "./z51-selection-toolbar.js";
 
 const cardSelector = "[data-next-card-slot][data-next-card-payload]";
-const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag],[data-flabpop],[data-flabs],[data-z33-quote-editor]";
+const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag],[data-flabpop],[data-flabs],[data-z33-quote-editor],.z32-still-credit";
 const within = (r, x, y, margin = 0) =>
   x >= r.left - margin && x <= r.right + margin && y >= r.top - margin && y <= r.bottom + margin;
 const rect = node => node.getBoundingClientRect();
@@ -20,6 +22,18 @@ function cardBasis(doc, card) {
 }
 
 function selectedWords(document, root, doc) {
+  const held = libraryWords(document, doc);
+  if (held) {
+    const { target } = held;
+    const prose = root.querySelector("[data-prose=" + JSON.stringify(target.row.rowId) + "]");
+    const range = prose && proseRange(prose, target.range);
+    if (!range) return null;
+    const rendered = readSelection(root, { rangeCount: 1, isCollapsed: false, getRangeAt: () => range });
+    if (rendered?.target?.text !== target.range.text) return null;
+    const boxes = [...range.getClientRects()].filter(box => box.width > 0 && box.height > 0);
+    return boxes.length ? { target, boxes, prose, retained: true } : null;
+  }
+  if (libraryWordsStale(document, doc)) return null;
   const selection = document.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0);
@@ -111,6 +125,14 @@ export function mountCardDrag(frame, saved, edits) {
     if (!live()) return null;
     doc = current();
     drag.source = drag.capture() || drag.source;
+    if (drag.selection?.retained) {
+      const before = drag.selection.target.range;
+      const latest = selectedWords(document, root, doc);
+      const after = latest?.target.range;
+      // A redraw can move the highlight. A changed range must not retarget the drag.
+      drag.selection = latest?.retained && after.rowId === before.rowId &&
+        after.startTokenId === before.startTokenId && after.endTokenId === before.endTokenId ? latest : null;
+    }
     if (drag.library && drag.selection?.prose.isConnected) {
       const over = drag.selection.boxes.some(box => within(box, x, y, 4)) &&
         root.contains(document.elementFromPoint(x, y));

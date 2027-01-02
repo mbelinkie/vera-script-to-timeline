@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { URL } from "node:url";
-import { addMenu, cardMenu, menuAction, mountVisualMenus, placeMenu, selectionMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
+import { addMenu, cardMenu, menuAction, mountVisualMenus, placeMenu, selectionMenu, standaloneSoundItems, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { captureSelection, resolveSelection, selectionHeading, selectionAction, selectionTypeAvailable, rowAddAction } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { captureMoveRow, captureNarratedCard } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
@@ -678,8 +678,8 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0]; }
     closest(selector) {
-      if (selector === "[data-menu-pop] [role=menuitem]") {
-        const item = this.closest("[role=menuitem]");
+      if (selector.startsWith("[data-menu-pop] [role=")) {
+        const item = this.closest(selector.slice("[data-menu-pop] ".length));
         return item?.parent?.closest("[data-menu-pop]") ? item : null;
       }
       return this.matches(selector) ? this : this.parent?.closest(selector) ?? null;
@@ -718,7 +718,7 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false, o
     return button;
   });
   const edits = { writable: true, savedDocument, save: "saved",
-    state: () => ({ document: edits.savedDocument, writable: edits.writable, save: edits.save }),
+    state: () => ({ document: edits.savedDocument, writable: edits.writable, save: edits.save, revision: edits.revision, digest: edits.digest }),
     leave() {}, settled: async () => {}, holdBlurRefresh: () => {
       holds++;
       holdEvents.push("hold");
@@ -1265,4 +1265,112 @@ test("typing in the row since it was drawn leaves its card and + Visual working,
   f.listeners.get("click")({ target: choice, detail: 1 });
   await Promise.resolve();
   assert.equal(f.frame.children.length, 1, "its box opens");
+});
+
+const soundPin = { researchProjectId: "rp", clipId: "c", clipVersion: 1 };
+const soundRow = (policy = "mute") => ({
+  id: "sound-row", version: 4, type: "visual_only", state: "active",
+  payload: { kind: "visual", pictureKind: "clip", payloadId: "sound-payload",
+    source: { kind: "media_reference", mediaReferenceId: "media" }, audioPolicy: policy },
+  researchClip: soundPin,
+  frameBinding: { clipId: "c", clipVersion: 1, mediaReferenceId: "media", loggedStartFrame: 0, loggedEndFrame: 20 },
+  visualOnlyTiming: { selectedSourceRange: { startFrame: 0, durationFrames: 20 } },
+});
+const soundDoc = (policy = "mute") => ({ id: "doc", projectId: "project", activeDraft: { id: "draft", blocks: [soundRow(policy)] } });
+test("#2570 sound choices reflect saved Full/No/Quiet, preserving disabled reasons and existing actions", () => {
+  for (const policy of ["full", "mute", "quiet"]) {
+    const visual = visualOf(soundDoc(policy), "sound-row", "sound-row");
+    const sound = { ...visual.sound, fullRefusal: null };
+    const choices = standaloneSoundItems(sound);
+    assert.deepEqual(choices.map(c => [c.label, c.radio, c.checked, c.action]), [
+      ["Full sound", true, policy === "full", "sound:full"], ["No sound", true, policy === "mute", "sound:mute"],
+    ]);
+    assert.deepEqual(cardMenu({ ...visual, sound, trim: true }).items.filter(c => c.radio), choices);
+    const grouped = cardMenu({ ...visual, sound, trim: true, stashBasis: {} }).items;
+    assert.deepEqual(grouped.filter(c => ["trim", "sound:full", "sound:mute", "stash"].includes(c.action))
+      .map(c => [c.action, !!c.separatorBefore]), [["trim", false], ["sound:full", true], ["sound:mute", false], ["stash", true]]);
+    for (const refusal of ["This clip has no audio.", "Remove the transition first.", "Verified clip audio is unavailable."]) {
+      const disabled = { ...sound, fullRefusal: refusal };
+      const full = cardMenu({ ...visual, sound: disabled }).items.find(c => c.radio);
+      assert.equal(full.action, null);
+      assert.equal(full.meta, refusal);
+      assert.equal(full.checked, policy === "full");
+      assert.equal(menuAction("sound:full", { visual: { ...visual, sound: disabled } }), null);
+    }
+    for (const desired of ["full", "mute"]) {
+      const picked = menuAction("sound:" + desired, { visual: { ...visual, sound } });
+      if (desired === policy) assert.equal(picked, null);
+      else assert.deepEqual(picked.command, { kind: "set_visual_only_clip_audio_policy", rowId: "sound-row",
+        payloadId: "sound-payload", expectedRowVersion: 4, expectedPolicy: policy, policy: desired });
+    }
+    for (const other of [{ placement: "placed" }, { kind: "still" }]) {
+      assert.ok(!cardMenu({ ...visual, sound, ...other }).items.some(c => c.radio));
+    }
+  }
+});
+
+test("#2570 mounted sound radios verify exact saved audio, close no-op and return focus; stale read cannot enable Full", async t => {
+  const oldCSS = globalThis.CSS;
+  globalThis.CSS = { escape: value => value };
+  t.after(() => { globalThis.CSS = oldCSS; });
+  const f = mountMenuFixture(soundDoc(), [{ rowId: "sound-row", id: "sound-row", marker: "data-z31-unwired" }]);
+  t.after(f.owner);
+  f.edits.revision = 3;
+  f.edits.digest = "digest";
+  let resolve, signal;
+  f.edits.standaloneSoundEvidence = (row, abortSignal) => {
+    assert.equal(row.payload.payloadId, "sound-payload");
+    signal = abortSignal;
+    return new Promise(done => { resolve = done; });
+  };
+  const click = target => f.listeners.get("click")({ target, detail: 0 });
+  const radios = () => f.frame.children[0].querySelectorAll("[role=menuitemradio]");
+  const tick = () => new Promise(done => setImmediate(done));
+  click(f.buttons[0]);
+  await tick();
+  let [full, mute] = radios();
+  assert.equal(full.getAttribute("aria-disabled"), "true");
+  assert.match(full.textContent, /Checking clip audio/);
+  assert.equal(mute.getAttribute("aria-checked"), "true");
+  assert.equal(f.frame.children[0].querySelectorAll("[role=separator]").length, 2);
+  mute.focus();
+  f.listeners.get("keydown")({ key: "ArrowUp", target: mute, preventDefault() {} });
+  assert.equal(f.active, full);
+  resolve({ audio: "silent", revision: 3, digest: "digest" });
+  await tick();
+  [full, mute] = radios();
+  assert.equal(f.active, full);
+  assert.match(full.textContent, /This clip has no audio\./);
+  assert.equal(full.getAttribute("aria-disabled"), "true");
+  click(full);
+  assert.equal(f.calls.length, 0);
+  click(mute);
+  await tick();
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.active, f.buttons[0]);
+  assert.equal(f.calls.length, 0);
+  assert.equal(signal.aborted, true);
+
+  click(f.buttons[0]);
+  await tick();
+  resolve({ audio: "audible", revision: 3, digest: "digest" });
+  await tick();
+  [full] = radios();
+  assert.equal(full.getAttribute("data-z51-action"), "sound:full");
+  assert.equal(full.getAttribute("aria-disabled"), null);
+  click(full);
+  await tick();
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0][1], { kind: "set_visual_only_clip_audio_policy", rowId: "sound-row",
+    payloadId: "sound-payload", expectedRowVersion: 4, expectedPolicy: "mute", policy: "full" });
+  assert.equal(f.active, f.buttons[0]);
+  click(f.buttons[0]);
+  await tick();
+  f.edits.revision++;
+  resolve({ audio: "audible", revision: 3, digest: "digest" });
+  await tick();
+  assert.equal(radios()[0].getAttribute("aria-disabled"), "true");
+  f.listeners.get("keydown")({ key: "Escape", target: radios()[0], preventDefault() {}, stopPropagation() {} });
+  assert.equal(f.active, f.buttons[0]);
+  assert.equal(f.frame.children.length, 0);
 });

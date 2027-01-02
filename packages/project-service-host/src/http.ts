@@ -49,9 +49,10 @@ export function presenterAnalysisProject(method: string | undefined, target: str
     undefined;
 }
 
-/** Only exact authoring save and upload targets can exceed the default. */
+/** Only exact authoring document and upload targets can exceed the default. */
 function requestBodyLimit(method: string | undefined, target: string): number {
-  if ((method === "POST" && target === "/authoring/command") ||
+  // Clip placement sends the same full script document as other editor commands.
+  if ((method === "POST" && (target === "/authoring/command" || target === "/authoring/research-insert")) ||
       (method === "PUT" && /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document$/u.test(target))) {
     return MAX_SCRIPT_SAVE_BODY_BYTES;
   }
@@ -288,7 +289,15 @@ export async function listenQaHttp(
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;
   server.maxHeadersCount = 48;
-  server.on("clientError", (_error, socket) => {
+  server.on("clientError", (error, socket) => {
+    if ("code" in error && error.code === "ERR_HTTP_REQUEST_TIMEOUT") {
+      // A late request can arrive while the timeout response is being flushed.
+      socket.pause();
+      if (socket.writable) {
+        socket.end("HTTP/1.1 408 Request Timeout\r\nConnection: close\r\nContent-Length: 0\r\n\r\n", () => { socket.destroy(); });
+      } else socket.destroy();
+      return;
+    }
     if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   });
   server.on("upgrade", (request, socket, head) => {

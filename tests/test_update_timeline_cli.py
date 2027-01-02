@@ -963,6 +963,27 @@ def test_update_says_when_an_accepted_narration_trim_was_left_out(
     assert "Narration trim not used: row row-2: It plays in full." in case.said
 
 
+def test_update_says_when_a_table_highlight_word_is_not_applied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP)
+    message = "The Table highlight word is not applied yet."
+    prepare = case.prepare
+
+    def prepare_with_report(options: cli.UpdateOptions, timings: Any) -> Any:
+        current = prepare(options, timings)
+        # Two Tables give the same report message; it is said once.
+        diagnostic = {"code": "TABLE_HIGHLIGHT_WORD_UNAPPLIED", "message": message}
+        (options.output / "build-report.json").write_text(
+            json.dumps({"diagnostics": [diagnostic, diagnostic]})
+        )
+        return current
+
+    monkeypatch.setattr(case, "prepare", prepare_with_report)
+    case.run(None)
+    assert case.said.count(message) == 1
+
+
 def test_same_length_swap_updates_one_row_and_keeps_the_rest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1666,7 +1687,7 @@ def test_row_left_out_stays_out_of_sync_and_keeps_the_earlier_baseline(
         ("21.1.1", 10, True),
         ("21.1.2", 3, False),
         ("21.2.0", 6, True),
-        ("21.2.1", 7, False),
+        ("21.2.1", 6, False),
     ],
 )
 def test_update_studio_admission_before_any_timeline_read(
@@ -1692,8 +1713,45 @@ def test_update_studio_admission_before_any_timeline_read(
     assert str(refused.value) == (
         "unsupported connected Resolve edition or build. "
         f"Found Resolve Studio {version} build {build}. "
-        "VERA accepts Resolve Studio 21.1.1 build 10, 21.2.0 build 6."
+        "VERA accepts Resolve Studio 21.1.1 build 10, 21.2.0 build 6, 21.2.1 build 7."
     )
+
+
+def test_studio_2121_can_grow_one_row_in_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=(21, 2, 1, 7))
+    report = case.run("safe")
+    assert report["status"] == "updated"
+    assert report["baselineComplete"]
+    assert (case.clip("row-2").duration, case.clip("row-3").start) == (14, 24)
+    assert len(case.project.timelines) == 2
+    assert case.resolve.reopens == 1
+
+
+def test_studio_2121_refuses_an_update_that_does_not_lengthen_a_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, SWAP, version=(21, 2, 1, 7))
+    with pytest.raises(NeedsAction, match="can lengthen one existing row at a time"):
+        case.run(["2"])
+    assert len(case.project.timelines) == 1
+    assert case.resolve.reopens == 0
+
+
+def test_studio_2121_refuses_an_update_with_a_hand_added_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case = Case(tmp_path, monkeypatch, LONGER, version=(21, 2, 1, 7))
+    dissolve = Item("dissolve", 18, 4, None)
+    dissolve.timeline = case.timeline
+    case.timeline.tracks["video", 1].append(dissolve)
+    with pytest.raises(
+        NeedsAction, match="has not been checked with Resolve transitions"
+    ):
+        case.run("safe")
+    assert len(case.project.timelines) == 1
+    assert case.resolve.reopens == 0
 
 
 def test_non_picture_change_is_refused() -> None:

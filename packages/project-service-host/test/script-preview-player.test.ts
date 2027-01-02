@@ -1,6 +1,8 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { buildPreviewPlanV2, type PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
-import { previewSegments, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
+import { effectiveSettings } from "@vera/project-documents";
+import { paintPreviewArticleAt, pictureZoomAt, previewSegments, previewSoundEnd, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
+import { presentationPreviewPlan } from "../src/preview-authoring.js";
 import { generateScript } from "./preview-player-fixture.js";
 
 const script = generateScript(75), { plan } = script;
@@ -19,6 +21,26 @@ it("turns every moment of the plan into one picture, with a named card for anyth
   const main = plan.pictures.find(picture => picture.name === "Clip 2")!;
   const [before, after] = segments.filter(segment => segment.picture === main);
   expect(after!.inPoint! + after!.offset!).toBeCloseTo(36 / rate + after!.start - before!.start, 6);
+});
+
+it("zooms a still evenly in Resolve's own scale from its first frame to its last, and holds one without a zoom", () => {
+  const still = plan.pictures.find(picture => picture.name === "Photo 0")!;
+  const picture = { ...still, startFrame: 100, endFrame: 201, zoom: { start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .6, focusY: .4, scale: 1.2 } } };
+  expect(pictureZoomAt(picture, 100)!.scale).toBeCloseTo(1.05, 9);
+  expect(pictureZoomAt(picture, 200)).toEqual({ focusX: expect.closeTo(.6, 9) as number, focusY: expect.closeTo(.4, 9) as number, scale: expect.closeTo(1.2, 9) as number });
+  expect(1 / pictureZoomAt(picture, 150)!.scale).toBeCloseTo((1 / 1.05 + 1 / 1.2) / 2, 9);
+  expect(pictureZoomAt(picture, 90)!.scale).toBeCloseTo(1.05, 9);
+  expect(pictureZoomAt(picture, 250)!.scale).toBeCloseTo(1.2, 9);
+  expect(pictureZoomAt({ ...picture, endFrame: 101 }, 100)).toEqual(picture.zoom.start);
+  expect(pictureZoomAt(still, 100)).toBeNull();
+});
+
+it("uses the saved project zoom in the presentation preview plan", async () => {
+  const motion = { mode: "native_dynamic_zoom" as const, start: { focusX: .5, focusY: .5, scale: 1.05 }, end: { focusX: .58, focusY: .56, scale: 1.2 }, easing: "linear" as const };
+  const photo = (result: PreviewPlanV2) => result.pictures.find(picture => picture.name === "Photo 0")!;
+  const effective = effectiveSettings(null);
+  expect(photo(await presentationPreviewPlan(script.document, { imageMotionDefault: motion }, effective)).zoom).toEqual({ start: motion.start, end: motion.end });
+  expect(photo(await presentationPreviewPlan(script.document, { imageMotionDefault: { mode: "none" } }, effective)).zoom).toBeUndefined();
 });
 
 it("keeps one picture up across a row boundary, and names a clip that has run out", () => {
@@ -76,4 +98,70 @@ it("reads PCM WAV files and declines the rest", () => {
   }
   expect(readWavHead(file(8, 1, [0]))).toBeNull();
   expect(readWavHead(new ArrayBuffer(100))).toBeNull();
+});
+
+it("schedules one full-gain standalone source sound between narration rows, without duplication", () => {
+  const block = script.document.activeDraft.blocks.find(row => row.type === "visual_only")!;
+  const row = plan.rows.find(item => item.rowId === block.id)!;
+  const sounds = previewSounds(plan).filter(item => item.sound.kind === "clip" && item.sound.rowId === row.rowId);
+  expect(sounds).toHaveLength(1);
+  expect(sounds[0]).toMatchObject({ gain: 1, start: row.startFrame / rate, end: row.endFrame / rate });
+  expect(sounds[0]!.inPoint).toBeCloseTo(48 / rate, 6);
+  expect(previewSegments(plan).filter(item => item.picture?.rowId === row.rowId && item.kind === "video")).toHaveLength(1);
+});
+
+it("paints a saved article on the displayed programme frame, with the same easing and fades on every seek", () => {
+  const still = plan.pictures.find(picture => picture.name === "Photo 0")!;
+  const picture: PreviewPlanV2["pictures"][number] = { ...still, startFrame: 100, endFrame: 200,
+    article: { pin: { captureId: "capture", captureVersion: "revision", rasterDigest: "sha256:" + "a".repeat(64) },
+      raster: { width: 1280, height: 4800 }, recordRange: { startFrame: 100, endFrame: 200 }, frameRate: { numerator: 25, denominator: 1 },
+      input: { page: { width: 1280, height: 4800 }, use: { startSeconds: 0, endSeconds: 4 },
+        frames: [{ id: "wide", crop: { x: 0, y: 0, width: 1280 }, outgoing: "ease", hold: { startSeconds: 0, endSeconds: 1 } },
+          { id: "tight", crop: { x: 100, y: 400, width: 640 }, outgoing: "ease", hold: { startSeconds: 3, endSeconds: 4 } }],
+        groups: [{ id: "highlight", boxes: [{ id: "box", x: 100, y: 400, width: 120, height: 30 }], onSeconds: 1, offSeconds: 3, fadeInSeconds: .3, fadeOutSeconds: .3 }] } } };
+  const drawImage = vi.fn(), fillRect = vi.fn(), rect = vi.fn();
+  const ctx = { canvas: { width: 960, height: 540 }, drawImage, fillRect, rect, save: vi.fn(), restore: vi.fn(), beginPath: vi.fn(), clip: vi.fn() } as unknown as CanvasRenderingContext2D;
+  const image = { naturalWidth: 1280, naturalHeight: 4800 } as HTMLImageElement;
+  expect(paintPreviewArticleAt(ctx, image, picture, 100)).toBe(true);
+  expect(drawImage).toHaveBeenLastCalledWith(image, -0, -0, 960, 3600);
+  expect(rect).not.toHaveBeenCalled();
+  expect(paintPreviewArticleAt(ctx, image, picture, 150)).toBe(true);
+  expect(drawImage).toHaveBeenLastCalledWith(image, -50, -200, 1280, 4800);
+  expect(rect).toHaveBeenCalledTimes(1);
+  const midpoint = drawImage.mock.lastCall;
+  expect(paintPreviewArticleAt(ctx, image, picture, 190)).toBe(true);
+  expect(drawImage).toHaveBeenLastCalledWith(image, -150, -600, 1920, 7200);
+  expect(rect).toHaveBeenCalledTimes(1);
+  expect(paintPreviewArticleAt(ctx, image, picture, 150)).toBe(true);
+  expect(drawImage.mock.lastCall).toEqual(midpoint);
+  expect(paintPreviewArticleAt(ctx, image, picture, 200)).toBe(false);
+  expect(paintPreviewArticleAt(ctx, { naturalWidth: 640, naturalHeight: 2400 } as HTMLImageElement, picture, 150)).toBe(false);
+});
+
+it("uses exact source seconds for a 96-frame 24fps Full clip on a 23.976 timeline", () => {
+  const item = plan.sounds.find(sound => sound.kind === "clip" && sound.level === "full")!;
+  if (item.kind !== "clip") throw Error("Expected clip");
+  const picture = plan.pictures.find(p => p.id === item.pictureId)!;
+  const next = { ...plan, frameRate: { numerator: 24000, denominator: 1001 },
+    pictures: [{ ...picture, startFrame: 0, endFrame: 96, clip: { sourceInFrame: 0, sourceOutFrame: 96, frameRate: { numerator: 24, denominator: 1 } } }],
+    sounds: [{ ...item, startFrame: 0, endFrame: 96 }] };
+  const [sound] = previewSounds(next);
+  expect(sound).toMatchObject({ start: 0, end: 4, inPoint: 0 });
+  expect(previewSounds({ ...next, pictures: [{ ...next.pictures[0]!, clip: { sourceInFrame: 48, sourceOutFrame: 96, frameRate: { numerator: 24, denominator: 1 } } }] })[0])
+    .toMatchObject({ start: 0, end: 2, inPoint: 2 });
+});
+
+it("uses the verified source clock rather than the rounded 4167ms receipt for 100 frames", () => {
+  const sound = plan.sounds.find(item => item.kind === "clip" && item.level === "full")!;
+  if (sound.kind !== "clip") throw Error("Expected clip");
+  const rate = 24000 / 1001;
+  const picture = { ...plan.pictures.find(item => item.id === sound.pictureId)!,
+    clip: { sourceInFrame: 0, sourceOutFrame: 100, frameRate: { numerator: 100000, denominator: 4167 } } };
+  const range = { ...sound, startFrame: 0, endFrame: 100 };
+  expect(previewSoundEnd(range, picture, rate) * 48000).toBeCloseTo(200016, 5);
+  expect(previewSoundEnd(range, picture, rate, { numerator: 24, denominator: 1 }) * 48000).toBeCloseTo(200000, 5);
+  // The verified clock cannot extend beyond the planned cut, or change the picture boundary.
+  expect(previewSoundEnd({ ...range, endFrame: 80 }, picture, rate, { numerator: 24, denominator: 1 })).toBe(80 / rate);
+  expect(previewSoundEnd(range, { ...picture, clip: { ...picture.clip, sourceInFrame: 20 } }, rate,
+    { numerator: 24, denominator: 1 }) * 48000).toBeCloseTo(160000, 5);
 });

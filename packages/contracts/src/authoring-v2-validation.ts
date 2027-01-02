@@ -1,4 +1,4 @@
-import { PRESENTER_CHOICE_FIELDS } from "./presenter-choices.js";
+import { PRESENTER_CHOICE_FIELDS, presenterWordMarkV2 } from "./presenter-choices.js";
 import type { ErrorObject } from "ajv/dist/2020.js";
 import { validateStructure } from "./authoring-v2-structure.js";
 import type {
@@ -30,7 +30,7 @@ import { inspectStageDirectionsV2, spokenTokensV2 } from "./authoring-v2-stage-d
 import { ev24TableProblems } from "./ev24-table.js";
 import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
-import { isPlainResearchClipV2, type ResearchClipRecordV2 } from "./research-plain-clip.js";
+import { isPlainResearchClipV2, transcriptResearchClipV2, type ResearchClipRecordV2 } from "./research-plain-clip.js";
 import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { youtubePresentationStaticProblemsV2 } from "./authoring-v2-youtube-presentation.js";
@@ -157,6 +157,22 @@ function validateDocumentV2(
     blockId: string,
     claims?: Pick<VisualOnlyBlockV2, "frameBinding"> & { selectedSourceRange?: unknown; sourceUsage?: unknown },
   ): void => {
+    const narrated = "sourceUsage" in payload ? payload as NarratedVisualPayloadV2 : undefined;
+    if (narrated?.sourceUsage?.sourceOutFrame !== undefined) {
+      const { frameBinding, selectedSourceRange, sourceUsage } = narrated;
+      const snapshot = transcriptResearchClipV2(researchClip);
+      if (payload.pictureKind !== "clip" || payload.source.kind !== "media_reference" ||
+          !snapshot || !frameBinding || !selectedSourceRange ||
+          frameBinding.clipId !== snapshot.clipId || frameBinding.clipVersion !== snapshot.clipVersion ||
+          frameBinding.mediaReferenceId !== payload.source.mediaReferenceId ||
+          selectedSourceRange.startFrame !== frameBinding.loggedStartFrame ||
+          selectedSourceRange.startFrame + selectedSourceRange.durationFrames !== sourceUsage.sourceOutFrame ||
+          sourceUsage.sourceOutFrame <= frameBinding.loggedStartFrame ||
+          sourceUsage.sourceOutFrame > frameBinding.loggedEndFrame) {
+        diagnostics.push({ code: "RESEARCH_CLIP_INVALID", message: "A pinned out point needs its exact verified logged start and exclusive out frame.",
+          jsonPath: path, blockId, entityId: payload.payloadId });
+      }
+    }
     if (isPlainResearchClipV2(researchClip)) {
       // Every placement passes through here, including waiting and overlay visuals.
       const owned = claims ?? payload as NarratedVisualPayloadV2;
@@ -856,6 +872,14 @@ function validatePresenterChoices(row: NarrationBlockV2, path: string, diagnosti
       jsonPath: `${path}/presenterReadings`, blockId: row.id, entityId: id,
     });
   }
+  for (const entry of row.presenterRemoved ?? []) {
+    const evidence = entry.recordedEvidence;
+    if (evidence && (evidence.tokenIds.map(presenterWordMarkV2).join("") !== entry.wordMarks ||
+        evidence.readings.some(({ from, to }) => from > to))) diagnostics.push({
+      code: "PRESENTER_CHOICES_INVALID", message: "Removed recording evidence must match the original word marks and reading ranges.",
+      jsonPath: `${path}/presenterRemoved`, blockId: row.id, entityId: entry.id,
+    });
+  }
   for (const field of PRESENTER_CHOICE_FIELDS) {
     const seen = new Set<string>();
     row[field]?.forEach(({ id }, index) => {
@@ -1182,7 +1206,7 @@ function validateSequence(
     const next = roots[rootPosition + 1];
     const validClip = root.payload.kind === "visual" &&
       root.payload.pictureKind === "clip" &&
-      root.payload.sourceUsage !== null;
+      root.payload.sourceUsage?.sourceInFrame !== undefined;
     if (!validClip || children.length > 0 || !next || next.payload.kind !== "visual" || next.payload.pictureKind !== "clip") {
       diagnostics.push({
         code: "COMPLETE_CLIP_SHAPE_INVALID",

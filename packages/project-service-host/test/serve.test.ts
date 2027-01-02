@@ -177,7 +177,7 @@ it("#2226 card Stash transfer and return preserve the exact payload, trim and ne
   const slot = source.primaryVisualSequence!.slots[0]!;
   if (slot.kind !== "content" || slot.payload.kind !== "visual" || slot.payload.pictureKind !== "clip") throw new Error("missing clip");
   slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-  slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+  slot.payload.sourceUsage = { sourceInFrame: 0 };
   slot.payload.displayName = "This occurrence";
   const revision = document.rowEditRevision ?? 0;
   const command = { kind: "stash_visual", rowId: source.id, slotId: slot.id, bundleId: randomUUID(),
@@ -648,7 +648,7 @@ describe("browser Sorting trial HTTP boundary", () => {
       slot.kind === "content" && slot.payload.kind === "visual");
     if (movedSlotInHead?.kind !== "content" || movedSlotInHead.payload.kind !== "visual") throw new Error("fixture has no transferable visual");
     movedSlotInHead.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-    movedSlotInHead.payload.sourceUsage = { ...movedSlotInHead.payload.sourceUsage, sourceInFrame: 0 };
+    movedSlotInHead.payload.sourceUsage = { sourceInFrame: 0 };
     const trimmed = checkedDocument(f.head.document, f.head.projectId);
     f.head.document = trimmed.document;
     f.head.digest = trimmed.digest;
@@ -693,7 +693,7 @@ describe("browser Sorting trial HTTP boundary", () => {
     const slot = row.primaryVisualSequence.slots.find(item => item.kind === "content" && item.payload.kind === "visual");
     if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("fixture visual missing");
     slot.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-    slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: 0 };
+    slot.payload.sourceUsage = { sourceInFrame: 0 };
     const stashRowId = randomUUID(), bundleId = randomUUID(), destinationSlotId = randomUUID();
     const stashed = applyRowEditV2(f.head.document, f.head.document.rowEditRevision ?? 0, {
       kind: "stash_visual", rowId: row.id, slotId: slot.id, bundleId, stashRowId,
@@ -768,7 +768,7 @@ describe("browser Sorting trial HTTP boundary", () => {
       slot.kind === "content" && slot.payload.kind === "visual");
     if (clip?.kind !== "content" || clip.payload.kind !== "visual") throw new Error("fixture has no clip");
     clip.payload.selectedSourceRange = { startFrame: 0, durationFrames: 1 };
-    clip.payload.sourceUsage = { ...clip.payload.sourceUsage, sourceInFrame: 0 };
+    clip.payload.sourceUsage = { sourceInFrame: 0 };
     const trimmed = applyRowEditV2(f.head.document, f.head.document.rowEditRevision ?? 0, {
       kind: "stash_visual", rowId: source.id, slotId: clip.id, bundleId: randomUUID(),
       stashRowId: randomUUID(), sectionId: null, parentRowId: null, afterRowId: null,
@@ -1890,7 +1890,9 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   const projects = vi.fn<(request: Request) => Promise<Response>>((request) =>
     Promise.resolve(new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/quote-template-options`
       ? Response.json({ projectId: TIMELINE_PROJECT, settings: null, choices: [] })
-      : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+      : new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/settings`
+        ? Response.json({ settings: null })
+        : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
   const readSavedHead = vi.fn<(request: Request) => Promise<Response>>(() =>
     Promise.resolve(Response.json({ error: "unexpected_saved_head" }, { status: 500 })));
   // Keep the shared fake for tests that replace methods during a request.
@@ -3167,6 +3169,7 @@ describe("protected Research quote placement", () => {
     const forgedItem = forged.stashResearchItems![0]!;
     if (forgedItem.kind !== "quote") throw new Error("Expected quote");
     delete forgedItem.originalQuoteCue;
+    delete forgedItem.backgroundEffect;
     expect((await send({ ...common, document: forged, action: "place", placement })).status).toBe(409);
     const response = await send(reviewRequest);
     expect(response.status).toBe(200);
@@ -3259,6 +3262,7 @@ describe("protected Research quote placement", () => {
     h.projects.mockResolvedValueOnce(Response.json({ revision: 2 }));
     expect((await h.read(settingsRoute, { method: "PUT", body: { settings } })).status).toBe(200);
     h.projects.mockResolvedValueOnce(Response.json(options));
+    h.projects.mockResolvedValueOnce(Response.json({ settings: { schemaVersion: "authoring-project-settings/v2", graphicBackgroundAppearance: { blur: .025, darken: .6 } } }));
     const response = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
     expect(response.status).toBe(200);
     const result = await response.json() as CommandResult;
@@ -3267,6 +3271,7 @@ describe("protected Research quote placement", () => {
     expect(row.overlayEvents[0]!.quoteBox).toMatchObject({
       templateRevision: choice.settingSha256, templateProjectRevisionId: choice.projectRevisionId,
     });
+    expect(row.overlayEvents[0]!.backgroundEffect).toEqual({ enabled: true, blur: .025, darken: .6 });
     h.projects.mockResolvedValueOnce(Response.json({ ...options, choices: [] }));
     const refused = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
     expect(refused.status).toBe(409);
@@ -3888,6 +3893,42 @@ process.stdin.on("end", () => {
       "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`,
     ]);
     expect(h.projects).not.toHaveBeenCalled();
+  });
+
+  it("#2476/#2569 preserves the verified audio default for a pretrimmed Draft gap, not a browser claim", async () => {
+    const root = await mkdtemp(join(tmpdir(), "vera-trimmed-gap-audio-"));
+    try {
+      const worker = join(root, "worker");
+      const mediaReferenceId = researchId(990888);
+      const hash = "sha256:" + "a".repeat(64);
+      const f = insertionFixture();
+      const original = structuredClone(f.document);
+      for (const mode of ["audible", "silent", "missing", "wrong owner", "wrong probe"] as const) {
+        await writeFile(worker, `#!/usr/bin/env node
+const { pin, rowId, payloadId } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const mode = ${JSON.stringify(mode)}, hash = ${JSON.stringify(hash)};
+const binding = { clipId: pin.clipId, clipVersion: pin.clipVersion, mediaReferenceId: ${JSON.stringify(mediaReferenceId)}, loggedStartFrame: 0, loggedEndFrame: 96 };
+const sourceFrameMap = { decodedPackageFrameCount: 96, probeHash: hash, sourceAudioStreamMappings: mode === "missing" ? undefined : mode === "silent" ? [] : [{ streamIndex: 1, sampleRate: 48000, audioHash: hash, probeHash: hash }] };
+const descriptor = { owner: { kind: "visual_only_block", blockId: mode === "wrong owner" ? payloadId : rowId }, payloadId, mediaReferenceId: binding.mediaReferenceId, sourceSnapshot: { system: "research", snapshotId: pin.clipId, version: pin.clipVersion, probeHash: mode === "wrong probe" ? "sha256:" + "b".repeat(64) : hash }, sourceFrameMap };
+console.log(JSON.stringify({ binding, sourceFrameMap, descriptor }));
+`, { mode: 0o700 });
+        const h = await researchBrowserRequests({ projectId: TIMELINE_PROJECT, cwd: root, mediaRoot: root, python: worker });
+        const body = { ...f.common, placement: f.gap, trim: { mediaReferenceId, startFrame: 12, endFrame: 72 } };
+        const post = (value: unknown) => h.read("research-insert", { method: "POST", body: value });
+        expect((await post({ ...body, gapAudio: "full" })).status).toBe(400);
+        const result = await post(body);
+        if (mode === "audible" || mode === "silent") {
+          expect(result.status, await result.clone().text()).toBe(200);
+          const placed = await result.json() as CommandResult;
+          expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+          expect(placed.document.activeDraft.blocks[1]).toMatchObject({ type: "visual_only", payload: { audioPolicy: mode === "audible" ? "full" : "mute" },
+            frameBinding: { mediaReferenceId }, visualOnlyTiming: { selectedSourceRange: { startFrame: 12, durationFrames: 60 } } });
+          expect(placed.document.activeDraft.blocks[1]).not.toHaveProperty("researchGapAudioDefaultPending");
+        } else expect(result.status, await result.clone().text()).toBe(422);
+        expect(h.projects).not.toHaveBeenCalled();
+        expect(f.document).toEqual(original);
+      }
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("inserts exact supported catalog evidence from a mixed list but refuses direct player detail and insertion", async () => {

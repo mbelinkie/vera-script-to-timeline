@@ -98,7 +98,18 @@ export type NarratedVisualPayloadV2 = {
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
     | UrlSource;
-  sourceUsage: SourceUsage | null;
+  sourceUsage:
+    | (
+        | {
+            sourceInFrame: number;
+            sourceOutFrame?: never;
+          }
+        | {
+            sourceInFrame?: never;
+            sourceOutFrame: number;
+          }
+      )
+    | null;
   audioPolicy: "mute" | "quiet";
   pagePin?: PagePlacementPinV2;
   pageCues?: PageSpotlightCueV2[];
@@ -140,6 +151,7 @@ export type OverlayEventV2 = {
   quoteBox?: QuoteBoxV2;
   lowerThird?: LowerThirdV2;
   table?: TableV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   version: number;
 };
 export type TimedPlacement = (
@@ -209,6 +221,10 @@ export type VisualOnlyBlockV2 = {
   orderKey: string;
   payload: StandaloneVisualPayloadV2;
   visualOnlyTiming: VisualOnlyTimingV2;
+  /**
+   * One-shot default for a newly inserted, still-unbound logged Research clip in its own Draft row.
+   */
+  researchGapAudioDefaultPending?: true;
   /**
    * @minItems 1
    */
@@ -573,6 +589,7 @@ export type TimelineEventV2 = {
     | "overlay_visual"
     | "quote_box"
     | "lower_third"
+    | "table"
     | "still_credit"
     | "wall_of_text"
     | "source_audio"
@@ -637,7 +654,10 @@ export type TimelineEventV2 = {
     text: string;
   };
   quoteBox?: QuoteBoxV2;
+  introBubble?: IntroBubbleV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   lowerThird?: LowerThirdV2;
+  table?: TableV2;
   /**
    * Row-local ownership of one continuous Research quote still.
    *
@@ -1399,9 +1419,6 @@ export interface UrlSource {
   kind: "url";
   url: string;
 }
-export interface SourceUsage {
-  sourceInFrame: number;
-}
 export interface PagePlacementPinV2 {
   schema: "vera.page-placement-pin.v1";
   placementId: string;
@@ -1812,6 +1829,14 @@ export interface WordInpointAnchor1 {
   quotedWord: string;
   anchorVersion: number;
 }
+/**
+ * Picture effect owned by a Quote Box or Table; absence means off.
+ */
+export interface GraphicBackgroundEffectV2 {
+  enabled: boolean;
+  blur: number;
+  darken: number;
+}
 export interface StashOriginV2 {
   kind: "note" | "clip" | "row";
   parentRowId: string | null;
@@ -2008,6 +2033,7 @@ export interface PresenterRemovedSentenceV2 {
     beforeTokenId: string | null;
   };
   readings: PresenterReadingChoiceV2[];
+  recordedEvidence?: PresenterRemovedRecordingV2;
   /**
    * @minItems 1
    */
@@ -2016,6 +2042,24 @@ export interface PresenterRemovedSentenceV2 {
    * @minItems 1
    */
   cuts?: [PresenterCutV2, ...PresenterCutV2[]];
+}
+/**
+ * Immutable catalogue provenance of a recorded sentence that was removed, not a take choice.
+ */
+export interface PresenterRemovedRecordingV2 {
+  /**
+   * @minItems 1
+   */
+  tokenIds: [string, ...string[]];
+  /**
+   * @minItems 1
+   */
+  readings: [PresenterRemovedReadingV2, ...PresenterRemovedReadingV2[]];
+}
+export interface PresenterRemovedReadingV2 {
+  readingId: string;
+  from: number;
+  to: number;
 }
 export interface DirectionBlock {
   type: "direction";
@@ -2175,6 +2219,7 @@ export interface StashResearchQuoteV2 {
   noteRowId: null | string;
   kind: "quote";
   quote: StashResearchQuoteSnapshotV2;
+  backgroundEffect?: GraphicBackgroundEffectV2;
   originalQuoteCue?: OriginalVisualCueV21;
   background: null | {
     kind: "still_image";
@@ -2569,6 +2614,41 @@ export interface CompilerDependenciesV2 {
   pageSpotlights?: PageSpotlightInputV1[];
   presenterAlignmentResolutions: PresenterAlignmentResolutionV1[];
   /**
+   * The Intro and Outro whose show files Prep Media placed in this script. One it did not prepare blocks the Build.
+   */
+  introOutro?: {
+    /**
+     * @minItems 1
+     * @maxItems 2
+     */
+    items:
+      | [
+          {
+            kind: "intro" | "outro";
+            rowId: string;
+            version: IntroOutroVersionPinV2;
+          },
+        ]
+      | [
+          {
+            kind: "intro" | "outro";
+            rowId: string;
+            version: IntroOutroVersionPinV2;
+          },
+          {
+            kind: "intro" | "outro";
+            rowId: string;
+            version: IntroOutroVersionPinV2;
+          },
+        ];
+    bubble?: IntroBubbleV2;
+    outroMinimumFrames?: number;
+    /**
+     * The show's own music, delivered as the file is.
+     */
+    musicSpanIds: string[];
+  };
+  /**
    * Frozen project countdown sequence identity. Its manifest hash binds the ordered PNGs.
    */
   wallOfTextCountdown?: {
@@ -2580,6 +2660,10 @@ export interface CompilerDependenciesV2 {
    * Frozen hash of the installed EV24 Lower Third and its verified built-in badge atlas. Null records an unavailable installation.
    */
   lowerThirdTemplateRevision?: string | null;
+  /**
+   * Frozen hash of the installed EV24 Table .setting. Null records an unavailable installation; a different readable hash records a mismatch.
+   */
+  tableTemplateRevision?: string | null;
   /**
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
@@ -2762,7 +2846,10 @@ export interface ReadyMusicBindingV2 {
   displayFilename: string;
   status: "ready";
   sampleRate: 48000;
-  channels: 1;
+  /**
+   * Mono, or the show's own stereo Intro and Outro music.
+   */
+  channels: 1 | 2;
   durationSamples: number;
 }
 export interface MissingMusicBindingV2 {
@@ -3076,6 +3163,25 @@ export interface PresenterAlignmentResolutionV1 {
   recognizedWord: {
     text: string;
   };
+}
+/**
+ * The installed title over the Intro's first shot, with the values its own controls take.
+ */
+export interface IntroBubbleV2 {
+  blockId: string;
+  title: string;
+  /**
+   * The show's own render, at its own rate.
+   */
+  animationHash: string;
+  animationRate: RationalRate;
+  animationFrames: number;
+  pictureHash: string;
+  size: number;
+  centerX: number;
+  centerY: number;
+  angle: number;
+  photoBoost: number;
 }
 export interface QuoteBoxTemplateBindingV2 {
   projectId: string;
@@ -3711,6 +3817,7 @@ export interface EventResultV2 {
     | "overlay_visual"
     | "quote_box"
     | "lower_third"
+    | "table"
     | "still_credit"
     | "wall_of_text"
     | "source_audio"
@@ -3754,6 +3861,7 @@ export interface BuildDiagnosticV2 {
     | "PRESENTER_ALIGNMENT_UNRESOLVED"
     | "TEMPORARY_PRESENTER_STILL"
     | "WALL_COUNTDOWN_NOT_SET"
+    | "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE"
     | "BOUNDARY_EVIDENCE_REQUIRED"
     | "GRAPHIC_PROVENANCE_INCOMPLETE"
     | "GRAPHIC_PROVENANCE_MISMATCH"
@@ -3774,6 +3882,10 @@ export interface BuildDiagnosticV2 {
     | "LOWER_THIRD_TOO_SHORT"
     | "LOWER_THIRD_CUSTOM_BADGE_UNAVAILABLE"
     | "TABLE_BUILD_UNAVAILABLE"
+    | "TABLE_TEMPLATE_MISSING"
+    | "TABLE_TEMPLATE_MISMATCH"
+    | "TABLE_TOO_SHORT"
+    | "TABLE_HIGHLIGHT_WORD_UNAPPLIED"
     | "INTRO_OUTRO_BUILD_UNAVAILABLE"
     | "YOUTUBE_PAGE_UNAVAILABLE"
     | "YOUTUBE_PLAYER_REVIEW_REQUIRED"
@@ -3951,6 +4063,13 @@ export interface AuthoringProjectSettingsV2 {
   highlightAppearance?: {
     dimPercent: number;
     featherPageUnits: number;
+  };
+  /**
+   * Starting amounts for newly placed quote backgrounds; blur is a share of frame height and darken is an opacity.
+   */
+  graphicBackgroundAppearance?: {
+    blur: number;
+    darken: number;
   };
   transitions?: ProjectTransitionsV2;
   renderPresets?: ProjectRenderPresetsV2;

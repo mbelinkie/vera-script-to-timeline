@@ -295,6 +295,7 @@
         "quote": {
           "$ref": "#/$defs/StashResearchQuoteSnapshotV2"
         },
+        "backgroundEffect": { "$ref": "#/$defs/GraphicBackgroundEffectV2" },
         "originalQuoteCue": {
           "description": "Historical overlay spoken-word interval, independent of its background coverage and Stash location.",
           "$ref": "#/$defs/OriginalVisualCueV2"
@@ -302,7 +303,8 @@
         "background": {
           "$ref": "#/$defs/StashResearchQuoteBackgroundV2"
         }
-      }
+      },
+      "dependentRequired": { "backgroundEffect": ["originalQuoteCue"] }
     },
     "StashResearchStillV2": {
       "type": "object",
@@ -908,16 +910,27 @@
       ]
     },
     "SourceUsage": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": [
-        "sourceInFrame"
-      ],
-      "properties": {
-        "sourceInFrame": {
-          "$ref": "#/$defs/NonNegativeSafeInteger"
+      "description": "Exactly one authored source point. The other point is derived from the structural interval.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sourceInFrame"],
+          "properties": {
+            "sourceInFrame": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+            "sourceOutFrame": false
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["sourceOutFrame"],
+          "properties": {
+            "sourceInFrame": false,
+            "sourceOutFrame": { "$ref": "#/$defs/PositiveSafeInteger" }
+          }
         }
-      }
+      ]
     },
     "SourceReference": {
       "oneOf": [
@@ -3379,6 +3392,17 @@
         }
       ]
     },
+    "GraphicBackgroundEffectV2": {
+      "type": "object",
+      "description": "Picture effect owned by a Quote Box or Table; absence means off.",
+      "additionalProperties": false,
+      "required": ["enabled", "blur", "darken"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "blur": { "type": "number", "minimum": 0, "maximum": 1 },
+        "darken": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
     "OverlayEventV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3407,11 +3431,21 @@
         "table": {
           "$ref": "#/$defs/TableV2"
         },
+        "backgroundEffect": {
+          "$ref": "#/$defs/GraphicBackgroundEffectV2"
+        },
         "version": {
           "$ref": "#/$defs/EntityVersion"
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "backgroundEffect": {} }, "required": ["backgroundEffect"] },
+          "then": { "anyOf": [
+            { "properties": { "quoteBox": {} }, "required": ["quoteBox"] },
+            { "properties": { "table": {} }, "required": ["table"] }
+          ] }
+        },
         {
           "if": {
             "anyOf": [
@@ -3586,6 +3620,26 @@
         "id": { "$ref": "#/$defs/EntityId", "description": "The take's ID in the presenter recordings catalogue." }
       }
     },
+    "PresenterRemovedRecordingV2": {
+      "description": "Immutable catalogue provenance of a recorded sentence that was removed, not a take choice.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tokenIds", "readings"],
+      "properties": {
+        "tokenIds": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/EntityId" } },
+        "readings": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterRemovedReadingV2" } }
+      }
+    },
+    "PresenterRemovedReadingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["readingId", "from", "to"],
+      "properties": {
+        "readingId": { "$ref": "#/$defs/EntityId" },
+        "from": { "$ref": "#/$defs/NonNegativeSafeInteger" },
+        "to": { "$ref": "#/$defs/NonNegativeSafeInteger" }
+      }
+    },
     "PresenterRemovedSentenceV2": {
       "type": "object",
       "additionalProperties": false,
@@ -3605,6 +3659,7 @@
           }
         },
         "readings": { "type": "array", "items": { "$ref": "#/$defs/PresenterReadingChoiceV2" } },
+        "recordedEvidence": { "$ref": "#/$defs/PresenterRemovedRecordingV2" },
         "pickups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterPickupV2" } },
         "cuts": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/PresenterCutV2" } }
       }
@@ -4264,6 +4319,10 @@
         },
         "visualOnlyTiming": {
           "$ref": "#/$defs/VisualOnlyTimingV2"
+        },
+        "researchGapAudioDefaultPending": {
+          "description": "One-shot default for a newly inserted, still-unbound logged Research clip in its own Draft row.",
+          "const": true
         },
         "additionalVisuals": {
           "type": "array",

@@ -1,8 +1,11 @@
 /** One saved row edit for an already-authorized Research quote. No fetching or UI authority lives here. */
 import { randomUUID } from "node:crypto";
+// By package name: the command-line tools read every "./*.js" import here as TypeScript, and this one really is JavaScript.
+import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
 
 import type {
   ContentSlot,
+  GraphicBackgroundEffectV2,
   NarratedVisualPayloadV2,
   NarrationBlockV2,
   QuoteBoxV2,
@@ -252,6 +255,7 @@ function addQuoteOverlay(
   startTokenId: string,
   endTokenId: string,
   nextId: () => string,
+  backgroundEffect: GraphicBackgroundEffectV2 | null,
 ): void {
   const startWord = row.tokens.find((token) => token.id === startTokenId)!;
   const endWord = row.tokens.find((token) => token.id === endTokenId)!;
@@ -294,6 +298,7 @@ function addQuoteOverlay(
       } },
     },
     quoteBox: box,
+    ...(backgroundEffect && { backgroundEffect: structuredClone(backgroundEffect) }),
   });
 }
 
@@ -348,8 +353,10 @@ export function prepareResearchQuotePlacementV2(
   background: ResearchQuoteBackgroundV2,
   request: ResearchQuotePlacementV2,
   makeId: () => string = randomUUID,
-  options: { reuseCoveredBackground?: boolean } = {},
+  options: { reuseCoveredBackground?: boolean; backgroundEffect?: GraphicBackgroundEffectV2 | null } = {},
 ): PreparedResearchQuotePlacementV2 {
+  const effect = options.backgroundEffect === undefined
+    ? { enabled: true, ...DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } : options.backgroundEffect;
   if (!request || !quote || !safeText(quote.spokenText, true) ||
       (request.destination?.kind !== "selected_words" && /[[\]]/u.test(quote.spokenText)) ||
       !UUID.test(quote.researchQuoteId ?? "") || !UUID.test(quote.researchProjectId ?? "") ||
@@ -405,7 +412,7 @@ export function prepareResearchQuotePlacementV2(
         splice.row, background, null, insertedIds[0]!, insertedIds.at(-1)!, nextId,
       );
       if (!backgroundPayloadId) return refusal("RESEARCH_QUOTE_BACKGROUND_INVALID", "Cannot attach the quote background to its new narration row.");
-      addQuoteOverlay(splice.row, quote, useId, backgroundPayloadId, insertedIds[0]!, insertedIds.at(-1)!, nextId);
+      addQuoteOverlay(splice.row, quote, useId, backgroundPayloadId, insertedIds[0]!, insertedIds.at(-1)!, nextId, effect);
       const gap: RowGapV2 = {
         sectionId: destination.sectionId,
         afterRowId: destination.afterRowId,
@@ -493,7 +500,7 @@ export function prepareResearchQuotePlacementV2(
       edited, background, continuation, startTokenId, endTokenId, nextId,
     );
     if (!backgroundPayloadId) return refusal("RESEARCH_QUOTE_BACKGROUND_INVALID", "Cannot attach the quote background to its spoken words.");
-    addQuoteOverlay(edited, quote, useId, backgroundPayloadId, startTokenId, endTokenId, nextId);
+    addQuoteOverlay(edited, quote, useId, backgroundPayloadId, startTokenId, endTokenId, nextId, effect);
 
     const command: QuoteRowCommand = { kind: "edit_row", rowId: row.id, row: edited };
     const checked = applyRowEditV2(document, request.expectedDocumentRevision, command);
@@ -511,7 +518,7 @@ export function placeResearchQuoteV2(
   background: ResearchQuoteBackgroundV2,
   request: ResearchQuotePlacementV2,
   makeId: () => string = randomUUID,
-  options: { reuseCoveredBackground?: boolean } = {},
+  options: { reuseCoveredBackground?: boolean; backgroundEffect?: GraphicBackgroundEffectV2 | null } = {},
 ): RowEditResultV2 {
   const prepared = prepareResearchQuotePlacementV2(document, quote, background, request, makeId, options);
   return prepared.ok ? { ok: true, document: prepared.document, diagnostics: [] } :

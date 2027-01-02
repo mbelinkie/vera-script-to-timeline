@@ -143,10 +143,11 @@ describe("shared Research loopback", () => {
     expect(sharedResearchSettings({ VERA_RESEARCH_URL: "http://127.0.0.1:43111" }, "/release")).toEqual({});
     const env = { VERA_STT_SHARED_RESEARCH_ORIGIN: "http://127.0.0.1:40180",
       VERA_STT_SHARED_RESEARCH_MEDIA_ROOT: "/media", VERA_STT_SHARED_RESEARCH_PYTHON: "/python",
-      VERA_STT_SHARED_RESEARCH_PREPARED_ROOT: "/prepared" };
+      VERA_STT_SHARED_RESEARCH_PREPARED_ROOT: "/prepared", VERA_STT_SHARED_RESEARCH_PREVIEW_CACHE_ROOT: "/preview-cache" };
     expect(() => sharedResearchSettings({ ...env, VERA_STT_SHARED_RESEARCH_ORIGIN: "http://127.0.0.1:40180/public" }, "/release"))
       .toThrow();
-    const { accountResearchMedia } = sharedResearchSettings(env, "/release");
+    const { accountResearchMedia, accountScriptPreview } = sharedResearchSettings(env, "/release");
+    expect(accountScriptPreview).toMatchObject({ projectId: null, mediaRoot: "/media", cacheRoot: "/preview-cache", python: "/python" });
     expect(accountResearchMedia!("one")).toMatchObject({ projectId: "one", preparedInputs: "/prepared/one" });
     expect(accountResearchMedia!("two")).toMatchObject({ projectId: "two", preparedInputs: "/prepared/two" });
     expect(accountResearchMedia!("one")).toBe(accountResearchMedia!("one"));

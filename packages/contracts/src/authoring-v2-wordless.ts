@@ -42,6 +42,8 @@ export function wordlessPlacementsV2(row: VisualOnlyBlockV2): WordlessPlacementV
 
 function setPlacements(row: VisualOnlyBlockV2, placements: WordlessPlacementV2[]): void {
   const [first, ...rest] = placements;
+  // A new gap's pending default does not belong to a rearranged/replaced placement.
+  delete row.researchGapAudioDefaultPending;
   row.payload = first!.payload;
   row.visualOnlyTiming = first!.visualOnlyTiming;
   if (first!.researchClip) row.researchClip = first!.researchClip;
@@ -117,7 +119,7 @@ export function toNarratedPlacementV2(placement: WordlessPlacementV2): Converted
   if (pictureKind === "wall_of_text" || source.kind === "wall_of_text") {
     return problem("WALL_OF_TEXT_NOT_EXCLUSIVE", "Move the entire Wall of Text row instead.");
   }
-  if (payload.audioPolicy === "full" || visualOnlyTiming.matchAudioDuration ||
+  if ((payload.audioPolicy === "full" && pictureKind !== "clip") || visualOnlyTiming.matchAudioDuration ||
       visualOnlyTiming.placementDuration || hasNondefaultAuthoredHoldV2(visualOnlyTiming)) {
     return problem("WORDLESS_TIMING_UNSUPPORTED", "Clear custom hold, matched music or full source audio before moving this picture onto narration.");
   }
@@ -135,7 +137,7 @@ export function toNarratedPlacementV2(placement: WordlessPlacementV2): Converted
     ...payload,
     pictureKind,
     source,
-    audioPolicy: payload.audioPolicy,
+    audioPolicy: payload.audioPolicy === "full" ? "mute" : payload.audioPolicy,
     sourceUsage: range ? { sourceInFrame: range.startFrame } : null,
     ...(range ? { selectedSourceRange: range } : {}),
     ...(researchClip ? { researchClip } : {}),

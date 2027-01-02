@@ -56,6 +56,8 @@ function catalog(kind: Project["kind"] = "shared",
         (["/member-controls.js", "/spellcheck-dictionary-key.js", "/spellcheck-preference.js", "/plain-research-card.js"].includes(url.pathname) ||
           /^\/next\/[\w.-]+\.(?:js|css)$/u.test(url.pathname)),
         route => route.fulfill({ path: fileURLToPath(new URL("../browser" + new URL(route.request().url()).pathname, import.meta.url)) }));
+      await page.route(url => url.origin === origin && /^\/contracts\/browser\/[\w-]+\.js$/u.test(url.pathname),
+        route => route.fulfill({ path: fileURLToPath(new URL("../.." + new URL(route.request().url()).pathname, import.meta.url)) }));
       await page.route("**/authoring/projects/**", route => route.fulfill({ json: {
         project: { projectId: project.id, title: project.name, projectVersion: project.version }, members: [],
       } }));

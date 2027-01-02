@@ -452,7 +452,7 @@ it("keeps a failed deletion until dismissed even if another account notice was f
   });
 }, 90_000);
 
-it("does not say saved when one waiting edit had no place left, and offers those words once", async () => {
+it("does not say saved when one waiting edit had no place left, and keeps those words until copied", async () => {
   await people(["zero", "one two", "three four"], async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
     leaves(b);
@@ -463,6 +463,13 @@ it("does not say saved when one waiting edit had no place left, and offers those
       await a.locator('[data-cmt-rm-item="delete"]').click();
     };
     const offered = "Input not applied; copy your pending text here: ";
+    await b.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const copyNotice = async (words: string) => {
+      await b.locator("#next-status").evaluate(strip => document.getSelection()!.selectAllChildren(strip));
+      await b.keyboard.press("Control+c");
+      await expect.poll(() => b.evaluate(() => navigator.clipboard.readText())).toBe(offered + words);
+      await expect.poll(() => heldWords(b)).toEqual([]);
+    };
     // On the page that stayed open.
     await cutOff(b);
     await typeAway(b, rows[0]!, 4, " kept");
@@ -475,6 +482,7 @@ it("does not say saved when one waiting edit had no place left, and offers those
     await expect.poll(() => savedTexts(h)).toEqual(["zero kept", "three four"]);
     await b.waitForTimeout(500);
     expect(await notice(b).count()).toBe(0);
+    await copyNotice("one two lost");
     // And on one opened again.
     await load(h, b);
     await cutOff(b);
@@ -487,11 +495,14 @@ it("does not say saved when one waiting edit had no place left, and offers those
     await expect.poll(() => status(b)).toBe(offered + "three four gone");
     expect(await notice(b).count()).toBe(0);
     expect(await savedTexts(h)).toEqual(["zero kept"]);
-    // Offered again until they have really been asked about leaving them.
+    // Neither a reload nor a keypress dismisses the words.
     await load(h, b);
     await expect.poll(() => status(b)).toBe(offered + "three four gone");
     await caret(b, rows[0]!, 9);
     await b.keyboard.press("ArrowLeft");
+    await load(h, b);
+    await expect.poll(() => status(b)).toBe(offered + "three four gone");
+    await copyNotice("three four gone");
     await load(h, b);
     await b.waitForTimeout(500);
     expect([await status(b), await notice(b).count()]).toEqual(["", 0]);
@@ -559,11 +570,25 @@ it("takes the words off a page left open when another account signs in, and save
     await expect.poll(async () => (await heldWords(b)).length).toBe(1);
     const session = h.sessions.get(h.cookies.editor!)!;
     h.sessions.delete(h.cookies.editor!);
-    await reconnect(b);
-    await expect.poll(() => status(b), { timeout: 45_000 }).toContain("Your access to this script changed");
-    expect(await texts(b)).toEqual(["one two private words more"]);
-    h.sessions.set(h.cookies.editor!, { ...session, sessionId: randomBytes(32).toString("hex"), csrfToken: randomBytes(32).toString("hex") });
-    await b.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    // The ended session's probe can still be on the wire when the writer returns.
+    let sawRefusal!: (status: number) => void;
+    let releaseRefusal!: () => void;
+    const refused = new Promise<number>(resolve => { sawRefusal = resolve; });
+    const deliverRefusal = new Promise<void>(resolve => { releaseRefusal = resolve; });
+    await b.route("**/authoring/account", async route => {
+      const response = await h.request("/authoring/account", "editor");
+      sawRefusal(response.status);
+      await deliverRefusal;
+      await route.fulfill({ status: response.status, contentType: "application/json", body: await response.text() });
+    }, { times: 1 });
+    try {
+      await reconnect(b);
+      await expect.poll(() => status(b), { timeout: 45_000 }).toContain("Your access to this script changed");
+      expect(await texts(b)).toEqual(["one two private words more"]);
+      expect(await refused).toBe(401);
+      h.sessions.set(h.cookies.editor!, { ...session, sessionId: randomBytes(32).toString("hex"), csrfToken: randomBytes(32).toString("hex") });
+      await b.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    } finally { releaseRefusal(); }
     await expect.poll(() => kind(b).catch(() => null), { timeout: 20_000 }).toBe("saved");
     await expect.poll(() => savedTexts(h)).toEqual(["one two private words more"]);
   });

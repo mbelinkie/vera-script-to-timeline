@@ -1108,6 +1108,143 @@ def test_matched_music_package_checks_visual_range(
         case.build()
 
 
+@pytest.mark.slow
+def test_short_spoken_outro_packages_music_through_the_picture_tail(
+    tmp_path: Path,
+) -> None:
+    case, event_id, source_id = _music_package_case(
+        tmp_path, scenario="editor-note-marker", recompile_ready=True
+    )
+    document = json.loads(case.document_path.read_bytes())
+    dependencies = json.loads(case.dependencies_path.read_bytes())
+    opening = document["activeDraft"]["blocks"][0]
+    ending = copy.deepcopy(opening)
+    ending.update(id=_stable_id("short-outro-row"), orderKey="z0")
+    ending["tokens"][0]["id"] = _stable_id("short-outro-word")
+    sequence = ending["primaryVisualSequence"]
+    sequence["id"] = _stable_id("short-outro-sequence")
+    slot = sequence["slots"][0]
+    slot["id"] = _stable_id("short-outro-slot")
+    slot["payload"]["payloadId"] = _stable_id("short-outro-picture")
+    document["activeDraft"]["blocks"].append(ending)
+    picture = copy.deepcopy(dependencies["occurrenceResolutions"][0])
+    picture.update(
+        payloadId=slot["payload"]["payloadId"],
+        owner={
+            "kind": "primary_slot",
+            "sequenceId": sequence["id"],
+            "slotId": slot["id"],
+        },
+    )
+    dependencies["occurrenceResolutions"].append(picture)
+
+    timing = copy.deepcopy(dependencies["narrationTimingMaps"][0])
+    timing.update(
+        blockId=ending["id"], narrationAssetId=_stable_id("short-outro-audio")
+    )
+    timing["tokens"][0]["tokenId"] = ending["tokens"][0]["id"]
+    narration = tmp_path / "outro-narration.wav"
+    with wave.open(str(narration), "wb") as writer:
+        writer.setparams((1, 2, 48_000, 0, "NONE", "not compressed"))
+        writer.writeframes(bytes(48_000 * 2))
+    timing["audioHash"] = "sha256:" + sha256(narration)
+    timing["audio"].update(
+        narrationAssetId=timing["narrationAssetId"],
+        audioHash=timing["audioHash"],
+        durationSamples=48_000,
+    )
+    dependencies["narrationTimingMaps"].append(timing)
+    case.media_paths[f"source:{timing['narrationAssetId']}"] = narration
+
+    # The real compiler gets the same frozen minimum as an Outro prepared for 96
+    # frames. Its narration is 24 frames and the first row is 96 frames.
+    version = {"id": "test-show", "name": "Test show"}
+    word = opening["tokens"][0]
+    span = document["rowAudioSpans"][0]
+    document["introOutro"] = [
+        {
+            "id": _stable_id("short-outro"),
+            "kind": "outro",
+            "rowId": ending["id"],
+            "version": version,
+            "musicStart": {
+                "blockId": opening["id"],
+                "tokenId": word["id"],
+                "quotedWord": word["value"],
+                "wordsBefore": 0,
+                "followingTokenIds": [],
+                "nextBlockId": ending["id"],
+            },
+        }
+    ]
+    dependencies["introOutro"] = {
+        "items": [{"kind": "outro", "rowId": ending["id"], "version": version}],
+        "musicSpanIds": [span["id"]],
+        "outroMinimumFrames": 96,
+    }
+    dependencies["timeline"]["durationFrames"] = 192
+    bed = case.media_paths[f"source:{source_id}"]
+    with wave.open(str(bed), "wb") as writer:
+        writer.setparams((2, 3, 48_000, 0, "NONE", "not compressed"))
+        writer.writeframes(bytes(10 * 48_000 * 6))
+    span["source"]["contentHash"] = "sha256:" + sha256(bed)
+    binding = dependencies["musicBindings"][0]
+    binding.update(source=span["source"], channels=2, durationSamples=10 * 48_000)
+    span["settings"] = {"gainDb": 0}
+    span["timing"] = {
+        "sourceOutFrame": 192,
+        "timelineIn": {
+            "kind": "word",
+            "anchor": {
+                "blockId": opening["id"],
+                "tokenId": word["id"],
+                "quotedWord": word["value"],
+                "affinity": "before",
+                "anchorVersion": opening["version"],
+            },
+        },
+        "timelineOut": {"kind": "frame", "frame": 192},
+    }
+
+    manifest = json.loads(case.manifest_path.read_bytes())
+    report = json.loads(case.report_path.read_bytes())
+    _refresh_document_closure(document, dependencies, manifest, report)
+    case.document_path.write_bytes(canonical_json_bytes(document))
+    case.dependencies_path.write_bytes(canonical_json_bytes(dependencies))
+    compiled = invoke_bridge(
+        "compile", case.document_path, case.dependencies_path
+    ).result
+    assert compiled["report"]["status"] == "ready", compiled["report"]["diagnostics"]
+    case.manifest_path.write_text(compiled["manifestJson"])
+    case.report_path.write_text(compiled["reportJson"])
+
+    built = case.build()
+    verified = verify_v2_package(built.project_root)
+    view = json.loads(
+        (
+            built.project_root
+            / BUILD_DIRECTORY
+            / verified.build_id
+            / "delivery-view.json"
+        ).read_bytes()
+    )
+    music = next(event for event in view["events"] if event["id"] == event_id)
+    outro_event_ids = {
+        event["eventId"]
+        for event in compiled["manifest"]["events"]
+        if event["provenance"].get("blockId") == ending["id"]
+    }
+    outro = {
+        event["kind"]: event["recordRange"]
+        for event in view["events"]
+        if event["id"] in outro_event_ids
+    }
+    assert outro["primary_visual"] == {"startFrame": 96, "durationFrames": 96}
+    assert outro["narration"] == {"startFrame": 96, "durationFrames": 24}
+    assert music["recordRange"] == {"startFrame": 0, "durationFrames": 192}
+    assert music["gainDb"] == 0
+
+
 @pytest.mark.parametrize("anchored", [False, True])
 def test_music_package_roundtrip_is_attested_and_preserves_pcm(
     tmp_path: Path, anchored: bool

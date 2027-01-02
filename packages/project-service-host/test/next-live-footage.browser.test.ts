@@ -2,7 +2,10 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
+import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
+import * as Y from "yjs";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ResearchReadError, type ResearchImportProvenance, type ResearchLabelAction } from "@vera/contracts/research-clip-client";
 import type { FootageReplacementRequest, ProjectQuoteTemplates } from "@vera/project-documents";
@@ -41,6 +44,14 @@ const quote = { itemId: randomUUID(), sourceId: randomUUID(), itemVersion: 3, te
   italicSpan: { start: citationText.indexOf("The Harbor"), end: citationText.indexOf("The Harbor") + "The Harbor Ledger".length },
   createdAt: "2026-11-25T16:00:00.000Z", logger: randomUUID(), topics: ["Harbor"], credit: "Synthetic quote credit",
   sourceKind: "web_page" as const };
+
+// #2476: ordinary selected-word Library placement is a single action. The
+// explicit EV24 picker tests below still open and confirm their own dialog.
+async function attachLibraryQuoteDirect(page: Page, button: Locator) {
+  await expect.poll(() => button.innerText()).toBe("Add to selected words");
+  await button.click();
+  expect(await page.locator("[data-q30dlg]").count()).toBe(0);
+}
 
 const longTranscript = "A documentary transcript about the harbor. ".repeat(12) + "Hidden lighthouse discovery.";
 let granted = true;
@@ -626,6 +637,296 @@ it("leaves the caret with the writer while a label saves, and undoes past a labe
   }, quoteText, true);
 }, 120_000);
 
+// #2476: the real Library and verified player, not the approved prototype.
+for (const edge of ["in", "out"] as const) {
+  it(`adds the selected words directly after previewing and setting ${edge} (#2476)`, async () => {
+    await footage(true, async ({ h, rows, open }) => {
+      const page = await open("owner", "&panel=library");
+      const card = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
+      const place = card.locator("[data-fplace]");
+      const documentNow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+      const before = await documentNow();
+      const row = before.activeDraft.blocks.find(block => block.id === rows[2]);
+      if (row?.type !== "narration") throw new Error("Missing target narration");
+      const [word, nextWord] = row.tokens;
+      if (!word || !nextWord) throw new Error("Missing fixture words");
+      const highlight = () => page.evaluate(() => {
+        const ranges = CSS.highlights.get("vera-library-words");
+        return [...ranges ?? []].map(range => {
+          if (!(range instanceof Range)) throw new Error("Expected a live Library highlight range");
+          return range.toString();
+        });
+      });
+      await caret(page, row.id, word.startOffset, word.endOffset);
+      await expect.poll(highlight).toEqual([word.value]);
+      await card.locator("[data-ftitle]").click();
+      const player = page.getByRole("dialog", { name: "Clip player" });
+      await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+      await expect.poll(() => player.locator(".z55-selected-words").innerText()).toBe(`Selected words: “${word.value}”`);
+      const point = edge === "in" ? 1 : 7;
+      for (let frame = 1; frame <= (edge === "in" ? point : point - 1); frame++) {
+        await player.press("ArrowRight");
+        await expect.poll(() => player.getAttribute("data-z55-frame")).toBe(String(frame));
+      }
+      await player.getByRole("button", { name: edge === "in" ? "Set in" : "Set out", exact: true }).click();
+      await expect.poll(() => player.getAttribute(`data-z55-${edge === "in" ? "start" : "end"}-frame`)).toBe(String(point));
+      await player.getByRole("button", { name: "Close the clip player" }).click();
+      await expect.poll(highlight).toEqual([word.value]);
+      await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
+      await place.click();
+      expect(await page.getByRole("dialog", { name: "Place in script" }).count()).toBe(0);
+      const attached = async () => {
+        const doc = await documentNow();
+        const target = doc.activeDraft.blocks.find(block => block.id === row.id);
+        return target?.type === "narration" ? target.primaryVisualSequence?.slots.find(slot =>
+          slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.researchClip?.clipId === researchCandidate().id) : undefined;
+      };
+      await expect.poll(attached, { timeout: 20_000 }).toBeDefined();
+      const slot = await attached();
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Missing inserted visual");
+      const { payload } = slot;
+      const after = await documentNow();
+      const projected = projectPrimarySequenceV2(after).rows.find(entry => entry.blockId === row.id);
+      expect(projected?.brackets.find(bracket => bracket.slotId === slot.id)).toMatchObject({
+        startTokenIndex: 0, endTokenIndexExclusive: 1, startTokenId: word.id, lastTokenId: word.id,
+      });
+      const plan = buildPreviewPlanV2({ document: after, frameRate: { numerator: 24, denominator: 1 },
+        wordsPerMinute: 150, visualOnlyStillDurationMs: 4000 });
+      const previewRow = plan.rows.find(entry => entry.rowId === row.id);
+      const selected = previewRow?.words.find(entry => entry.tokenId === word.id);
+      const following = previewRow?.words.find(entry => entry.tokenId === nextWord.id);
+      if (!selected || !following) throw new Error("Missing preview word times");
+      const picture = plan.pictures.find(entry => entry.payloadId === payload.payloadId);
+      expect(picture).toMatchObject({ startFrame: selected.startFrame, endFrame: following.startFrame });
+      expect(payload.frameBinding).toMatchObject({ loggedStartFrame: 0, loggedEndFrame: 8 });
+      if (edge === "in") {
+        expect(payload.sourceUsage).toEqual({ sourceInFrame: point });
+        expect(payload.selectedSourceRange).toEqual({ startFrame: point, durationFrames: 8 - point });
+        expect(picture?.clip?.sourceInFrame).toBe(point);
+      } else {
+        expect(payload.sourceUsage).toEqual({ sourceOutFrame: point });
+        expect(payload.selectedSourceRange).toEqual({ startFrame: 0, durationFrames: point });
+        expect(picture?.clip?.sourceOutFrame).toBe(point);
+      }
+      await expect.poll(highlight).toEqual([word.value]);
+      await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
+      await page.locator("[data-undo]").click();
+      await expect.poll(attached, { timeout: 20_000 }).toBeUndefined();
+      // Undo restores the entire script, not its historical collaboration stamp.
+      // The collaboration service stamps a fresh sequence, vector and canonical
+      // digest when materializing an edit, including an Undo.
+      const scriptContent = (document: ScriptDocumentV2) => Object.fromEntries(Object.entries(document).filter(([field]) =>
+        !["liveHeadSequence", "liveStateVector", "liveContentHash"].includes(field)));
+      const assertRevisionAdvance = (prior: ScriptDocumentV2, next: ScriptDocumentV2) => {
+        expect(next.liveHeadSequence).toBeGreaterThan(prior.liveHeadSequence);
+        expect(Number.isSafeInteger(next.liveHeadSequence)).toBe(true);
+        const vector = Y.decodeStateVector(Buffer.from(next.liveStateVector, "base64"));
+        const previous = prior.liveStateVector ? Y.decodeStateVector(Buffer.from(prior.liveStateVector, "base64")) : new Map<number, number>();
+        expect(vector.size).toBeGreaterThan(0);
+        for (const [client, clock] of previous) expect(vector.get(client) ?? 0).toBeGreaterThanOrEqual(clock);
+        // A CRDT delete can advance the acknowledged sequence without adding
+        // a new struct, so its state-vector clocks must not regress, but need
+        // not strictly increase. The vector must be a valid canonical encoding.
+        expect(Buffer.from(next.liveStateVector, "base64").toString("base64")).toBe(next.liveStateVector);
+        const { liveContentHash, ...stamped } = next;
+        expect(liveContentHash).toBe(sha256CanonicalJson(stamped));
+        expect(liveContentHash).not.toBe(prior.liveContentHash);
+      };
+      await expect.poll(async () => scriptContent(await documentNow())).toEqual(scriptContent(before));
+      const undone = await documentNow();
+      // rowEditRevision belongs to the locally edited document, not the
+      // collaboration clock. Undo restores it along with the other content.
+      expect(after.rowEditRevision).toBe((before.rowEditRevision ?? 0) + 1);
+      expect(undone.rowEditRevision).toBe(before.rowEditRevision);
+      assertRevisionAdvance(before, after);
+      assertRevisionAdvance(after, undone);
+      await expect.poll(highlight).toEqual([word.value]);
+    });
+  }, 120_000);
+}
+
+it("keeps verified standalone sound and the personal trim in a new Draft gap (#2476/#2569)", async () => {
+  await footage(true, async ({ h, open }) => {
+    const page = await open("owner", "&panel=library");
+    const card = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
+    const place = card.locator("[data-fplace]");
+    const documentNow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const before = await documentNow();
+    await card.locator("[data-ftitle]").click();
+    const player = page.getByRole("dialog", { name: "Clip player" });
+    await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+    await player.press("ArrowRight");
+    await expect.poll(() => player.getAttribute("data-z55-frame")).toBe("1");
+    await player.getByRole("button", { name: "Set in", exact: true }).click();
+    await expect.poll(() => player.getAttribute("data-z55-start-frame")).toBe("1");
+    await player.getByRole("button", { name: "Close the clip player" }).click();
+    await expect.poll(() => place.innerText()).toBe("Place in script…");
+    await place.click();
+    const dialog = page.getByRole("dialog", { name: "Place in script" });
+    await dialog.getByRole("radio", { name: /^After / }).first().check();
+    await dialog.locator("[data-placego]").click();
+    const inserted = async () => (await documentNow()).activeDraft.blocks.find(row => !before.activeDraft.blocks.some(old => old.id === row.id));
+    await expect.poll(inserted, { timeout: 20_000 }).toMatchObject({ type: "visual_only",
+      payload: { audioPolicy: "full", pictureKind: "clip" }, frameBinding: { loggedStartFrame: 0, loggedEndFrame: 8 },
+      visualOnlyTiming: { selectedSourceRange: { startFrame: 1, durationFrames: 7 } } });
+    expect(await inserted()).not.toHaveProperty("researchGapAudioDefaultPending");
+    const after = await documentNow();
+    expect(after.activeDraft.blocks[1]?.id).toBe((await inserted())?.id);
+    expect(after.activeDraft.blocks.filter(row => before.activeDraft.blocks.some(old => old.id === row.id)).map(row => row.id))
+      .toEqual(before.activeDraft.blocks.map(row => row.id));
+  });
+}, 120_000);
+
+it("warns before placing too-short footage without moving any Library controls (#2476)", async () => {
+  const passage = "The entire passage is far longer than this logged clip even at the fastest available reading pace in the project.";
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const card = page.locator(`[data-z41-card="${researchCandidate().id}"]`);
+    const place = card.locator("[data-fplace]");
+    const geometry = () => page.locator("#next-side-panel :is([data-z41-card], [data-z42-card], button, input, select)")
+      .evaluateAll(nodes => nodes.map(node => { const r = node.getBoundingClientRect(); return [r.x, r.y, r.width, r.height]; }));
+    expect(await place.isVisible()).toBe(true);
+    await expect.poll(() => place.innerText()).toBe("Place in script…");
+    await expect.poll(() => card.locator("[data-fpill]").innerText()).toBe("Used once");
+    expect(await place.evaluate(node => { const r = node.getBoundingClientRect(); return [r.width, r.height]; })).toEqual([158, 28]);
+    // Position the Library as a person would before the workflow. The target
+    // footer is low in this fixture; a Playwright click otherwise scrolls it
+    // into view. From here every comparison still uses absolute rectangles.
+    await place.scrollIntoViewIfNeeded();
+    const scroll = () => page.locator("#next-side-panel").evaluate(node => ({
+      page: [window.scrollX, window.scrollY], panel: [node.scrollLeft, node.scrollTop],
+      nested: [...node.querySelectorAll("*")].filter(n => n.scrollTop || n.scrollLeft)
+        .map(n => [n.getAttribute("data-df-node"), n.scrollLeft, n.scrollTop]),
+    }));
+    const beforeScroll = await scroll();
+    const before = await geometry();
+    await caret(page, rows[2]!, 0, passage.length);
+    await expect.poll(() => place.innerText()).toMatch(/^⚠ Add · [\d.]+s too short$/u);
+    expect(await geometry()).toEqual(before);
+    expect(await scroll()).toEqual(beforeScroll);
+    await card.locator("[data-ftitle]").click();
+    const player = page.getByRole("dialog", { name: "Clip player" });
+    await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+    const playerWarning = player.getByText(/^⚠ [\d.]+s too short for selected words$/u);
+    await expect.poll(() => playerWarning.isVisible()).toBe(true);
+    const shortage = await playerWarning.innerText();
+    await player.press("ArrowRight");
+    await expect.poll(() => player.getAttribute("data-z55-frame")).toBe("1");
+    await player.getByRole("button", { name: "Set in", exact: true }).click();
+    await expect.poll(() => player.getAttribute("data-z55-start-frame")).toBe("1");
+    await expect.poll(() => playerWarning.isVisible()).toBe(true);
+    const updatedShortage = await playerWarning.innerText();
+    expect(Number.parseFloat(updatedShortage.slice(2))).toBeGreaterThanOrEqual(Number.parseFloat(shortage.slice(2)));
+    await player.getByRole("button", { name: "Close the clip player" }).click();
+    await expect.poll(() => place.innerText()).toBe(updatedShortage.replace("⚠ ", "⚠ Add · ").replace(" for selected words", ""));
+    expect(await geometry()).toEqual(before);
+    expect(await scroll()).toEqual(beforeScroll);
+    expect(await place.isEnabled()).toBe(true);
+    await place.click();
+    await expect.poll(async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = document.activeDraft.blocks.find(block => block.id === rows[2]);
+      return row?.type === "narration" && row.primaryVisualSequence?.slots.some(slot =>
+        slot.kind === "content" && slot.payload.kind === "visual" &&
+        slot.payload.researchClip?.clipId === researchCandidate().id &&
+        slot.payload.sourceUsage?.sourceInFrame === 1);
+    }, { timeout: 20_000 }).toBe(true);
+    await expect.poll(() => card.locator("[data-fpill]").innerText()).toBe("Used 2 times");
+    expect(await scroll()).toEqual(beforeScroll);
+    expect(await geometry()).toEqual(before);
+  }, quoteText, false, document => {
+    const row = document.activeDraft.blocks[2]!;
+    document.activeDraft.blocks[2] = { ...narration(passage), id: row.id, orderKey: row.orderKey };
+  });
+}, 120_000);
+
+it("warns from a saved Library in point after reload while the clip player stays closed (#2476)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const clip = researchCandidate();
+    const card = page.locator(`[data-z41-card="${clip.id}"]`);
+    const place = card.locator("[data-fplace]");
+    await expect.poll(() => place.innerText()).toBe("Place in script…");
+    await card.locator("[data-ftitle]").click();
+    const player = page.getByRole("dialog", { name: "Clip player" });
+    await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+    for (let frame = 1; frame <= 6; frame++) {
+      await player.press("ArrowRight");
+      await expect.poll(() => player.getAttribute("data-z55-frame")).toBe(String(frame));
+    }
+    const setIn = player.getByRole("button", { name: "Set in", exact: true });
+    await setIn.click();
+    await expect.poll(() => player.getAttribute("data-z55-start-frame")).toBe("6");
+    await expect.poll(() => setIn.isEnabled()).toBe(true);
+    await player.getByRole("button", { name: "Close the clip player" }).click();
+    await page.reload();
+    await expect.poll(() => place.innerText(), { timeout: 20_000 }).toBe("Place in script…");
+    await caret(page, rows[2]!, 0, "Another".length);
+    await expect.poll(() => place.innerText()).toMatch(/^⚠ Add · [\d.]+s too short$/u);
+    expect(await player.count()).toBe(0);
+    await place.click();
+    await expect.poll(async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const row = document.activeDraft.blocks.find(block => block.id === rows[2]);
+      return row?.type === "narration" && row.primaryVisualSequence?.slots.some(slot =>
+        slot.kind === "content" && slot.payload.kind === "visual" &&
+        slot.payload.researchClip?.clipId === clip.id &&
+        slot.payload.sourceUsage?.sourceInFrame === 6);
+    }, { timeout: 20_000 }).toBe(true);
+    expect(await player.count()).toBe(0);
+  });
+}, 120_000);
+
+it("drags a pinned Library clip onto the exact retained words after Library search (#2476)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const page = await open("owner", "&panel=library");
+    const clip = researchCandidate();
+    const card = page.locator(`[data-z41-card="${clip.id}"]`);
+    const { document: before } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const row = before.activeDraft.blocks.find(block => block.id === rows[2]);
+    if (row?.type !== "narration" || !row.tokens[1]) throw new Error("Missing fixture words");
+    const word = row.tokens[1];
+    await caret(page, row.id, word.startOffset, word.endOffset);
+    await card.locator("[data-ftitle]").click();
+    const player = page.getByRole("dialog", { name: "Clip player" });
+    await expect.poll(() => player.getAttribute("data-z55-frame"), { timeout: 20_000 }).toBe("0");
+    await player.press("ArrowRight");
+    await expect.poll(() => player.getAttribute("data-z55-frame")).toBe("1");
+    await player.getByRole("button", { name: "Set out", exact: true }).click();
+    await expect.poll(() => player.getAttribute("data-z55-end-frame")).toBe("2");
+    await player.getByRole("button", { name: "Close the clip player" }).click();
+    await page.locator("[data-fp-q]").fill("Frozen");
+    await card.locator("[data-ftitle]").waitFor();
+    const source = await card.locator("[data-ftitle]").boundingBox();
+    const target = await page.evaluate(() => {
+      document.getSelection()?.removeAllRanges();
+      const range = CSS.highlights.get("vera-library-words")?.values().next().value;
+      const rect = range instanceof Range ? range.getClientRects()[0] : null;
+      return rect ? { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null;
+    });
+    if (!source || !target) throw new Error("Missing source card or retained highlight");
+    await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(target.x, target.y, { steps: 8 });
+    await page.mouse.up();
+    await expect.poll(async () => {
+      const { document } = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const placed = document.activeDraft.blocks.find(block => block.id === row.id);
+      if (placed?.type !== "narration") return null;
+      const slot = placed.primaryVisualSequence?.slots.find(candidate => candidate.kind === "content" &&
+        candidate.payload.kind === "visual" && candidate.payload.researchClip?.clipId === clip.id);
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") return null;
+      return {
+        sourceUsage: slot.payload.sourceUsage,
+        bracket: projectPrimarySequenceV2(document).rows.find(entry => entry.blockId === row.id)?.brackets.find(entry => entry.slotId === slot.id),
+      };
+    }, { timeout: 20_000 }).toMatchObject({
+      sourceUsage: { sourceOutFrame: 2 },
+      bracket: { startTokenId: word.id, lastTokenId: word.id },
+    });
+  });
+}, 120_000);
+
 it("places Library footage at exact destinations and jumps to each saved use (#2227)", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const page = await open("owner", "&panel=library");
@@ -694,7 +995,8 @@ it("places Library footage at exact destinations and jumps to each saved use (#2
     expect(waiting?.type === "narration" && waiting.unattachedVisuals?.length).toBe(1);
     await undo();
     await caret(page, rows[2]!, 0, 7);
-    await choose(/Attach to selected words.*Another/);
+    await place.click();
+    expect(await dialog.count()).toBe(0);
     await expect.poll(async () => (await uses()).length, { timeout: 15_000 }).toBe(2);
     const attached = (await documentNow()).activeDraft.blocks.find(row => row.id === rows[2]);
     expect(attached?.type === "narration" && attached.text).toBe("Another row");
@@ -774,7 +1076,7 @@ it("matches the five Library screenshot verdict corrections (#2227 verdict)", as
       await page.keyboard.press("Escape");
       await picker.waitFor({ state: "hidden" });
 
-      await caret(page, rows[2]!, 0, 7);
+      await caret(page, rows[2]!, 0, 0);
       await place.focus();
       await page.keyboard.press("Enter");
       await dialog.waitFor();
@@ -788,8 +1090,7 @@ it("matches the five Library screenshot verdict corrections (#2227 verdict)", as
       expect(await summary.innerText()).toBe(gapCopy);
       await dialog.getByRole("radio", { name: "In “Another row”, waiting for words" }).check();
       expect(await summary.innerText()).toBe("Places footage in this row, waiting for words, using the logged range.");
-      await dialog.getByRole("radio", { name: /Attach to selected words.*Another/ }).check();
-      expect(await summary.innerText()).toBe("Attaches footage to the selected words, using the logged range.");
+      expect(await dialog.getByRole("radio", { name: /Attach to selected words.*Another/ }).count()).toBe(0);
       if ((await used()).length === 1) {
         await before.check();
         await dialog.locator("[data-placego]").click();
@@ -887,6 +1188,47 @@ it("binds verified footage for both people", async () => {
   });
 }, 120_000);
 
+it("#2569/#2570 changes verified standalone sound for two signed-in writers without undoing the other writer's words", async () => {
+  await footage(true, async ({ h, rows, open, errors }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    const selector = `[data-z31-footage][data-z31-placement="${rows[1]}"]`;
+    const sound = (page: Page) => page.locator(selector).locator("[data-z31-sound]").innerText();
+    const trigger = (page: Page) => page.locator(selector).locator("[data-vmore]");
+    const choose = async (page: Page, name: "Full sound" | "No sound") => {
+      await page.locator(selector).hover();
+      await trigger(page).click();
+      const menu = page.locator("[data-menu-pop]");
+      const choice = menu.getByRole("menuitemradio", { name, exact: true });
+      await expect.poll(() => choice.getAttribute("aria-disabled"), { timeout: 30_000 }).not.toBe("true");
+      await choice.click();
+      await menu.waitFor({ state: "hidden" });
+    };
+    const policy = async () => (await saved(h)).payload.audioPolicy;
+    expect(await policy()).toBe("full");
+    await choose(a, "No sound");
+    await expect.poll(policy, { timeout: 20_000 }).toBe("mute");
+    await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("No sound");
+    // Change the clip back while another signed-in writer edits a different row.
+    await caret(b, rows[0]!, 0);
+    await Promise.all([choose(a, "Full sound"), b.keyboard.type("Oh ")]);
+    await expect.poll(policy, { timeout: 30_000 }).toBe("full");
+    await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("Full sound");
+    await expect.poll(async () => (await savedTexts(h))[0], { timeout: 20_000 }).toMatch(/^Oh /u);
+    await a.locator("[data-undo]").click();
+    await expect.poll(policy, { timeout: 30_000 }).toBe("mute");
+    await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("No sound");
+    await expect.poll(async () => (await savedTexts(h))[0], { timeout: 20_000 }).toMatch(/^Oh /u);
+    await a.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(policy, { timeout: 30_000 }).toBe("full");
+    await b.reload();
+    await expect.poll(() => sound(b), { timeout: 20_000 }).toBe("Full sound");
+    const viewer = await open("viewer");
+    await expect.poll(() => sound(viewer), { timeout: 20_000 }).toBe("Full sound");
+    expect(await trigger(viewer).count()).toBe(0);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
 it("turns the YouTube presentation on and off for both people, with Undo and Redo", async () => {
   await footage(true, async ({ h, rows, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
@@ -918,10 +1260,10 @@ it("attaches a quote to words while the other person types in another row", asyn
     await card.waitFor({ state: "attached", timeout: 20_000 });
     const before = (await prose(a, rows[0]!).textContent())!, first = before.split(" ")[0]!;
     await caret(a, rows[0]!, 0, first.length);
-    await card.locator("[data-q30place]").click();
+    const adding = card.locator("[data-q30place]").click();
     await caret(b, rows[2]!, 11);
     const typing = b.keyboard.type(" and B types on", { delay: 40 });
-    await a.locator("[data-q30go]").click();
+    await adding;
     await typing;
     const boxes = async () => {
       const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks[0]!;
@@ -968,8 +1310,7 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       };
       await caret(a, initial.id, word.startOffset, word.endOffset);
       const libraryQuote = a.locator(`[data-z42-card="${quote.itemId}"]`);
-      await libraryQuote.locator("[data-q30place]").click();
-      await a.locator("[data-q30go]").click();
+      await attachLibraryQuoteDirect(a, libraryQuote.locator("[data-q30place]"));
       await expect.poll(async () => !!await box(), poll).toBe(true);
       const original = (await box())!;
       const graphic = a.locator(`[data-z33-card="${original.id}"]`);
@@ -1104,8 +1445,7 @@ it("#2240 Sorting requires a reviewed quote choice, keeps preview private, and r
     const word = initial.tokens[0]!, poll = { timeout: 20_000 };
     const parked = async () => (await read()).document.stashResearchItems?.find(item => item.kind === "quote");
     await caret(a, initial.id, word.startOffset, word.endOffset);
-    await a.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-    await a.locator("[data-q30go]").click();
+    await attachLibraryQuoteDirect(a, a.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
     const graphic = a.locator("[data-z33-card][data-z33-kind=overlay]").first();
     await graphic.hover();
     await graphic.locator("[data-vmore]").click();
@@ -1241,8 +1581,7 @@ it("#2240 accepts a reviewed quote and changed Research clip range atomically in
     const word = initial.tokens[0]!, poll = { timeout: 20_000 };
     const parked = async () => (await read()).document.stashResearchItems?.find(item => item.kind === "quote");
     await caret(page, initial.id, word.startOffset, word.endOffset);
-    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-    await page.locator("[data-q30go]").click();
+    await attachLibraryQuoteDirect(page, page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
     const graphic = page.locator("[data-z33-card][data-z33-kind=overlay]").first();
     await graphic.hover();
     await graphic.locator("[data-vmore]").click();
@@ -1628,10 +1967,13 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
     };
     const { text } = await read();
     await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
-    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-    await page.locator("[data-q30go]").click();
+    await attachLibraryQuoteDirect(page, page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
     await expect.poll(async () => (await read()).box?.displayText, { timeout: 15_000 }).toBe(quoteText);
     const placed = (await read()).box!;
+    const effect = async () => {
+      const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks.find(block => block.id === rows[0]);
+      return row?.type === "narration" ? row.overlayEvents.find(event => event.quoteBox)?.backgroundEffect : undefined;
+    };
     const card = (on: Page) => on.locator("#z20-script [data-z33-quote]");
     const field = (on: Page, name: string) => card(on).locator(`[data-q30ed-f="${name}"]`);
     const focused = (on: Page) => on.evaluate(() => document.activeElement?.getAttribute("data-q30ed-f") ??
@@ -1687,6 +2029,33 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
     await page.keyboard.press("Space");
     expect(await field(page, "text").inputValue()).toBe("A shorter quote.");
     expect(await field(page, "name").inputValue()).toBe(quote.speakerName);
+    const switcher = card(page).getByRole("checkbox", { name: "Blur and darken the background" });
+    expect(await switcher.isChecked()).toBe(true);
+    const other = await open("owner");
+    const otherSwitch = card(other).getByRole("checkbox", { name: "Blur and darken the background" });
+    const otherBlur = card(other).getByRole("slider", { name: "Blur", exact: true });
+    // As on main (#1979), an open card holds back a collaborator's redraw: close it, then reopen until the change has arrived.
+    const reopened = async <T>(shows: () => Promise<T>) => {
+      if (await otherSwitch.count()) await card(other).press("Escape");
+      await otherSwitch.waitFor({ state: "detached" });
+      await card(other).click({ position: { x: 12, y: 12 } });
+      return shows();
+    };
+    expect(await reopened(() => otherSwitch.isChecked())).toBe(true);
+    await switcher.uncheck();
+    await expect.poll(effect).toEqual({ enabled: false, blur: .015, darken: .4 });
+    await expect.poll(() => reopened(() => otherSwitch.isChecked())).toBe(false);
+    await page.locator("[data-undo]").click();
+    await expect.poll(effect).toEqual({ enabled: true, blur: .015, darken: .4 });
+    await expect.poll(() => reopened(() => otherSwitch.isChecked())).toBe(true);
+    if (!await switcher.count()) await card(page).click({ position: { x: 12, y: 12 } });
+    await card(page).getByRole("slider", { name: "Blur", exact: true }).fill("2.5");
+    await expect.poll(effect).toEqual({ enabled: true, blur: .025, darken: .4 });
+    await expect.poll(() => reopened(() => otherBlur.inputValue())).toBe("2.5");
+    await page.reload();
+    await card(page).click({ position: { x: 12, y: 12 } });
+    expect(await switcher.isChecked()).toBe(true);
+    expect(await card(page).getByRole("slider", { name: "Blur", exact: true }).inputValue()).toBe("2.5");
     await page.keyboard.press("Escape");
 
     const saved = await read();
@@ -1699,6 +2068,7 @@ it("#2461 a placed Quote Box opens its saved fields; each change saves, survives
       await card(reader).press("Enter");
       expect(await card(reader).getAttribute("aria-expanded")).toBe("false");
       expect(await reader.locator("[data-q30ed-f]").count()).toBe(0);
+      expect(await card(reader).getByRole("checkbox", { name: "Blur and darken the background" }).count()).toBe(0);
     }
     expect(await read()).toEqual(saved);
     expect(errors).toEqual([]);
@@ -1715,8 +2085,7 @@ async function openPlacedQuote({ h, rows, open }: Studio) {
   };
   const { text } = await read();
   await caret(page, rows[0]!, 0, text.split(" ")[0]!.length);
-  await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-  await page.locator("[data-q30go]").click();
+  await attachLibraryQuoteDirect(page, page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
   const card = page.locator("#z20-script [data-z33-quote]");
   await card.click({ position: { x: 12, y: 12 } });
   return { page, card, read };
@@ -1786,7 +2155,6 @@ it("navigates every Library quote use with keyboard and read-only access (#2245)
       const first = (await prose(page, rowId).textContent())!.split(" ")[0]!;
       await caret(page, rowId, 0, first.length);
       await card.locator("[data-q30place]").click();
-      await page.locator("[data-q30go]").click();
     };
     // Observe the actual landing animation, without replacing scrolling or animation.
     const observe = (target: Page) => target.evaluate(() => {
@@ -1854,7 +2222,6 @@ it("spell checks the narration around a quote, never the quote (#1888)", async (
     await card.waitFor({ state: "attached", timeout: 20_000 });
     await caret(page, rows[0]!, 0, (await prose(page, rows[0]!).textContent())!.split(" ")[0]!.length);
     await card.locator("[data-q30place]").click();
-    await page.locator("[data-q30go]").click();
     // The quote is drawn in the script with its slip as it was spoken.
     const spoken = page.locator("#z20-script").getByText("surfacedd").first();
     await spoken.waitFor({ timeout: 15_000 });
@@ -2185,15 +2552,17 @@ it("#2428 a Quote Box's menu deletes that box and the empty picture made for it,
     };
     const { text, tokens, pictures } = await read();
     await caret(page, rowId, 0, text.split(" ")[0]!.length);
-    await page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`).click();
-    await page.locator("[data-q30go]").click();
+    await attachLibraryQuoteDirect(page, page.locator(`[data-z42-card="${quote.itemId}"] [data-q30place]`));
     await expect.poll(async () => (await read()).boxes.length, { timeout: 15_000 }).toBe(1);
     const placed = await read(), box = placed.boxes[0]!;
     expect(placed.pictures).toContain(box.quoteBox!.backgroundPayloadId);
     const card = page.locator(`#z20-script [data-z33-card="${box.id}"]`), more = card.locator("[data-vmore]");
     const menu = page.locator('[data-menu-pop][aria-label="Quote actions"]');
+    // The host can see the box before the editor finishes refreshing the card.
+    await page.locator('#next-frame[data-save="saved"]').waitFor();
     await card.hover();
     await more.click();
+    await menu.waitFor();
     expect(await menu.getByRole("menuitem").allInnerTexts()).toEqual(["Stash", "Comment", "Delete"]);
     expect(await more.evaluate(node => getComputedStyle(node, "::after").content)).toBe("none");
     await page.keyboard.press("Escape");

@@ -37,9 +37,10 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
   if (joined.size !== expected.size) throw Error("Missing Z32 row slot");
 
   // Construct every root off-DOM first, then publish only our owned children.
-  const mounts = rows.flatMap(row => row.cards.map(card => ({
-    right: joined.get(row.id), card, element: createZ32Card(root.ownerDocument, card, viewport, role, writable ? edits : null),
-  })));
+  const mounts = rows.flatMap(row => row.cards.map(card => {
+    const element = createZ32Card(root.ownerDocument, card, viewport, role, writable ? edits : null, savedDocument);
+    return { right: joined.get(row.id), card, element, credit: element.querySelector(".z32-still-credit") };
+  }));
   const hover = mountReselectHover(root, savedDocument, mounts.map(({ element, card }) => ({
     element, rowId: card.rowId, slotId: card.occurrenceId, kind: "still image",
   })), viewport, writable && (role === "producer" || role === "editor"));
@@ -47,11 +48,22 @@ export function mountZ32Cards(root, savedDocument, viewport, role, writable = ro
   const dispose = () => {
     for (const disposePage of pageDisposers) disposePage();
     hover.dispose();
-    for (const { element } of mounts) element.remove();
+    for (const { element, credit } of mounts) {
+      credit?.remove();
+      element.remove();
+    }
   };
   try {
-    for (const { right, card, element } of mounts) {
+    for (const { right, card, element, credit } of mounts) {
       insertCard(right, savedDocument, "z32", card.occurrenceId, element);
+      if (credit) {
+        // Keep the editing control beside its own still, out of the card's layout and drag ghost.
+        const anchor = "--z32-still-credit-" + card.occurrenceId;
+        element.style.setProperty("anchor-name", anchor);
+        credit.style.setProperty("position-anchor", anchor);
+        credit.remove();
+        right.insertBefore(credit, element.nextElementSibling);
+      }
       if (card.quotePictureRevision && pictures?.loadQuotePicture) {
         const path = `/authoring/research/${savedDocument.projectId}/quote-pictures/${card.payloadId}?revision=${card.quotePictureRevision}`;
         void pictures.loadQuotePicture(path).then(async url => {

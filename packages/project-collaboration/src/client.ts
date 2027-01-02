@@ -5,7 +5,7 @@ import * as Y from "yjs";
 
 import { decodeMessage, encodeMessage, type Message, type RosterEntry } from "./protocol.js";
 import type { AcceptedEdit, LiveStatus } from "./service.js";
-import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, guardUndoRemoval, lostAppendAnchor, readRoot, ROOT_KEY, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
+import { applyRootChange, carryRestoredTokenIds, findDraftRowText, guardRemoval, lostAppendAnchor, readRoot, ROOT_KEY, undoRemovalRow, type DraftTextEdit, type JsonObject, type RestoredItems } from "./tree.js";
 
 /** The five states the editor shows (product spec 6.8). */
 export type SyncState = "offline" | "local changes" | "syncing" | "synced" | "sync failed";
@@ -46,7 +46,6 @@ export interface RestoreDraftStore {
 const REMOTE = "remote";
 
 function canDeleteUndoItem(doc: Y.Doc, item: Y.Item): boolean {
-  guardUndoRemoval(doc, item);
   if (item.deleted || item.parentSub !== "version" || !(item.parent instanceof Y.Map)) {
     return true;
   }
@@ -178,15 +177,22 @@ export class CollaborationClient {
   private createDocument() {
     const doc = new Y.Doc();
     const awareness = new awarenessProtocol.Awareness(doc);
+    const removedRows: string[] = [];
     const undoManager = new Y.UndoManager(doc.getMap(ROOT_KEY), {
       trackedOrigins: new Set([this.origin]),
       captureTimeout: this.options.undoCaptureMs ?? 500,
       // Keep Yjs's default peer-map protection; only preserve a surviving
       // required Draft row version if ordinary replay cannot restore it.
-      deleteFilter: (item) => canDeleteUndoItem(doc, item),
+      deleteFilter: (item) => {
+        const rowId = undoRemovalRow(doc, item);
+        if (rowId) removedRows.push(rowId);
+        return canDeleteUndoItem(doc, item);
+      },
     });
     // Not tracked: carrying IDs must neither become an Undo step nor drop the Redo stack.
     undoManager.on("stack-item-popped", ({ stackItem }: { stackItem: { deletions: RestoredItems } }) => {
+      // The receipt and the Undo/Redo update travel in the same microtask batch.
+      if (removedRows.length) guardRemoval(doc, removedRows.splice(0));
       // Redo creates a fresh stack item. Keep the Join destination for
       // another Undo, including after the editor has gone offline.
       const joined = this.joins.get(stackItem);
@@ -593,7 +599,7 @@ export class CollaborationClient {
     this.sendBatch();
     const step = this.undoManager.undo();
     if (!step) return false;
-    guardRemoval(this.doc, rowId);
+    guardRemoval(this.doc, [rowId]);
     if (before) this.standaloneUndo = { seq: this.localSeq, before };
     this.sendBatch();
     return true;

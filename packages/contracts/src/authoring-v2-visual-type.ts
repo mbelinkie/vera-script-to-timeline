@@ -135,10 +135,11 @@ export function retypeVisualPayloadV2(old: RetypablePayload, to: RetypeTarget): 
         return { ok: false, code: "CHANGE_TYPE_SOURCE_INVALID", message: "The footage in-point must be a whole frame number, zero or later." };
       }
       // A different in-point on the same file is a new trim, so the old chosen length no longer applies.
-      trimKept = sourceKept && inFrame === previous!.sourceUsage?.sourceInFrame;
+      const keepOut = sourceKept && to.sourceInFrame === undefined && previous!.sourceUsage?.sourceOutFrame !== undefined;
+      trimKept = keepOut || (sourceKept && inFrame === previous!.sourceUsage?.sourceInFrame);
       payload = {
         kind: "visual", payloadId: old.payloadId, pictureKind: "clip", source: to.source,
-        sourceUsage: { sourceInFrame: inFrame }, audioPolicy: previous?.audioPolicy ?? "mute", framingPolicy,
+        sourceUsage: keepOut ? previous!.sourceUsage! : { sourceInFrame: inFrame }, audioPolicy: previous?.audioPolicy ?? "mute", framingPolicy,
         ...(trimKept && previous!.researchClip ? { researchClip: previous!.researchClip } : {}),
         ...(trimKept && previous!.frameBinding ? { frameBinding: previous!.frameBinding } : {}),
         ...(trimKept && previous!.selectedSourceRange ? { selectedSourceRange: previous!.selectedSourceRange } : {}),

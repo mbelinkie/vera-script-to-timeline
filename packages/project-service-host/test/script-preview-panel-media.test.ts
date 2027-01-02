@@ -35,12 +35,29 @@ it("asks for one file per picture, and for a new one after a save", async () => 
   await vi.waitFor(() => { expect(asked.map(body => [body.action, body.expectedRevision ?? body.handle])).toEqual([["prepare", 1], ["cancel", "h1"], ["prepare", 2]]); });
 });
 
+it("preserves the verified source frame rate for the clip sound clock", async () => {
+  const { media } = service((body, handle) => ({
+    ...ready(body, handle), sourceFrameRate: { numerator: 24, denominator: 1 },
+  }));
+  expect(await media.sound({ sound, picture: clip, signal })).toMatchObject({
+    url: "preview-clip-sound:clip-1", startSeconds: 1.5, sourceFrameRate: { numerator: 24, denominator: 1 },
+  });
+});
+
 it("keeps a clip's sound playing when its file has been renewed", async () => {
   const { media, read } = service(ready, url => url.startsWith("/h1/") ? 409 : 206);
   const file = await media.sound({ sound, picture: clip, signal });
   expect(file).toMatchObject({ url: "preview-clip-sound:clip-1", startSeconds: 1.5 });
   expect((await media.fetchSound(file!.url, { signal, headers: { Range: "bytes=0-9" } })).status).toBe(206);
   expect(read).toEqual(["/h1/sound", "/h2/sound"]);
+});
+
+it("leaves both video and sound on the plan's in point when the host offers whole-source media", async () => {
+  const { media } = service((_body, handle) => ({
+    handle, status: "ready", videoUrl: `/${handle}/video`, photoUrl: null, audioUrl: `/${handle}/sound`,
+  }));
+  expect(await media.picture({ picture: clip, signal })).not.toHaveProperty("startSeconds");
+  expect(await media.sound({ sound, picture: clip, signal })).not.toHaveProperty("startSeconds");
 });
 
 it("plays a clip from its original while its copy is made, and waits for the sound", async () => {
@@ -91,4 +108,26 @@ it("never closes a file the player holds, however many copies it makes ahead", a
   await vi.waitFor(() => { expect(asked.filter(body => body.action === "cancel").length).toBeGreaterThanOrEqual(50); });
   expect(asked.some(body => body.action === "cancel" && body.handle === "h1")).toBe(false);
   held!.release!();
+});
+
+it("reads an article's pinned raster even for the still fallback and refuses a substituted pin", async () => {
+  const hash = "sha256:" + "a".repeat(64);
+  const source = { kind: "research_page_revision" as const, researchProjectId: "research", sourceId: "source",
+    pageId: "page", revision: 1, revisionHash: hash, captureId: "capture", rasterDigest: hash, width: 1280, height: 4800 };
+  const picture = { ...clip, kind: "capture" as const, source, articleNotice: "Cue word was removed" };
+  const answer = { pin: { captureId: source.captureId, captureVersion: hash, rasterDigest: hash },
+    width: source.width, height: source.height, mimeType: "image/png", base64: "cGljdHVyZQ==" };
+  const request = vi.fn(() => Promise.resolve(Response.json(answer)));
+  const media = createPreviewMedia({ projectId: "project", headers: () => ({}),
+    head: () => ({ revision: 1, digest: hash, rowEditRevision: 0 }), request });
+  const file = await media.picture({ picture, signal });
+  expect(file?.url).toMatch(/^blob:/);
+  expect(request).toHaveBeenCalledWith("/authoring/projects/project/document/page-authoring/article-raster",
+    expect.objectContaining({ body: JSON.stringify({ occurrenceId: picture.payloadId, expectedRevision: 1, expectedDigest: hash }) }));
+  expect(await (await fetch(file!.url)).text()).toBe("picture");
+  file!.release!();
+  await expect(fetch(file!.url)).rejects.toThrow();
+  answer.pin.captureId = "other";
+  expect(await media.picture({ picture, signal })).toBeNull();
+  media.close();
 });

@@ -15,6 +15,7 @@ from .build_compiler_bridge import BlockedMediaNeeds, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
+from .intro_outro_inputs import IntroOutroBuild, intro_outro_items
 from .media_preparation import MediaPreparationError, MediaTools
 from .music_input import (
     DEFAULT_ROW_AUDIO_TREATMENT,
@@ -50,7 +51,11 @@ from .prep_media_research_still import (
     materialize_research_quote_picture,
     materialize_research_still,
 )
-from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
+from .quote_box_inputs import (
+    freeze_lower_third_inputs,
+    freeze_quote_box_inputs,
+    freeze_table_inputs,
+)
 from .quote_spotlight import bind_quote_passages, highlighted_quotes
 from .research_cut_binding import (
     bind_narrated_research_cut,
@@ -503,6 +508,7 @@ def prepare_project(
     research_origin: str = "http://127.0.0.1:43110",
     catalog_origin: str = "http://127.0.0.1:43111",
     research_still_reader: KeptStillReader | None = None,
+    show_files: Path | None = None,
 ) -> Path:
     """Prepare the active draft; the input script and previous builds stay intact.
 
@@ -542,6 +548,7 @@ def prepare_project(
     authored_digest = _compiler_hash(raw_document)
     freeze_quote_box_inputs(raw_document, dependencies)
     freeze_lower_third_inputs(raw_document, dependencies)
+    freeze_table_inputs(raw_document, dependencies)
     freeze_still_credit_inputs(raw_document, dependencies)
 
     def validated_document() -> Json:
@@ -568,12 +575,30 @@ def prepare_project(
     settings = read_json_object(settings_path) if settings_path is not None else None
     _bind_countdown(raw_document, settings, dependencies, media_paths)
     verify_ordinary_pdf_artifacts(dependencies, media_paths, (media_root,))
+    tools = tools or MediaTools()
+    show: IntroOutroBuild | None = None
+    if intro_outro_items(raw_document):
+        if show_files is None:
+            raise ValueError(
+                "This script has an Intro or Outro. Give Prep Media the show's files "
+                "with --show-files."
+            )
+        show = IntroOutroBuild(
+            validated_document(),
+            dependencies,
+            media_paths,
+            _plain(show_files),
+            media_root,
+            tools,
+        )
     kept_stills = _research_still_occurrences(raw_document)
     has_quote_passages = next(highlighted_quotes(raw_document), None) is not None
     page_handoff = _companion(input_root, HANDOFF_FILE)
     has_pages = page_handoff is not None or bool(page_occurrences(raw_document))
     document = (
-        validated_document()
+        raw_document
+        if show is not None
+        else validated_document()
         if kept_stills
         or has_pages
         or has_quote_passages
@@ -590,7 +615,6 @@ def prepare_project(
         music = resolve_music_bindings(raw_document, dependencies, media_paths)
         dependencies, media_paths = music.dependencies, music.media_paths
         frozen = dependencies["document"]
-    tools = tools or MediaTools()
     if has_quote_passages:
         bind_quote_passages(raw_document, dependencies)
         kept_stills = _research_still_occurrences(raw_document)
@@ -640,6 +664,7 @@ def prepare_project(
             "preparations": preparations,
             "mediaPaths": media_paths,
             "voice": narration_key,
+            **({"showFiles": show.fingerprint} if show is not None else {}),
         }
     ).removeprefix("sha256:")
     prior = _reuse_handoff(root, key, raw_document, media_root, report)
@@ -739,6 +764,13 @@ def prepare_project(
         prepared_script = stage / "script.json"
         prepared_script.write_bytes(canonical_json(document))
         narration(prepared_script, dependencies, media_paths, media_root)
+        if show is not None:
+            show.dependencies, show.media_paths = dependencies, media_paths
+            show.bind_spoken_outro()
+            prepared_script.write_bytes(canonical_json(document))
+            for payload_id, path in show.cut_sources.items():
+                cut_sources[payload_id] = path
+                clip_times[payload_id] = ("Intro and Outro animation", "copied", 0.0)
         try:
             needs = compiler_media_needs(prepared_script, dependencies, media_root)
         except BlockedMediaNeeds as error:
@@ -746,6 +778,13 @@ def prepare_project(
                 raise ValueError(short) from error
             raise
         dependencies["timeline"]["durationFrames"] = needs["durationFrames"]
+        if show is not None:
+            show.place_music(needs)
+            prepared_script.write_bytes(canonical_json(document))
+            sound = resolve_music_bindings(document, dependencies, media_paths)
+            dependencies, media_paths = sound.dependencies, sound.media_paths
+            show.dependencies = dependencies
+            mappings = dependencies["occurrenceResolutions"]
         still_delivery = prepare_still_inputs(
             needs,
             dependencies,
@@ -789,7 +828,23 @@ def prepare_project(
         built = invoke_bridge(
             "compile", prepared_script, stage / "compiler-dependencies.json"
         )
+        if show is not None and show.without_fade_at_file_start(
+            built.result["manifest"]
+        ):
+            prepared_script.write_bytes(canonical_json(document))
+            (stage / "compiler-dependencies.json").write_bytes(
+                canonical_json(dependencies)
+            )
+            built = invoke_bridge(
+                "compile", prepared_script, stage / "compiler-dependencies.json"
+            )
         manifest = built.result["manifest"]
+        if show is not None:
+            # The Intro's and Outro's rows no longer show their On Camera stand-in.
+            placed = {f"event:{event['eventId']}" for event in manifest["events"]}
+            for locator in [key for key in media_paths if key.startswith("event:")]:
+                if locator not in placed:
+                    del media_paths[locator]
         delivered = {}
         for source in manifest["sources"]:
             if source.get("preparationRequirementKey") in still_delivery:
@@ -871,6 +926,11 @@ def main(argv: list[str] | None = None) -> int:
     command.add_argument("--project-root", required=True, type=Path)
     command.add_argument("--research-export-root", type=Path)
     command.add_argument("--research-origin", default="http://127.0.0.1:43110")
+    command.add_argument(
+        "--show-files",
+        type=Path,
+        help="VERA's private asset folder, for a script with an Intro or Outro",
+    )
     command.add_argument("--catalog-origin", default="http://127.0.0.1:43111")
     command.add_argument("--confirm-source-rights", action="store_true")
     command.add_argument(
@@ -959,6 +1019,7 @@ def main(argv: list[str] | None = None) -> int:
             speech_cuts=True,
             research_origin=args.research_origin,
             catalog_origin=args.catalog_origin,
+            show_files=args.show_files,
         )
     except (
         BuildJobError,

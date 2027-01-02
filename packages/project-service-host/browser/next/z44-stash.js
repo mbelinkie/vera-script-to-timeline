@@ -6,7 +6,7 @@ import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
 import { row2Selected, row2Tab } from "./z11-row2-data.js";
 import { approximateTimesMark, rowHasApproximateTimes } from "./approximate-times.js";
-import { projectZ44, stashBreakdown, stashName, clipPresentation, visibleZ44Entries } from "./z44-stash-model.js";
+import { projectZ44, stashBreakdown, stashName, clipPresentation, visibleZ44Entries, missingStashOriginal } from "./z44-stash-model.js";
 
 export function z44Template(savedProject, requested) {
   if (!savedProject?.head?.document ||
@@ -108,6 +108,7 @@ export function z44Inert(root, writable = false, checklist = null) {
       continue;
     }
     if (control.hasAttribute("data-z44-readonly-content")) continue;
+    if (writable && control.hasAttribute("data-z44-recovery-wired")) continue;
     control.removeAttribute("disabled");
     if (control.hasAttribute("data-z44-group-fold") || control.hasAttribute("data-z44-section-fold") ||
         control.hasAttribute("data-z44-note-fold")) {
@@ -126,7 +127,7 @@ export function z44Inert(root, writable = false, checklist = null) {
       control.setAttribute("aria-description", reason);
       continue;
     }
-    if (writable && ["data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"].some(marker => control.hasAttribute(marker))) {
+    if (writable && ["data-open", "data-more", "data-addnote", "data-addnotemenu", "data-addsec", "data-secmorest", "data-secnote", "data-secclip"].some(marker => control.hasAttribute(marker))) {
       control.setAttribute("type", "button");
       if (control.hasAttribute("data-more") || control.hasAttribute("data-addnotemenu") || control.hasAttribute("data-secmorest")) control.setAttribute("aria-expanded", "false");
       continue;
@@ -137,13 +138,15 @@ export function z44Inert(root, writable = false, checklist = null) {
       "data-addsec": condition("stash.add-section.read-only"),
       "data-hidedone": condition("stash.hide-completed.no-controller"),
       "data-done": condition("stash.complete-item.no-controller"),
-      "data-open": debt("stash.edit-item"),
+      "data-open": condition("stash.edit-item.read-only"),
       "data-more": condition("stash.item-menu.read-only"),
       "data-sechead": condition("stash.section-fold.no-controller"),
       "data-secmorest": condition("stash.section-menu.read-only"),
       "data-chev": condition("stash.note-fold.no-controller"),
-      "data-stfind": debt("stash.find-source"),
-      "data-streplace": debt("stash.replace-source"),
+      // Recovery buttons are inert only in read-only views or when their
+      // respective Find/Replace action is not wired by the recovery controller.
+      "data-stfind": condition("stash.find-source.unavailable"),
+      "data-streplace": condition("stash.replace-source.unavailable"),
       "data-secnote": debt("stash.section-add-note"),
       "data-secclip": debt("stash.section-add-clip")
     }));
@@ -181,7 +184,7 @@ const paths = {
   box: "0.1.0.1.2", footBox: "0.1.1.1.2", clipBox: "0.1.1.5.2",
   open: "0.1.0.1.2.0", openDone: "0.1.1.2.2.0", foot: "0.1.1.1.2.1",
   // A clip starts with r36's "No thumbnail" shape until a verified picture arrives.
-  clip: "0.1.1.5.2.0", clipPicture: "0.1.1.4.2.0.0",
+  missing: "0.1.1.5.2.0.1.2", recovery: "0.1.1.5.2.1", clip: "0.1.1.5.2.0", clipPicture: "0.1.1.4.2.0.0",
 };
 const partAt = (viewport, path) => {
   const node = z44Elements(populated.variants[viewport].tree).find(node => node.path === path);
@@ -261,6 +264,7 @@ function entryPart(document, viewport, path, entry, options) {
       if (marker === "data-foot") return "Attached footage. Open it to preview.";
     }
     if (key === "aria-label") {
+      if (marker === "data-strec") return "Recover this clip";
       if (marker === "data-sitem") return labels.aria;
       if (marker === "data-done") return labels.done;
       if (marker === "data-more") return labels.more;
@@ -269,6 +273,9 @@ function entryPart(document, viewport, path, entry, options) {
       if (marker === "data-clipopen") return "Open the clip " + clip.title + " in the clip player";
     }
     if (key === "text") {
+      if (marker === "data-unavail") return "Source unavailable";
+      if (marker === "data-stfind") return "Find original…";
+      if (marker === "data-streplace") return "Replace…";
       if (marker === "data-more") return "⋯";
       if (marker === "data-chev") return "▾";
       if (marker === "data-open") return entry.kind === "row" ? labels.row : entry.row.text ?? "";
@@ -301,7 +308,7 @@ function markPreview(control, entry, kind) {
   control.setAttribute("data-z44-preview-identity", stashPreviewIdentity(row));
 }
 
-function renderEntry(document, viewport, entry, model, fold = null, complete = null) {
+function renderEntry(document, viewport, entry, model, fold = null, complete = null, recovery = null) {
   const shape = String(Math.min(entry.depth, 2)) + (entry.hasChildren ? "+" : "");
   const node = entryPart(document, viewport,
     (entry.kind === "clip" && paths.clipRow[shape]) || paths.row[shape], entry, { shallow: true });
@@ -376,6 +383,26 @@ function renderEntry(document, viewport, entry, model, fold = null, complete = n
     // A Footage card stashed whole from the script.
     if (rowHasApproximateTimes(entry.row)) content.append(approximateTimesMark(document));
   }
+  const missing = missingStashOriginal(entry, recovery?.files);
+  if (missing) {
+    content.append(entryPart(document, viewport, paths.missing, entry));
+    const controls = entryPart(document, viewport, paths.recovery, entry);
+    for (const [marker, action] of [["data-stfind", recovery.find], ["data-streplace", recovery.replace]]) {
+      const control = controls.querySelectorAll("[" + marker + "]")[0];
+      if (action) {
+        control.setAttribute("data-z44-recovery-wired", "");
+        control.addEventListener("click", () => action(entry, missing, control));
+      }
+    }
+    content.append(controls);
+  }
+  if (recovery?.message?.rowId === entry.rowId && recovery.message.text) {
+      const message = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+      message.setAttribute("data-strecmsg", entry.rowId);
+      message.setAttribute("role", "status");
+      message.append(document.createTextNode(recovery.message.text));
+      content.append(message);
+  }
   for (const saved of entry.research) content.append(researchNode(document, saved));
   node.append(content, entryPart(document, viewport, paths.more, entry));
   return node;
@@ -402,11 +429,12 @@ export function paintZ44Picture(document, viewport, root, rowId, picture) {
   thumb.style.backgroundImage = 'url("' + picture + '")';
 }
 
-export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), preferences, folding = null, trial, putBack, checklist = null) {
+export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map(), preferences, folding = null, trial, putBack, checklist = null, recovery = null) {
   const projection = projectZ44(savedProject.head.document);
   if (!projection) throw Error("Invalid saved Stash projection");
   const breakdown = stashBreakdown(projection);
   const restricted = ["viewer", "researcher"].includes(savedProject.headerContext?.role);
+  if ((!writable || restricted) && recovery) recovery = { files: recovery.files };
   const complete = writable && !restricted ? checklist?.complete : null;
   const root = z44ChromePart(document, template, viewport, "data-cmt-stash", breakdown, true);
   root.append(z44ChromePart(document, template, viewport, "data-stashctl", breakdown));
@@ -444,7 +472,7 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
         const noteFold = entry.kind === "note" && entry.hasChildren && folding?.toggleNote
           ? { kind: "note", collapsed: Boolean(folding.foldedNotes?.has(entry.rowId)), toggle: folding.toggleNote }
           : null;
-        group.append(renderEntry(document, viewport, entry, savedProject.head.document, noteFold, complete));
+        group.append(renderEntry(document, viewport, entry, savedProject.head.document, noteFold, complete, recovery));
         previousGroup = null;
         continue;
       }

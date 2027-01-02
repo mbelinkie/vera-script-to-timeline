@@ -114,6 +114,28 @@ def _cut(folder: Path, *, clock: bool, offset: Json | None = None) -> str:
     return digest
 
 
+def _synthetic_stream_inventory(
+    tools: MediaTools, args: list[str], *, timeout: float = 600
+) -> bytes:
+    """Stand in for FFprobe only when the media inspector is also synthetic."""
+    tools.check_cancel()
+    assert args == [
+        tools.ffprobe,
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=index,codec_type",
+        "-of",
+        "json",
+        args[-1],
+    ]
+    assert Path(args[-1]).name != "cut.mp4"  # Never qualify a private decode copy.
+    return (
+        b'{"streams":[{"index":0,"codec_type":"video"},'
+        b'{"index":1,"codec_type":"audio"}]}'
+    )
+
+
 def _media(digest: str) -> SimpleNamespace:
     return SimpleNamespace(
         content_hash="sha256:" + digest,
@@ -155,6 +177,42 @@ def _run(
     return code, capsys.readouterr().out
 
 
+def test_timed_cut_does_not_reuse_an_older_or_unversioned_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    media, exports = tmp_path / "media", tmp_path / "exports"
+    old = exports / CLIP_ID
+    digest = _cut(old, clock=False)
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    pin = {**SNAPSHOT, "clipVersion": 4}
+    request = {
+        "pin": pin,
+        "rowId": CLIP_ID,
+        "payloadId": CLIP_ID,
+        "action": "resolve",
+        "materialize": True,
+        "requireRevision": True,
+    }
+    manifest = old / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    assert _run(monkeypatch, capsys, media, exports, request=request) == (3, "")
+    record.pop("clipVersion")
+    manifest.write_text(json.dumps(record))
+    assert _run(monkeypatch, capsys, media, exports, request=request) == (3, "")
+    assert not media.exists()
+    before = _tree(old)
+
+    exact = exports / f"{CLIP_ID}-v4"
+    shutil.copytree(old, exact)
+    (exact / manifest.name).write_text(json.dumps({**record, "clipVersion": 4}))
+    code, output = _run(monkeypatch, capsys, media, exports, request=request)
+    assert code == 0
+    assert json.loads(output)["binding"]["clipVersion"] == 4
+    assert (media / "Research Clips" / CLIP_ID / "4" / digest / manifest.name).is_file()
+    assert _tree(old) == before
+
+
 def test_reads_only_the_exact_version_copy_and_returns_binding_with_verified_clock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -163,6 +221,7 @@ def test_reads_only_the_exact_version_copy_and_returns_binding_with_verified_clo
     (root / "Research Clips" / CLIP_ID / "3" / "placeholder").rename(
         root / "Research Clips" / CLIP_ID / "3" / digest
     )
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     before = _tree(root)
     code, out = _run(monkeypatch, capsys, root)
@@ -202,6 +261,7 @@ def test_describe_returns_only_committed_offset_without_changing_plain_resolve(
         record = json.loads(manifest.read_text())
         record["audioStartOffset"] = {"numerator": 2, "denominator": 5}
         manifest.write_text(json.dumps(record))
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     before = _tree(root)
     request = {
@@ -240,6 +300,7 @@ def test_a_cut_without_committed_clock_evidence_returns_no_clock(
     parent = root / "Research Clips" / CLIP_ID / "3"
     digest = _cut(parent / "placeholder", clock=False)
     (parent / "placeholder").rename(parent / digest)
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     code, out = _run(monkeypatch, capsys, root)
     assert code == 0
@@ -253,6 +314,7 @@ def test_a_latest_only_export_cut_is_never_used_for_another_version(
     root.mkdir()
     exports = tmp_path / "exports"
     digest = _cut(exports / CLIP_ID, clock=True)
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     before = _tree(tmp_path)
     code, out = _run(monkeypatch, capsys, root, exports)
@@ -272,13 +334,18 @@ def test_a_copy_for_a_different_project_is_refused(
     record = json.loads(manifest.read_text())
     record["projectId"] = "different-project"
     manifest.write_text(json.dumps(record))
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     code, out = _run(monkeypatch, capsys, root)
     assert (code, out) == (4, "")
 
 
 def _real_cut(
-    folder: Path, *, manifest_clock: Json | None, committed_clock: Json | None
+    folder: Path,
+    *,
+    manifest_clock: Json | None,
+    committed_clock: Json | None,
+    audio: bool = True,
 ) -> str:
     """A disposable real 8-frame 24000/1001 MP4 with the clock committed at its end."""
     folder.mkdir(parents=True)
@@ -287,13 +354,14 @@ def _real_cut(
         [
             "ffmpeg", "-v", "error", "-nostdin",
             "-f", "lavfi", "-i", "testsrc=size=64x64:rate=24000/1001",
-            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
+            *(("-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono") if audio else ()),
             "-frames:v", "8", "-shortest",
             "-vf", "scale=out_color_matrix=bt709,setsar=1",
             "-c:v", "libx264", "-crf", "12", "-pix_fmt", "yuv420p",
             "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
             "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
-            "-color_range", "tv", "-g", "1", "-c:a", "aac", "-movflags", "+faststart",
+            "-color_range", "tv", "-g", "1",
+            *(("-c:a", "aac") if audio else ("-an",)), "-movflags", "+faststart",
             str(video),
         ],
         check=True,
@@ -346,6 +414,95 @@ def _read_real(
     assert _tree(root) == before
     result: Json = json.loads(out)
     return result
+
+
+@pytest.mark.parametrize(
+    "streams",
+    [
+        [],
+        [{"index": 1, "codec_type": "video"}],
+        [{"index": 0, "codec_type": "video"}, {"index": 2, "codec_type": "audio"}],
+        [{"index": 0, "codec_type": "video"}, {"index": True, "codec_type": "audio"}],
+        [
+            {"index": 0, "codec_type": "video"},
+            {"index": 1, "codec_type": "audio"},
+            {"index": 2, "codec_type": "audio"},
+        ],
+    ],
+)
+def test_invalid_stream_inventory_refuses_before_media_inspection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    streams: list[Json],
+) -> None:
+    root, exports = tmp_path / "media", tmp_path / "exports"
+    root.mkdir()
+    folder = exports / f"{CLIP_ID}-v3"
+    _cut(folder, clock=False)
+    before = _tree(tmp_path)
+
+    def inventory(tools: MediaTools, args: list[str], *, timeout: float = 600) -> bytes:
+        _synthetic_stream_inventory(tools, args, timeout=timeout)
+        assert Path(args[-1]) == folder / f"{CLIP_ID}.mp4"
+        return json.dumps({"streams": streams}).encode()
+
+    def unexpected(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Invalid inventory reached media inspection")
+
+    monkeypatch.setattr(MediaTools, "run", inventory)
+    monkeypatch.setattr(binder, "inspect_media", unexpected)
+    assert _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={
+            "action": "resolve",
+            "pin": SNAPSHOT,
+            "rowId": CLIP_ID,
+            "payloadId": CLIP_ID,
+            "materialize": False,
+        },
+    ) == (4, "")
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("audio", [True, False])
+def test_real_verified_cut_inventory_preserves_sound_or_verified_absence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    audio: bool,
+) -> None:
+    root, exports = tmp_path / "media", tmp_path / "exports"
+    root.mkdir()
+    _real_cut(
+        exports / f"{CLIP_ID}-v3",
+        manifest_clock=None,
+        committed_clock=None,
+        audio=audio,
+    )
+    before = _tree(tmp_path)
+    code, out = _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={
+            "action": "resolve",
+            "pin": SNAPSHOT,
+            "rowId": CLIP_ID,
+            "payloadId": CLIP_ID,
+            "materialize": False,
+        },
+    )
+    assert code == 0
+    result = json.loads(out)
+    assert result["binding"]["loggedEndFrame"] == 8
+    mappings = result["sourceFrameMap"]["sourceAudioStreamMappings"]
+    assert len(mappings) == int(audio)
+    assert _tree(tmp_path) == before
 
 
 def test_a_real_cut_with_a_committed_clock_and_decoded_cadence_returns_the_clock(
@@ -423,6 +580,7 @@ def test_frame_reads_verified_cut_without_materializing(
         record = json.loads(manifest.read_text())
         del record["clipVersion"]
         manifest.write_text(json.dumps(record))
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     before = _tree(tmp_path)
     common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
@@ -488,6 +646,7 @@ def test_frame_refuses_a_changed_private_copy(
     root.mkdir()
     exports.mkdir()
     digest = _cut(exports / f"{CLIP_ID}-v3", clock=False)
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
     code, out = _run(
@@ -539,6 +698,7 @@ def test_frame_refuses_unverified_export_without_fallback_or_writes(
     exports.mkdir()
     cut = exports / f"{CLIP_ID}-v3"
     digest = _cut(cut, clock=False)
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
     code, out = _run(
@@ -579,6 +739,7 @@ def test_frame_refuses_unverified_export_without_fallback_or_writes(
         pytest.fail("Unverified media reached FFmpeg")
 
     monkeypatch.setattr(subprocess, "run", unexpected)
+    monkeypatch.setattr(MediaTools, "run", unexpected)
     assert _run(monkeypatch, capsys, root, exports, request=frame) == (
         3 if defect == "missing" else 4,
         "",
@@ -617,6 +778,7 @@ def test_long_library_segment_is_exact_and_bounded(
     media = _media(digest)
     media.video_frames = [None] * 14400
     media.audio_origin = offset
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: media)
     common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
     code, out = _run(
@@ -639,8 +801,11 @@ def test_long_library_segment_is_exact_and_bounded(
     commands: list[list[str]] = []
     counted = b"72\n"
 
-    def encode(_tools: MediaTools, args: list[str], *, timeout: float) -> bytes:
+    def encode(_tools: MediaTools, args: list[str], *, timeout: float = 600) -> bytes:
         if args[0] == "ffprobe":
+            if "stream=index,codec_type" in args:
+                assert Path(args[-1]) == exports / f"{CLIP_ID}-v3" / f"{CLIP_ID}.mp4"
+                return _synthetic_stream_inventory(_tools, args, timeout=timeout)
             return counted
         assert timeout == 90
         assert (
@@ -706,6 +871,7 @@ def test_library_segment_refuses_changed_or_cancelled_private_copy(
     root, exports = tmp_path / "media", tmp_path / "exports"
     root.mkdir()
     digest = _cut(exports / f"{CLIP_ID}-v3", clock=False)
+    monkeypatch.setattr(MediaTools, "run", _synthetic_stream_inventory)
     monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
     common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
     code, out = _run(
@@ -729,7 +895,12 @@ def test_library_segment_refuses_changed_or_cancelled_private_copy(
             destination.write_bytes(b"wrong")
         return destination
 
-    def unexpected(*_args: object, **_kwargs: object) -> bytes:
+    def unexpected(
+        tools: MediaTools, args: list[str], *, timeout: float = 600
+    ) -> bytes:
+        if "stream=index,codec_type" in args:
+            assert Path(args[-1]) == exports / f"{CLIP_ID}-v3" / f"{CLIP_ID}.mp4"
+            return _synthetic_stream_inventory(tools, args, timeout=timeout)
         pytest.fail("Cancelled or unverified private copy reached FFmpeg")
 
     monkeypatch.setattr(shutil, "copyfile", copy)

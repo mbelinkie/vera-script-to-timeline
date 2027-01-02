@@ -344,6 +344,7 @@ class TimelineEventV2(TypedDict):
         "overlay_visual",
         "quote_box",
         "lower_third",
+        "table",
         "still_credit",
         "wall_of_text",
         "source_audio",
@@ -384,7 +385,10 @@ class TimelineEventV2(TypedDict):
     pictureTreatment: NotRequired[PictureTreatmentV2 | None]
     stillCredit: NotRequired[StillCredit]
     quoteBox: NotRequired[script_document_v2_schema.QuoteBoxV2]
+    introBubble: NotRequired[compiler_dependencies_v2_schema.IntroBubbleV2]
+    backgroundEffect: NotRequired[script_document_v2_schema.GraphicBackgroundEffectV2]
     lowerThird: NotRequired[script_document_v2_schema.LowerThirdV2]
+    table: NotRequired[script_document_v2_schema.TableV2]
     quoteBackgroundParts: NotRequired[list[QuoteBackgroundPart]]
     marker: NotRequired[ScriptMarkerTreatmentV2]
 

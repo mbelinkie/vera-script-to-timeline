@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 // diagnostic; correctness assertions are mandatory even on slow runners.
 export const NETWORK_DELAYS = [0, 50, 150];
 export const SCRIPT_SIZES = [300, 600];
+export const NETWORK_WORDS_PER_ROW = { 300: 11, 600: 2 };
 export const BURST = "testing";
 
 export function percentiles(samples) {
@@ -150,7 +151,7 @@ async function waitSaved(page, row, text, rows, previousRevision) {
 }
 
 async function runCase(browser, host, session, fixture, size, rtt, mode = "normal") {
-  const script = fixture.longScript(size);
+  const script = fixture.longScript(size, NETWORK_WORDS_PER_ROW[size]);
   const initial = await fixture.seedLongScript(session, script);
   const row = script.activeDraft.blocks[size / 2];
   const routePath = `/authoring/projects/${script.projectId}/document`;

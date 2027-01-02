@@ -112,9 +112,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Named transition built as cut_insufficient_handles: {warning}")
         for warning in completed.music_warnings:
             print(f"Music warning: {warning}")
+        if completed.graphic_background_warning:
+            print(completed.graphic_background_warning)
         for warning in completed.narration_trim_warnings:
             print(f"Narration trim not used: {warning}")
         for warning in completed.omitted_notes:
+            print(warning)
+        for warning in completed.table_highlight_warnings:
             print(warning)
         for event_id, outcome in completed.bar_removal_outcomes:
             print(f"Black bar removal for {event_id}: {outcome}")

@@ -56,7 +56,10 @@ export default {
       const sizeStop = { locator: panel.locator("[data-topaa]"), role: "slider", name: "Authoring size, percent of default", disabled: false };
       const thumbsStop = { locator: panel.locator("[data-topthumb]"), role: "slider", name: "Thumbnail size. 0% shows words only", disabled: false };
       await assertNamedFocus(next, sizeStop, "View settings initial");
-      const values = await panel.locator("input").evaluateAll(nodes => nodes.map(node => node.value));
+      const sliderValues = () => panel.getByRole("slider").evaluateAll(nodes => nodes.map(node => node.value));
+      const warnings = panel.getByRole("checkbox", { name: "Warn before changing a recorded sentence", exact: true });
+      assert.equal(await warnings.isChecked(), true, "recording warnings default to on");
+      const values = await sliderValues();
       assert.deepEqual(values, ["100", "22"]);
       await next.keyboard.press("ArrowRight");
       assert.equal(await sizeStop.locator.inputValue(), "105");
@@ -66,11 +69,12 @@ export default {
       await next.keyboard.press("End");
       await next.keyboard.press("Shift+Tab");
       await assertNamedFocus(next, sizeStop, "View settings reverse");
-      assert.deepEqual(await panel.locator("input").evaluateAll(nodes => nodes.map(node => node.value)), ["105", "100"]);
+      assert.deepEqual(await sliderValues(), ["105", "100"]);
       assert.equal(await thumbsStop.locator.getAttribute("aria-valuetext"), "100%");
       await sizeStop.locator.dblclick();
       await thumbsStop.locator.dblclick();
-      assert.deepEqual(await panel.locator("input").evaluateAll(nodes => nodes.map(node => node.value)), values);
+      assert.deepEqual(await sliderValues(), values);
+      assert.equal(await warnings.isChecked(), true, "slider changes leave recording warnings enabled");
       await sizeStop.locator.focus();
       const afterView = await fixture(page, path);
       assert.deepEqual(afterView.document, original.document);

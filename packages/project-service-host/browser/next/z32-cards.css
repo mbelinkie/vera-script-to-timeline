@@ -200,10 +200,45 @@
 /* These controls work, so the card's "Not available yet" note does not speak for them. */
 #z20-script [data-z32-kind="wall-of-text"]:is(:hover, :focus-within)::after,
 #z20-script [data-z32-kind]:has([data-holdin]:not([data-z32-unwired]):is(:hover, :focus))::after,
-#z20-script [data-z32-kind]:has(.z32-page-capture:is(:hover, :focus-within))::after { display: none; }
+#z20-script [data-z32-kind]:has(.z32-page-capture:is(:hover, :focus-within))::after,
+#z20-script [data-z32-kind]:has(+ .z32-still-credit:is(:hover, :focus-within))::after { display: none; }
 
 .article-shot-player { width: min(90vw, 960px); max-height: 90vh; color: #eef1f7; background: #202733; border: 1px solid #758298; border-radius: 8px; }
 .article-shot-player canvas { display: block; width: 100%; height: auto; }
 .article-shot-player button { margin: 8px 8px 0 0; }
 
+/* #2519: only Research still cards gain a native credit choice. */
+.z32-still-credit {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+  font: 400 11.5px/1.35 Inter, sans-serif;
+  color: #2b2f36; cursor: default; white-space: normal;
+}
+/* The resting still keeps its original shape. Its editing control sits in the
+   lower right of the card while the pointer or keyboard is using it. */
+#z20-script [data-z32-kind] + .z32-still-credit {
+  position: absolute;
+  right: calc(anchor(right) + 8px);
+  bottom: calc(anchor(bottom) + 8px);
+  max-width: calc(anchor-size(width) / 2);
+  padding: 3px 5px;
+  border-radius: 4px;
+  background: #ebf7f8;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+#z20-script [data-z32-kind]:not([data-z53-source]):is(:hover, :focus-within) + .z32-still-credit,
+#z20-script [data-z32-kind]:not([data-z53-source]) + .z32-still-credit:is(:hover, :focus-within) {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  #z20-script [data-z32-kind]:not([data-z53-source]) + .z32-still-credit {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.z32-still-credit input { flex: none; margin: 0; accent-color: #39767d; cursor: pointer; }
+.z32-still-credit input:disabled { cursor: not-allowed; }
+.z32-still-credit input:focus-visible { outline: 2px solid #4b4378; outline-offset: 2px; }
 .z32-quote-picture { display: block; width: 100%; height: 100%; object-fit: contain; }

@@ -489,6 +489,8 @@ export {
   snapshotResearchCandidateV2,
   inwardUseRangeV2,
   createResearchClipOccurrenceV2,
+  hasPendingResearchGapAudioDefaultV2,
+  verifiedResearchGapAudioPolicyV2,
   withResearchClipUseRangeV2,
   trimResearchClipOccurrenceV2,
   findPrimaryResearchOwnerV2,
@@ -652,6 +654,9 @@ export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEI
 
 export {
   hasPresenterChoicesV2, isPresenterChoicesCommandV2, PRESENTER_CHOICE_FIELDS, presenterCutAppliesV2,
-  presenterWordChoicesV2, presenterWordMarkV2, withoutPresenterChoicesV2, lostPresenterChoicesV2, settlePresenterChoicesV2,
+  presenterWordChoicesV2, presenterWordMarkV2, withoutPresenterChoicesV2, lostPresenterChoicesV2, settlePresenterChoicesV2, retainRecordedSentenceRemovalsV2,
   type PresenterChoiceChangeV2, type PresenterChoicesCommandV2, type PresenterWordChoiceV2,
+  type RecordedSentenceRemovalV2, type RetainedRecordedSentenceV2,
 } from "./presenter-choices.js";
+
+export { hasSavedRowTransitionV2, fullSoundTransitionReasonV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";

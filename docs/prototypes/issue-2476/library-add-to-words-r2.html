@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Add to selected words · draft r2</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#3a3f47;font:500 13px/1.4 Inter,-apple-system,"Segoe UI",sans-serif;color:#16181c}
+button{font-family:inherit;cursor:pointer}
+button:focus-visible,[tabindex]:focus-visible{outline:2px solid #c49b50;outline-offset:2px}
+#states{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 14px;background:#fff;border-bottom:1px solid #c9cdd3}
+#states b{margin-right:6px}
+#states button{height:28px;padding:0 10px;border:1px solid #c9cdd3;border-radius:6px;background:#fff;color:#2b2f36;font-size:12px;font-weight:600}
+#states button[aria-pressed=true]{background:#2b3038;color:#fff;border-color:#2b3038}
+#fit{overflow:hidden}
+#app{position:relative;width:1280px;height:800px;background:#0f1116;overflow:hidden;transform-origin:0 0}
+.top{height:103px;padding:15px;border-bottom:1px solid #2a2f38;background:#161920;color:#e7e4dd;display:grid;gap:20px}
+.top>div{display:flex;align-items:center;gap:8px}
+.tb{height:30px;padding:0 11px;display:inline-flex;align-items:center;border:1px solid #2f353e;border-radius:6px;background:#1c2028;color:#d6dae0;font:600 13px/1 inherit}
+.tb.on{background:#2a2318;color:#f4e1b9;border-bottom:2px solid #c49b50}
+.sp{margin-left:auto}
+#script{position:absolute;left:13px;top:120px;width:909px;height:612px;background:#fff;border-radius:8px;overflow:auto}
+#script h2{margin:22px 27px 12px;font-size:16px}
+.row{display:grid;grid-template-columns:545px 1fr;border-top:1px solid #e4e6e9;min-height:150px}
+.prose{padding:18px 27px;font:400 14.5px/1.75 Inter,-apple-system,sans-serif;cursor:text;user-select:text}
+.w.sel{background:#b9d3f5}
+.w.sel:first-of-type,.w.a{border-radius:2px 0 0 2px}.w.z{border-radius:0 2px 2px 0}
+.br{color:#2f6385;font:700 10px/1 ui-monospace,Menlo,monospace;vertical-align:super}
+.vis{padding:14px;border-left:1px solid #e4e6e9;display:grid;gap:8px;align-content:start}
+.vc{border:1px solid #dfe2e6;border-radius:8px;padding:9px;background:#fff8e6;font-size:12px}
+.vc.f{background:#ecf5fd;border-left:3px solid #6598b8}
+.kind{display:inline-block;padding:3px 8px;border:1px solid #c49b50;border-radius:999px;color:#6d5316;font:600 10.5px/1 inherit;letter-spacing:.05em}
+.f .kind{border-color:#6598b8;color:#23506d}
+.mono{font:400 11.5px/1.45 ui-monospace,Menlo,monospace;color:#5b636e}
+#lib{position:absolute;right:0;top:133px;width:340px;height:611px;background:#eef0f2;display:flex;flex-direction:column;border-left:1px solid #2a2f38}
+.lh{display:flex;justify-content:space-between;align-items:center;padding:14px 14px 10px;font-size:15px;font-weight:600}
+.x{width:24px;height:24px;padding:0;border:1px solid #c9cdd3;border-radius:6px;background:#fff}
+.ls{flex:1;overflow:auto;padding:2px 14px 20px}
+.seg{display:inline-flex;border:1px solid #c9cdd3;border-radius:6px;overflow:hidden;background:#fff}
+.seg span{padding:6px 10px;font-size:12px;font-weight:600;border-left:1px solid #c9cdd3}.seg span:first-child{background:#2b3038;color:#fff;border:0}
+.ls input{width:100%;height:30px;margin:8px 0;padding:0 9px;border:1px solid #c9cdd3;border-radius:6px;background:#fff;font:400 12.5px inherit}
+.card{padding:7px;margin-top:8px;border-radius:6px;display:grid;gap:7px;cursor:pointer}
+.card:hover,.card.open{background:#e4e7ea}
+.card.q{background:#fff;border:1px solid #dfe2e6;border-radius:7px;cursor:default}
+.ch{display:grid;grid-template-columns:93px 1fr;gap:9px}
+.th{width:93px;height:52px;border-radius:3px;overflow:hidden;background:#dfe2e6}.th svg{width:100%;height:100%;display:block}
+.ti{font-size:12.5px;font-weight:600}.me{font-size:11px;color:#5b636e}
+.tr{font-size:12px;font-weight:400;color:#2b2f36;line-height:1.45}
+.ft{display:flex;align-items:center;gap:8px;height:28px}
+.pill{height:24px;padding:0 10px;display:inline-flex;align-items:center;border:1px solid #c49b50;border-radius:999px;background:#fbf3e2;color:#6d5316;font-size:11.5px;font-weight:600}
+.add{margin-left:auto;width:158px;height:28px;padding:0;white-space:nowrap;border:1px solid #9aa1ab;border-radius:6px;background:#fff;color:#16181c;font-size:12px;font-weight:600}
+.add:hover{border-color:#c49b50;background:#fbf3e2}
+#bar{position:absolute;left:0;right:0;bottom:0;height:56px;background:#161920;border-top:1px solid #2a2f38;color:#c3c8d0;display:flex;align-items:center;justify-content:flex-end;padding:0 28px;font-size:12px}
+#toast{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);display:flex;gap:14px;padding:10px 14px;border-radius:8px;background:#161920;border:1px solid #3a4048;color:#e7e4dd;font-size:12.5px;z-index:9}
+#toast button{border:0;background:none;color:#e2c88e;font-weight:700;padding:0}
+#pl{position:absolute;left:408px;top:150px;width:520px;z-index:5;display:grid;gap:8px;padding:12px 14px;border:1px solid #2a2f38;border-radius:8px;background:#161920;color:#e7e4dd;box-shadow:0 22px 54px rgb(0 0 0/58%);font-size:12px}
+#pl button{height:26px;padding:0 10px;border:1px solid #2f353e;border-radius:6px;background:#1c2028;color:#d6dae0;font-size:12px;font-weight:700}
+.ph{display:flex;justify-content:space-between;align-items:center;font-size:12.5px;font-weight:600}
+#pl .ph button{width:26px;padding:0}
+.mu{color:#9aa1ab;font-size:11.5px}.mu.one{white-space:nowrap;overflow:hidden;display:flex;gap:4px}.mu.one q{overflow:hidden;text-overflow:ellipsis}.hint.bad{color:#f0d39b}
+.mu q{color:#cfe0f7;quotes:"“" "”"}
+.stage{position:relative;height:228px;border-radius:5px;overflow:hidden;border:1px solid #2a2f38}.stage svg{width:100%;height:100%;display:block}
+.stage span{position:absolute;left:7px;bottom:6px;padding:1px 5px;border-radius:3px;background:rgb(10 12 16/66%);font:400 11.5px/1.35 ui-monospace,Menlo,monospace}
+.ac{display:flex;gap:6px;align-items:center}
+.pts{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#pl .pbox{height:54px;padding:0 10px;border-radius:6px;display:grid;grid-template-columns:auto 1fr;gap:4px 8px;align-content:center;text-align:left}
+#pl .pbox:hover:not(:disabled){filter:brightness(1.35)}#pl .pbox:active:not(:disabled){transform:translateY(1px)}#pl .pbox.off{opacity:.5;cursor:default}
+.cap{font-size:13px;color:#f2efe8}
+#pl .pbox.pin{border:1px solid #c49b50;background:#2a2318}#pl .pbox.calc{border:1.5px dashed #8f83bd;background:#17151f}
+.pbox b{grid-column:1/-1;font:600 14px/1.3 ui-monospace,Menlo,monospace}
+.pin .tag{color:#f4e1b9}.calc .tag,.calc b{color:#d9cbea}
+.tag{font-weight:600;font-size:11.5px;text-align:right}
+.track{position:relative;height:30px;border:1px solid #2f353e;border-radius:3px;background:#1c2028;cursor:pointer;touch-action:none}
+.range{position:absolute;top:0;bottom:0;background:rgb(184 147 63/46%)}
+#pl .hd{position:absolute;top:-3px;bottom:-3px;height:auto;width:12px;margin-left:-6px;padding:0;border-radius:3px;cursor:ew-resize;touch-action:none}
+#pl .hd.pin{background:#c49b50;border:1px solid #f0e0bb}#pl .hd.calc{background:#17151f;border:1.5px dashed #b3a4ea}
+.play{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;pointer-events:none}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="states"><b>Draft r2. Jump to:</b></div>
+<div id="fit"><div id="app">
+ <div class="top"><div><span class="tb">VERA</span><b style="font-size:16px;margin:0 8px">Harbor Lights</b><span class="tb">Research</span><span class="tb on">Authoring</span></div>
+ <div><span class="tb">↶ Undo</span><span class="tb">Sort rows</span><span class="tb sp on">Library</span><span class="tb">Stash</span><span class="tb">Comments</span><span class="tb">Build</span></div></div>
+ <div id="script"></div>
+ <div id="lib"><div class="lh"><span>Library</span><button class="x" aria-label="Close Library">✕</button></div>
+  <div class="ls"><span class="seg"><span>All</span><span>Footage</span><span>Quotes</span></span><input aria-label="Search" placeholder="Search titles, transcripts, quotes, speakers"><div id="cards"></div></div></div>
+ <div id="pl" role="dialog" aria-label="Clip player" hidden></div>
+ <div id="toast" role="status" hidden></div>
+ <div id="bar">Working draft with sample clips. Times marked ~ are estimates.</div>
+</div></div>
+<script>
+const ROWS=["The harbor light is green. When the fog rolls in, the ferry slows and waits for the bell.","Nobody on the pier can see it yet. They only hear the water move."].map(t=>t.split(" "));
+const CLIPS=[{id:"dusk",t:"Channel light at dusk",d:12,used:0,l:"12.0s · Ana Reyes",s:"The light comes on a little after six, and the boats line up behind it.",h:210},
+{id:"ferry",t:"Ferry rounding the point",d:8.4,used:1,l:"8.4s · Ana Reyes",s:"You always hear her before you see her.",h:190},
+{id:"bell",t:"Bell buoy, close",d:2.1,used:0,l:"2.1s · Theo Lund",s:"That is the bell we steer by.",h:225}];
+const WPS=.4,S={sel:null,pt:{},trim:{},open:null,head:0,placed:[],toast:null};
+const $=q=>document.querySelector(q),f=n=>n.toFixed(1)+"s",r1=n=>Math.round(n*10)/10,clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const len=()=>r1((S.sel.b-S.sel.a+1)*WPS),phrase=()=>ROWS[S.sel.r].slice(S.sel.a,S.sel.b+1).join(" ").replace(/[.,]$/,"");
+const scene=(c,t=0)=>{const x=20+230*t/c.d;return `<svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="320" height="180" fill="hsl(${c.h} 35% 32%)"/><rect y="70" width="320" height="40" fill="hsl(28 55% 58%)" opacity=".55"/><rect y="108" width="320" height="72" fill="hsl(${c.h} 38% 20%)"/>${c.id=="bell"?`<g transform="rotate(${Math.sin(t*4)*8} 160 130)"><path d="M125 130h70l-14-26h-42z" fill="#b5382c"/><path d="M146 104l14-46 14 46z" fill="none" stroke="#e8d9b0" stroke-width="4"/><circle cx="160" cy="84" r="8" fill="#e2b04a"/></g>`:`<path d="M262 120l6-62h14l6 62z" fill="#1b1e24"/><circle cx="275" cy="54" r="7" fill="#7be08a"/><g transform="translate(${x-20} 0)"><path d="M0 112h62l-8 14H8z" fill="#f1ece0"/><rect x="12" y="98" width="34" height="14" fill="#d8d2c2"/><rect x="26" y="88" width="8" height="10" fill="#b5382c"/></g>`}</svg>`};
+// Three-point rule: words fix the length; one footage point is pinned, the other follows.
+function points(c){
+ if(!S.sel){const t=S.trim[c.id]||{in:0,out:c.d};return{in:t.in,out:t.out,pin:null,short:0}}
+ const L=len(),short=r1(L-c.d);if(short>0)return{in:0,out:c.d,pin:(S.pt[c.id]||{side:"in"}).side,short};
+ const p=S.pt[c.id]||{side:"in",v:(S.trim[c.id]||{in:0}).in};
+ const i=clamp(p.side=="in"?p.v:p.v-L,0,c.d-L);return{in:r1(i),out:r1(i+L),pin:p.side,short:0}}
+function set(c,side,v){v=clamp(r1(v),0,c.d);
+ if(S.sel)S.pt[c.id]={side,v};else{const t={...(S.trim[c.id]||{in:0,out:c.d})};t[side]=side=="in"?Math.min(v,t.out-.1):Math.max(v,t.in+.1);S.trim[c.id]=t}
+ draw()}
+function draw(){
+ $("#script").innerHTML="<h2>Look closer</h2>"+ROWS.map((ws,r)=>`<div class="row"><div class="prose" data-r="${r}">${ws.map((w,i)=>{const on=S.sel&&S.sel.r==r&&i>=S.sel.a&&i<=S.sel.b,n=S.placed.findIndex(p=>p.r==r&&p.a==i),e=S.placed.findIndex(p=>p.r==r&&p.b==i);return `${n>=0?`<span class="br">[${n+1}</span>`:""}<span class="w${on?" sel":""}${on&&i==S.sel.a?" a":""}${on&&i==S.sel.b?" z":""}" data-i="${i}">${w}${on&&i<S.sel.b?" ":""}</span>${e>=0?`<span class="br">${e+1}]</span>`:""}${on&&i<S.sel.b?"":" "}`}).join("")}</div><div class="vis"><div class="vc"><span class="kind">ON CAMERA</span></div>${S.placed.filter(p=>p.r==r).map(p=>`<div class="vc f"><span class="kind">${p.q?"QUOTE":"FOOTAGE"}</span><div style="margin-top:6px;font-weight:600">${p.t}</div><div class="mono">${p.m}</div></div>`).join("")}</div></div>`).join("");
+ const lab=S.sel?"Add to selected words":"Place in script…";
+ $("#cards").innerHTML=CLIPS.map(c=>{const p=points(c);return `<div class="card${S.open==c.id?" open":""}" tabindex="0" data-c="${c.id}"><div class="ch"><div class="th">${scene(c,p.in)}</div><div><div class="ti">${c.t}</div><div class="me">${c.l}</div></div></div><div class="tr">${c.s}</div><div class="ft">${c.used?`<span class="pill">Used ${c.used==1?"once":c.used+" times"}</span>`:""}<button class="add" data-add="${c.id}"${p.short?` title="This clip is ${f(p.short)} too short for the selected words. You can still add it."`:""}>${p.short?`⚠ Add · ${f(p.short)} too short`:lab}</button></div></div>`}).join("")+
+ `<div class="card q"><div class="tr" style="font-family:Georgia,serif;font-size:13.5px">“A harbor is only as good as its bell.”</div><div class="me">Marguerite Vance · Harbor Almanac</div><div class="ft"><button class="add" data-add="quote">${lab}</button></div></div>`;
+ player();
+ $("#toast").hidden=!S.toast;$("#toast").innerHTML=S.toast||"";
+}
+function player(){const c=CLIPS.find(x=>x.id==S.open),el=$("#pl");el.hidden=!c;if(!c)return;const p=points(c),pc=v=>100*v/c.d+"%",w=!!S.sel,ap=w?"~":"";
+ const box=(side,v)=>{const pin=!w||p.pin==side,cap=side=="in"?"In":"Out";const off=p.short>0,mine=w&&pin&&S.pt[c.id];return `<button class="pbox ${off?"off":pin?"pin":"calc"}" data-set="${side}"${off?" disabled":""} title="Set ${side} at the white line, ${f(S.head)}"><span class="cap">Set ${side}</span><span class="tag">${off||!w?"":mine?"◆ You set this":pin?"◆ Clip’s start":"VERA works this out"}</span><b>${pin||off?"":ap}${f(v)}</b></button>`};
+ el.innerHTML=`<div class="ph"><span>${c.t}</span><button data-x aria-label="Close the clip player">✕</button></div><div class="mu one">${w?`<span>For</span><q>${phrase()}</q><span>· ~${f(len())}</span>`:"Library · Logged clip"}</div>
+ <div class="stage">${scene(c,S.head)}<span>${f(S.head)}</span></div>
+ <div class="ac"><button data-play>▶ Play</button><span class="mu hint${p.short?" bad":""}">${p.short?`⚠ ${f(p.short)} too short for these words. You can still add it.`:w?"Set in or out. The words decide the length.":"Set in and out."}</span></div>
+ <div class="track"><div class="range" style="left:${pc(p.in)};width:${pc(p.out-p.in)}"></div>${p.short?"":["in","out"].map(s=>`<button class="hd ${!w||p.pin==s?"pin":"calc"}" data-h="${s}" style="left:${pc(p[s])}" role="slider" aria-label="${s=="in"?"In":"Out"} point${w?p.pin==s?", set by you":", worked out by VERA; moving it sets it instead":""}" aria-valuemin="0" aria-valuemax="${c.d}" aria-valuenow="${p[s]}"></button>`).join("")}<span class="play" style="left:${pc(S.head)}"></span></div>
+ <div class="pts">${box("in",p.in)}${box("out",p.out)}</div>`}
+let drag=null,down=null;
+const cur=()=>CLIPS.find(x=>x.id==S.open);
+const at=e=>{const b=$(".track").getBoundingClientRect();return cur().d*clamp((e.clientX-b.left)/b.width,0,1)};
+document.addEventListener("pointerdown",e=>{const h=e.target.closest("[data-h]");if(h){drag=h.dataset.h;e.preventDefault();return}
+ if(e.target.closest(".track")){S.head=r1(at(e));player();return}
+ if(e.target.closest("#script")){const w=e.target.closest(".w");down=w?{r:+w.parentNode.dataset.r,i:+w.dataset.i}:null;if(!w&&S.sel){S.sel=null;S.pt={};draw()}}});
+document.addEventListener("pointermove",e=>{if(drag){S.head=r1(at(e));set(cur(),drag,S.head)}});
+document.addEventListener("pointerup",e=>{if(drag){drag=null;return}if(!down)return;const s=getSelection(),n=s.focusNode&&(s.focusNode.nodeType==3?s.focusNode.parentNode:s.focusNode).closest?.(".w"),o=s.anchorNode&&(s.anchorNode.nodeType==3?s.anchorNode.parentNode:s.anchorNode).closest?.(".w");
+ const ok=!s.isCollapsed&&n&&o&&n.parentNode==o.parentNode;S.pt={};S.sel=ok?{r:+n.parentNode.dataset.r,a:Math.min(+n.dataset.i,+o.dataset.i),b:Math.max(+n.dataset.i,+o.dataset.i)}:null;down=null;s.removeAllRanges();draw()});
+document.addEventListener("click",e=>{const t=e.target;
+ const g=t.closest("[data-go]");if(g)return go(+g.dataset.go);
+ const a=t.closest("[data-add]");if(a){if(!S.sel){S.toast="Opens today’s Place in script window (not part of this draft).";draw();return}
+  const c=CLIPS.find(x=>x.id==a.dataset.add),p=c&&points(c);S.placed=S.placed.filter(q=>!(q.r==S.sel.r&&q.a<=S.sel.b&&q.b>=S.sel.a));S.placed.push({r:S.sel.r,a:S.sel.a,b:S.sel.b,q:!c,t:c?c.t:"“A harbor is only as good as its bell.”",m:!c?"On these words":p.short?`${f(p.short)} too short`:`~${f(len())} · ${p.pin=="in"?"starts at "+f(p.in):"ends at "+f(p.out)}`});if(c)c.used++;S.last=c;S.toast=(c?"Footage":"Quote")+' added to the selected words. <button data-undo>Undo</button>';draw();return}
+ if(t.closest("[data-undo]")){S.placed.pop();if(S.last)S.last.used--;S.toast=null;draw();return}
+ if(t.closest("[data-x]")){S.open=null;draw();return}
+ const st=t.closest("[data-set]");if(st){set(cur(),st.dataset.set,S.head);return}
+ if(t.closest("[data-play]")){const c=cur(),p=points(c);S.head=p.in;const go=()=>{if(S.open!=c.id)return;S.head=r1(S.head+.1);player();if(S.head<p.out)setTimeout(go,100)};go();return}
+ const k=t.closest("[data-c]");if(k){S.open=k.dataset.c;S.head=points(cur()).in;S.toast=null;draw()}});
+document.addEventListener("keydown",e=>{const h=e.target.closest?.("[data-h]");if(h&&/^Arrow(Left|Right)$/.test(e.key)){e.preventDefault();const s=h.dataset.h,v=points(cur())[s]+(e.key=="ArrowRight"?.1:-.1);S.head=clamp(r1(v),0,cur().d);set(cur(),s,v);$(`[data-h=${s}]`).focus()}
+ else if(e.key=="Escape"&&S.open){S.open=null;draw()}else if((e.key=="Enter")&&e.target.matches?.("[data-c]"))e.target.click()});
+const W={r:0,a:10,b:17};
+const ST=[["Nothing highlighted",{}],["Words highlighted",{sel:W}],["In point set",{sel:W,open:"dusk",head:4,pt:{dusk:{side:"in",v:4}}}],["Out point set",{sel:W,open:"dusk",head:9.5,pt:{dusk:{side:"out",v:9.5}}}],["Player closed, ready to add",{sel:W,pt:{dusk:{side:"in",v:4}}}],["Added",{sel:W,pt:{dusk:{side:"in",v:4}},add:1}],["Clip too short",{sel:W,open:"bell"}],["Player, nothing highlighted",{open:"dusk",head:2,trim:{dusk:{in:2,out:9}}}]];
+function go(n){const s=structuredClone(ST[n][1]);CLIPS[0].used=0;CLIPS[1].used=1;CLIPS[2].used=0;Object.assign(S,{sel:null,pt:{},trim:{},open:null,head:0,placed:[],toast:null},s);draw();if(s.add)$("[data-add=dusk]").click();document.querySelectorAll("[data-go]").forEach((b,i)=>b.setAttribute("aria-pressed",i==n))}
+$("#states").insertAdjacentHTML("beforeend",ST.map((s,i)=>`<button data-go="${i}">${i+1}. ${s[0]}</button>`).join(""));
+function fit(){const k=Math.min(1,innerWidth/1280);$("#app").style.transform=`scale(${k})`;$("#fit").style.height=800*k+"px";$("#fit").style.width=1280*k+"px"}
+addEventListener("resize",fit);fit();go(1);
+</script></body></html>

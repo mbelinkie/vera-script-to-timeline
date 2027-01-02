@@ -183,6 +183,36 @@ an emoji and accented text. At width 1600, the measured sample fit 7, 9 and
 11 quote lines at sizes 70, 58 and 50. Evaluate `Controls.PanelH` for the
 actual text and attribution. [Studio result and test conditions](https://github.com/mbelinkie/vera-script-to-timeline/issues/629#issuecomment-6985290208).
 
+**#2550 quote backgrounds.** Studio 21.2.1 build 7 retained video-only
+copies on V3 linked to the V4 quote boxes. Tested at 1920×1080 at 23.976,
+24, 25, 29.97 and 30 fps, and at 3840×2160 at 23.976 fps. Exporting a
+clip's seed composition writes the timeline output as a Saver. Importing the
+generated graph replaces the active seed and restores the timeline MediaOut.
+Use the comp render bounds for the panel envelope and the picture's full
+duration for linear Dynamic Zoom. At a touching quote or picture cut, the
+copies continue the same envelope. Fusion scales the Gaussian Blur control
+with resolution. Use the same blur value in its 1080p reference units for
+both output sizes to preserve the normalized radius. Readback verifies the
+copies and their links before counting the authored clips. A 24 fps source
+conformed during Prep rendered on time in the 23.976 Build. A raw 25 fps clip
+on a 30 fps timeline delayed the first blur frame even with aligned cuts.
+Preflight skips copies that still use a different delivered clock and reports
+a counted warning. For the extra 29.97 HD and 23.976
+UHD still-motion profiles, native delivery requires the qualified quote
+background route. On 21.2.1 the admitted mix is pictures, mono narration
+and quote boxes. Music, row sound, native transitions, Tables and lower
+thirds alongside a background remain unqualified there.
+
+**#2559 and #2550 together.** Studio 21.2.1 build 7 with Local scripting
+reopened a fresh 1080p24 Build with a timed quote over one ordinary video,
+an Intro with two earlier Swishes, and an Outro with both music clips
+intact. A separate Outro-only Build also retained the linked background
+and music. The quote copy kept the original source trim and static
+framing. Keep the effect off bookend rows and skip the copy with a warning
+if an applied transition overlaps the quote or the Build falls outside
+these measured profiles. The compiler currently refuses an explicit
+Swish into a row containing an overlay. [Synthetic replay](verification/issue-2559-intro-outro.md#quote-background-replays).
+
 **#630 citation spans.** Studio 21.2 build 6 with Local scripting reopened
 the pinned EV24 Quote Box graph for both a generated MLA citation and an edit
 to its preceding text. The V4 controls selected *Café Nord* at 32–40 and
@@ -1061,7 +1091,23 @@ frames. Motion blur is off by default: in the comp's `GroupOperator` named
 (Shutter Angle) to 360. Quality 8 shows stepping. Name, range and all three values
 survived save, close and reopen. With no spare frames Resolve returned nothing and
 did not shorten it. VERA offers even lengths from 6 to 16 frames. Untested: other
-versions, rates and directions, and a cut beside an On Camera still.
+versions, rates and directions, and a recorded On Camera take.
+
+**#2559 Intro and Outro.** Same version and rate, December 31, 2026. `InsertFusionTitleIntoTimeline` always puts
+an installed title on V1 and returns false if V1 is locked. `AddTrack("video", {"index": 1})` then slides an empty
+track in below it. A timeline with its own 30 fps setting, placed by `AppendToTimeline` in a 24 fps timeline, keeps
+real speed: 120 of its frames became 96, and a remainder rounds down. A Swish moves that whole timeline as one
+picture, using its spare frames. `AppendToTimeline` also places a stereo 24-bit WAV, and `SetProperties` and
+`SetFades` keep its level and fades after reopening, so music needs no OTIO import. Overlapping music on A5 and A6
+read back exactly. [Replay](verification/issue-2559-intro-outro.md).
+
+**#2557 read-back on 21.2.1 build 7, 24 fps.** VERA's own Build passed. Source end
+frames are exclusive: a clip using frames 24-95 reports 24 and 96, and its source
+times include the Swish's borrowed frames. A 72-frame narration WAV reports 0 and 72
+with end time 3.0. Earlier versions gave the last frame or one short at 24 fps, so the
+verifier takes the exclusive narration end only on this version, with that exact end
+time. An On Camera still beside a Swish reports the same start and end frame (226),
+times 0 and 1/24, and speed 0.
 
 ### RK-42 — Saved row intent, music delivery and bounded native probes
 
@@ -1624,6 +1670,32 @@ source times at normal speed prove both edges to within one sample: the
 verified file's end for whole-file narration, and the expected frame
 boundary for a zero-start, record-matched standalone placement.
 
+**#2334 Studio 21.2.1 build 7.** Local CLI, Intel Mac, December 31,
+2026, at `e7b8b0cf` with process-local version admissions. Generated
+disposable projects passed Build, save, close, reopen and structural readback:
+
+| Profile | Measured scope |
+| --- | --- |
+| 24 fps direct Build | Plain picture and mono narration, and centered letterbox and pillarbox removal on a separate video-only fixture |
+| 24 fps transitions | Centered 24-frame Cross Dissolve, a 24-frame opening fade, and centered 24-frame Edge Wipe at 90° and 180°. The short-handle cut was retained |
+| 24 fps row audio | Picture and narration with music on A5, ambience on A6, effects on A7 and dialogue on A8 |
+| 24000/1001 still and music | One 1920×1080 default-zoom still with a trimmed A5 bed, 96 frames |
+
+The 24 fps Update check extended one row by 24 frames on 21.2.1. Reopen
+verified the archive, new baseline, later clip identities, and the scripted
+trim, Inspector zoom, clip color, narration level, marker and color node count.
+The same plain 288-frame Build passed on 21.2.0 build 6 with the shipping
+admission and matching track positions and durations for all eight items.
+On 21.2.1, Update admits lengthening one existing row at a time on a plain
+24 fps picture-and-narration timeline.
+
+Carry forward the measured Local CLI profiles only. Existing-project Build,
+injected Build, standalone source audio, quote templates and other combinations
+remain unqualified on 21.2.1. The Swish-specific result is in RK-41. The
+separate #593 reorder run on 21.2.0 found an incorrect section-marker position
+and leaves structural row changes gated. [Native results](https://github.com/mbelinkie/vera-script-to-timeline/issues/2334#issuecomment-8266199817)
+· [Reorder result](https://github.com/mbelinkie/vera-script-to-timeline/issues/593#issuecomment-8266352431)
+
 ### RK-50 — In-place row update on the original timeline, and two readback traps
 
 **Measured on Studio 21.1.1 build 10, Local scripting, November 14, 2026.**
@@ -1704,6 +1776,21 @@ against the live timeline and shows which can be chosen alone.
 - Not covered by this slice: added, removed or reordered rows, clips moved or
   trimmed by hand in Resolve, and the transition and music-bed run through
   the production build on 21.2. Hand changes here were made by script.
+
+**December 31 #593 reorder check.** Studio **21.2.0 build 6**, Local
+scripting, generated 24 fps media, one new disposable project at `40c822045`.
+The reorder A,B,C,D,E → A,D,E,B,C saved, closed and reopened with a complete
+baseline. The Middle section marker matched the independently compiled frame
+192 and the personal marker followed row D to frame 55. The archive held the
+original Middle and personal markers at 96 and 151. All original picture and
+narration IDs, the scripted trim, zoom, narration level, exact CDL and enabled
+Box Blur survived.
+
+The earlier `e7b8b0cf` run put Middle at frame 48 because the mixed script
+left the heading behind when it moved C. An existing heading now travels with
+a chosen moved row when that row opens it in both scripts. The test enabled
+row-structure changes only in its own process. The production restriction and
+the remaining #593 checks stay in place. [Native reorder result](https://github.com/mbelinkie/vera-script-to-timeline/issues/593#issuecomment-8267801851)
 
 ### RK-52 — Presenter takes cut into a normal build from a graded compound
 

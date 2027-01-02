@@ -16,7 +16,7 @@ import { planDirectClipAudioV2, rowAudioLevelGainDbV2, rowAudioOverlapProvenance
 import { exportPrompter } from "../src/prompter-export.js";
 import { compareSecondaryTimingV2 } from "../src/secondary-timing-v2.js";
 import { previewSecondaryTimingReconcileV2 } from "../src/secondary-timing-reconcile-v2.js";
-import { TABLE_REVISION, singleTable } from "./table-fixtures.js";
+import { TABLE_REVISION, singleTable, tableDocument } from "./table-fixtures.js";
 import type { CompilerDependenciesV2, LowerThirdValuesV2, MusicCueTimingV2, NarrationBlockV2, RowAudioSpanIntentV2, ScriptDocumentV2, SectionBlock, SupportingItemV2, VisualOnlyBlockV2 } from "../src/generated/contracts-v2.js";
 import { validateGraphicContentsV2 } from "../src/graphic-provenance-compiler.js";
 
@@ -272,32 +272,163 @@ describe("EV24 Lower Third", () => {
   });
 });
 
-describe("EV24 Table build guard", () => {
+describe("EV24 Table compilation", () => {
   function tableFixture() {
     const { doc, deps } = quoteBoxFixture();
     const overlay = (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
     delete overlay.quoteBox;
     overlay.table = { templateRevision: TABLE_REVISION, values: singleTable() };
     delete deps.quoteBoxTemplateRevision;
+    deps.tableTemplateRevision = TABLE_REVISION;
+    deps.narrationTimingMaps[0]!.tokens[0].startTime = { numerator: 1, denominator: 4 };
+    deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = { numerator: 13, denominator: 4 };
     return { doc, deps, overlay };
   }
 
-  it("reports TABLE_BUILD_UNAVAILABLE naming the Resolve work and places nothing on the graphics track", () => {
+  it("compiles an exact, deterministic source-free V4 Table and preserves the saved values", () => {
     const { doc, deps, overlay } = tableFixture();
+    overlay.table!.values.tableData[1] = ['Café "A"', "", ""];
+    overlay.table!.values.columnWidths = [2, 1, 3];
     expect(validateScriptDocumentV2(doc).valid).toBe(true);
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
-    expect(compiled.report.status).toBe("blocked");
-    const blocker = compiled.report.diagnostics.find((item) => item.code === "TABLE_BUILD_UNAVAILABLE");
-    expect(blocker).toMatchObject({ severity: "blocking", entity: { kind: "overlay_event", id: overlay.id, path: "table" } });
-    expect(blocker!.message).toBe("The Resolve build for the EV24 Table is not available yet. Remove this Table graphic, or build again once the Table Resolve build has landed.");
-    // The Table is the only blocker: it is not mistaken for a picture needing an occurrence binding.
-    expect(compiled.report.diagnostics.map((item) => item.code)).toEqual(["TABLE_BUILD_UNAVAILABLE"]);
-    expect(compiled.manifest.events.some((event) => String(event.kind) === "table")).toBe(false);
-    expect(compiled.manifest.events.some((event) => event.provenance?.payloadId === overlay.payload.payloadId)).toBe(false);
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.report.diagnostics).toEqual([]);
+    const titles = compiled.manifest.events.filter((event) => event.kind === "table");
+    expect(titles).toHaveLength(1);
+    expect(titles[0]).toMatchObject({
+      trackId: "quote-graphics", trackRole: "overlay", recordRange: { startFrame: 6, endFrame: 78 },
+      table: overlay.table, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null,
+      audio: null, pictureTreatment: null,
+      provenance: { overlayEventId: overlay.id, payloadId: null, sourceId: null, originalSourceHash: null, deliveredSourceHash: null },
+    });
+    expect(compiled.report.eventResults).toContainEqual(expect.objectContaining({
+      eventId: titles[0]!.eventId, kind: "table", disposition: "placed", sourceId: null,
+      trackId: "quote-graphics", recordRange: { startFrame: 6, endFrame: 78 },
+    }));
+    expect(compiled.manifest.events.filter((event) => event.kind === "primary_visual").map(event => event.recordRange)).toEqual([{ startFrame: 0, endFrame: 96 }]);
+    expect(compiled.manifest.events.some((event) => event.provenance.payloadId === overlay.payload.payloadId)).toBe(false);
+    expect(compileTimelineV2(doc, deps)).toEqual(compiled);
   });
 
-  it("still reports the Table when transition planning would stop the build first", () => {
+  it.each([true, false])("reports a Table background as unavailable in Resolve only when it is on (%s)", (enabled) => {
+    const { doc, deps, overlay } = tableFixture();
+    overlay.backgroundEffect = { enabled, blur: .015, darken: .4 };
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.diagnostics).toEqual(enabled ? [expect.objectContaining({
+      code: "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE",
+      severity: "warning",
+    })] : []);
+  });
+
+  it.each([undefined, null, digest("wrong Table setting")])("refuses a missing or wrong installed pin (%s)", (pin) => {
+    const { doc, deps, overlay } = tableFixture();
+    if (pin === undefined) delete deps.tableTemplateRevision;
+    else deps.tableTemplateRevision = pin;
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    expect(compiled.report.diagnostics).toEqual([expect.objectContaining({
+      code: pin == null ? "TABLE_TEMPLATE_MISSING" : "TABLE_TEMPLATE_MISMATCH",
+      severity: "blocking", entity: { kind: "overlay_event", id: overlay.id, path: "table/templateRevision" },
+    })]);
+    expect(compiled.manifest.events.some((event) => event.kind === "table")).toBe(false);
+  });
+
+  it("refuses a wrong saved pin at document validation", () => {
+    const { doc, deps, overlay } = tableFixture();
+    (overlay.table as { templateRevision: string }).templateRevision = digest("wrong saved Table");
+    const compiled = compileTimelineV2(doc, deps);
+    expect(compiled.ok).toBe(false);
+    expect(validateScriptDocumentV2(doc).valid).toBe(false);
+  });
+
+  it.each([47, 48])("enforces the shortest qualified Table duration (%i frames)", (frames) => {
+    const { doc, deps } = tableFixture();
+    deps.narrationTimingMaps[0]!.tokens[0].audibleEnd = frames === 48 ? { numerator: 9, denominator: 4 } : { numerator: 53, denominator: 24 };
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe(frames === 48 ? "ready" : "blocked");
+    expect(compiled.manifest.events.filter((event) => event.kind === "table")).toHaveLength(frames === 48 ? 1 : 0);
+    if (frames === 47) expect(compiled.report.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_TOO_SHORT", severity: "blocking" }));
+    else expect(compiled.manifest.events.find(event => event.kind === "table")?.recordRange).toEqual({ startFrame: 6, endFrame: 54 });
+  });
+
+  it("warns about an unapplied highlight word without blocking or changing the snapshot or range", () => {
+    const { doc, deps, overlay } = tableFixture();
+    const start = overlay.timing.start!;
+    if (start.kind !== "word") throw new Error("Expected a word anchor");
+    overlay.table!.values.highlightWord = structuredClone(start.anchor);
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.report.diagnostics).toEqual([expect.objectContaining({
+      code: "TABLE_HIGHLIGHT_WORD_UNAPPLIED", severity: "warning",
+      entity: { kind: "overlay_event", id: overlay.id, path: "table/values/highlightWord" },
+    })]);
+    expect(compiled.report.diagnostics[0]!.message).toContain("not applied yet");
+    expect(compiled.manifest.events.filter(event => event.trackId === "quote-graphics")).toEqual([
+      expect.objectContaining({ kind: "table", table: overlay.table, recordRange: { startFrame: 6, endFrame: 78 } }),
+    ]);
+  });
+
+  it.each(["quote_box", "lower_third"] as const)("blocks mixed %s/Table overlaps in both authored orders", (kind) => {
+    for (const reverse of [false, true]) {
+      const { doc, deps } = tableFixture();
+      const other = kind === "quote_box" ? quoteBoxFixture() : lowerThirdFixture({
+        country: "switzerland", year: 2024, topLineOverride: null, bottomLineOverride: "Nemo", badgeOverrideAssetId: null,
+      });
+      const title = (other.doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!;
+      title.id = id(300);
+      title.payload.payloadId = id(301);
+      if (other.deps.quoteBoxTemplateRevision !== undefined) deps.quoteBoxTemplateRevision = other.deps.quoteBoxTemplateRevision;
+      if (other.deps.lowerThirdTemplateRevision !== undefined) deps.lowerThirdTemplateRevision = other.deps.lowerThirdTemplateRevision;
+      const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+      row.overlayEvents.push(title);
+      if (reverse) row.overlayEvents.reverse();
+      const compiled = compileTimelineV2(doc, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+      expect(compiled.report.status).toBe("blocked");
+      expect(compiled.report.diagnostics.find(item => item.code === "SOURCE_MAPPING_MISMATCH")?.message).toContain("overlaps another graphic on V4");
+      // A blocking row diagnostic removes the entire row's picture events, not just the second title.
+      expect(compiled.manifest.events.filter(event => event.trackId === "quote-graphics")).toHaveLength(0);
+    }
+  });
+
+  it("allows two Tables meeting at an exact half-open boundary", () => {
+    const { doc, deps, overlay } = tableFixture();
+    const map = deps.narrationTimingMaps[0]!;
+    map.tokens[0].startTime = { numerator: 0, denominator: 1 };
+    map.tokens[0].audibleEnd = { numerator: 4, denominator: 1 };
+    const second = structuredClone(overlay);
+    second.id = id(300); second.payload.payloadId = id(301);
+    overlay.timing = { kind: "timed", start: overlay.timing.start!, durationMs: 2000 };
+    second.timing = { kind: "timed", end: second.timing.end!, durationMs: 2000 };
+    (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents.push(second);
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.manifest.events.filter(event => event.kind === "table").map(event => event.recordRange)).toEqual([
+      { startFrame: 0, endFrame: 48 }, { startFrame: 48, endFrame: 96 },
+    ]);
+  });
+
+  it("blocks a picture on V4 even when the picture is authored after the Table", () => {
+    const { doc, deps } = tableFixture();
+    const other = sharedPreparationFixture();
+    (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents.push((other.doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!);
+    deps.occurrenceResolutions.push(other.deps.occurrenceResolutions[1]!);
+    // The 4-second picture starts at the word; keep its exact interval inside the row.
+    deps.narrationTimingMaps[0]!.tokens[0].startTime = { numerator: 0, denominator: 1 };
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status).toBe("blocked");
+    expect(compiled.report.diagnostics.find(item => item.code === "SOURCE_MAPPING_MISMATCH")?.message).toContain("overlaps another graphic on V4");
+    expect(compiled.manifest.events.some(event => event.kind === "table")).toBe(false);
+  });
+
+  it("preserves the transition planning refusal for a row with a Table", () => {
     const { doc, deps } = transitionRowsFixture("apply");
     const first = doc.activeDraft.blocks[0] as NarrationBlockV2;
     const token = first.tokens[0]!;
@@ -316,28 +447,28 @@ describe("EV24 Table build guard", () => {
     });
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
-    if (!compiled.ok) expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: id(330) }));
+    if (!compiled.ok) expect(compiled.diagnostics.find(item => item.code === "COMPILATION_PRECONDITION_FAILED")?.message).toContain("has overlays");
   });
 
-  it("still reports the Table beside a missing narration audio binding", () => {
-    const { doc, deps, overlay } = tableFixture();
+  it("preserves a missing narration audio binding refusal", () => {
+    const { doc, deps } = tableFixture();
     deps.narrationTimingMaps[0]!.audio = undefined as never;
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
     if (compiled.ok) return;
-    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["NARRATION_DURATION_UNKNOWN", "TABLE_BUILD_UNAVAILABLE"]));
-    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["NARRATION_DURATION_UNKNOWN"]));
+    expect(compiled.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
   });
 
-  it("returns the Table beside a track-role failure", () => {
-    const { doc, deps, overlay } = tableFixture();
+  it("preserves a track-role failure", () => {
+    const { doc, deps } = tableFixture();
     const narration = deps.tracks.find((track) => track.id === deps.roles.narrationTrackId)!;
     (narration as { kind: string }).kind = "video";
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
     if (compiled.ok) return;
-    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["TRACK_ROLE_COLLISION", "TABLE_BUILD_UNAVAILABLE"]));
-    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining(["TRACK_ROLE_COLLISION"]));
+    expect(compiled.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
   });
 
   it.each([
@@ -348,15 +479,15 @@ describe("EV24 Table build guard", () => {
     ["a section title too long for the report", "REPORT_SCHEMA_INVALID", (doc: ScriptDocumentV2) => {
       doc.activeDraft.blocks.unshift({ type: "section", id: id(9932), orderKey: "a", title: "t".repeat(4097), version: 1 });
     }],
-  ] as const)("returns the Table beside %s", (_name, code, change) => {
-    const { doc, deps, overlay } = tableFixture();
+  ] as const)("preserves %s", (_name, code, change) => {
+    const { doc, deps } = tableFixture();
     change(doc);
     expect(validateScriptDocumentV2(doc).valid, JSON.stringify(validateScriptDocumentV2(doc).diagnostics)).toBe(true);
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     expect(compiled.ok).toBe(false);
     if (compiled.ok) return;
-    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining([code, "TABLE_BUILD_UNAVAILABLE"]));
-    expect(compiled.diagnostics).toContainEqual(expect.objectContaining({ code: "TABLE_BUILD_UNAVAILABLE", entityId: overlay.id }));
+    expect(compiled.diagnostics.map((item) => item.code)).toEqual(expect.arrayContaining([code]));
+    expect(compiled.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
   });
 
   it("does not treat a Table payload as a graphic revision for provenance", () => {
@@ -367,11 +498,28 @@ describe("EV24 Table build guard", () => {
     expect(found.map((item) => item.code)).not.toContain("GRAPHIC_PROVENANCE_INCOMPLETE");
   });
 
+  it("does not require a pin or place a title for a Table on an excluded row", () => {
+    const doc = document();
+    const deps = dependencies();
+    const excluded = tableDocument().activeDraft.blocks[0] as NarrationBlockV2;
+    excluded.state = "excluded";
+    excluded.orderKey = "z0";
+    doc.activeDraft.blocks.push(excluded);
+    deps.document.textHash = digest("hello\n" + excluded.text);
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+    expect(compiled.report.status, JSON.stringify(compiled.report.diagnostics)).toBe("ready");
+    expect(compiled.report.diagnostics.filter(item => item.code.startsWith("TABLE_"))).toEqual([]);
+    expect(compiled.manifest.events.some(event => event.kind === "table")).toBe(false);
+  });
+
   it("leaves a document without a Table unchanged", () => {
     const { doc, deps } = quoteBoxFixture();
     const compiled = compileTimelineV2(JSON.parse(JSON.stringify(doc)), deps);
     if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
-    expect(compiled.report.diagnostics.map((item) => item.code)).not.toContain("TABLE_BUILD_UNAVAILABLE");
+    expect(compiled.report.status).toBe("ready");
+    expect(compiled.report.diagnostics.map((item) => item.code).filter((code) => code.startsWith("TABLE_"))).toEqual([]);
+    expect(compiled.manifest.events.some((event) => event.kind === "table")).toBe(false);
   });
 });
 
@@ -3754,6 +3902,46 @@ describe("pure v2 compiler", () => {
     }
   });
 
+  it.each(["in", "out"] as const)("#2476 derives the opposite point from the exact narration duration with %s pinned", (edge) => {
+    const doc = document(), deps = dependencies();
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const slot = row.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected footage");
+    const candidate = researchCandidate(), descriptor = deps.occurrenceResolutions[0]!;
+    const snapshot = snapshotResearchCandidateV2(candidate);
+    slot.payload.researchClip = snapshot;
+    slot.payload.frameBinding = { clipId: candidate.id, clipVersion: candidate.version,
+      mediaReferenceId: descriptor.mediaReferenceId, loggedStartFrame: 0, loggedEndFrame: 240 };
+    const sourceIn = edge === "in" ? 60 : 0, sourceEnd = 180;
+    const pinned = edge === "in" ? { sourceInFrame: sourceIn } : { sourceOutFrame: sourceEnd };
+    slot.payload.sourceUsage = pinned;
+    slot.payload.selectedSourceRange = { startFrame: sourceIn, durationFrames: sourceEnd - sourceIn };
+    descriptor.sourceSnapshot.system = "research";
+    descriptor.sourceSnapshot.snapshotId = candidate.id;
+    descriptor.sourceSnapshot.version = candidate.version;
+    descriptor.sourceSnapshot.packageId = descriptor.mediaReferenceId;
+    descriptor.occurrenceSourceInFrame = sourceIn;
+    descriptor.selectedSourceRange = { startFrame: sourceIn, endFrame: sourceEnd };
+    const needs = () => resolveMediaRequirementsV2(doc, { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
+      sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
+    const first = needs();
+    expect(first.ok, JSON.stringify(first)).toBe(true);
+    if (!first.ok) return;
+    expect(first.requirements[0]?.requiredSourceRange).toEqual({ startFrame: 60, endFrame: 180 });
+    deps.narrationTimingMaps[0]!.audio!.durationSamples = 144_000;
+    const shorter = needs();
+    expect(shorter.ok, JSON.stringify(shorter)).toBe(true);
+    if (!shorter.ok) return;
+    expect(shorter.requirements[0]?.requiredSourceRange).toEqual(
+      edge === "in" ? { startFrame: 60, endFrame: 150 } : { startFrame: 90, endFrame: 180 });
+    expect(shorter.requirements[0]?.requestedRange.sourceInFrame).toBe(edge === "in" ? 60 : 90);
+    deps.narrationTimingMaps[0]!.audio!.durationSamples = 336_000;
+    const insufficient = needs();
+    expect(insufficient.ok).toBe(false);
+    if (!insufficient.ok) expect(insufficient.diagnostics.map(item => item.code)).toContain("SOURCE_INSUFFICIENT");
+    expect(slot.payload.sourceUsage).toEqual(pinned);
+  });
+
   it("keys two trims of the same media reference to their own prepared source identity", () => {
     const doc = document();
     const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
@@ -4984,6 +5172,24 @@ describe("Quote box compiler bindings", () => {
     expect(background!.recordRange.startFrame).toBeLessThanOrEqual(quote!.recordRange.startFrame);
     expect(background!.recordRange.endFrame).toBeGreaterThanOrEqual(quote!.recordRange.endFrame);
     expect(compiled.manifest.sources.some((source) => source.id === quote!.provenance.sourceId)).toBe(false);
+  });
+
+  it("carries enabled quote backgrounds to Resolve without changing placement", () => {
+    const { doc, deps } = quoteBoxFixture();
+    const plain = compileTimelineV2(doc, deps);
+    if (!plain.ok) throw new Error("Expected the plain quote box to build");
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const box = row.overlayEvents[0]!;
+    box.backgroundEffect = { enabled: true, blur: .015, darken: .4 };
+    const compiled = compileTimelineV2(doc, deps);
+    if (!compiled.ok) throw new Error("Expected the quote background to build");
+    expect(compiled.report.readiness.release).toBe("ready");
+    expect(compiled.report.diagnostics.some(item => item.code === "GRAPHIC_BACKGROUND_RESOLVE_UNAVAILABLE")).toBe(false);
+    expect(compiled.manifest.events.find(event => event.kind === "quote_box")?.backgroundEffect).toEqual(box.backgroundEffect);
+    expect(compiled.manifest.events.map(event => event.recordRange)).toEqual(plain.manifest.events.map(event => event.recordRange));
+    box.backgroundEffect.enabled = false;
+    const off = compileTimelineV2(doc, deps);
+    expect(off.ok && off.manifest.events.find(event => event.kind === "quote_box")?.backgroundEffect).toBeUndefined();
   });
 
   it("carries the edited publication span from Research through compilation", () => {
@@ -6231,6 +6437,16 @@ describe("#2557 Swish", () => {
       .toMatch(/^Swish .*21\.2\.1 build 7.*Built as Cut\.$/);
   });
 
+  it("cuts on an untested Resolve with clips already prepared for the swish", () => {
+    const { doc, deps } = swishRows("apply");
+    deps.missingResolveTransitions = ["Swish"];
+    // It asks for the same spare frames, or these prepared clips would be refused.
+    const cut = compileTimelineV2(doc, deps);
+    if (!cut.ok) throw new Error(JSON.stringify(cut.diagnostics));
+    expect(cut.manifest.transitions).toBeUndefined();
+    expect(cut.report.diagnostics.map(item => item.code)).toContain("ROW_TRANSITION_CUT_MISSING_EFFECT");
+  });
+
   it.each([{ durationFrames: 24 }, { durationFrames: 16, alignment: "left" }, { durationFrames: 16, angle: 180 }])(
     "refuses settings Resolve was never measured with: %o", (settings) => {
       const { doc, deps } = swishRows("apply", settings);
@@ -6259,18 +6475,95 @@ describe("#2557 Swish", () => {
   });
 });
 
-describe("#2558 Intro and Outro", () => {
-  it("refuses a Build with one, by name, until its Resolve build lands", () => {
+describe("#2559 Intro and Outro", () => {
+  const version = { id: "made-up-show-1", name: "Made-up Show" };
+  const intro = { id: id(900), kind: "intro" as const, rowId: id(6), version, placement: { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 } };
+  const bubble = { blockId: id(6), title: "Made-up Title", animationHash: digest("animation"), animationRate: { numerator: 30, denominator: 1 },
+    animationFrames: 161, pictureHash: digest("picture"), size: 1, centerX: 0.5, centerY: 0.5, angle: 0, photoBoost: 1 };
+
+  it("refuses a Build whose show files were not prepared, by name", () => {
     const { doc, deps } = transitionRowsFixture("cut");
     expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: true, report: { diagnostics: [] } });
-    const version = { id: "made-up-show-1", name: "Made-up Show" };
-    doc.introOutro = [{ id: id(900), kind: "intro", rowId: id(6), version, placement: { size: 100, x: 0, y: 0, rotation: 0, photoBoost: 100 } }];
-    const result = compileTimelineV2(doc, deps);
-    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
-    expect(result.report.status).toBe("blocked");
-    expect(result.report.diagnostics.map(item => [item.code, item.message])).toEqual([["INTRO_OUTRO_BUILD_UNAVAILABLE",
-      "The Resolve build for the Intro is not available yet. Remove it to build this script, or build again once its Resolve build has landed."]]);
+    doc.introOutro = [structuredClone(intro)];
+    const message = "The show's files for the Intro (Made-up Show) are not in this Build. Run Prep Media with the show's files, or remove it to build this script.";
+    // Files prepared for another version are not this script's files.
+    for (const ready of [undefined, { ...version, id: "made-up-show-2" }]) {
+      if (ready) deps.introOutro = { items: [{ kind: "intro", rowId: id(6), version: ready }], musicSpanIds: [] };
+      const result = compileTimelineV2(doc, deps);
+      if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+      expect(result.report.status).toBe("blocked");
+      expect(result.report.diagnostics.map(item => [item.code, item.message])).toEqual([["INTRO_OUTRO_BUILD_UNAVAILABLE", message]]);
+    }
+    delete deps.introOutro;
     doc.introOutro[0]!.rowId = id(999);
     expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: true, report: { diagnostics: [] } });
+  });
+
+  it("puts the bubble on the first shot only, and refuses a Build without that shot", () => {
+    const { doc, deps } = transitionRowsFixture("cut");
+    doc.introOutro = [structuredClone(intro)];
+    deps.introOutro = { items: [{ kind: "intro", rowId: id(6), version }], musicSpanIds: [], bubble };
+    const result = compileTimelineV2(doc, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("ready");
+    expect(result.manifest.events.filter(event => event.introBubble).map(event => [event.kind, event.provenance.blockId, event.introBubble]))
+      .toEqual([["primary_visual", id(6), bubble]]);
+    deps.introOutro.bubble = { ...bubble, blockId: id(999) };
+    expect(compileTimelineV2(doc, deps)).toMatchObject({ ok: false, diagnostics: [{ message: "The Intro's first shot is not in this Build." }] });
+  });
+
+  it("keeps the complete Outro picture after a one-second narration ends", () => {
+    const { doc, deps } = transitionRowsFixture("cut");
+    const rowId = id(60);
+    doc.introOutro = [{ id: id(900), kind: "outro", rowId, version,
+      musicStart: { blockId: id(6), tokenId: id(7), quotedWord: "hello", wordsBefore: 0, followingTokenIds: [], nextBlockId: null } }];
+    deps.introOutro = { items: [{ kind: "outro", rowId, version }], musicSpanIds: [], outroMinimumFrames: 96 };
+    deps.narrationTimingMaps[1]!.audio!.durationSamples = 48_000;
+
+    const needs = resolveMediaRequirementsV2(doc, {
+      timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
+      sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate,
+      introOutro: deps.introOutro,
+    });
+    if (!needs.ok) throw new Error(JSON.stringify(needs.diagnostics));
+    expect(needs.requirements.find(item => item.payloadId === id(64))?.recordRange).toEqual({ startFrame: 96, endFrame: 192 });
+
+    const result = compileTimelineV2(doc, deps);
+    if (!result.ok) throw new Error(JSON.stringify(result.diagnostics));
+    expect(result.report.status).toBe("ready");
+    const events = result.manifest.events.filter(event => event.provenance.blockId === rowId);
+    expect(events.find(event => event.kind === "primary_visual")?.recordRange).toEqual({ startFrame: 96, endFrame: 192 });
+    expect(events.find(event => event.kind === "narration")?.recordRange).toEqual({ startFrame: 96, endFrame: 120 });
+  });
+
+  it("feeds one clip a Swish at each end, in either saved order, but not two that overlap", () => {
+    const { doc, deps } = transitionRowsFixture("cut");
+    const last = structuredClone(doc.activeDraft.blocks[1] as NarrationBlockV2);
+    Object.assign(last, { id: id(70), orderKey: "a2" });
+    last.tokens[0]!.id = id(71);
+    last.primaryVisualSequence!.id = id(72);
+    const slot = last.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content") throw new Error("fixture requires content");
+    slot.id = id(73);
+    slot.payload = { kind: "on_camera", presenterChoiceId: null };
+    doc.activeDraft.blocks.push(last);
+    const map = structuredClone(deps.narrationTimingMaps[1]!);
+    map.blockId = last.id;
+    map.tokens[0].tokenId = last.tokens[0]!.id;
+    map.narrationAssetId = map.audio!.narrationAssetId = id(75);
+    const swish = (key: number, fromRowId: string, toRowId: string, durationFrames: number) =>
+      ({ id: id(key), fromRowId, toRowId, effect: "Swish", settings: { durationFrames, alignment: "center" }, state: "active" as const });
+    const pairs = [swish(200, id(6), id(60), 6), swish(201, id(60), id(70), 16)];
+    const needs = (order: typeof pairs) => {
+      const result = resolveMediaRequirementsV2({ ...doc, rowTransitions: order }, { timing: [...deps.narrationTimingMaps, map],
+        defaults: deps.authoringDefaults, sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
+      if (!result.ok) throw new Error(result.diagnostics[0]!.message);
+      return result.requirements.find(item => item.payloadId === id(64))!.requestedRange;
+    };
+    for (const order of [pairs, [...pairs].reverse()]) {
+      expect(needs(order)).toMatchObject({ preHandle: { numerator: 1, denominator: 8 }, postHandle: { numerator: 1, denominator: 3 } });
+    }
+    const dissolve = { ...pairs[1]!, effect: "Cross Dissolve" };
+    expect(() => needs([pairs[0]!, dissolve])).toThrow(/overlaps another|full-row, muted/);
   });
 });

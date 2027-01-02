@@ -2978,8 +2978,15 @@ describe("browser authoring over the local project service", () => {
       }
       const boundHead = await read();
       expect(row(boundHead).frameBinding).toEqual(media.binding);
-      row(boundHead).payload.audioPolicy = "full";
-      await saveDocumentFixture(page, projectId, boundHead.document);
+      const sound = await appRequest(page, "/authoring/command", "POST", {
+        document: boundHead.document, expectedRowEditRevision: boundHead.document.rowEditRevision ?? 0,
+        command: { kind: "set_visual_only_clip_audio_policy", rowId, payloadId,
+          expectedRowVersion: row(boundHead).version, expectedPolicy: row(boundHead).payload.audioPolicy, policy: "full" },
+      });
+      expect(sound.status, JSON.stringify(sound.body)).toBe(200);
+      const preparedSound = sound.body as { ok: boolean; document: ScriptDocumentV2 };
+      expect(preparedSound.ok, JSON.stringify(sound.body)).toBe(true);
+      await saveDocumentFixture(page, projectId, preparedSound.document);
       const project = async (head: SavedDocument) => {
         const response = await appRequest(page, "/authoring/research-media", "POST", { ...basis(head), rowId, payloadId, action: "presentation" });
         expect(response.status, JSON.stringify(response.body)).toBe(200);
@@ -10511,7 +10518,7 @@ describe("browser authoring over the local project service", () => {
       } else {
         const startFrame = index * 25;
         slot.payload.selectedSourceRange = { startFrame, durationFrames: 25 };
-        slot.payload.sourceUsage = { ...slot.payload.sourceUsage, sourceInFrame: startFrame };
+        slot.payload.sourceUsage = { sourceInFrame: startFrame };
       }
     });
     await saveDocumentFixture(page, projectId, seeded.document);

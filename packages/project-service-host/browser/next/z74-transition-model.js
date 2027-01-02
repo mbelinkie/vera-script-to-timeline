@@ -8,7 +8,7 @@ export const effectForMenuId = id => id === crossDissolve ? "Cross Dissolve" : i
 export const startingFrames = id => id === edgeWipe ? 24 : id === swish ? 16 : 12;
 
 export function transitionChoice(projection, entry, placement = "adjacent") {
-  if (!projection || !entry) return null;
+  if (!projection || !entry || projection.transitionFullSoundReason) return null;
   entry = projection.transitionMenu?.inMenu?.find(item => item.id === entry.id);
   if (!entry || !effectForMenuId(entry.id)) return null;
   const qualified = (entry.choices ?? []).filter(item => item.placement === placement && item.availability?.available === true);

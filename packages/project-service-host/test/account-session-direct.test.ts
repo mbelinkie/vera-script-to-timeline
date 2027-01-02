@@ -1,4 +1,9 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PreviewRefusal, PREVIEW_ROUTE, type ScriptPreviewPort } from "../src/script-preview-http.js";
+import { previewKey } from "../src/script-preview-media.js";
 import { createProjectApiHandler, MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { harness, initialProject } from "../../project-documents/test/helpers.js";
@@ -72,7 +77,7 @@ beforeEach(() => {
       return subject ? Promise.resolve({ issuer: "https://trusted.suite.test", subject }) : Promise.reject(new Error("expired synthetic bearer"));
     } },
     sessions: {
-      session: (req) => Promise.resolve(sessions.get(req.headers.get("cookie") ?? "") ?? null),
+      session: (req) => Promise.resolve(sessions.get((req.headers.get("cookie") ?? "").split(";").map(cookie => cookie.trim()).find(cookie => cookie.startsWith("session=")) ?? "") ?? null),
       signIn: () => Promise.resolve(Response.json({ signedIn: true })),
       signOut: () => Promise.resolve(Response.json({ signedOut: true })),
     },
@@ -82,6 +87,74 @@ beforeEach(() => {
 });
 
 describe("direct account authoring gateway", () => {
+  it("#2569 admits only configured account preview reads and keeps native bytes and handles account-bound", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "vera-account-preview-"));
+    const bytes = Buffer.alloc(200, 37), file = join(dir, "clip.mp4");
+    const source = { kind: "clip" as const, mime: "video/mp4", proof: {}, original: { path: file, sizeBytes: bytes.length,
+      contentHash: "sha256:" + createHash("sha256").update(bytes).digest("hex") } };
+    const saved = await h.service.getDocument(project.projectId, h.owner);
+    const payloadId = randomUUID();
+    const body = { action: "prepare", timelineProjectId: project.projectId, expectedRevision: saved.revision,
+      expectedDigest: saved.digest, expectedRowEditRevision: saved.document.rowEditRevision ?? 0, payloadId, distanceFrames: 0 };
+    const post = (who: string, input: unknown = body, headers: Record<string, string> = {}) => request(PREVIEW_ROUTE, who, {
+      method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(input),
+    });
+    await writeFile(file, bytes);
+    await refusal(post("owner"), 404, "preview_unconfigured");
+    let stale = false;
+    gateway = createAccountAuthoringHandler(origin, mode, h.auth, forward, undefined, principal => ({
+      authorizeTimelineProject: async (projectId, action = "view_document") => { await h.auth.authorizeRequest(projectId, principal, action); },
+      scriptPreview: (authorization): ScriptPreviewPort => ({
+        projectId: project.projectId,
+        async verify(basis) {
+          expect(authorization).toBe(bearer(principal.principalId === h.owner.principalId ? "owner" : principal.principalId === h.viewer.principalId ? "viewer" : "outsider"));
+          try { await h.auth.authorizeRequest(project.projectId, principal, "view_document"); }
+          catch { throw new PreviewRefusal(403, "preview_access_unavailable"); }
+          if (stale || basis.expectedDigest !== saved.digest) throw new PreviewRefusal(409, "preview_document_changed");
+          if (basis.payloadId !== payloadId) throw new PreviewRefusal(404, "preview_occurrence_unavailable");
+          return source;
+        },
+        lookup: () => Promise.resolve({ key: previewKey(source), artifacts: {} }),
+        prepare: () => Promise.resolve({ key: previewKey(source), artifacts: {} }),
+        lease: () => Promise.resolve({ artifact: source.original, release: () => Promise.resolve() }),
+      }),
+    }));
+    try {
+      await refusal(post("absent"), 401, "authentication_required");
+      await refusal(post("owner", body, { "x-vera-csrf": "wrong" }), 403, "csrf_required");
+      await refusal(post("owner", body, { origin: "https://evil.synthetic.test" }), 403, "same_origin_required");
+      await refusal(post("outsider"), 403, "preview_access_unavailable");
+      await refusal(post("owner", { ...body, expectedDigest: "sha256:" + "0".repeat(64) }), 409, "preview_document_changed");
+      await refusal(post("owner", { ...body, payloadId: randomUUID() }), 404, "preview_occurrence_unavailable");
+      const prepared = await response(post("owner"));
+      expect(prepared.status).toBe(200);
+      const cookie = prepared.headers.get("set-cookie")!.split(";")[0]!;
+      const handle = await prepared.json() as { handle: string; originalUrl: string };
+      const viewer = await response(post("viewer"));
+      expect(viewer.status).toBe(200);
+      const describe = { action: "describe", handle: handle.handle };
+      await refusal(post("viewer", describe, { cookie: "session=viewer; " + cookie }), 404, "preview_not_found");
+      const native = (who: string, headers: Record<string, string> = {}) => new Request(origin + handle.originalUrl, { headers: {
+        cookie: `session=${who}; ${cookie}`, "sec-fetch-site": "same-origin", "sec-fetch-dest": "video", range: "bytes=0-15", ...headers,
+      } });
+      const range = await response(native("owner"));
+      expect(range.status).toBe(206);
+      expect(Buffer.from(await range.arrayBuffer())).toEqual(bytes.subarray(0, 16));
+      await refusal(native("viewer"), 404, "preview_not_found");
+      await refusal(native("owner", { cookie: "session=owner" }), 404, "preview_not_found");
+      await refusal(native("owner", { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" }), 403, "same_origin_required");
+      await refusal(native("absent"), 401, "authentication_required");
+      await refusal(native("owner", { "sec-fetch-site": "cross-site" }), 403, "same_origin_required");
+      stale = true;
+      await refusal(native("owner"), 409, "preview_document_changed");
+      stale = false;
+      gateway.endSession("id-owner");
+      await refusal(native("owner"), 404, "preview_not_found");
+      expect(await h.service.getDocument(project.projectId, h.owner)).toEqual(saved);
+      expect(forwarded).toEqual([]);
+    } finally { gateway.closePreview(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   it("refuses a missing session before identity or project dispatch, even with a valid forged bearer", async () => {
     await refusal(request(path, "absent", { headers: { authorization: bearer("owner"), "x-vera-session": "qa-proof" } }), 401, "authentication_required");
     expect(seenIdentity).toEqual([]);

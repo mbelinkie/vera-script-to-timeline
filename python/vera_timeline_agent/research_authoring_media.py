@@ -42,8 +42,10 @@ from .research_cut_binding import (
     find_cached_research_cut,
     geometry_receipt,
     read_cached_cut_clock,
+    read_cut_manifest,
     research_clip_folder,
     reuse_geometry,
+    revision_matches,
     verified_presentation_clock,
 )
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
@@ -92,6 +94,8 @@ def _seek(geometry: CutGeometry, start: int) -> list[str]:
     The seek only skips decoding. The filters select by the verified clock, so
     where the demuxer lands cannot move a boundary.
     """
+    if geometry.audio_origin is None:
+        return []
     offset = geometry.audio_origin - geometry.pts_origin
     position = start / geometry.rate - SEEK_PREROLL_SECONDS
     if not geometry.seekable or position <= max(Fraction(0), offset):
@@ -118,6 +122,7 @@ def _picture_filter(geometry: CutGeometry, start: int, end: int, seek: bool) -> 
 
 
 def _sound_filter(geometry: CutGeometry, start: int, end: int, seek: bool) -> str:
+    assert geometry.audio_origin is not None and geometry.sample_rate is not None
     offset = geometry.audio_origin - geometry.pts_origin
     first, last = preview_audio_bounds(start, end, geometry.rate, geometry.sample_rate)
     if seek:
@@ -179,8 +184,20 @@ def preview_command(
     if bounded and end - start > math.ceil(geometry.rate * LIBRARY_SEGMENT_SECONDS):
         raise ValueError("Library segment exceeds verified frame limit")
     seek = _seek(geometry, start) if bounded else []
-    audio = _sound_filter(geometry, start, end, bool(seek))
-    if bounded:
+    audio = (
+        _sound_filter(geometry, start, end, bool(seek))
+        if geometry.audio_origin is not None
+        else None
+    )
+    # The Library's fixed MSE codec requires an AAC track in every bounded
+    # segment. For a verified video-only source, synthesize transport silence,
+    # never a source audio mapping or an audible Script Preview cue.
+    transport_silence = bounded and audio is None
+    if transport_silence:
+        first, last = preview_audio_bounds(start, end, geometry.rate, 48000)
+        audio = f"atrim=end_sample={last - first},asetpts=PTS-STARTPTS"
+    elif bounded and audio is not None:
+        assert geometry.sample_rate is not None
         # A soundtrack may end before the picture; one media timeline still
         # needs a complete audio track in every segment.
         first, last = preview_audio_bounds(
@@ -195,14 +212,20 @@ def preview_command(
         *seek,
         "-i",
         str(path),
+        *(
+            ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono"]
+            if transport_silence
+            else []
+        ),
         "-vf",
         _picture_filter(geometry, start, end, bool(seek)),
-        "-af",
-        audio,
         "-map",
         "0:v:0",
-        "-map",
-        "0:a:0",
+        *(
+            ["-af", audio, "-map", "1:a:0" if transport_silence else "0:a:0"]
+            if audio is not None
+            else ["-an"]
+        ),
         "-c:v",
         "libx264",
         "-threads",
@@ -252,11 +275,11 @@ def select_cut_source(
     *,
     allow_export: bool = True,
     materialize: bool = False,
+    require_revision: bool = False,
 ) -> tuple[Path, bool]:
     """Locate a candidate cut; callers must still verify the entire package."""
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
-    require_revision = False
     if cut is None and export_root is not None and allow_export:
         # Library previews and frame reads may use verified exports without copying.
         revisioned = export_root / f"{directory.parent.name}-v{directory.name}"
@@ -269,8 +292,17 @@ def select_cut_source(
             )
         else:
             candidate = export_root / directory.parent.name
-            if candidate.exists():
-                cut = copy_cut(candidate, pin, directory) if materialize else candidate
+            if candidate.exists() and (
+                not require_revision
+                or revision_matches(read_cut_manifest(candidate, pin), pin)
+            ):
+                cut = (
+                    copy_cut(
+                        candidate, pin, directory, require_revision=require_revision
+                    )
+                    if materialize
+                    else candidate
+                )
     if cut is None:
         raise FileNotFoundError("Verified project cut is missing")
     return cut, require_revision
@@ -293,6 +325,7 @@ def resolve(
         allow_export=action
         in {"resolve", "frame", "library_frame", "library_preview", "library_segment"},
         materialize=action == "resolve" and request["materialize"],
+        require_revision=request.get("requireRevision") is True,
     )
     row = {
         "id": request["rowId"],

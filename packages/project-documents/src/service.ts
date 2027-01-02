@@ -1,3 +1,4 @@
+import { assertStandaloneClipSoundWrite, enablesStandaloneClipSound } from "./standalone-clip-sound.js";
 import { isDeepStrictEqual } from "node:util";
 import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
@@ -67,7 +68,7 @@ import {
 } from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
-import { SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
+import { chooseVersionForm, SavedVersions, STORED_VERSION_COLUMNS, damagedVersion, type OpenedVersion, type StoredVersion } from "./version-storage.js";
 import { applyExtrasHistory, undoResearchFollowUp } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasHistoryCommand, parseExtrasOperationCommand,
   canBindStashClipTrim, stashClipTrimLocked, stashClipTrimRow, supportedStashClipTrim } from "./extras-operations.js";
@@ -1263,6 +1264,9 @@ export class ProjectDocumentService {
   /** Live ingress is already authorized and serialized by collaboration.
    * For a pending deletion the locked saved head itself is the proof. */
   async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<boolean> {
+    // Live updates cannot bypass the verified saved-head command/CAS path.
+    if (enablesStandaloneClipSound(previous as ScriptDocumentV2, next as ScriptDocumentV2))
+      throw new ProjectDocumentError("invalid_request", 400, { operationCode: "CLIP_SOUND_COMMAND_REQUIRED" });
     const check = pageWriteRestorations(previous, next);
     if (!check.restorations.size) return check.cueChange;
     const basis = await this.readLiveBasis(db, projectId);
@@ -1287,6 +1291,7 @@ export class ProjectDocumentService {
     serverGeneratedCopyIds?: ReadonlySet<string>,
   ): Promise<MutationReceipt> {
     if (!restore) {
+      assertStandaloneClipSoundWrite(expected, previousDocument, next.document);
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
       if (!verifiedPageCommand) await this.verifyPageRestorations(db, projectId, previousDocument, expected,
         pageWriteRestorations(previousDocument, next.document));
@@ -1295,11 +1300,13 @@ export class ProjectDocumentService {
     }
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
+    const form = await chooseVersionForm(db, projectId, revision, next.documentJson, next.digest);
     await db.query(
       "INSERT INTO stt_document_revisions(project_id,revision,document_id,expected_revision,actor_id," +
-        "client_mutation_id,request_digest,content_digest,document_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        "client_mutation_id,request_digest,content_digest,document_json,document_delta,base_revision)" +
+        " VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
       [projectId, revision, current.document_id, expected, actor, mutationId,
-        requestDigest, next.digest, next.documentJson],
+        requestDigest, next.digest, form.documentJson, form.delta, form.baseRevision],
     );
     if (restore) {
       await db.query(

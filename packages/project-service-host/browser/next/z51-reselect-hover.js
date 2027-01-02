@@ -22,6 +22,10 @@ export function mountReselectHover(root, model, mounts, viewport, writable) {
   let shown = null, size = viewport;
   const hover = event => {
     const card = event.target?.closest?.("[data-slot]");
+    // Entering the credit label must not insert or remove a flow-layout button.
+    // Pressing label text can also focus the card itself before native click.
+    if (event.target?.closest?.(".z32-still-credit") ||
+        (event.type === "focusin" && event.target === card && card?.nextElementSibling?.matches(".z32-still-credit:hover"))) return;
     if (shown?.card === card || shown?.button.getAttribute("aria-pressed") === "true") return;
     // Moving the pointer away must not remove a keyboard-focused control.
     if (event.type === "pointerover" && shown && shown.button === document.activeElement) return;

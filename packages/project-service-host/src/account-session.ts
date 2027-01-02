@@ -18,6 +18,8 @@ import { ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityP
 import { PROJECT_COMMENTS_PATH, PROJECT_CONTRIBUTIONS_PATH, PROJECT_SCRIPT_LOCK_PATH } from "@vera/project-documents";
 import { createAuthoringHandler, isHistoryBrowserRoute, isDictionaryBrowserRoute, isSettingsBrowserRead, isPresenterTakesRead, type AuthoringResearchAccess, type AuthoringResearchCatalog, type TransitionEvidenceConfig,
   type YouTubePresentationHostPort } from "./authoring.js";
+import { createScriptPreviewHttp, isScriptPreviewByteRead, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
+import { ScriptPreviewQueue } from "./script-preview-media.js";
 import type { ScriptSpeech } from "./preview-authoring.js";
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { FRONT_DOOR_HEADER } from "./front-door.js";
@@ -38,6 +40,8 @@ export interface BrowserAccountPort {
 export interface AccountMode {
   identity: SuiteIdentityPort;
   sessions?: BrowserAccountPort;
+  /** Host-only: Research verifies the browser and strips cookies in both directions. */
+  previewUsesVerifiedFrontDoorSession?: boolean;
   /** Isolated snapshot gateways have no shared Script room. */
   scriptPresence?: boolean;
   /** #793: the host's contribution routes are on. The page asks for nothing until its account says so. */
@@ -179,6 +183,8 @@ export interface AccountAuthoring {
   research?: AuthoringResearchAccess;
   researchMedia?: ResearchMediaConfig;
   researchMediaFor?: (projectId: string) => ResearchMediaConfig;
+  /** Explicitly configured source-local port, bound to this verified account. */
+  scriptPreview?: (authorization: string) => ScriptPreviewPort;
   youtubePresentation?: YouTubePresentationHostPort;
   /** #84: put back the script from before this person's own changed-range choice. */
   readReplacementReceipt?: (request: FootageReplacementRequest) => ReturnType<ProjectDocumentService["readFootageReplacementReceipt"]>;
@@ -201,6 +207,12 @@ export function createAccountAuthoringHandler(
   unreadBuildRequests?: ProjectBuildRequestService["listUnread"],
 ) {
   const handlers = new Map<string, { authorization: string; catalog: AuthoringResearchCatalog | undefined; handler: ReturnType<typeof createAuthoringHandler> }>();
+  // One encoder for the configured host; handles and authority remain per account session.
+  let previewQueue: ScriptPreviewQueue | undefined;
+  const previews = new Map<string, { authorization: string; actor: string; catalog: AuthoringResearchCatalog | undefined;
+    expires: number; http: ReturnType<typeof createScriptPreviewHttp> }>();
+  const dropPreview = (id: string) => { previews.get(id)?.http.close(); previews.delete(id); };
+  const closePreview = () => { for (const id of previews.keys()) dropPreview(id); previewQueue?.close(); };
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects, undefined, false, undefined,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, playsMedia);
   const collaboration = mode.sessions && (!auth.sharedCatalog || mode.scriptPresence !== false) ?
@@ -267,11 +279,13 @@ export function createAccountAuthoringHandler(
     const settingsRead = isSettingsBrowserRead(authoringPath, request.method);
     const presenterMedia = isPresenterMediaRoute(authoringPath, request.method);
     const presenterVideo = isNativePresenterVideo(request, authoringPath, origin);
+    const previewCommand = url.pathname === PREVIEW_ROUTE && request.method === "POST" && !url.search;
+    const previewBytes = isScriptPreviewByteRead(request, origin);
     // A Research read names its page or version; its own route checks exactly that.
     const researchRead = request.method === "GET" && url.pathname.startsWith("/authoring/research/");
     const presenterTakes = isPresenterTakesRead(authoringPath, request.method);
     if ((url.search && !buildMessages && !comments && !contributions && !history && !researchRead && !settingsRead && !presenterTakes && !presenterMedia) ||
-        (!presenterVideo && !sameOriginBrowser(request))) {
+        (!presenterVideo && !previewBytes && !sameOriginBrowser(request))) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -290,16 +304,42 @@ export function createAccountAuthoringHandler(
         ...(mode.scriptPresence === false && { scriptPresence: false }),
         ...(mode.contributions === true && { contributions: true }),
         ...(auth.sharedCatalog && { membershipManagedByCatalog: true }) });
-      if (!presenterVideo && !matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
+      if (!presenterVideo && !previewBytes && !matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
       if (signOut) {
         handlers.delete(session.sessionId);
+        dropPreview(session.sessionId);
         const response = await mode.sessions.signOut(request);
         if (response.ok || (response.status >= 300 && response.status < 400)) {
           collaboration?.endSession(session.sessionId);
         }
         return response;
+      }
+      // These two exact read routes cannot edit a script. The port reauthorizes the saved
+      // occurrence and its source. The signed front door owns shared session
+      // identity; directly enrolled account browsers still need the private preview cookie.
+      if (previewCommand || previewBytes) {
+        const own = await authoringFor?.(principal);
+        if (!own?.scriptPreview) { dropPreview(session.sessionId); return reply(404, { error: "preview_unconfigured" }); }
+        const frontDoorSessionId = mode.previewUsesVerifiedFrontDoorSession ? session.sessionId : undefined;
+        const now = Date.now();
+        for (const [id, entry] of previews) if (entry.expires <= now) dropPreview(id);
+        let cached = previews.get(session.sessionId);
+        if (cached && (cached.authorization !== session.authorization || cached.actor !== principal.principalId || cached.catalog !== own.research?.catalog)) {
+          dropPreview(session.sessionId); cached = undefined;
+        }
+        if (!cached) {
+          if (previewBytes) return reply(404, { error: "preview_not_found" });
+          if (previews.size >= 128) return reply(503, { error: "preview_capacity" });
+          const port = own.scriptPreview(session.authorization);
+          previewQueue ??= new ScriptPreviewQueue(port);
+          cached = { authorization: session.authorization, actor: principal.principalId, catalog: own.research?.catalog,
+            expires: now + 10 * 60 * 1000, http: createScriptPreviewHttp(port, origin, previewQueue, frontDoorSessionId) };
+          previews.set(session.sessionId, cached);
+        }
+        cached.expires = now + 10 * 60 * 1000;
+        return await (previewCommand ? cached.http.command(request, frontDoorSessionId) : cached.http.media(request, frontDoorSessionId));
       }
       // Any member may report a problem, so like discussion it needs no write lease.
       const buildRoute = auth.sharedCatalog &&
@@ -353,7 +393,11 @@ export function createAccountAuthoringHandler(
       const resolveCheckRoute = isResolveCheckBrowserRoute(authoringPath, request.method);
       // Import edits the recording catalogue under its own role checks, without editing the script.
       const presenterImportRoute = isPresenterImportRoute(url.pathname.slice("/authoring".length), request.method);
-      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && !resolveCheckRoute && url.pathname !== "/authoring/projects" &&
+      // The exact saved article raster is a read; the downstream service rechecks view access,
+      // capture authorization and the pinned document before and after the read.
+      const articleRasterRead = request.method === "POST" &&
+        /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/page-authoring\/article-raster$/u.test(url.pathname);
+      if (request.method !== "GET" && !settingsPatch && !firstOpen && !countdownRoute && !imageRoute && !dictionaryRoute && !presenterImportRoute && !resolveCheckRoute && !articleRasterRead && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
@@ -412,6 +456,6 @@ export function createAccountAuthoringHandler(
     return response;
   };
   /** The front door ended this session: forget its editor state, tickets and connections now. */
-  const endSession = (sessionId: string) => { handlers.delete(sessionId); collaboration?.endSession(sessionId); };
-  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody, endSession };
+  const endSession = (sessionId: string) => { handlers.delete(sessionId); dropPreview(sessionId); collaboration?.endSession(sessionId); };
+  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody, endSession, closePreview };
 }

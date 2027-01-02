@@ -20,7 +20,8 @@ export default {
   },
   styleStates: ctx => capTemplates(scriptPageRole(ctx.savedProject)),
   mount(ctx) {
-    let mounted = mountAnnotations(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport());
+    const annotate = root => mountAnnotations(root, ctx.savedProject, ctx.viewport(), { writable: ctx.edits?.writable });
+    let mounted = annotate(ctx.requireSlot("z20Root"));
     const changed = () => {
       const root = ctx.requireSlot("z20Root");
       // Words being typed are on the page before they are saved. Keep the marks that are there:
@@ -28,7 +29,7 @@ export default {
       if (!showsSavedWords(root, ctx.savedProject)) return;
       const putBack = holdSelection(ctx.document);
       mounted.dispose();
-      mounted = mountAnnotations(root, ctx.savedProject, ctx.viewport());
+      mounted = annotate(root);
       putBack();
     };
     // Opening a thread, or choosing a type for a new one, only repaints its words.

@@ -328,7 +328,7 @@ function slotTime(
   const mediaReferenceId = payload.source.mediaReferenceId;
   const sourceInFrame = payload.sourceUsage.sourceInFrame;
   const bounds = options.mediaBounds?.find((item) => item.mediaReferenceId === mediaReferenceId);
-  if (!controllerStart || !bounds || !validBounds(bounds, sourceInFrame)) return null;
+  if (!controllerStart || !bounds || sourceInFrame === undefined || !validBounds(bounds, sourceInFrame)) return null;
   return add(controllerStart, fraction(
     BigInt(bounds.loggedEndExclusiveFrame - sourceInFrame) * BigInt(bounds.frameRate.denominator),
     BigInt(bounds.frameRate.numerator),
@@ -636,7 +636,7 @@ function estimateMediaCuts(
     if (payload.kind !== "visual" || payload.pictureKind !== "clip" || payload.sourceUsage === null || payload.source.kind !== "media_reference") continue;
     const mediaReferenceId = payload.source.mediaReferenceId;
     const bounds = options.mediaBounds?.find((item) => item.mediaReferenceId === mediaReferenceId);
-    if (!bounds || !validBounds(bounds, payload.sourceUsage.sourceInFrame)) continue;
+    if (!bounds || payload.sourceUsage.sourceInFrame === undefined || !validBounds(bounds, payload.sourceUsage.sourceInFrame)) continue;
     const startIndex = slotStart(controller, row);
     if (startIndex === null) continue;
     const timingMap = options.narrationTimingMaps?.find((item) => item.blockId === row.id);

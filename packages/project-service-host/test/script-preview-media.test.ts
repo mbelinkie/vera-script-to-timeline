@@ -1,6 +1,7 @@
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { ResearchStillSnapshotV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { createScriptPreviewPort } from "../src/script-preview-port.js";
+import { createScriptPreviewHttp, PREVIEW_ROUTE, PreviewRefusal, type ScriptPreviewPort } from "../src/script-preview-http.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -136,6 +137,77 @@ describe("script preview background queue", () => {
   });
 });
 
+describe("script preview session lifecycle", () => {
+  it("binds cookie-free shared commands and bytes to the verified session without relaxing direct cookies", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "script-preview-session-"));
+    const path = join(dir, "file.mp4"), data = Buffer.alloc(200, 17);
+    const projectId = "12345678-1234-1234-1234-123456789abc";
+    const media: VerifiedPreviewSource = { kind: "clip", mime: "video/mp4", proof: {},
+      original: { path, sizeBytes: data.length, contentHash: "sha256:" + createHash("sha256").update(data).digest("hex") } };
+    let allowed = true;
+    let current = media;
+    const port: ScriptPreviewPort = {
+      projectId,
+      verify: () => allowed ? Promise.resolve(current) : Promise.reject(new PreviewRefusal(403, "preview_access_unavailable")),
+      lookup: () => Promise.resolve({ key: previewKey(media), artifacts: {} }),
+      prepare: () => Promise.resolve({ key: previewKey(media), artifacts: {} }),
+      lease: () => Promise.resolve({ artifact: media.original, release: () => Promise.resolve() }),
+    };
+    const origin = "https://authoring.synthetic.test", owner = "verified-session", other = "another-verified-session";
+    const shared = createScriptPreviewHttp(port, origin, undefined, owner);
+    const direct = createScriptPreviewHttp(port, origin);
+    const prepare = { action: "prepare", timelineProjectId: projectId, expectedRevision: 1,
+      expectedDigest: "sha256:" + "a".repeat(64), expectedRowEditRevision: 0, payloadId: projectId, distanceFrames: 0 };
+    const command = (body: unknown, cookie?: string) => new Request(origin + PREVIEW_ROUTE, {
+      method: "POST", headers: { "content-type": "application/json", ...(cookie && { cookie }) }, body: JSON.stringify(body),
+    });
+    const bytes = (url: string, cookie?: string) => new Request(origin + url, {
+      headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "video", range: "bytes=0-15", ...(cookie && { cookie }) },
+    });
+    type Handle = { handle: string; originalUrl: string };
+    try {
+      await writeFile(path, data);
+      expect((await shared.command(command(prepare))).status).toBe(404);
+      expect((await shared.command(command(prepare), other)).status).toBe(404);
+      expect((await shared.command(command({ ...prepare, timelineProjectId: "22345678-1234-1234-1234-123456789abc" }), owner)).status).toBe(404);
+      const started = await shared.command(command(prepare), owner);
+      expect(started.status).toBe(200);
+      expect(started.headers.get("set-cookie")).toBeNull();
+      const handle = await started.json() as Handle;
+      const describe = { action: "describe", handle: handle.handle };
+      const cancel = { action: "cancel", handle: handle.handle };
+      expect((await shared.command(command(describe), owner)).status).toBe(200);
+      expect((await shared.command(command(describe), other)).status).toBe(404);
+      expect((await shared.command(command(cancel), other)).status).toBe(404);
+      expect((await shared.media(bytes(handle.originalUrl), other)).status).toBe(404);
+      expect((await shared.media(bytes(handle.originalUrl))).status).toBe(404);
+      const delivery = await shared.media(bytes(handle.originalUrl), owner);
+      expect(delivery.status).toBe(206);
+      expect(Buffer.from(await delivery.arrayBuffer())).toEqual(data.subarray(0, 16));
+      allowed = false;
+      expect((await shared.command(command(describe), owner)).status).toBe(403);
+      expect((await shared.media(bytes(handle.originalUrl), owner)).status).toBe(403);
+      allowed = true;
+      current = { ...media, original: { ...media.original, contentHash: "sha256:" + "b".repeat(64) } };
+      expect((await shared.command(command(describe), owner)).status).toBe(409);
+      expect((await shared.media(bytes(handle.originalUrl), owner)).status).toBe(409);
+      current = media;
+      expect((await shared.command(command(cancel), owner)).status).toBe(200);
+      expect((await shared.media(bytes(handle.originalUrl), owner)).status).toBe(404);
+
+      const enrolled = await direct.command(command(prepare), owner);
+      expect(enrolled.status).toBe(200);
+      const cookie = enrolled.headers.get("set-cookie")!.split(";")[0]!;
+      const localHandle = await enrolled.json() as Handle;
+      expect((await direct.command(command({ action: "describe", handle: localHandle.handle }), owner)).status).toBe(404);
+      expect((await direct.media(bytes(localHandle.originalUrl), owner)).status).toBe(404);
+      const enrolledDelivery = await direct.media(bytes(localHandle.originalUrl, cookie));
+      expect(enrolledDelivery.status).toBe(206);
+      expect(Buffer.from(await enrolledDelivery.arrayBuffer())).toEqual(data.subarray(0, 16));
+    } finally { shared.close(); direct.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+});
+
 describe("script preview descriptor delivery", () => {
   it("parses inclusive, open-ended and suffix ranges without numeric overflow", () => {
     expect(selectPreviewBytes(10, null)).toEqual({ kind: "full", length: 10 });
@@ -190,6 +262,41 @@ describe("script preview descriptor delivery", () => {
 });
 
 describe("production saved source resolver", () => {
+  it("keeps the whole-source clock for an out-pinned narrated clip (#2476)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "script-preview-out-pin-"));
+    try {
+      const { document } = JSON.parse(await readFile(new URL(
+        "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks.find(block => block.type === "narration");
+      const slot = row?.primaryVisualSequence?.slots.find(item => item.kind === "content" && item.payload.kind === "visual");
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected a narrated fixture picture");
+      const mediaReferenceId = slot.id;
+      slot.payload = { ...slot.payload, pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId },
+        selectedSourceRange: { startFrame: 0, durationFrames: 180 }, sourceUsage: { sourceOutFrame: 180 } };
+      delete slot.payload.researchClip;
+      delete slot.payload.researchStill;
+      const original = join(dir, "original.mp4"), python = join(dir, "worker");
+      await writeFile(python, `#!${process.execPath}
+const fs = require("node:fs");
+JSON.parse(fs.readFileSync(0, "utf8"));
+console.log(JSON.stringify({path:${JSON.stringify(original)}, kind:"clip", content_hash:"sha256:"+"b".repeat(64), size_bytes:100, clock:{frame_count:240,rate:"24/1"}}));
+`, { mode: 0o700 });
+      const digest = "sha256:" + "c".repeat(64);
+      const port = createScriptPreviewPort({ projectId: document.projectId, cwd: dir, mediaRoot: dir,
+        cacheRoot: dir, python, protectedRoots: [dir],
+        localApproval: () => Promise.resolve({ approval: {}, stateRoot: dir }) }, undefined,
+      () => Promise.resolve(), () => Promise.resolve(Response.json({ document, revision: 2, digest })),
+      "http://127.0.0.1:38429", "Bearer synthetic");
+      const basis = { timelineProjectId: document.projectId, payloadId: slot.payload.payloadId,
+        expectedRevision: 2, expectedRowEditRevision: document.rowEditRevision ?? 0, expectedDigest: digest };
+      const signal = new AbortController().signal;
+      expect((await port.verify(basis, signal)).clock).toEqual({ frameCount: 240, rateNumerator: 24, rateDenominator: 1 });
+      slot.payload.sourceUsage = { sourceInFrame: 24 };
+      slot.payload.selectedSourceRange = { startFrame: 24, durationFrames: 156 };
+      expect((await port.verify(basis, signal)).clock).toEqual({ frameCount: 240, rateNumerator: 24, rateDenominator: 1, sourceInFrame: 24 });
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it("does not consult the worker for a stale, waiting or forbidden occurrence and rechecks the catalog after resolution", async () => {
     const dir = await mkdtemp(join(tmpdir(), "script-preview-port-"));
     try {

@@ -92,6 +92,7 @@ export function renderFootageCard(document, viewport, card, colors = labelColors
       : template.instantiate(document, viewport, values(node, key), { path: node.path, shallow: true });
     if (node.tag === "button") {
       if (own === "data-fpill") {
+        part.setAttribute("title", words.goAria);
         if (count > 1) part.setAttribute("aria-expanded", "false");
       } else if (own !== "data-fplace" && !Object.hasOwn(node.attrs ?? {}, "data-flabfilter") && !Object.hasOwn(node.attrs ?? {}, "data-flabadd") && !Object.hasOwn(node.attrs ?? {}, "data-flabrm") && !(preview && ["0.0.0", "0.0.1.0"].includes(node.path))) markUnavailable(part, "data-z41-unwired", controlDescriptor(part, {
         "data-fthumb": condition("library.footage.preview-thumb.no-range"),
@@ -173,6 +174,7 @@ export function mountLibraryFootage(ctx) {
     }
     target.append(...next);
     nodes = next;
+    controller.refresh?.();
   }
   render();
   ctx.onResize(render);

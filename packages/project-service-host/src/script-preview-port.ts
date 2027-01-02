@@ -14,7 +14,8 @@ import { PreviewRefusal, type PreviewBasis, type ScriptPreviewPort } from "./scr
 import type { CachedPreview, PreviewArtifact, VerifiedPreviewSource } from "./script-preview-media.js";
 
 export interface ScriptPreviewConfig {
-  projectId: string;
+  /** Null only for a shared account port; each requested project is independently authorized. */
+  projectId: string | null;
   mediaRoot: string;
   exportRoot?: string;
   cacheRoot: string;
@@ -100,11 +101,11 @@ function startWorker(config: ScriptPreviewConfig, command: object, signal: Abort
 }
 
 type Owner = { payload: NarratedVisualPayloadV2 | StandaloneVisualPayloadV2;
-  pin: ResearchClipSnapshotV2 | undefined; binding: ResearchFrameBindingV2 | undefined; sourceIn: number };
+  pin: ResearchClipSnapshotV2 | undefined; binding: ResearchFrameBindingV2 | undefined; sourceIn: number | null };
 /** Only currently placed active occurrences; waiting/stash and ambiguous mirrors are not owners. */
 function placedOwner(document: ScriptDocumentV2, payloadId: string): Owner {
   const found: Owner[] = [];
-  const add = (payload: Owner["payload"], pin?: Owner["pin"], binding?: Owner["binding"], sourceIn = 0) => {
+  const add = (payload: Owner["payload"], pin?: Owner["pin"], binding?: Owner["binding"], sourceIn: Owner["sourceIn"] = 0) => {
     if (payload.payloadId === payloadId) found.push({ payload, pin, binding, sourceIn });
   };
   const visual = (row: VisualOnlyBlockV2) => {
@@ -112,8 +113,11 @@ function placedOwner(document: ScriptDocumentV2, payloadId: string): Owner {
     for (const item of row.additionalVisuals ?? []) add(item.payload, transcriptResearchClipV2(item.researchClip), item.frameBinding,
       item.visualOnlyTiming.selectedSourceRange?.startFrame);
   };
+  // The out pin's IN belongs to the current plan. The original and cached
+  // representations retain the whole source, so they need no seek offset.
   const narrated = (p: NarratedVisualPayloadV2) =>
-    add(p, transcriptResearchClipV2(p.researchClip), p.frameBinding, p.selectedSourceRange?.startFrame ?? p.sourceUsage?.sourceInFrame);
+    add(p, transcriptResearchClipV2(p.researchClip), p.frameBinding, p.sourceUsage?.sourceOutFrame !== undefined
+      ? null : p.selectedSourceRange?.startFrame ?? p.sourceUsage?.sourceInFrame);
   for (const row of document.activeDraft.blocks) {
     if (document.stashGroups?.some(g => g.rowIds.includes(row.id))) continue;
     if (row.type === "visual_only") visual(row);
@@ -143,7 +147,7 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
   readSavedHead: (request: Request) => Promise<Response>, origin: string, authorization: string): ScriptPreviewPort {
   const protectedRoots = [config.mediaRoot, ...(config.exportRoot ? [config.exportRoot] : []), ...config.protectedRoots ?? []];
   if (![config.cacheRoot, config.python, config.cwd, ...protectedRoots].every(isAbsolute) ||
-      (config.localApproval && !config.protectedRoots?.length)) throw new Error("Invalid script preview configuration");
+      (config.localApproval && (!config.protectedRoots?.length || config.projectId === null)) || (config.projectId === null && !research)) throw new Error("Invalid script preview configuration");
   const run = async (command: object, signal: AbortSignal) => {
     const worker = startWorker(config, { mediaRoot: config.mediaRoot, exportRoot: config.exportRoot,
       cacheRoot: config.cacheRoot, protectedRoots, ...command }, signal);
@@ -154,14 +158,15 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
   // current package bytes and current access, not the cached permission.
   const clocks = new Map<string, SourceWire>();
   const saved = async (basis: PreviewBasis, signal: AbortSignal) => {
-    if (basis.timelineProjectId !== config.projectId) throw new PreviewRefusal(404, "preview_unconfigured");
-    await authorize(config.projectId, "view_document");
+    const projectId = basis.timelineProjectId;
+    if (config.projectId !== null && projectId !== config.projectId) throw new PreviewRefusal(404, "preview_unconfigured");
+    await authorize(projectId, "view_document");
     signal.throwIfAborted();
-    const response = await readSavedHead(new Request(new URL("/v1/projects/" + config.projectId + "/document", origin),
+    const response = await readSavedHead(new Request(new URL("/v1/projects/" + encodeURIComponent(projectId) + "/document", origin),
       { headers: { authorization }, signal }));
     if (!response.ok) throw new PreviewRefusal(response.status === 401 || response.status === 403 ? 403 : 404, "preview_document_unavailable");
     const head = await response.json() as DocumentView;
-    if (head.document.projectId !== config.projectId || head.revision !== basis.expectedRevision ||
+    if (head.document.projectId !== projectId || head.revision !== basis.expectedRevision ||
         head.digest !== basis.expectedDigest || (head.document.rowEditRevision ?? 0) !== basis.expectedRowEditRevision)
       throw new PreviewRefusal(409, "preview_document_changed");
     return placedOwner(head.document, basis.payloadId);
@@ -192,7 +197,7 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
         version: still.itemVersion, content: { title: still.title, credit: still.credit, licence: still.licence, usageNote: still.usageNote } };
       return { kind: "still", snapshot: still, item, manifest: { assets: { original: current.original }, provenance: current.provenance } };
     }
-    if (payload.source.kind !== "media_reference" || !config.localApproval || payload.researchQuotePicture)
+    if (payload.source.kind !== "media_reference" || !config.localApproval || config.projectId === null || payload.researchQuotePicture)
       throw new PreviewRefusal(404, "preview_source_unavailable");
     const mediaReferenceId = payload.source.mediaReferenceId;
     const local = await config.localApproval(config.projectId, mediaReferenceId, signal);
@@ -205,7 +210,7 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
       try {
         const owner = await saved(basis, signal);
         const selected = await selection(owner, signal);
-        const clockKey = selected.kind === "research" ? JSON.stringify(selected) : undefined;
+        const clockKey = selected.kind === "research" ? JSON.stringify([basis.timelineProjectId, selected]) : undefined;
         const previous = clockKey === undefined ? undefined : clocks.get(clockKey);
         const wire = await run({ action: "resolve", selection: selected, ...(previous ? { previous } : {}) }, signal) as SourceWire;
         const latest = await saved(basis, signal);
@@ -219,9 +224,10 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
           const [numerator, denominator = "1"] = wire.clock.rate.split("/");
           const rateNumerator = Number(numerator), rateDenominator = Number(denominator);
           if (![rateNumerator, rateDenominator, wire.clock.frame_count].every(v => Number.isSafeInteger(v) && v > 0) ||
-              !Number.isSafeInteger(owner.sourceIn) || owner.sourceIn < 0 || owner.sourceIn >= wire.clock.frame_count)
+              (owner.sourceIn !== null && (!Number.isSafeInteger(owner.sourceIn) || owner.sourceIn < 0 || owner.sourceIn >= wire.clock.frame_count)))
             throw new PreviewRefusal(409, "preview_source_changed");
-          clock = { frameCount: wire.clock.frame_count, rateNumerator, rateDenominator, sourceInFrame: owner.sourceIn };
+          clock = { frameCount: wire.clock.frame_count, rateNumerator, rateDenominator,
+            ...(owner.sourceIn !== null ? { sourceInFrame: owner.sourceIn } : {}) };
         }
         if (clockKey !== undefined && wire.manifest_hash) {
           clocks.delete(clockKey);

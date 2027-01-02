@@ -76,7 +76,10 @@ test("r36's labels: the card names its row and ordinal, ⋯ lists the visual act
     "harbour-mouth-wide_0812.mov. Full-frame footage cutaway. Narration is VO until On Camera resumes. — activate for details");
   const wordlessCard = createFootageCard(dom, w1, "1280x800", "editor");
   assert.equal(wordlessCard.getAttribute("aria-label"), "Footage, “Running out through the mouth.”. Visual-only footage row timed " +
-    "by its media. Program sound plays at full level; there are no narration anchors. — activate for details");
+    "by its media. No program sound plays. There are no narration anchors. — activate for details");
+  for (const [audioPolicy, description] of [["full", "Program sound plays at full level."], ["quiet", "Program sound plays quietly."]]) {
+    assert.ok(createFootageCard(dom, { ...w1, audioPolicy }, "1280x800", "editor").getAttribute("aria-label").includes(description));
+  }
   for (const card of [narratedCard, wordlessCard]) {
     const more = card.querySelector("[data-vmore]");
     assert.equal(more.getAttribute("aria-label"), "Visual actions: Trim, Change type, Stash, Comment, Delete");
@@ -161,4 +164,22 @@ test("the region lands a jump asked for with vera:footage-jump, and stops listen
   deferred.forEach(fn => fn());
   assert.equal(listeners.has("vera:footage-jump"), false);
   assert.equal(root.querySelector("[data-z31-footage]"), null);
+});
+
+test("#2570 standalone sound line is truthful for editor/viewer, with or without comments, at both sizes", () => {
+  const [narrated, standalone] = footageOccurrences(saved());
+  for (const size of ["1280x800", "1024x768"]) for (const role of ["editor", "viewer"]) {
+    for (const commentCount of [0, 2]) for (const [audioPolicy, label] of [
+      ["mute", "No sound"], ["quiet", "Quiet sound"], ["full", "Full sound"], [null, "Sound unavailable"],
+    ]) {
+      const card = createFootageCard(dom, { ...standalone, audioPolicy, commentCount }, size, role);
+      assert.equal(card.querySelectorAll("[data-z31-sound]").length, 1);
+      assert.equal(card.querySelector("[data-z31-sound]").textContent, label);
+      assert.equal(byNode(card, "0.1.1").children.at(-1).textContent, label);
+      assert.equal(!!card.querySelector("[data-vmore]"), role === "editor");
+    }
+    const card = createFootageCard(dom, narrated, size, role);
+    assert.equal(card.querySelector("[data-z31-sound]"), null);
+    assert.equal(byNode(card, "0.1.1.2").textContent, "No sound");
+  }
 });

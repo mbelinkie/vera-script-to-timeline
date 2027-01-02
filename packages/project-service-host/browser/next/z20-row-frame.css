@@ -5,6 +5,10 @@
 #z20-script [data-rowband]:hover {
   background-color: #fdfdfc;
 }
+/* r36 focusCard sets hoverRow too, so a focused card tints its whole row (#1529). */
+#z20-script [data-rowband]:has(> [data-z20-mount="right"] > [data-slot]:focus) {
+  background-color: #fdfdfc;
+}
 #z20-script [data-sechead]:hover > [data-secmore],
 #z20-script [data-rowband]:hover [data-rowmenu],
 #z20-script [data-rowband]:hover [data-cmt-addrow] {
@@ -23,6 +27,14 @@
   opacity: 1;
   outline: 2px solid #c49b50;
   outline-offset: 1px;
+}
+
+/* r36 fits only a chosen picture to its tile; with none chosen the plain gradient starts at the
+   tile's corner (#1529). The lift came from a card with a picture. */
+:is(#z20-script, [data-z56-detail]) [data-z32-kind="still"][data-z32-selected="false"]:not([data-df-lift="z32-still-standalone"]) [data-df-node="0.1.0"],
+:is(#z20-script, [data-z56-detail]) [data-z32-kind="still"][data-z32-selected="false"][data-df-lift="z32-still-standalone"] [data-df-node="0.2.0"] {
+  background-position: 0 0;
+  background-size: auto;
 }
 
 /* A control that is not wired yet looks exactly as designed. Only on hover or
@@ -72,6 +84,17 @@
   pointer-events: none;
 }
 #z20-script .z20-gap[hidden] { display: none; }
+#z20-script .z20-gap-reason {
+  background: #101318;
+  color: #e7e4dd;
+  border-radius: 5px;
+  padding: 3px 7px;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  opacity: 0;
+  pointer-events: auto;
+}
+#z20-script .z20-gap:hover > .z20-gap-reason,
+#z20-script .z20-gap:focus-within > .z20-gap-reason { opacity: 1; }
 #z20-script .z20-gap button,
 #z20-script .z20-gap-chip {
   background: #101318;

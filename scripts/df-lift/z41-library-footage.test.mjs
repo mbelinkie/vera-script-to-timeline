@@ -497,7 +497,7 @@ test("the thumbnail's focus ring shows only on :focus-visible, not baked into th
   assert.match(css, /\[data-z41-card\] \[data-fthumb\]:focus-visible \{\s*outline: 2px solid #c49b50;\s*outline-offset: 2px;\s*\}/);
 });
 
-test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-specific", async () => {
+test("Z41 scoped keyboard ring, visible Place and unavailable note stay modality-specific", async () => {
   const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
   const rules = [...css.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{}]+)\{([^{}]+)\}/gu)]
     .map(([, selector, declarations]) => [selector.trim(), declarations.trim()]);
@@ -510,7 +510,8 @@ test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-
     assert.match(bySelector.get(selector) ?? "", /outline: 2px solid #c49b50;/u);
     assert.match(bySelector.get(selector) ?? "", /outline-offset: [12]px;/u);
   }
-  assert.match(bySelector.get(place) ?? "", /position: static;[\s\S]*height: 24px;[\s\S]*clip: auto;[\s\S]*overflow: visible;/u);
+  assert.match(bySelector.get(prefix + "[data-fplace]") ?? "", /position: static;[\s\S]*height: 28px;[\s\S]*clip: auto;[\s\S]*overflow: visible;/u);
+  assert.match(bySelector.get(prefix + "[data-fplace]") ?? "", /width: 158px;[\s\S]*min-width: 158px;[\s\S]*max-width: 158px;/u);
   assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
   assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
   assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))

@@ -1,0 +1,13 @@
+/* #2577: the built-in EV24 title. Local licensed Franklin first, then the bundled OFL Saira Extra Condensed.
+   At a 46px cap height the latter's reference line measures about 1339px (target 1330). */
+@font-face {
+  font-family: "EV24 Franklin";
+  src: local("FranklinGothicLTPro-DmCm"), local("ITC Franklin Gothic LT Pro Demi Compressed");
+  font-weight: 600;
+}
+@font-face {
+  font-family: "EV24 Saira";
+  src: url("./saira-extra-condensed-semibold.ttf") format("truetype");
+  font-weight: 600;
+  font-display: swap;
+}

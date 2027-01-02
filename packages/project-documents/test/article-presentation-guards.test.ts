@@ -7,7 +7,7 @@ import { articlePin, articleWordAnchors } from "@vera/contracts/article-presenta
 import { pageSource } from "@vera/contracts/research-clip-client";
 import { pinNewPlacement } from "@vera/contracts/page-revision";
 import { buildBaseHistory } from "../../contracts/test/page-revision-scenario.js";
-import { assertPageWrites, editPage, pageOccurrence, PageAuthoringService, type PageOperation, type PageAuthoringPort } from "../src/page-authoring.js";
+import { assertPageWrites, editPage, pageOccurrence, PageAuthoringService, parseArticleRasterRead, type PageOperation, type PageAuthoringPort } from "../src/page-authoring.js";
 import { projectArticlePresentation } from "../src/article-presentation.js";
 import type { DocumentView, ProjectDocumentService } from "../src/service.js";
 
@@ -186,4 +186,103 @@ it("a newer capture keeps the article's camera and highlights, unless one falls 
   assert.deepEqual(pageOccurrence(use(newer), f.payloadId).payload.articlePresentation,
     { ...payload.articlePresentation, captureId: newer.captureId, captureVersion: newer.revisionId });
   assert.throws(() => use(local(2900)), { metadata: { operationCode: "ARTICLE_PRESENTATION_OUTSIDE_CAPTURE" } });
+});
+
+it("preview reads the exact saved article even when its cues are stale, without edit authorization", async () => {
+  const f = fixture();
+  const document = editPage(f.document, f.operation, { current: f.revision });
+  const payload = pageOccurrence(document, f.payloadId).payload;
+  payload.articlePresentation!.frames[0]!.first.tokenId = randomUUID();
+  const head: DocumentView = { projectId: f.projectId, document, revision: 1, digest: f.digest };
+  const principal = { principalKind: "user" as const, principalId: randomUUID() };
+  const before = head;
+  let after: DocumentView | Error = head, reads = 0, rasterReads = 0;
+  let revision = f.revision;
+  const documents = {
+    getVerifiedSecondaryTimingBasis: async (projectId: string, actor: typeof principal) => {
+      await Promise.resolve();
+      assert.equal(projectId, f.projectId);
+      assert.deepEqual(actor, principal);
+      const result = reads++ % 2 === 0 ? before : after;
+      if (result instanceof Error) throw result;
+      return result;
+    },
+  } as unknown as ProjectDocumentService;
+  const port: PageAuthoringPort = {
+    readResearch: () => Promise.resolve(f.revision), latestResearch: () => Promise.resolve(f.revision),
+    stageLocal: () => Promise.reject(new Error("Unexpected local write")),
+    readResearchPicture: (actor, source) => {
+      rasterReads++;
+      assert.deepEqual(actor, principal);
+      assert.deepEqual(source, payload.source);
+      return Promise.resolve({ revision, rasterBase64: "cGljdHVyZQ==" });
+    },
+  };
+  const service = new PageAuthoringService(documents, port);
+  const basis = parseArticleRasterRead({ occurrenceId: f.payloadId, expectedRevision: 1, expectedDigest: f.digest });
+  const read = () => service.articleRaster(f.projectId, principal, basis);
+  assert.deepEqual(await read(), { pin: articlePin(payload), width: f.revision.capture.width,
+    height: f.revision.capture.height, mimeType: "image/png", base64: "cGljdHVyZQ==" });
+  after = { ...head, revision: 2 };
+  await assert.rejects(read, { status: 409 });
+  after = new Error("Access revoked");
+  await assert.rejects(read, /Access revoked/);
+  const changed = structuredClone(head);
+  pageOccurrence(changed.document, f.payloadId).payload.articlePresentation!.frames[0]!.crop.x++;
+  after = changed;
+  await assert.rejects(read, { status: 409 });
+  assert.equal(rasterReads, 4);
+  await assert.rejects(() => service.articleRaster(f.projectId, principal, { ...basis, expectedRevision: 2 }), { status: 409 });
+  assert.equal(rasterReads, 4);
+  assert.throws(() => parseArticleRasterRead({ ...basis, captureId: randomUUID() }));
+  // The rejected pre-read basis consumed one read; reset the alternating fixture.
+  reads = 0;
+  after = head;
+  revision = buildBaseHistory().revisions[0]!;
+  await assert.rejects(read, { status: 409 });
+  assert.equal(rasterReads, 5);
+});
+
+
+it("preview refuses a denied viewer, unsaved intent, and substituted local capture before returning bytes", async () => {
+  const f = fixture(), document = editPage(f.document, f.operation, { current: f.revision });
+  const payload = pageOccurrence(document, f.payloadId).payload;
+  const identity = { projectId: f.projectId, captureId: randomUUID(), revisionId: randomUUID(),
+    rasterDigest: f.digest, width: 1280, height: 2160, status: "ready" } as unknown as LocalPageCaptureIdentityV2;
+  delete payload.pagePin;
+  payload.source = { kind: "capture_revision", captureId: identity.captureId, revisionId: identity.revisionId, identity };
+  payload.articlePresentation = { ...f.presentation, ...articlePin(payload)! };
+  const head: DocumentView = { projectId: f.projectId, document, revision: 1, digest: f.digest };
+  const principal = { principalKind: "user" as const, principalId: randomUUID() };
+  let denied = false, reads = 0, returned = identity;
+  const documents = { getVerifiedSecondaryTimingBasis: () => denied ? Promise.reject(new Error("Denied before IO")) : Promise.resolve(head) } as unknown as ProjectDocumentService;
+  const port: PageAuthoringPort = {
+    readResearch: () => Promise.reject(new Error("Unexpected Research read")), latestResearch: () => Promise.reject(new Error("Unexpected Research read")),
+    stageLocal: () => Promise.reject(new Error("Unexpected local write")),
+    readLocal: (actor, reference, pin) => {
+      reads++;
+      assert.deepEqual(actor, principal);
+      assert.deepEqual(reference, { projectId: f.projectId, kind: "draft_occurrence", resourceId: document.id,
+        resourceVersionDigest: document.liveContentHash, occurrenceId: f.payloadId });
+      assert.deepEqual(pin, identity);
+      return Promise.resolve({ identity: returned, rasterBase64: "cGljdHVyZQ==" });
+    },
+  };
+  const service = new PageAuthoringService(documents, port);
+  const basis = { occurrenceId: f.payloadId, expectedRevision: 1, expectedDigest: f.digest };
+  const read = () => service.articleRaster(f.projectId, principal, basis);
+  assert.deepEqual(await read(), { pin: articlePin(payload), width: identity.width, height: identity.height,
+    mimeType: "image/png", base64: "cGljdHVyZQ==" });
+  denied = true;
+  await assert.rejects(read, /Denied before IO/);
+  assert.equal(reads, 1);
+  denied = false;
+  returned = { ...identity, revisionId: randomUUID() };
+  await assert.rejects(read, { status: 409 });
+  assert.equal(reads, 2);
+  delete payload.articlePresentation;
+  await assert.rejects(read, { status: 409 });
+  assert.equal(reads, 2);
+  await assert.rejects(() => service.articleRaster(f.projectId, principal, { ...basis, occurrenceId: randomUUID() }));
+  assert.equal(reads, 2);
 });
