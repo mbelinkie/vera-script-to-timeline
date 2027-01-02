@@ -168,7 +168,7 @@ function finishLoad(load, mounted) {
 }
 function showReady() { frame.dataset.state = "ready"; }
 // Uncovers the mounted script once its words can be drawn. Panels still reading fill in afterwards.
-// Bounded: a font that never arrives must not keep the script hidden.
+// Bounded: past the limit the words show in the system font until theirs arrives (font.css).
 async function showOpened() {
   let timer;
   const fonts = [400, 500, 600, 700].map(weight => document.fonts.load(`${weight} 16px Inter`));

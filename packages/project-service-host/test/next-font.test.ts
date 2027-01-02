@@ -95,6 +95,9 @@ it("serves each face at /next/fonts/<PostScript name>.ttf and nothing else from 
 
 it("declares exactly those faces as the Inter family in the /next/ font sheet", async () => {
   const sheet = await readFile(new URL("../browser/next/font.css", import.meta.url), "utf8");
+  // Words are never invisible: a slow connection shows them in the system font first (#2605).
+  expect(sheet.match(/font-display: swap;/gu)).toHaveLength(18);
+  expect(sheet).not.toContain("font-display: block");
   const faces = [...sheet.matchAll(/@font-face\s*\{([^}]*)\}/gu)].map(([, body]) => body!);
   expect(faces).toHaveLength(INTER_FACES.length);
   for (const face of INTER_FACES) {
