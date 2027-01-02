@@ -179,7 +179,8 @@ export function createEdits({ document, status, remount }) {
       hold?.phase === "invalid" && [hold.message, hold.draft.after && "Private draft: " + hold.draft.after].filter(Boolean).join(" "),
       !closed && !retainedInput && state.draftReadWarning,
       instead ? instead + retainedInput : retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
-    if (state && (!retainedInput || status.textContent !== text)) status.textContent = text;
+    // The writer attaches before the script is drawn: the loading message stays until app.js takes it down.
+    if (state && status.textContent !== "Loading project…" && (!retainedInput || status.textContent !== text)) status.textContent = text;
     if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };

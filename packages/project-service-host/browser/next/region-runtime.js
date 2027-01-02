@@ -89,10 +89,33 @@ export function initialViewportCSS(file, css, viewport) {
 const viewportOf = compact => compact?.matches === true ? "1024x768" :
   compact?.matches === false ? "1280x800" : null;
 
+// A host that joined the base stylesheets names that file on the page (data-next-styles):
+// each file's exact text by name. One it does not hold, or a file that will not load, is read alone.
+const joinedStyles = new WeakMap();
+function joinedStyle(document, file) {
+  const href = document.documentElement?.dataset?.nextStyles;
+  if (!href) return null;
+  let sources = joinedStyles.get(document);
+  if (!sources) {
+    sources = import(new URL(href, document.baseURI).href).then(module => module.default, () => ({}));
+    joinedStyles.set(document, sources);
+  }
+  return sources.then(map => Object.hasOwn(map, file) ? map[file] : null);
+}
+
 async function fetchStyle(document, file) {
+  // Without a joined file the request starts at once, as it always has.
+  const pending = joinedStyle(document, file);
+  const joined = pending && await pending;
+  if (joined !== null) {
+    assertAggregateSource(file, joined);
+    return joined;
+  }
   // index.html names its folder, because Research also serves it from a project's own address.
   const folder = document.documentElement?.dataset?.nextFiles ?? "./";
-  const response = await document.defaultView.fetch(new URL(folder + file, document.baseURI), {
+  // The host lets the browser keep a file asked for by its present version.
+  const version = document.documentElement?.dataset?.nextStyleVersion;
+  const response = await document.defaultView.fetch(new URL(folder + file + (version ? "?v=" + version : ""), document.baseURI), {
     mode: "same-origin", redirect: "error",
   });
   if (!response.ok || !/^text\/css(?:;|$)/iu.test(response.headers.get("content-type") ?? "")) {

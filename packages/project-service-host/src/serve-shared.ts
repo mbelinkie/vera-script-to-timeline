@@ -226,6 +226,8 @@ export async function prepareSharedStart(env: NodeJS.ProcessEnv, root: string = 
     ...(retainedPicturesRoot !== undefined && { retainedPicturesRoot }),
     // #1186: Show contributions. Research's front door does not count these background looks as activity.
     contributions: true,
+    // #2605: join the page's files at start; Research keeps them in the browser.
+    pageBundle: true,
     admission: { root: admissionRoot, identity }, ...(pendingFile !== undefined && { pendingFile }),
     ...(intakeToken && { problemReports: { token: intakeToken } }) } };
 }

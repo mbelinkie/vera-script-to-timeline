@@ -56,7 +56,10 @@ export function startRecordingRead(get, projectId) {
     // status receipt; untouched rows can use it while another row is saving.
     canSkip(rowId, state) {
       const receipt = checkedFor(state);
-      if (!receipt) return false;
+      // With nothing recorded at all there is no row to tie to a revision. The read after a save can
+      // still be on its way, and typing held meanwhile would not reach the script (#2604).
+      if (!receipt) return !failures && status?.projectId === projectId &&
+        status.script.documentId === state.document?.id && status.nothingRecorded === true;
       if (receipt.status.nothingRecorded === true && status.nothingRecorded === true) return true;
       if (!neverRecorded(receipt.status, rowId) || !neverRecorded(status, rowId)) return false;
       const row = state.document.activeDraft.blocks.find(row => row.id === rowId);
