@@ -711,7 +711,7 @@ export async function openLiveScript({ document, frame, edits, access, project, 
       } else {
         if (!await keepWaiting()) return;
         if (edits.hasRetainedInput()) {
-          const text = edits.retainedText();
+          const text = refusedInput.words().join("\n");
           // Consolidate both replay refusals and typed words under the original account.
           await kept.save({ id: view.crypto.randomUUID(), items: [{ text }], counted: true, copyOnly: true, refused: true });
           await kept.remove(refusedInput.ids());
@@ -1524,7 +1524,11 @@ export async function openLiveScript({ document, frame, edits, access, project, 
     if (behind) later(retryMs);
   });
   // A redraw for this person's own command can finish after someone else's change arrived.
-  const unsubscribe = edits.subscribe(() => { if (behind && !edits.redrawing) later(0); });
+  const unsubscribe = edits.subscribe(() => {
+    const hold = writer?.read().recordingHold;
+    refusedInput.hold(hold && !hold.draft.command && hold.draft.after !== hold.draft.before ? hold.draft.after : "");
+    if (behind && !edits.redrawing) later(0);
+  });
   frame.addEventListener("vera-comments-changed", () => { void refreshComments(); }, { signal });
 
   const earlierRead = readEarlier();

@@ -277,8 +277,6 @@ it("saves waiting words after the page is opened again, and only then says so", 
     // The same again, with the host not answering yet: nothing is claimed.
     await cutOff(b);
     await typeAway(b, rows[1]!, 14, " again");
-    // Each write to this browser's storage takes as long as its disk does.
-    await expect.poll(() => heldWords(b)).toEqual(["three four too again"]);
     await b.waitForTimeout(3_200);
     hold = true;
     await reconnect(b);
@@ -295,6 +293,95 @@ it("saves waiting words after the page is opened again, and only then says so", 
     await shows(a, [merged[0]!, "three four too again"]);
   });
 }, 150_000);
+
+const recordingStatus = "**/presenter-recordings/status";
+/** Type in this row so that the saved script is newer than the recording status this page has read. */
+async function outrunRecordingStatus(h: Fixture, page: Page, row: string) {
+  await caret(page, row, 7);
+  await page.keyboard.type(" now");
+  await expect.poll(() => savedTexts(h)).toEqual(["one two now"]);
+  await page.locator('#next-frame[data-save="saved"]').waitFor();
+}
+
+// #2604: the page reads whether anything was recorded again only after each save. Typing just then was
+// held for the recorded-sentence question, in this page's memory alone, though nothing was ever recorded.
+it("keeps every word typed offline in an unrecorded script while its recording status is a save behind", async () => {
+  await people(["one two"], async ({ h, rows, open }) => {
+    const b = await open("editor");
+    leaves(b);
+    // Opened on a script that changes as it opens, so no status was ever read for what it shows.
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 7, " now");
+    await expect.poll(() => heldWords(b)).toEqual(["one two now"]);
+    await closeAway(b);
+    let release!: () => void, reads = 0;
+    const later = new Promise<void>(resolve => { release = resolve; });
+    await b.route(recordingStatus, async route => { if (++reads > 1) await later; await route.continue(); });
+    await load(h, b);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two now"]);
+    await expect.poll(() => reads).toBeGreaterThan(1);
+    await cutOff(b);
+    await typeAway(b, rows[0]!, 11, " and again");
+    await expect.poll(() => heldWords(b)).toEqual(["one two now and again"]);
+    release();
+    await closeAway(b);
+    await load(h, b);
+    await expect.poll(() => savedTexts(h)).toEqual(["one two now and again"]);
+  });
+}, 60_000);
+
+it.each(["the page reloads", "another account signs in"])("offers back words held for the recorded-sentence question when %s", async how => {
+  await people(["one two"], async ({ h, rows, open }) => {
+    let fail = false;
+    const b = await open("editor", "", async page => {
+      await page.route(recordingStatus, route => fail ? route.abort() : route.continue());
+    });
+    leaves(b);
+    // The status cannot be read after this save, so nobody can say whether the row was recorded.
+    fail = true;
+    const failed = b.waitForEvent("requestfailed", request => request.url().endsWith("/presenter-recordings/status"));
+    await outrunRecordingStatus(h, b, rows[0]!);
+    await failed;
+    await cutOff(b);
+    await caret(b, rows[0]!, 11);
+    await b.keyboard.type(" and again");
+    await b.getByRole("region", { name: "Recorded sentence edit" }).waitFor();
+    await expect.poll(async () => (await heldWords(b)).includes("one two now and again")).toBe(true);
+    if (how === "another account signs in") {
+      await signInAs(h, b, "owner");
+      await reconnect(b);
+      await b.getByRole("alertdialog", { name: "Edits from another account weren’t sent" }).waitFor({ timeout: 45_000 });
+      expect(await b.content()).not.toContain("and again");
+      await signInAs(h, b, "editor");
+    } else await closeAway(b);
+    fail = false;
+    for (let visit = 0; visit < 2; visit++) {
+      await load(h, b);
+      await expect.poll(() => status(b)).toBe("Input not applied; copy your pending text here: one two now and again");
+    }
+  });
+}, 90_000);
+
+it("keeps no copy of held words once they are in the script", async () => {
+  await people(["one two"], async ({ h, rows, open }) => {
+    let fail = false;
+    const b = await open("editor", "", async page => {
+      await page.route(recordingStatus, route => fail ? route.abort() : route.continue());
+    });
+    leaves(b);
+    fail = true;
+    const failed = b.waitForEvent("requestfailed", request => request.url().endsWith("/presenter-recordings/status"));
+    await outrunRecordingStatus(h, b, rows[0]!);
+    await failed;
+    await caret(b, rows[0]!, 11);
+    await b.keyboard.type(" and again");
+    await expect.poll(() => savedTexts(h)).toEqual(["one two now and again"]);
+    await expect.poll(() => held(b)).toEqual([]);
+    await load(h, b);
+    await b.waitForTimeout(500);
+    expect(await status(b)).toBe("");
+  });
+}, 60_000);
 
 // #2604: storage can answer after the page stopped waiting for it and drew the script.
 it("saves waiting words, and says so, when this browser's storage answers after the script is drawn", async () => {
