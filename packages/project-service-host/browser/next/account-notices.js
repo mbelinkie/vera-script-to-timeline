@@ -64,7 +64,8 @@ export function createAccountNotices({ document, frame, ready = () => true, draw
     node.append(...children);
     return node;
   };
-  const style = make("link", { rel: "stylesheet", href: "/next/account-notices.css" });
+  const version = document.documentElement?.dataset?.nextStyleVersion;
+  const style = make("link", { rel: "stylesheet", href: "/next/account-notices.css" + (version ? "?v=" + version : "") });
   document.head.append(style);
   // For a notice that arrives while someone is typing: read out, without taking their keys.
   const spoken = make("div", { "data-notice-spoken": "1", "aria-live": "polite" });

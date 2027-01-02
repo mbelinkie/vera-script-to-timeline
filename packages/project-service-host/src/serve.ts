@@ -49,7 +49,7 @@ import { libraryItemIsUsed } from "./library-item-use.js";
 import { lastChangesFor } from "./last-changes.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
 import { createLocalFileAuthoring, localFilesFromEnvironment, type LocalFilesConfig } from "./local-file-authoring.js";
-import { createAuthoringHandler, resolveResearchFollowUpQuote, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute,
+import { createAuthoringHandler, resolveResearchFollowUpQuote, DEFAULT_AUTHORING_PORT, isPublicAssetRequest, isDictionaryBrowserRoute, startNextBundle,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { PreviewNarration } from "./preview-narration.js";
 import { systemPreviewVoice, type PreviewVoice } from "./preview-voice.js";
@@ -225,6 +225,9 @@ export async function startQaServer(
 export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot" | "presenterImport"> {
   /** #287: the private file with the secret Research signs each request with. */
   readonly frontDoorSecretFile?: string;
+  /** #2605: join the page's files at start and serve them under content names. The shared start
+   * command sets it; a host that tests or review tools build serves the separate files. */
+  readonly pageBundle?: boolean;
   /** Explicit opt-in once Research serves the private credential and catalog contract. */
   readonly privateResearchOrigin?: string;
   /** The active shared release's retained quote pictures, including after recovery. */
@@ -252,7 +255,8 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
       infrastructure.admission.identity.database.databaseName !== config.databaseName ||
       infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
       infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
-  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, contributions, privateResearchOrigin, retainedPicturesRoot, ...rest } = infrastructure;
+  const { frontDoorSecretFile, verifiedIdentity, sessions, pendingFile, contributions, privateResearchOrigin, retainedPicturesRoot,
+    pageBundle, ...rest } = infrastructure;
   if (pendingFile !== undefined && !isAbsolute(pendingFile)) throw new QaStartupRefusal();
   let frontDoor: FrontDoor | undefined;
   let researchSecret: string | undefined;
@@ -268,6 +272,7 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
   if (contributions && !contributionSigningKey) throw new QaStartupRefusal();
   const ports = frontDoor ?? (verifiedIdentity && sessions ? { verifiedIdentity, sessions } : undefined);
   if (!ports || (privateResearchOrigin !== undefined && !researchSecret)) throw new QaStartupRefusal();
+  if (pageBundle) startNextBundle();
   // The existing browser gateway consumes a trusted session and forwards only
   // independently verified bearer credentials. Sign-in is front-door-owned.
   return await startServer(config, { ...rest, ...(contributionSigningKey && { contributionSigningKey }),
@@ -910,6 +915,7 @@ export async function serveQaFromEnvironment(
 
 async function main(): Promise<void> {
   const authoring = process.argv[2] === "--authoring";
+  if (authoring) startNextBundle();
   const running = await serveQaFromEnvironment(process.env, authoring);
   const addr = running.server.address();
   if (typeof addr !== "object" || addr === null) throw new QaStartupRefusal();

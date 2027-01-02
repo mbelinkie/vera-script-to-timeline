@@ -63,6 +63,11 @@ export function waitingEdits(projectId, actorId, documentId, storage = globalThi
         if (sessionStorage.getItem(refusedKey) === raw) sessionStorage.removeItem(refusedKey);
       });
     },
+    /** These words are in the script now, or given up. */
+    dropRefused(id) {
+      try { sessionStorage.removeItem(refusedKey); } catch { /* Offered once more at worst. */ }
+      return remove([id]);
+    },
     // A reload cannot wait for IndexedDB. This tab carries the same Yjs IDs
     // across navigation, so a lost acknowledgement cannot duplicate typing.
     saveOnExit({ update, ...record }) {
@@ -123,12 +128,19 @@ export function waitingEdits(projectId, actorId, documentId, storage = globalThi
 // each visit separate so another tab can add to its own copy independently.
 export function keepRefusedInput(document, edits, kept, copyIds = new Set()) {
   const earlier = [];
-  let current;
-  edits.onRefused?.(text => {
+  let current, refused = "", draft = "";
+  const words = () => [refused, draft].filter(Boolean);
+  const keep = () => {
+    if (!words().length) {
+      if (current) void kept.dropRefused(current.id).catch(() => {});
+      current = null;
+      return;
+    }
     current = { id: current?.id ?? crypto.randomUUID(), refused: true, copyOnly: true, counted: true,
-      items: [{ text }] };
+      items: words().map(text => ({ text })) };
     void kept.saveRefused(current).catch(() => {});
-  });
+  };
+  edits.onRefused?.(text => { refused = text; keep(); });
   const ids = () => [...copyIds, ...earlier, ...(current ? [current.id] : [])];
   document.addEventListener("copy", event => {
     const words = edits.retainedText(), selection = document.getSelection();
@@ -149,10 +161,21 @@ export function keepRefusedInput(document, edits, kept, copyIds = new Set()) {
       earlier.length = 0;
       current = null;
       edits.dropRetained();
+      refused = "";
+      // Not in the line they copied.
+      if (draft) keep();
     }, 0);
   });
   return {
     ids,
+    /** #2604: a row's words held for the recorded-sentence question are only on this page. */
+    hold(text) {
+      if (text === draft) return;
+      draft = text;
+      keep();
+    },
+    /** Everything here that is in no script, for a page about to be given up. */
+    words: () => [edits.retainedText(), draft].filter(Boolean),
     show(records) {
       for (const record of records) if (record.refused) {
         earlier.push({ id: record.id, stamp: record.stamp });
