@@ -21,6 +21,23 @@ export function pendingGapRow(script, rowId) {
     ? row : null;
 }
 
+/** The one clip on narration words with this slot or payload id. */
+export function wordsClip(script, id) {
+  const found = (script?.activeDraft?.blocks ?? []).flatMap(row => row.type !== "narration" ? [] :
+    (row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content" && slot.payload?.kind === "visual" &&
+      (slot.id === id || slot.payload.payloadId === id)).map(slot => ({ row, payload: slot.payload })));
+  return found.length === 1 ? found[0] : null;
+}
+
+// A logged clip on words with no frame range yet. Without one it cannot be trimmed.
+export function pendingWordsClip(script, id) {
+  const found = wordsClip(script, id);
+  const payload = found?.payload;
+  return payload?.researchClip && !("transcriptEvidence" in payload.researchClip) && !payload.frameBinding &&
+    payload.source?.kind === "unresolved_visual" &&
+    !script.stashGroups?.some(group => group.rowIds.includes(found.row.id)) ? found : null;
+}
+
 // Never put a preparation card over a different payload or a playable picture.
 export function preparationPlan(plan, preparation = []) {
   if (!preparation.length) return plan;

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, insertResearchClipBrowserV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import * as Y from "yjs";
@@ -1176,6 +1176,72 @@ it("says why a trim, a YouTube presentation and a binding over the usage limit w
   });
 }, 180_000);
 
+it("saves a frame range when a clip is placed on words, so clicking it trims, and one Undo removes it (#2594)", async () => {
+  await footage(true, async ({ h, rows, open }) => {
+    const [page, other] = await Promise.all([open("owner", "&panel=library"), open("editor")]);
+    const documentNow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const row = (await documentNow()).activeDraft.blocks.find(block => block.id === rows[2]);
+    if (row?.type !== "narration" || !row.tokens[0]) throw new Error("Missing fixture words");
+    const placed = async () => {
+      const target = (await documentNow()).activeDraft.blocks.find(block => block.id === row.id);
+      const slot = target?.type === "narration" ? target.primaryVisualSequence?.slots.find(candidate =>
+        candidate.kind === "content" && candidate.payload.kind === "visual" && candidate.payload.researchClip) : undefined;
+      return slot?.kind === "content" && slot.payload.kind === "visual" ? slot.payload : undefined;
+    };
+    await caret(page, row.id, row.tokens[0].startOffset, row.tokens[0].endOffset);
+    const place = page.locator(`[data-z41-card="${researchCandidate().id}"] [data-fplace]`);
+    await expect.poll(() => place.innerText()).toMatch(/Add to selected words|too short/);
+    await place.click();
+    await expect.poll(async () => (await placed())?.frameBinding, { timeout: 30_000 })
+      .toMatchObject({ loggedStartFrame: 0, loggedEndFrame: 8 });
+    const payload = (await placed())!;
+    expect(payload.selectedSourceRange).toEqual({ startFrame: 0, durationFrames: 8 });
+    const card = `[data-z31-footage][data-z31-payload="${payload.payloadId}"]`;
+    for (const viewer of [other, page]) {
+      await viewer.locator(card).first().click({ timeout: 20_000 });
+      await panel(viewer).waitFor();
+      await expect.poll(() => range(viewer), { timeout: 20_000 }).toContain("Frames 0–8");
+      expect(await panel(viewer).locator("[data-occurrence-bind]").isVisible()).toBe(false);
+      await expect.poll(() => panel(viewer).locator("[data-occurrence-toggle]").isEnabled(), { timeout: 20_000 }).toBe(true);
+    }
+    await panel(page).locator("[data-occurrence-preview-close]").click();
+    await panel(other).locator("[data-occurrence-preview-close]").click();
+    await page.locator("[data-undo]").click();
+    await expect.poll(placed, { timeout: 20_000 }).toBeUndefined();
+    await expect.poll(() => other.locator(card).count(), { timeout: 20_000 }).toBe(0);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(async () => (await placed())?.frameBinding, { timeout: 30_000 }).toBeTruthy();
+  });
+}, 120_000);
+it("prepares an unprepared clip on words when it is clicked, with no Bind step (#2594)", async () => {
+  let payloadId = "";
+  await footage(true, async ({ h, open }) => {
+    const page = await open("owner");
+    await page.locator(`[data-z31-footage][data-z31-payload="${payloadId}"]`).first().click({ timeout: 20_000 });
+    await panel(page).waitFor();
+    await expect.poll(() => range(page), { timeout: 30_000 }).toContain("Frames 0–8");
+    expect(await panel(page).locator("[data-occurrence-bind]").isVisible()).toBe(false);
+    const row = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks
+      .find(block => block.type === "narration" && block.primaryVisualSequence?.slots.some(slot =>
+        slot.kind === "content" && slot.payload.kind === "visual" && slot.payload.payloadId === payloadId && slot.payload.frameBinding));
+    expect(row).toBeDefined();
+  }, quoteText, false, document => {
+    const target = document.activeDraft.blocks.findLast(block => block.type === "narration" && block.tokens.length > 0);
+    if (target?.type !== "narration") throw new Error("Missing narration");
+    const inserted = insertResearchClipBrowserV2(document, researchCandidate(), {
+      researchProjectId: researchCandidate().projectId, clipId: researchCandidate().id, clipVersion: researchCandidate().version,
+      placement: { kind: "selected_words", rowId: target.id, expectedRowVersion: target.version,
+        expectedSequenceVersion: target.primaryVisualSequence?.version ?? 0,
+        startTokenId: target.tokens[0]!.id, endTokenId: target.tokens[0]!.id },
+      expectedDocumentRevision: document.rowEditRevision ?? 0,
+    });
+    if (!inserted.ok) throw new Error(JSON.stringify(inserted.diagnostics));
+    Object.assign(document, inserted.document);
+    const slot = (document.activeDraft.blocks.find(block => block.id === target.id) as typeof target)
+      .primaryVisualSequence!.slots.find(item => item.kind === "content" && item.payload.kind === "visual" && item.payload.researchClip);
+    payloadId = slot?.kind === "content" && slot.payload.kind === "visual" ? slot.payload.payloadId : "";
+  });
+}, 120_000);
 it("binds verified footage for both people", async () => {
   await footage(false, async ({ h, open }) => {
     const [a, b] = await Promise.all([open("owner"), open("editor")]);
