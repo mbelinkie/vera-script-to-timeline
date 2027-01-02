@@ -1712,6 +1712,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
   transitionHandles: ReadonlyMap<string, TransitionHandles> = new Map(),
   authoringGeometry?: { rowId: string; ranges: Map<string, FrameRangeV2> },
   wallCountdownPlanning = false,
+  attestPreparedAudio = false,
 ): ResolvedPlan {
   const speechCutCompiler = dependencies.compiler.version === "compiler/v2-speech-cuts";
   const built = buildTimedRows(document, dependencies, requirePrepared);
@@ -1850,7 +1851,10 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           }
         }
       }
-      if (!requirePrepared && rowEvents.some((event) => event.kind === "source_audio")) rowEvents.splice(0);
+      // Planning-only callers do not consume prepared source audio. The transition
+      // delivery attestation, however, must retain the independently verified
+      // picture AND its base audio; a failed audio binding still blocks the row.
+      if (!requirePrepared && !attestPreparedAudio && rowEvents.some((event) => event.kind === "source_audio")) rowEvents.splice(0);
       if (diagnostics.slice(rowDiagnosticStart).some((item) => item.severity === "blocking" || item.severity === "error")) continue;
       events.push(...rowEvents);
       continue;
@@ -4113,7 +4117,7 @@ function resolveEffectTransitionSettingsV2(
       if (new Set(input.preparedMedia.map((binding) => binding.requirementKey)).size !== input.preparedMedia.length) {
         throw new RangeError("Ambiguous prepared-media bindings");
       }
-      const resolved = resolvePlan(candidate, input, false, frozen.handles);
+      const resolved = resolvePlan(candidate, input, false, frozen.handles, undefined, false, true);
       const plans = emittedTransitionPlans(frozen.pairs, resolved, input);
       if (plans.some((item) => item.id === transitionId && item.disposition === "apply")) mediaQualification = "verified_delivered";
     } catch (error) {

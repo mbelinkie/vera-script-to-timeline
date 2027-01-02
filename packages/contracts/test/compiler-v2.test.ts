@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { compileTimelineV2, editMusicCueSettingsV2, planWallCountdownsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveMediaRequirementsV2 } from "../src/compiler-core-v2.js";
-import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, type TransitionBuildTargetV2 } from "../src/transition-menu-v2.js";
+import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe, SWISH_MENU_ID as swish, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, type TransitionBuildTargetV2 } from "../src/transition-menu-v2.js";
 import { deserializeAuthoringDocumentV2, editMusicCueV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import { applyRowEditV2, createRowEditSessionV2, type PlaceRowAudioV2, type TrustedTransitionSettingsV2 } from "../src/authoring-v2-rows.js";
 
@@ -2532,6 +2532,17 @@ describe("#2572 picture-only transitions beside standalone sound", () => {
         expect(event.preparationBindingHash).toBe(video.preparationBindingHash);
         expect(video.sourceRange).toEqual({ startFrame: index * fixture.half, endFrame: index * fixture.half + 96 });
       }
+      const original = structuredClone(fixture.doc);
+      delete original.rowTransitions;
+      const target: TransitionBuildTargetV2 = {
+        edition: "studio", build: "21.2.1.7", selectedIdentityVerified: true,
+        scripting: "Local", route: "qualified_external_cli", freshProject: true,
+        frameRate: { numerator: 24, denominator: 1 },
+        directCompositionQualified: true, edgeWipeCompositionQualified: true,
+      };
+      const choice = { menuId: effect === "Swish" ? swish : effect === "Edge Wipe" ? wipe : cross, settings: fixture.settings };
+      expect(validateTransitionMenuCandidateV2(original, fixture.doc, fixture.deps, target,
+        [{ transitionId: fixture.divider.transitionId, choice }])).toEqual({ ok: true });
       if (effect !== "Edge Wipe") {
         expect(resolveAuthoringTransitionSettingsV2(fixture.doc, fixture.deps, fixture.divider, fixture.settings))
           .toMatchObject({ ok: true, mediaQualification: "verified_delivered" });

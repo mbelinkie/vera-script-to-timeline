@@ -14,6 +14,7 @@ from typing import Any
 
 import opentimelineio as otio  # type: ignore[import-untyped]
 import pytest
+from issue174_media_fixture import generate_synthetic_media
 from issue177_package_fixture import (
     PackageCase,
     _append_report_event,
@@ -29,6 +30,12 @@ from vera_timeline_agent.build_timeline_once import (
     PreparedInputs,
     StageTimings,
     package_compiled,
+)
+from vera_timeline_agent.media_preparation import (
+    MediaTools,
+    _prepare_audio,
+    inspect_media,
+    preparation_geometry,
 )
 from vera_timeline_agent.music_input import music_event_id, resolve_music_bindings
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
@@ -3663,6 +3670,106 @@ def test_delivery_view_maps_44100_source_samples_to_verified_wav(
     }
     assert view["events"][0]["gainDb"] == gain_db
     assert view["events"][0]["v2Event"]["audio"]["audioPolicy"] == policy
+
+
+@pytest.mark.slow
+def test_picture_transition_package_trims_generated_pcm_handles(tmp_path: Path) -> None:
+    """Prepared WAV may contain audible handles; the placed range must not."""
+    source = generate_synthetic_media(
+        tmp_path / "source",
+        extension=".mov",
+        rate=Fraction(24),
+        frame_count=144,
+        flash_frames=(12, 16, 24, 48, 72, 120, 128, 132),
+        mux_audio="pcm_s24le",
+    )
+    assert source.muxed_path is not None
+    tools = MediaTools()
+    inspection = inspect_media(
+        source.muxed_path, video_stream_index=0, audio_stream_index=1, tools=tools
+    )
+    assert inspection.audio_hash is not None
+    template = json.loads(
+        (
+            Path(__file__).parent
+            / "data/authoring_v2/issue_173/compiler/selected-clip-ntsc.manifest.golden.json"
+        ).read_text()
+    )
+    event = next(item for item in template["events"] if item["kind"] == "source_audio")
+    event["audio"]["sampleRange"] = {"startFrame": 48000, "endFrame": 240000}
+    event["audio"]["audioHash"] = inspection.audio_hash
+    event["recordRange"] = {"startFrame": 96, "endFrame": 192}
+    stream = event["sourceTimeMapping"]["sourceFrameMap"]["sourceAudioStreamMappings"][0]
+    stream.update({"sampleRate": 48000, "audioHash": inspection.audio_hash})
+    with wave.open(str(source.audio_path), "rb") as original:
+        original.setpos(48000)
+        expected = original.readframes(192000)
+    assert any(expected)
+
+    # Cut, centered Swish and centered Dissolve/Wipe, outgoing and incoming.
+    for pre, post in [(0, 0), (0, 8), (8, 0), (0, 12), (12, 0)]:
+        attempt = tmp_path / f"prep-{pre}-{post}"
+        attempt.mkdir()
+        geometry = preparation_geometry(
+            source_rate=Fraction(24),
+            target_rate=Fraction(24),
+            origin_frame=0,
+            lower_frame=0,
+            upper_frame=144,
+            in_frame=24,
+            duration=Fraction(4),
+            pre_handle=Fraction(pre, 24),
+            post_handle=Fraction(post, 24),
+        )
+        audio = _prepare_audio(
+            source.muxed_path, attempt, inspection, geometry, "verified_reuse", tools
+        )
+        assert audio is not None
+        assert audio["sourceFirstSample"] == (24 - pre) * 2000
+        assert audio["sourceExclusiveSample"] == (120 + post) * 2000
+        assert audio["decodedSamples"] == (96 + pre + post) * 2000
+        binding = {"syntheticBinding": [pre, post]}
+        event["preparationBindingHash"] = _compiler_hash(binding)
+        prep = _Preparation(
+            "prep:source-audio", {"binding": binding, "audio": audio}, b"", "", ""
+        )
+        event_id = event["eventId"]
+        artifact = _InputArtifact(
+            f"event:{event_id}", attempt / "audio.wav",
+            f"Media/Resolved/{event_id}.wav", audio["contentHash"], "audio"
+        )
+        manifest = {
+            "timeline": {
+                "frameRate": {"numerator": 24, "denominator": 1},
+                "startFrame": 0, "durationFrames": 192,
+            },
+            "tracks": [{"id": event["trackId"], "index": 1,
+                        "kind": "audio", "name": "Source audio"}],
+            "sources": [], "events": [event], "composition": {},
+        }
+        view = _delivery_view(
+            manifest, {}, {prep.requirement_key: prep}, {artifact.key: artifact},
+            document={}, report={}, validate=False,
+        )
+        native = view["events"][0]["sourceRange"]
+        assert native == {"startFrame": pre, "durationFrames": 96}
+        with wave.open(str(artifact.origin), "rb") as pcm:
+            if pre:
+                assert any(pcm.readframes(pre * 2000))
+            pcm.setpos(native["startFrame"] * 2000)
+            assert pcm.readframes(native["durationFrames"] * 2000) == expected
+            if post:
+                assert any(pcm.readframes(post * 2000))
+        # Expanding the signed interval to include handles cannot silently
+        # retain the original record duration.
+        if pre or post:
+            altered = copy.deepcopy(event)
+            altered["audio"]["sampleRange"] = {
+                "startFrame": audio["sourceFirstSample"],
+                "endFrame": audio["sourceExclusiveSample"],
+            }
+            with pytest.raises(V2PackageError, match="duration differs"):
+                _source_audio_range(altered, prep, Fraction(24))
 
 
 def test_source_audio_refuses_fractional_timeline_frame_mapping() -> None:
