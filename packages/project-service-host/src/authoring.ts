@@ -59,7 +59,8 @@ import { acquireConfirmedTimedFootage, verifyStandaloneClipSound, handleResearch
 import { authorizedResearchClip, prepareResearchReplacement } from "./research-clip-replacement.js";
 import { handleResearchRange, isResearchRangeRoute } from "./research-range-authoring.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
-import { isProjectEntry, serveNextAsset } from "./next-assets.js";
+import { hostNextBundle, isProjectEntry, serveNextAsset } from "./next-assets.js";
+import { buildNextBundle } from "./next-bundle.js";
 import { createScriptPreviewHttp, PREVIEW_ROUTE, type ScriptPreviewPort } from "./script-preview-http.js";
 import { handlePreview, isPreviewRoute, type ScriptSpeech } from "./preview-authoring.js";
 import { PROBLEM_REPORT_BROWSER_PATH } from "./problem-reports.js";
@@ -152,6 +153,18 @@ const LEGACY_AUTHORING_ASSETS = new Map<string, readonly [string, string]>([
   ["/stash-panel.js", ["stash-panel.js", "text/javascript; charset=utf-8"]],
   ["/rows-editor.js", ["rows-editor.js", "text/javascript; charset=utf-8"]],
 ]);
+/** The file behind a root address the rebuilt page imports or links. */
+export function nextRootAsset(path: string): URL | undefined {
+  const asset = SHARED_AUTHORING_ASSETS.get(path);
+  return asset && new URL(`../browser/${asset[0]}`, import.meta.url);
+}
+
+/** Join the page's files, once per process. The host commands call this at start, so the first
+ * visitor does not wait; a host that tests or review tools build serves the separate files. */
+export function startNextBundle(): void {
+  void hostNextBundle(() => buildNextBundle(nextRootAsset));
+}
+
 /** Page files read from the checkout. They use no account, API or database, so
  * shared mode serves them without a maintenance lease. Anything not listed
  * here, or not a GET, takes one. */

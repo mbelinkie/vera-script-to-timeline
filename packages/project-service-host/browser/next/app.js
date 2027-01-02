@@ -167,6 +167,22 @@ function finishLoad(load, mounted) {
   });
 }
 function showReady() { frame.dataset.state = "ready"; }
+// Uncovers the mounted script once its words can be drawn. Panels still reading fill in afterwards.
+// Bounded: past the limit the words show in the system font until theirs arrives (font.css).
+async function showOpened() {
+  let timer;
+  const fonts = [400, 500, 600, 700].map(weight => document.fonts.load(`${weight} 16px Inter`));
+  await Promise.race([Promise.allSettled(fonts),
+    new Promise(resolve => { timer = setTimeout(resolve, 1000); })]);
+  clearTimeout(timer);
+  if (frame.dataset.state === "error") return;
+  delete frame.dataset.opening;
+  if (status.textContent === "Loading project…") {
+    status.textContent = "";
+    // Anything the writer had to say while the loading message held the line.
+    if (edits.state()) edits.changed();
+  }
+}
 // A view that hides the Library keeps the count the page already has, or is reading.
 function beginView(project) {
   const badge = activeLoad?.badge;
@@ -558,7 +574,10 @@ async function start() {
   }
   if (projectId !== null) {
     frame.dataset.state = "loading";
-    status.replaceChildren(veraLogo(document, 36), "Loading project…");
+    // Until the script can be shown whole, only this message is on screen (frame.css).
+    frame.dataset.opening = "";
+    // The served page already draws it; drawing it again would announce it twice.
+    if (status.textContent !== "Loading project…") status.replaceChildren(veraLogo(document, 36), "Loading project…");
   }
   try {
     // The region CSS and the project session are independent requests: start both,
@@ -732,7 +751,8 @@ async function start() {
     if (commentsSupported === true && verifiedActor && accountAccess) {
       // Optional styling must load before the first notification; failure is silent.
       const sheet = document.createElement("link");
-      sheet.rel = "stylesheet"; sheet.href = "/next/youtube-comments.css";
+      const version = document.documentElement.dataset.nextStyleVersion;
+      sheet.rel = "stylesheet"; sheet.href = "/next/youtube-comments.css" + (version ? "?v=" + version : "");
       sheet.addEventListener("load", () => {
         if (commentsCurrent()) {
           youtubeComments = mountYouTubeComments({ document, actorId: verifiedActor, current: commentsCurrent });
@@ -741,13 +761,13 @@ async function start() {
       }, { once: true });
       document.head.append(sheet);
     }
-    if (status.textContent === "Loading project…") status.textContent = "";
+    const shown = showOpened();
     const catalogMounted = libraryRead && finishInitialLibrary(load, libraryRead, {
       membershipVersion: verifiedMembershipVersion,
       admissionGeneration: accountAccess?.admissionGeneration,
       csrfToken: pictureHeaders["X-VERA-CSRF"],
     });
-    void finishLoad(load, Promise.all([settled, catalogMounted])).catch(() => {
+    void finishLoad(load, Promise.all([settled, shown, catalogMounted])).catch(() => {
       if (activeLoad === load) failProject();
     });
     // Keep unsaved typing from being lost to a reload or a closed tab.
@@ -825,6 +845,7 @@ function failProject(reason, memberCode) {
   savedProject = undefined;
   delete frame.dataset.projectId;
   delete frame.dataset.revision;
+  delete frame.dataset.opening;
   frame.dataset.state = "error";
   status.textContent = "Could not load the project. Open it in an authorized browser.";
   if (location.pathname === "/") {

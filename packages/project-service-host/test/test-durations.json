@@ -70,6 +70,8 @@
   "test/next-account-notices.browser.test.ts": 177.2,
   "test/next-approximate-times.browser.test.ts": 103.1,
   "test/next-assets.test.ts": 0.5,
+  "test/next-bundle.browser.test.ts": 20,
+  "test/next-bundle.test.ts": 5,
   "test/next-card-actions.browser.test.ts": 191.6,
   "test/next-catch-up.browser.test.ts": 83.9,
   "test/next-checkpoint.browser.test.ts": 43.5,
