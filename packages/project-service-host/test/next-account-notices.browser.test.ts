@@ -194,6 +194,67 @@ it.each(["reconnect", "reload"])("#2501 offers the original offline line after a
   });
 }, 90_000);
 
+it.each([false, true])("#2524 offers the full offline line after a peer appends and splits (earlier split: %s)", async earlier => {
+  await people(["red blue green", "untouched row"], async ({ h, rows, open }) => {
+    const [a, b] = await Promise.all([open("owner"), open("editor")]);
+    let source = rows[0]!;
+    const untouched = rows[1]!;
+    const prefix = earlier ? ["red"] : [];
+    const original = earlier ? "blue green" : "red blue green";
+    if (earlier) {
+      await caret(a, source, 3);
+      await a.keyboard.press("Tab");
+      await shows(b, ["red", original, "untouched row"]);
+      await expect.poll(() => savedTexts(h)).toEqual(["red", original, "untouched row"]);
+      source = (await b.locator("#z20-script [data-prose]").nth(1).getAttribute("data-prose"))!;
+    }
+    await cutOff(b);
+    await typeAway(b, source, original.length, " ALICE");
+    await caret(b, untouched, 0);
+    await caret(a, source, original.length);
+    await a.keyboard.type(" BOB");
+    await expect.poll(() => savedTexts(h)).toEqual([...prefix, original + " BOB", "untouched row"]);
+    const savedBefore = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks;
+    await caret(a, source, earlier ? 4 : 3);
+    await a.keyboard.press("Tab");
+    const split = [...prefix, earlier ? "blue" : "red", earlier ? "green BOB" : "blue green BOB", "untouched row"];
+    await expect.poll(() => savedTexts(h)).toEqual(split);
+    const savedAfter = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks;
+    const tail = savedAfter[savedAfter.length - 2]!.id;
+    const ids = [...(earlier ? [rows[0]] : []), source, tail, untouched];
+    expect(savedAfter.map(row => row.id)).toEqual(ids);
+    expect(savedAfter.flatMap(row => row.type === "narration" ? row.tokens.map(token => token.id) : []))
+      .toEqual(savedBefore.flatMap(row => row.type === "narration" ? row.tokens.map(token => token.id) : []));
+    if (earlier) {
+      leaves(b);
+      await expect.poll(() => heldWords(b)).toEqual([original + " ALICE"]);
+      await closeAway(b);
+      await load(h, b);
+    } else await reconnect(b);
+    await expect.poll(() => texts(b), { timeout: 45_000 }).toEqual(split);
+    await expect.poll(() => status(b)).toBe(earlier
+      ? "Input not applied; copy your pending text here: " + original + " ALICE"
+      : "This change wasn’t saved. Copy it here: " + original + " ALICE");
+    await shows(a, split);
+    const fresh = await open("viewer");
+    await shows(fresh, split);
+    const drawnIds = (page: Page) => page.locator("#z20-script [data-prose]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-prose")));
+    for (const page of [a, b, fresh]) expect(await drawnIds(page)).toEqual(ids);
+
+    // A refused draft must not block subsequent editing or make Undo remove the peer's words.
+    await caret(b, untouched, "untouched row".length);
+    await b.keyboard.type(" NEXT");
+    await expect.poll(() => savedTexts(h)).toEqual([...split.slice(0, -1), "untouched row NEXT"]);
+    await b.keyboard.press("ControlOrMeta+z");
+    await expect.poll(() => savedTexts(h)).toEqual(split);
+    await shows(a, split);
+    await shows(b, split);
+    await load(h, fresh);
+    await shows(fresh, split);
+    expect(await drawnIds(fresh)).toEqual(ids);
+  });
+}, 120_000);
+
 it.each(["silent", "detected"])("#2501 reload keeps the last burst exactly once after a %s drop", async drop => {
   await people(["one two"], async ({ h, rows, open }) => {
     const page = await open("editor");
