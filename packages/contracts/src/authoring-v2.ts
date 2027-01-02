@@ -659,4 +659,4 @@ export {
   type RecordedSentenceRemovalV2, type RetainedRecordedSentenceV2,
 } from "./presenter-choices.js";
 
-export { hasSavedRowTransitionV2, fullSoundTransitionReasonV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
+export { authoringTransitionDividerShapeV2, hasSavedRowTransitionV2, fullSoundTransitionReasonV2, rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";

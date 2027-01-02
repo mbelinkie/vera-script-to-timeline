@@ -21,15 +21,16 @@ import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
   findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, snapshotResearchCandidateV2, validateScriptDocumentV2, verifiedResearchGapAudioPolicyV2,
-  replayCoverCoverageV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
+  replayCoverCoverageV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, authoringTransitionDividerShapeV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand, validStandaloneClipSoundCommandV2, standaloneClipSoundOwnerV2, type TrustedStandaloneClipSoundV2 } from "@vera/contracts/authoring-v2-rows";
-import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, swishSettingsProblemV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
 import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePassageV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import { editMusicCueSettingsV2, projectMusicCueSettingsV2, projectVerifiedRowAudioGeometryV2, verifiedRowAudioCandidateProblemV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import { estimatedTimingDocumentV2, estimatedTimingV2 } from "@vera/contracts/preview-plan-v2";
 import { transcriptResearchClipV2 } from "@vera/contracts/research-plain-clip";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { fullPrompterLines, prepareSavedPrompter } from "./prompter-authoring.js";
@@ -49,7 +50,7 @@ import { CaptureServiceError, type watchAuthoringStatus } from "@vera/public-pag
 import { presentationOwner } from "./youtube-presentation-projection.js";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { admitVerifiedStandaloneClipSound, ProjectDocumentError, type DocumentView, type FootageReplacementSave, type FootageReplacementRequest, type YouTubePresentationSave, type ProjectDocumentService,
-  type ResearchFollowUpQuoteOperation, type ResolvedFollowUpQuote, type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot } from "@vera/project-documents";
+  type ResearchFollowUpQuoteOperation, type ResolvedFollowUpQuote, type PresenterStatusView, type PrompterExportReceipt, type PrompterExportStore, type PrompterSnapshot, type EffectiveProjectSettings, videoFormatTimeline } from "@vera/project-documents";
 import { createLocalFileAuthoring, isLocalFileRoute } from "./local-file-authoring.js";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
@@ -516,6 +517,12 @@ function stillInsertRequest(value: unknown): (ResearchStillBrowserInsertV2 & {
       !Number.isSafeInteger(p.expectedSequenceVersion) || (p.expectedSequenceVersion as number) < 0) return null;
   return value as unknown as NonNullable<ReturnType<typeof stillInsertRequest>>;
 }
+
+/** A project with no prepared inputs has no timing to refresh, so say what its writer can do. */
+const audioTimingRefusal = (media: ResearchMediaConfig | undefined) => media?.preparedInputs
+  ? "Current verified source and timeline timing are required. Refresh timing before adjusting this cue."
+  : "This sound couldn't be checked. Make sure its words are still in the script and the sound is still in the Library, then open it again.";
+const preparedOnly = ({ preparedInputs }: ResearchMediaConfig) => preparedInputs ? { preparedInputs } : {};
 
 type ResearchAudioRole = NonNullable<NonNullable<ScriptDocumentV2["rowAudioSpans"]>[number]["role"]>;
 
@@ -1252,13 +1259,8 @@ export function createAuthoringHandler(
   prompterExports?: PrompterExportStore,
 ) {
   const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
-  const resolveTransitionTarget = (document: ScriptDocumentV2) => {
-    try {
-      return transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
-    } catch {
-      return undefined;
-    }
-  };
+  const resolveTransitionTarget = (document: ScriptDocumentV2) =>
+    transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
   // Timing evidence names one storage revision. A later saved head may reuse
   // it only when that exact revision's saved basis is identical apart from
   // transition intent (menu order, row transitions and the row revision).
@@ -1345,6 +1347,41 @@ export function createAuthoringHandler(
     const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } | null };
     return settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
   }
+  /** The saved head carries collaboration stamps that the shared editor does
+   * not update. Compare all authored content, then recheck the saved receipt. */
+  const isSavedScript = (saved: ScriptDocumentV2, document: ScriptDocumentV2) => {
+    const content = (script: ScriptDocumentV2) => {
+      const authored: Partial<ScriptDocumentV2> = { ...script };
+      delete authored.liveHeadSequence;
+      delete authored.liveStateVector;
+      delete authored.liveContentHash;
+      return authored;
+    };
+    return isDeepStrictEqual(saved, document) ||
+      trustedAccountBrowser && isDeepStrictEqual(content(saved), content(document));
+  };
+  /** The project's own format, as Preview and a first Build use it. */
+  async function projectFormat(projectId: string) {
+    const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, {
+      headers: { authorization },
+    }));
+    if (!response.ok) throw new ResearchReadError(response.status, "The project settings couldn't be read. Reload the page and try again.");
+    const { effective } = await response.json() as { effective: EffectiveProjectSettings };
+    return effective;
+  }
+  /** Prepared build inputs name the rate when this project has them. */
+  async function audioFrameRate(media: ResearchMediaConfig, projectId: string) {
+    return media.preparedInputs ? researchAudioFrameRate(media, projectId)
+      : videoFormatTimeline((await projectFormat(projectId)).videoFormat).frameRate;
+  }
+  /** What the media worker times sounds against: prepared inputs, or Preview's estimate before there are any. */
+  async function audioTiming(media: ResearchMediaConfig, document: ScriptDocumentV2, holdMs: number) {
+    if (media.preparedInputs) return { request: { preparedInputs: media.preparedInputs }, timed: (script: ScriptDocumentV2) => script };
+    const { videoFormat, narrationPace: pace } = await projectFormat(document.projectId);
+    return { timed: estimatedTimingDocumentV2, request: { estimatedTiming: estimatedTimingV2({ document,
+      frameRate: videoFormatTimeline(videoFormat).frameRate, visualOnlyStillDurationMs: holdMs,
+      wordsPerMinute: pace.source === "measured" && pace.measured ? pace.measured.wordsPerMinute : pace.manualWordsPerMinute }) } };
+  }
   async function projectAudioSettings(projectId: string) {
     const response = await projects(new Request(`${origin}/v1/projects/${projectId}/settings`, {
       headers: { authorization },
@@ -1360,25 +1397,15 @@ export function createAuthoringHandler(
     return { revision: view.settingsRevision, lowDb, holdMs: view.settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS };
   }
   async function verifiedRowAudioInputs(document: ScriptDocumentV2, cueId: string, researchMedia: ResearchMediaConfig | undefined) {
-    if (researchMedia?.projectId !== document.projectId || !researchMedia.preparedInputs) {
-      throw new Error("Refresh current verified source and timeline timing before adjusting this cue.");
+    if (researchMedia?.projectId !== document.projectId) {
+      throw new Error("Project sounds are unavailable.");
     }
     await authorizeTimelineProject?.(document.projectId, "edit_document");
     const readHead = () => projects(new Request(`${origin}/v1/projects/${document.projectId}/document`, { headers: { authorization } }));
     const saved = await readHead();
     if (!saved.ok) throw new ResearchReadError(saved.status, "The saved script is unavailable.");
     const head = await saved.json() as DocumentView;
-    // The saved head carries collaboration stamps that the shared editor does
-    // not update. Compare all authored content, then recheck the saved receipt.
-    const content = (document: ScriptDocumentV2) => {
-      const script: Partial<ScriptDocumentV2> = { ...document };
-      delete script.liveHeadSequence;
-      delete script.liveStateVector;
-      delete script.liveContentHash;
-      return script;
-    };
-    if (!isDeepStrictEqual(head.document, document) &&
-        !(trustedAccountBrowser && isDeepStrictEqual(content(head.document), content(document)))) {
+    if (!isSavedScript(head.document, document)) {
       throw new ResearchReadError(409, "The saved script changed. Select the cue again.");
     }
     const matches = (head.document.rowAudioSpans ?? []).filter(span => span.id === cueId);
@@ -1409,8 +1436,9 @@ export function createAuthoringHandler(
     await verifySource();
     const audioSettings = await projectAudioSettings(document.projectId);
     const { holdMs, lowDb } = audioSettings;
+    const { request: timing, timed } = await audioTiming(researchMedia, head.document, holdMs);
     const inputs: unknown = JSON.parse((await runResearchMediaWorker(researchMedia, {
-      action: "music_settings_inputs", preparedInputs: researchMedia.preparedInputs, document: head.document, holdMs, lowDb,
+      action: "music_settings_inputs", ...timing, document: head.document, holdMs, lowDb,
     })).toString());
     const assertCurrent = async () => {
       await authorizeTimelineProject?.(document.projectId, "edit_document");
@@ -1423,7 +1451,7 @@ export function createAuthoringHandler(
       }
     };
     await assertCurrent();
-    return { inputs, assertCurrent };
+    return { inputs, timed, assertCurrent };
   }
   async function projectQuotePin(projectId: string): Promise<QuoteTemplatePin> {
     const options = await projects(new Request(`${origin}/v1/projects/${projectId}/quote-template-options`, { headers: { authorization } }));
@@ -2545,7 +2573,7 @@ export function createAuthoringHandler(
               return researchResponse(409, { error: "The saved Research audio changed. Keep the Stash item until its source can be verified." });
             }
             const destination = currentResearchAudioWords(document, body.placement);
-            const rate = await researchAudioFrameRate(researchMedia, body.timelineProjectId);
+            const rate = await audioFrameRate(researchMedia, body.timelineProjectId);
             result = consumePlacedResearchStashAudioV2(document, body.item.id, body.cueId,
               placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, role, destination, receipt, rate, body.acknowledged));
           } else {
@@ -2573,7 +2601,7 @@ export function createAuthoringHandler(
         } else if (body.action === "place_audio") {
           const destination = currentResearchAudioWords(document, body.placement);
           if (!researchMedia) return researchResponse(503, { error: "Verified Research audio is unavailable." });
-          const rate = await researchAudioFrameRate(researchMedia, body.timelineProjectId);
+          const rate = await audioFrameRate(researchMedia, body.timelineProjectId);
           const { item } = body;
           const pin = item.source.researchSelection;
           const clip = item.source.researchClipAudio;
@@ -2852,11 +2880,11 @@ export function createAuthoringHandler(
           if (error instanceof ResearchReadError) return staleSelection(error.message, error.status);
           throw error;
         }
-        if (!research || !researchMedia?.preparedInputs || researchMedia.projectId !== projectId) {
-          return researchResponse(503, { error: "Verified audio or the project frame rate is unavailable." });
+        if (!research || researchMedia?.projectId !== projectId) {
+          return researchResponse(503, { error: "This project's sounds can't be reached right now. Reload the page and try again." });
         }
         await research.authorizeTimelineProject(projectId, "edit_document");
-        const rate = await researchAudioFrameRate(researchMedia, projectId);
+        const rate = await audioFrameRate(researchMedia, projectId);
         let prepared: PreparedResearchMusic;
         const { row, tokens, first, last } = destination;
         const placement = body.placement;
@@ -3080,7 +3108,7 @@ export function createAuthoringHandler(
         let inputs: unknown;
         let matchesSavedHead = false;
         // A signed-in script also adds its first Cross Dissolve from prepared timing alone.
-        const curates = !trustedAccountBrowser || savedTransitions !== undefined;
+        const curates = !trustedAccountBrowser || savedTransitions !== undefined || divider !== undefined;
         if (curates || divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
           try {
             const readHead = () => projects(new Request(
@@ -3088,7 +3116,7 @@ export function createAuthoringHandler(
             const saved = await readHead();
             if (saved.ok) {
               const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
-              matchesSavedHead = isDeepStrictEqual(head.document, document);
+              matchesSavedHead = isSavedScript(head.document, document);
               if (matchesSavedHead) {
                 if (curates) target = resolveTransitionTarget(head.document);
                 if (divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
@@ -3106,10 +3134,11 @@ export function createAuthoringHandler(
                 }
               }
             }
-          } catch { /* Missing or stale head is unavailable. */ }
+          } catch { matchesSavedHead = false; target = undefined; }
         }
         const projectTransitions = projectTransitionsV2(savedTransitions, document.scriptSettings);
-        const menu = projectTransitionMenuV2({ transitionMenu: projectTransitions.entries.map(entry => entry.id) }, target);
+        const deferred = curates && matchesSavedHead && target === undefined;
+        const menu = projectTransitionMenuV2({ transitionMenu: projectTransitions.entries.map(entry => entry.id) }, target, target === undefined);
         const prefill = divider && transitionPrefillV2(projectTransitions,
           rowTransitionDefaultV2(document, divider.fromRowId, divider.toRowId));
         const selectedDivider = divider;
@@ -3118,9 +3147,6 @@ export function createAuthoringHandler(
           intent.id === divider!.transitionId) ? fullSoundTransitionReasonV2(exactDivider, "Swish") : undefined;
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
-        // No Resolve target is the normal host. Prepared timing alone then decides whether Cross
-        // Dissolve or Swish fits, whether or not the project has saved its own transition list.
-        const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
         // Editing names an existing active Cross Dissolve or Swish at exactly this divider.
@@ -3145,22 +3171,26 @@ export function createAuthoringHandler(
           }
         }
         // Say why the saved values no longer fit, so the author can fix them before a Build does.
-        const editFit = editSettings && editing?.fromRowId && divider && inputs !== undefined
+        const checkTiming = (effect: string | undefined) => deferred && exactDivider !== undefined &&
+          !!exactDivider && transitionEvidence?.projectId === document.projectId && !!transitionEvidence.preparedInputs &&
+          authoringTransitionDividerShapeV2(exactDivider, effect, false);
+        const editFit = (!deferred || checkTiming(editing?.effect)) && editSettings && editing?.fromRowId && divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider, editSettings) : undefined;
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
-        const editQualified = transitionEvidence?.resolveTarget !== undefined;
+        const editQualified = target !== undefined;
         const swishLengths: { durationFrames: number; alignment: "center" }[] = [];
         if (editing?.effect === "Swish") for (let durationFrames: number = SWISH_FRAMES.longest; durationFrames >= SWISH_FRAMES.shortest; durationFrames -= 2) {
           if (durationFrames !== editSettings?.durationFrames) swishLengths.push({ durationFrames, alignment: "center" });
         }
-        const editRecoveries = editing?.effect === "Cross Dissolve" && editing.fromRowId && divider && inputs !== undefined
+        const editRecoveries = editing?.effect === "Cross Dissolve" && editing.fromRowId && divider && (deferred || inputs !== undefined)
           ? (["center", "left", "right"] as const).flatMap(alignment => {
             const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
             for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
               const settings = { durationFrames, alignment };
               if (isDeepStrictEqual(settings, editing.settings) ||
-                  !resolveAuthoringTransitionSettingsV2(document, inputs, divider, settings).ok) continue;
+                  ((!deferred || checkTiming(editing.effect)) && !resolveAuthoringTransitionSettingsV2(document, inputs, divider, settings).ok) ||
+                  (deferred && (!exactDivider || !authoringTransitionDividerShapeV2(exactDivider, editing.effect, true)))) continue;
               const candidate: ScriptDocumentV2 = { ...document, rowTransitions: document.rowTransitions!.map(item =>
                 item.id === editing.id ? { ...item, settings } : item) };
               if (editQualified && !validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
@@ -3175,9 +3205,7 @@ export function createAuthoringHandler(
           ...entry,
           choices: (["opening", "adjacent"] as const).flatMap(placement => {
             const swish = entry.id === SWISH_MENU_ID;
-            const timed = byTiming && (swish || entry.id === CROSS_DISSOLVE_MENU_ID) &&
-              placement === (divider?.fromRowId ? "adjacent" : "opening");
-            const short = entry.id === CROSS_DISSOLVE_MENU_ID && (target?.build === "21.1.1.10" || timed) &&
+            const short = entry.id === CROSS_DISSOLVE_MENU_ID && (target?.build === "21.1.1.10" || deferred) &&
               placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
               ? logicalDefault.settings.durationFrames : 12;
             const starting = savedTransitions?.entries.find(item => item.id === entry.id)?.startingDurationFrames;
@@ -3185,21 +3213,25 @@ export function createAuthoringHandler(
             return (placement === "opening" ? swish ? [] : [24] : [...new Set(lengths)]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
-              if (timed && divider) {
-                // The same check the add command makes: this choice, already placed at this divider.
+              if (deferred && divider && (!exactDivider || placement !== (divider.fromRowId ? "adjacent" : "opening") ||
+                  !authoringTransitionDividerShapeV2(exactDivider, entry.descriptor?.effect, true))) {
+                return { placement, settings, availability: { available: false as const, reason: "This transition cannot be placed between these rows." } };
+              }
+              if (!matchesSavedHead && divider) return { placement, settings, availability: {
+                available: false as const, reason: "Save the current script before choosing a transition." } };
+              const availability = transitionMenuRequestAvailabilityV2(entry.id, target, { placement, ...settings }, [], false, target === undefined);
+              if (availability.available && deferred && divider && checkTiming(entry.descriptor?.effect) &&
+                  (swish || entry.id === CROSS_DISSOLVE_MENU_ID)) {
                 const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
                   id: divider.transitionId, ...(divider.fromRowId ? { fromRowId: divider.fromRowId } : {}), toRowId: divider.toRowId,
                   effect: entry.descriptor!.effect, state: "active", settings,
                 }] };
-                const problem = swish ? swishSettingsProblemV2({ placement, ...settings }) : null;
-                const fit = problem ? { ok: false as const, reason: problem } : inputs === undefined ? { ok: false as const,
+                const fit = inputs === undefined ? { ok: false as const,
                   reason: "Prepare current project timing and source evidence before choosing a transition." } :
                   resolveAuthoringTransitionSettingsV2(candidate, inputs, divider, settings);
-                return { placement, settings, availability: fit.ok ? { available: true as const } :
-                  { available: false as const, reason: fit.reason } };
+                return { placement, settings, availability: fit.ok ? availability : { available: false as const, reason: fit.reason } };
               }
-              return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
-                { placement, ...settings }, []) };
+              return { placement, settings, availability };
             });
           }),
           // Recovery buttons are offered only for exact settings that pass
@@ -3226,6 +3258,7 @@ export function createAuthoringHandler(
           projectTransitions,
           transitionPrefill: prefill ?? null,
           transitionMenuEditable: editable,
+          transitionCompatibilityDeferred: target === undefined,
           ...(fullSoundReason ? { transitionFullSoundReason: fullSoundReason } : {}),
           ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
           ...(editSettings ? { transitionEditSettings: editSettings } : {}),
@@ -3252,20 +3285,20 @@ export function createAuthoringHandler(
             return researchResponse(409, { ok: false, diagnostics: [{ message: "The saved script changed. Select the cue again." }] });
           }
           try {
-            const { inputs, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId, researchMedia);
-            const settings = projectVerifiedRowAudioGeometryV2(document, selector.cueId, inputs);
+            const { inputs, timed, assertCurrent } = await verifiedRowAudioInputs(document, selector.cueId, researchMedia);
+            const settings = projectVerifiedRowAudioGeometryV2(timed(document), selector.cueId, inputs);
             if (settings && selector.kind === "get_row_audio_settings") return researchResponse(200, { ok: true, settings });
-            if (settings && researchMedia?.preparedInputs && selector.kind === "get_row_audio_waveform") {
+            if (settings && researchMedia && selector.kind === "get_row_audio_waveform") {
               const bytes = await runResearchMediaWorker(researchMedia, {
-                action: "saved_audio_peaks", preparedInputs: researchMedia.preparedInputs, document, cueId: selector.cueId,
+                action: "saved_audio_peaks", ...preparedOnly(researchMedia), document, cueId: selector.cueId,
               }, undefined, request.signal);
               await assertCurrent();
               return new Response(new Uint8Array(bytes), { headers: { "Cache-Control": "no-store",
                 "Content-Type": "application/octet-stream", "X-Content-Type-Options": "nosniff" } });
             }
-            if (settings && researchMedia?.preparedInputs && (selector.kind === "preview_row_audio_range" || selector.kind === "preview_row_audio_source")) {
+            if (settings && researchMedia && (selector.kind === "preview_row_audio_range" || selector.kind === "preview_row_audio_source")) {
               const bytes = await runResearchMediaWorker(researchMedia, {
-                action: "saved_audio_range_preview", preparedInputs: researchMedia.preparedInputs,
+                action: "saved_audio_range_preview", ...preparedOnly(researchMedia),
                 document, cueId: selector.cueId, geometry: selector.kind === "preview_row_audio_source"
                   ? { ...settings, sourceRange: { startFrame: 0, endFrame: settings.sourceFrames }, fadeInFrames: 0, fadeOutFrames: 0 }
                   : settings,
@@ -3278,7 +3311,7 @@ export function createAuthoringHandler(
             if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
             if (error instanceof ResearchReadError) return researchResponse(error.status, { error: "research_audio_unavailable" });
           }
-          return researchResponse(422, { ok: false, diagnostics: [{ message: "Current verified source and timeline timing are required." }] });
+          return researchResponse(422, { ok: false, diagnostics: [{ message: researchMedia?.preparedInputs ? "Current verified source and timeline timing are required." : audioTimingRefusal(researchMedia) }] });
         }
         if (record(command) && ["get_music_cue_settings", "set_music_cue_source_trim", "set_music_cue_fade_out"].includes(String(command.kind))) {
           const selector: Record<string, unknown> = command;
@@ -3294,8 +3327,8 @@ export function createAuthoringHandler(
           const stale = () => refuse("The saved script changed. Select the music cue again.", 409);
           if (selector.expectedRevision !== body.expectedRowEditRevision ||
               selector.expectedRevision !== (document.rowEditRevision ?? 0)) return stale();
-          if (researchMedia?.projectId !== document.projectId || !researchMedia.preparedInputs) {
-            return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
+          if (researchMedia?.projectId !== document.projectId) {
+            return refuse("This project's sounds can't be reached right now. Reload the page and try again.");
           }
           try {
             await authorizeTimelineProject?.(document.projectId, "edit_document");
@@ -3303,10 +3336,11 @@ export function createAuthoringHandler(
             const saved = await readHead();
             if (!saved.ok) return saved;
             const head = await saved.json() as { document: ScriptDocumentV2; revision: number; digest: string };
-            if (!isDeepStrictEqual(head.document, document)) return stale();
+            if (!isSavedScript(head.document, document)) return stale();
             const holdMs = await projectVisualHoldMs(document.projectId);
+            const { request: timing, timed } = await audioTiming(researchMedia, head.document, holdMs);
             const inputs: unknown = JSON.parse((await runResearchMediaWorker(researchMedia, {
-              action: "music_settings_inputs", preparedInputs: researchMedia.preparedInputs, document: head.document, holdMs,
+              action: "music_settings_inputs", ...timing, document: head.document, holdMs,
             })).toString());
             await authorizeTimelineProject?.(document.projectId, "edit_document");
             const latest = await readHead();
@@ -3315,17 +3349,21 @@ export function createAuthoringHandler(
             if (current.revision !== head.revision || current.digest !== head.digest ||
                 holdMs !== await projectVisualHoldMs(document.projectId)) return stale();
             if (reading) {
-              const settings = projectMusicCueSettingsV2(head.document, selector.cueId, inputs);
+              const settings = projectMusicCueSettingsV2(timed(head.document), selector.cueId, inputs);
               return settings ? researchResponse(200, { ok: true, settings }) :
-                refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
+                refuse(audioTimingRefusal(researchMedia));
             }
-            const result = editMusicCueSettingsV2(head.document, body.expectedRowEditRevision,
+            const edited = editMusicCueSettingsV2(timed(head.document), body.expectedRowEditRevision,
               selector as MusicCueSettingsCommandV2, inputs);
+            // Only the cue and its revision change; the rest of the script is the saved one.
+            const { rowAudioSpans, rowEditRevision } = edited.document;
+            const result = { ...edited, document: !edited.ok ? head.document : { ...head.document,
+              ...(rowAudioSpans && { rowAudioSpans }), ...(rowEditRevision !== undefined && { rowEditRevision }) } };
             if (result.ok) lastSplit = null;
             return researchResponse(200, result);
           } catch (error) {
             if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
-            return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
+            return refuse(audioTimingRefusal(researchMedia));
           }
         }
         if (record(command) && command.kind === "create_row_audio_span") {
@@ -3494,19 +3532,19 @@ export function createAuthoringHandler(
               code: "ROW_AUDIO_TIMING_UNAVAILABLE", jsonPath: "/rowAudioSpans", message,
             }] });
             try {
-              const { inputs } = await verifiedRowAudioInputs(document, rowCommand.cueId, researchMedia);
+              const { inputs, timed } = await verifiedRowAudioInputs(document, rowCommand.cueId, researchMedia);
               const ceiling = resolveSavedRowAudioSourceFramesV2(document, inputs, rowCommand.cueId);
               if (ceiling === undefined) return refuse("The exact audio source is unavailable.");
               const result = applyRowEditV2(document, expected, rowCommand, undefined, undefined, undefined, ceiling);
               if (!result.ok) return Response.json(result);
-              const problem = verifiedRowAudioCandidateProblemV2(result.document, rowCommand.cueId, inputs);
+              const problem = verifiedRowAudioCandidateProblemV2(timed(result.document), rowCommand.cueId, inputs);
               if (problem) return refuse(problem);
               lastSplit = null;
               return Response.json(result);
             } catch (error) {
               if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
               if (error instanceof ResearchReadError) return researchResponse(error.status, { error: "research_audio_unavailable" });
-              return refuse("Current verified source and timeline timing are required. Refresh timing before adjusting this cue.");
+              return refuse(audioTimingRefusal(researchMedia));
             }
           }
           if (rowCommand.kind === "edit_presenter_choices" || rowCommand.kind === "edit_intro_outro" || rowCommand.kind === "set_quote_passage_highlight" ||
@@ -3607,9 +3645,11 @@ export function createAuthoringHandler(
             }
           }
           if (rowCommand.kind === "edit_saved_row_audio" && rowCommand.edit.kind === "trim" &&
-              researchMedia?.projectId === document.projectId && researchMedia.preparedInputs) {
+              researchMedia?.projectId === document.projectId) {
             try {
-              const frozen = JSON.parse(await readFile(join(researchMedia.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown;
+              const frozen = researchMedia.preparedInputs
+                ? JSON.parse(await readFile(join(researchMedia.preparedInputs, "compiler-dependencies.json"), "utf8")) as unknown
+                : (await verifiedRowAudioInputs(document, rowCommand.cueId, researchMedia)).inputs;
               verifiedSourceFrames = resolveSavedRowAudioSourceFramesV2(document, frozen, rowCommand.cueId);
             } catch { /* Without a verified ceiling, the model permits only the known saved window. */ }
             const clip = document.rowAudioSpans?.find(span => span.id === rowCommand.cueId)?.source.researchClipAudio;
@@ -3627,7 +3667,7 @@ export function createAuthoringHandler(
                   const { researchProjectId, clipId, clipVersion } = clip.snapshot;
                   const pin = await readAuthorizedClipAudioPin(research, document.projectId, researchProjectId, clipId, clipVersion);
                   if (!isDeepStrictEqual(pin, clip.snapshot)) return researchResponse(409, { error: "research_audio_changed" });
-                  const rate = await researchAudioFrameRate(researchMedia, document.projectId);
+                  const rate = await audioFrameRate(researchMedia, document.projectId);
                   const result: unknown = JSON.parse((await runResearchMediaWorker(researchMedia, {
                     action: "saved_clip_audio_duration", document: head.document, cueId: rowCommand.cueId,
                   })).toString());
@@ -3636,7 +3676,7 @@ export function createAuthoringHandler(
                   if (!latest.ok) return latest;
                   const current = await latest.json() as DocumentView;
                   if (current.revision !== head.revision || current.digest !== head.digest ||
-                      !isDeepStrictEqual(rate, await researchAudioFrameRate(researchMedia, document.projectId))) {
+                      !isDeepStrictEqual(rate, await audioFrameRate(researchMedia, document.projectId))) {
                     return researchResponse(409, { error: "research_audio_changed" });
                   }
                   if (record(result) && revision(result.durationSamples) && result.durationSamples > 0 &&
@@ -3657,7 +3697,7 @@ export function createAuthoringHandler(
           // project's current saved head may use its trusted frozen inputs.
           // No evidence is necessary to remove a saved or reviewed intent.
           let transitionInputs: unknown;
-          const savedTransitions = rowCommand.kind === "set_transition_menu" || rowCommand.kind === "add_row_transition"
+          const savedTransitions = rowCommand.kind === "set_transition_menu" || rowCommand.kind === "add_row_transition" || rowCommand.kind === "edit_row_transition"
             ? await readProjectTransitions(document.projectId) : undefined;
           const menuCommand = rowCommand.kind === "set_transition_menu" ||
             rowCommand.kind === "add_row_transition" && rowCommand.choice !== undefined;
@@ -3673,13 +3713,12 @@ export function createAuthoringHandler(
           if (savedTransitions && rowCommand.kind === "add_row_transition" && rowCommand.choice === undefined) {
             return refuseMenu("Choose an effect from the project transition list.");
           }
-          if (trustedAccountBrowser && menuCommand && (!savedTransitions || rowCommand.kind === "set_transition_menu")) {
+          if (trustedAccountBrowser && rowCommand.kind === "set_transition_menu") {
             return refuseMenu("Transition menu changes require a single-writer saved script; live collaboration cannot confirm them atomically.");
           }
           let currentMenuHead = false;
           let target: TransitionBuildTargetV2 | undefined;
-          if ((menuCommand || legacyGeometry && transitionEvidence?.projectId === document.projectId &&
-              transitionEvidence.preparedInputs) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
+          if ((menuCommand || legacyGeometry) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
             try {
               await authorizeTimelineProject?.(document.projectId,
                 rowCommand.kind === "set_transition_menu" ? "manage_settings" : "edit_document");
@@ -3688,7 +3727,7 @@ export function createAuthoringHandler(
               const saved = await readProject("document");
               if (saved.ok) {
                 const head = await saved.json() as DocumentView;
-                if (isDeepStrictEqual(head.document, document)) {
+                if (isSavedScript(head.document, document)) {
                   const scoped = transitionEvidence?.projectId === document.projectId ? transitionEvidence : undefined;
                   let frozen: unknown;
                   if (scoped?.preparedInputs) {
@@ -3711,18 +3750,18 @@ export function createAuthoringHandler(
               }
             } catch { /* Fail closed; no unverified geometry or head admission. */ }
           }
-          if (menuCommand && body.expectedRowEditRevision === (document.rowEditRevision ?? 0) && !currentMenuHead) {
+          if ((menuCommand || rowCommand.kind === "edit_row_transition") && body.expectedRowEditRevision === (document.rowEditRevision ?? 0) && !currentMenuHead) {
             return refuseMenu("The saved script changed or could not be verified. Open the current script and review the transition menu again.");
           }
           const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand, projectHoldMs,
             undefined, undefined, verifiedSourceFrames,
             transitionInputs === undefined ? undefined : (current, divider, settings) =>
               resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings),
-            (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition" &&
-              transitionEvidence?.resolveTarget !== undefined) && currentMenuHead ? {
+            (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition") && currentMenuHead ? {
               ...(target === undefined ? {} : { target }),
               ...(savedTransitions ? { menuIds: savedTransitions.entries.map(entry => entry.id) } : {}),
-              ...(savedTransitions && target === undefined ? { timingOnly: true } : {}),
+              ...(target === undefined ? { authoringWithoutTarget: true,
+                requirePreparedTiming: transitionEvidence?.projectId === document.projectId && !!transitionEvidence.preparedInputs } : {}),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
                   resolveTransitionTarget(candidate), choices),

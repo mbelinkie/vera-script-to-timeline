@@ -14,10 +14,10 @@ import { findPrimaryResearchOwnerV2, trimNarratedResearchPayloadV2, trimResearch
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { transcriptResearchClipV2 } from "./research-plain-clip.js";
 import { transitionMenuIdsV2, sameTransitionMenuOrderV2, transitionMenuUsesV2, transitionMenuDescriptorV2,
-  transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, SWISH_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
+  transitionMenuAvailabilityV2, transitionMenuRequestAvailabilityV2, CROSS_DISSOLVE_MENU_ID, swishSettingsProblemV2, type TransitionBuildTargetV2 } from "./transition-menu-v2.js";
 import type { V2ExplicitTransitionSettings } from "./transition-boundary-v2.js";
 import { editIntroOutroV2, validIntroOutroCommandV2, type IntroOutroCommandV2 } from "./authoring-v2-intro-outro.js";
-import { standaloneClipSoundTransitionReasonV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, transitionRowShapeForEffectV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
+import { standaloneClipSoundTransitionReasonV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, authoringTransitionDividerShapeV2, rowTransitionConflictsV2 } from "./authoring-v2-row-transitions.js";
 import { chooseReturnSlotV2, freezeOriginalParentContextV2, freezeOriginalSiblingCandidatesV2 } from "./authoring-v2-stash-return-location.js";
 import type { SaveStashGroupCommandV2 } from "./authoring-v2-stash-groups.js";
 import { liftVisualV2 } from "./authoring-v2-visual-lifecycle.js";
@@ -233,9 +233,10 @@ export type TransitionMenuCommandV2 = {
 export type TrustedTransitionMenuV2 = {
   menuIds?: readonly string[];
   target?: TransitionBuildTargetV2;
-  /** The host has no Resolve target, its normal state. Cross Dissolve and Swish then need only current
-   * prepared timing, as it does before a project saves its own list. Other effects stay refused. */
-  timingOnly?: boolean;
+  /** Only the host may admit intent on a verified current saved head without a target. */
+  authoringWithoutTarget?: boolean;
+  /** Preserve configured timing checks for already-prepared clip dividers. */
+  requirePreparedTiming?: boolean;
   validateCandidate: (original: ScriptDocumentV2, candidate: ScriptDocumentV2,
     choices: readonly { transitionId: string; choice: TransitionChoiceV2 }[]) =>
     { ok: true } | { ok: false; reason: string };
@@ -752,6 +753,7 @@ function matchesTransitionUses(current: TransitionUseSnapshotV2[], expected: Tra
 function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocumentV2,
   command: TransitionMenuCommandV2, trusted?: TrustedTransitionMenuV2): RowEditResultV2 | null {
   const fail = (code: string, message: string) => refused(document, code, message);
+  const deferred = trusted?.authoringWithoutTarget === true && trusted.target === undefined;
   const before = transitionMenuIdsV2(document.scriptSettings);
   if (!sameTransitionMenuOrderV2(before, command.expectedMenu)) return fail("ROW_TRANSITION_STALE", "The saved transition menu changed. Review it again.");
   const removed = before.filter(id => !command.menu.includes(id));
@@ -759,7 +761,7 @@ function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocument
   if (removed.length > 1 || removalIds.length !== removed.length || !removed.every(id => removalIds.includes(id)) ||
       removed.length > 0 && !sameTransitionMenuOrderV2(before.filter(id => !removed.includes(id)), command.menu)) return fail("ROW_COMMAND_INVALID", "Confirm one removed entry without unrelated menu changes.");
   for (const id of command.menu.filter(id => !before.includes(id))) {
-    const availability = transitionMenuAvailabilityV2(id, trusted?.target);
+    const availability = transitionMenuAvailabilityV2(id, trusted?.target, deferred);
     if (!availability.available) return fail("ROW_TRANSITION_UNAVAILABLE", availability.reason);
   }
   const choices: { transitionId: string; choice: TransitionChoiceV2 }[] = [];
@@ -786,12 +788,12 @@ function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocument
       else {
         const descriptor = transitionMenuDescriptorV2(action.menuId);
         if (!command.menu.includes(action.menuId) || !descriptor) return fail("ROW_TRANSITION_UNAVAILABLE", "Choose a verified replacement in the proposed menu.");
-        if (!divider || !transitionRowShapeForEffectV2(divider.to, descriptor.effect) || divider.from && !transitionRowShapeForEffectV2(divider.from, descriptor.effect)) {
+        if (!divider || !authoringTransitionDividerShapeV2(divider, descriptor.effect, deferred)) {
           return fail("ROW_TRANSITION_INELIGIBLE", "Each row at this divider needs one full-row muted video clip.");
         }
         const availability = transitionMenuRequestAvailabilityV2(action.menuId, trusted?.target, {
           placement: intent.fromRowId === undefined ? "opening" : "adjacent", ...action.settings,
-        }, []);
+        }, [], false, deferred);
         if (!availability.available) return fail("ROW_TRANSITION_UNAVAILABLE", availability.reason);
         working.rowTransitions![index] = { ...intent, effect: descriptor.effect, settings: { ...action.settings } };
         choices.push({ transitionId: intent.id, choice: { menuId: action.menuId, settings: action.settings } });
@@ -801,7 +803,7 @@ function applyTransitionMenu(document: ScriptDocumentV2, working: ScriptDocument
   if (working.rowTransitions?.length === 0 && document.rowTransitions?.length) delete working.rowTransitions;
   if (sameTransitionMenuOrderV2(before, command.menu)) return fail("ROW_EDIT_NO_CHANGE", "The transition menu is unchanged.");
   working.scriptSettings = { ...working.scriptSettings, transitionMenu: [...command.menu] };
-  if (choices.length) {
+  if (choices.length && !deferred) {
     const result = trusted?.validateCandidate(document, working, choices);
     if (!result?.ok) return fail("ROW_TRANSITION_UNAVAILABLE", result?.reason ?? "Qualified transition evidence is unavailable.");
   }
@@ -2752,9 +2754,14 @@ export function applyRowEditV2(
     }
     const selectedIndex = exactTransitionIndex(transitions, command.transitionId, command.fromRowId, command.toRowId);
     if (command.kind !== "remove_row_transition") {
-      const swish = command.kind === "add_row_transition" && command.choice?.menuId === SWISH_MENU_ID ||
-        command.kind === "edit_row_transition" && transitions[selectedIndex]?.effect === "Swish" ? "Swish" : undefined;
-      if (!transitionRowShapeForEffectV2(divider.to, swish) || divider.from && !transitionRowShapeForEffectV2(divider.from, swish)) {
+      const deferred = trustedTransitionMenu?.authoringWithoutTarget === true && trustedTransitionMenu.target === undefined;
+      const effect = command.kind === "add_row_transition"
+        ? command.choice ? transitionMenuDescriptorV2(command.choice.menuId)?.effect : "Cross Dissolve"
+        : transitions[selectedIndex]?.effect;
+      const swish = effect === "Swish" ? "Swish" : undefined;
+      const checkTiming = deferred && trustedTransitionMenu?.requirePreparedTiming === true &&
+        authoringTransitionDividerShapeV2(divider, effect, false);
+      if (!authoringTransitionDividerShapeV2(divider, effect, deferred)) {
         return refused(document, "ROW_TRANSITION_INELIGIBLE", (command.kind === "add_row_transition" ? fullSoundTransitionReasonV2(divider, swish) : undefined) ??
           (swish ? "Each row at this divider needs one full-row muted video clip, or On Camera for the whole row." : "Each row at this divider needs one full-row muted video clip for this transition."));
       }
@@ -2776,29 +2783,34 @@ export function applyRowEditV2(
         if (!descriptor || !(trustedTransitionMenu?.menuIds ?? transitionMenuIdsV2(document.scriptSettings)).includes(command.choice.menuId)) {
           return refused(document, "ROW_TRANSITION_UNAVAILABLE", "Choose a verified effect in the current menu.");
         }
-        const byTiming = trustedTransitionMenu?.timingOnly === true && trustedTransitionMenu.target === undefined &&
-          (swish !== undefined || command.choice.menuId === CROSS_DISSOLVE_MENU_ID);
-        const { durationFrames, alignment, angle } = command.choice.settings;
-        const swishProblem = byTiming && swish ? swishSettingsProblemV2({
-          placement: fromId === undefined ? "opening" : "adjacent", ...command.choice.settings }) : null;
-        if (swishProblem) return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", swishProblem);
-        if (byTiming && (angle !== undefined || fromId === undefined && (durationFrames !== 24 || alignment !== "right"))) {
-          return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", "Cross Dissolve has no angle, and an opening fade supports only 24 frames aligned right.");
-        }
-        const availability = byTiming ? { available: true as const } : transitionMenuRequestAvailabilityV2(command.choice.menuId, trustedTransitionMenu?.target, {
+        const availability = transitionMenuRequestAvailabilityV2(command.choice.menuId, trustedTransitionMenu?.target, {
           placement: fromId === undefined ? "opening" : "adjacent", ...command.choice.settings,
-        }, []);
+        }, [], false, deferred);
         if (!availability.available) return refused(document, "ROW_TRANSITION_UNAVAILABLE", availability.reason);
         (working.rowTransitions ??= []).push({
           id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
           effect: descriptor.effect, settings: { ...command.choice.settings }, state: "active",
         });
-        const resolved = byTiming ? trustedTransitionSettings?.(working, {
-          transitionId: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
-        }, { durationFrames, alignment }) :
-          trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
-        if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? (byTiming ?
-          "Prepare current project timing and source evidence before choosing a transition." : "Qualified transition evidence is unavailable."));
+        if (checkTiming && (swish || descriptor.effect === "Cross Dissolve")) {
+          const { durationFrames, alignment } = command.choice.settings;
+          const resolved = trustedTransitionSettings?.(working, {
+            transitionId: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
+          }, { durationFrames, alignment });
+          if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ??
+            "Prepare current project timing and source evidence before choosing a transition.");
+        } else if (!deferred) {
+          const resolved = trustedTransitionMenu?.validateCandidate(document, working, [{ transitionId: command.transitionId, choice: command.choice }]);
+          if (!resolved?.ok) return refused(document, "ROW_TRANSITION_UNAVAILABLE", resolved?.reason ?? "Qualified transition evidence is unavailable.");
+        }
+      } else if (command.kind === "edit_row_transition" && deferred && !checkTiming && selected && !swish) {
+        const availability = transitionMenuRequestAvailabilityV2(CROSS_DISSOLVE_MENU_ID, undefined, {
+          placement: fromId === undefined ? "opening" : "adjacent", ...command.settings,
+        }, [], false, true);
+        if (!availability.available) return refused(document, "ROW_TRANSITION_SETTINGS_INVALID", availability.reason);
+        if (sameAuthoringJsonV2(selected.settings, command.settings)) {
+          return refused(document, "ROW_EDIT_NO_CHANGE", "The edit would leave the saved transition unchanged.");
+        }
+        selected.settings = { ...command.settings };
       } else if (command.kind === "edit_row_transition" && swish && selected) {
         // Its measured lengths are fixed. A Build that finds too few spare frames makes a named Cut.
         const { durationFrames, alignment } = command.settings;
@@ -2842,7 +2854,7 @@ export function applyRowEditV2(
           selected.settings = savedSettings;
           // The same exact Build target governs changed settings as new
           // selections. Do not rewrite historic intent merely on read/Undo.
-          if (trustedTransitionMenu) {
+          if (trustedTransitionMenu && !deferred) {
             const qualified = trustedTransitionMenu.validateCandidate(document, working, [{
               transitionId: selected.id, choice: { menuId: CROSS_DISSOLVE_MENU_ID, settings: savedSettings },
             }]);
@@ -2853,7 +2865,7 @@ export function applyRowEditV2(
             id: command.transitionId, ...(fromId === undefined ? {} : { fromRowId: fromId }), toRowId: toId,
             effect: "Cross Dissolve", settings: savedSettings, state: "active",
           });
-          if (trustedTransitionMenu) {
+          if (trustedTransitionMenu && !deferred) {
             const qualified = trustedTransitionMenu.validateCandidate(document, working, [{
               transitionId: command.transitionId, choice: { menuId: CROSS_DISSOLVE_MENU_ID, settings: savedSettings },
             }]);

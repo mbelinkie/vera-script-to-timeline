@@ -1612,8 +1612,16 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
     }
     const fromIndex = rows.findIndex((row) => row.block.id === fromRowId);
     if (fromIndex < 0 || rows[fromIndex + 1]?.block.id !== pair.toRowId) throw new RangeError(`Transition ${pair.id} does not name two currently adjacent active picture rows`);
-    const outgoing = transitionRootSide(rows[fromIndex]!, dependencies, swish);
-    const incoming = transitionRootSide(rows[fromIndex + 1]!, dependencies, swish);
+    const rowNumber = document.activeDraft.blocks.filter(block => block.type !== "section").findIndex(block => block.id === pair.toRowId) + 1;
+    const side = (row: ProgramRow) => {
+      try {
+        return transitionRootSide(row, dependencies, swish);
+      } catch (error) {
+        throw new RangeError(`${pair.effect} before row ${rowNumber} cannot be built: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      }
+    };
+    const outgoing = side(rows[fromIndex]!);
+    const incoming = side(rows[fromIndex + 1]!);
     const boundaryFrame = outgoing.endFrame;
     if (boundaryFrame !== incoming.startFrame || claimedBoundaries.has(boundaryFrame)) throw new RangeError(`Transition ${pair.id} has an ambiguous or non-adjacent video cut`);
     claimedBoundaries.add(boundaryFrame);
@@ -3432,7 +3440,7 @@ export function projectVerifiedRowAudioGeometryV2(document: ScriptDocumentV2, cu
  * Music-only editing path would allow a single fade over half its cue. */
 export function verifiedRowAudioCandidateProblemV2(document: ScriptDocumentV2, cueId: string, input: unknown): string | null {
   const geometry = projectVerifiedRowAudioGeometryV2(document, cueId, input);
-  if (!geometry) return "Current verified audio timing is required; the timing or fades cannot be delivered.";
+  if (!geometry) return "This sound can't play with those settings. Check its words, trim and fades, then try again.";
   if (geometry.fadesTooLong) {
     return `Each audio fade can be at most half the playable cue or eight seconds: ${geometry.maxFadeMs / 1000} s here. Shorten the fades first.`;
   }
@@ -3859,8 +3867,8 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
     for (const pair of frozenTransitions.missing) {
       const boundary = pair.fromRowId === undefined ? `opening -> ${pair.toRowId}` : `${pair.fromRowId} -> ${pair.toRowId}`;
       const message = pair.effect === "Swish"
-        ? `Swish (${boundary}): this computer's last Resolve check didn't find it in Studio 21.2.1 build 7, the version it is tested in. Built as Cut.`
-        : `${pair.effect} (${boundary}): missing from this computer's last Resolve check. Built as Cut.`;
+        ? `Swish (${boundary}): this computer's last Resolve check didn't find it in Studio 21.2.1 build 7, the version it is tested in. Build refused.`
+        : `${pair.effect} (${boundary}): missing from this computer's last Resolve check. Build refused.`;
       resolved.diagnostics.push(diagnostic("ROW_TRANSITION_CUT_MISSING_EFFECT", message,
         entity("row_transition", pair.id, `rowTransitions/${pair.id}`), { kind: "details", message }, ["none"], "warning"));
     }

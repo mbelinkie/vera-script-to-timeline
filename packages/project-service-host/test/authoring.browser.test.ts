@@ -11480,6 +11480,91 @@ describe("browser authoring over the local project service", () => {
       }
     }, 120_000);
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#2611 saves, changes, removes, undoes and reloads an On Camera dissolve without a Build target at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      try {
+        const projectId = await createProject(page, origin, "On Camera writing without a Build target");
+        const seeded = multiNarrationDocumentFixture(projectId, ["First presenter row", "Second presenter row"]);
+        const [fromRowId, toRowId] = seeded.rowIds;
+        for (const row of seeded.document.activeDraft.blocks) {
+          if (row.type !== "narration") continue;
+          row.overlayEvents = [];
+          row.primaryVisualSequence = { id: randomUUID(), version: 1, slots: [{
+            id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+            boundaryBefore: { kind: "row_start" }, playoutPolicy: "match_structural_interval",
+            payload: { kind: "on_camera", presenterChoiceId: null },
+          }] };
+        }
+        await saveDocumentFixture(page, projectId, seeded.document);
+        // No installed transition evidence or target; use the real host and saved document.
+        const path = `/authoring/projects/${projectId}/document`;
+        const read = async () => {
+          const response = await appRequest(page, path);
+          expect(response.status).toBe(200);
+          return response.body as SavedDocument;
+        };
+        const before = await read();
+        const frame = page.locator("#next-frame");
+        const ready = () => expect.poll(() => frame.getAttribute("data-state")).toBe("ready");
+        const waitRevision = async (delta: number) => {
+          await expect.poll(async () => (await read()).revision).toBe(before.revision + delta);
+          await expect.poll(() => frame.getAttribute("data-revision")).toBe(String(before.revision + delta));
+          await expect.poll(() => frame.getAttribute("data-save")).toBe("saved");
+          const saved = await read();
+          expect(saved.document.activeDraft).toEqual(before.document.activeDraft);
+          return saved.document.rowTransitions ?? [];
+        };
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await ready();
+        const divider = page.locator(`[data-z20-gap-from="${fromRowId}"][data-z20-gap-to="${toRowId}"]`);
+        const panel = page.locator("[data-z74-transition-panel]");
+        const add = divider.getByRole("button", { name: /^Add transition between /u });
+        const remove = divider.getByRole("button", { name: /^Remove transition /u });
+        const edit = divider.getByRole("button", { name: "Edit Cross Dissolve", exact: true });
+        await divider.hover();
+        await add.click();
+        const dissolve = panel.locator('[data-z74-choice="resolve/native/simple/cross-dissolve"]');
+        await dissolve.waitFor();
+        expect(await dissolve.getAttribute("aria-disabled")).not.toBe("true");
+        expect(await panel.textContent()).not.toContain("Qualified Resolve Build target");
+        await dissolve.click();
+        const [intent] = await waitRevision(1);
+        expect(intent).toEqual({ id: expect.any(String) as string, fromRowId, toRowId, effect: "Cross Dissolve",
+          settings: { durationFrames: 12, alignment: "center" }, state: "active" });
+        await panel.waitFor({ state: "detached" });
+        await edit.click();
+        const frames = panel.getByRole("textbox", { name: /^Duration in frames/u });
+        await frames.fill("8");
+        await panel.getByRole("button", { name: "Ends at cut", exact: true }).click();
+        const changed = [{ ...intent, settings: { durationFrames: 8, alignment: "left" } }];
+        expect(await waitRevision(2)).toEqual(changed);
+        await panel.waitFor({ state: "detached" });
+        await page.reload();
+        await ready();
+        await edit.click();
+        await expect.poll(() => frames.inputValue()).toBe("8");
+        expect(await panel.getByRole("button", { name: "Ends at cut", exact: true }).getAttribute("aria-pressed")).toBe("true");
+        expect(await panel.textContent()).not.toContain("Qualified Resolve Build target");
+        expect(await panel.textContent()).not.toContain("In builds");
+        await page.keyboard.press("Escape");
+        await panel.waitFor({ state: "detached" });
+        await remove.click();
+        expect(await waitRevision(3)).toEqual([]);
+        await page.keyboard.press("Control+z");
+        expect(await waitRevision(4)).toEqual(changed);
+        await page.reload();
+        await ready();
+        await edit.waitFor();
+        expect((await read()).document.rowTransitions).toEqual(changed);
+        expect(await divider.locator("[data-z20-transition-id]").getAttribute("data-z20-transition-id")).toBe(intent?.id);
+      } finally {
+        await page.close();
+      }
+    }, 90_000);
+
   // The normal host: prepared timing, and no Resolve target.
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#1178 a saved transition list keeps Cross Dissolve working, and one visit saves length and alignment at $width x $height", async (viewport) => {

@@ -169,17 +169,17 @@ const unavailable = (reason: string): TransitionAvailabilityV2 => ({ available: 
 
 /** Catalog-level support, not permission to apply any duration or geometry. */
 export function transitionMenuAvailabilityV2(
-  id: string, target?: TransitionBuildTargetV2,
+  id: string, target?: TransitionBuildTargetV2, authoringWithoutTarget = false,
 ): TransitionAvailabilityV2 {
-  return availabilityForPlacement(id, target);
+  return availabilityForPlacement(id, target, undefined, authoringWithoutTarget);
 }
 
 function availabilityForPlacement(
-  id: string, target?: TransitionBuildTargetV2, placement?: TransitionMenuRequestV2["placement"],
+  id: string, target?: TransitionBuildTargetV2, placement?: TransitionMenuRequestV2["placement"], authoringWithoutTarget = false,
 ): TransitionAvailabilityV2 {
   const descriptor = transitionMenuDescriptorV2(id);
   if (!descriptor) return unavailable("Unknown or ambiguous verified transition identity.");
-  if (!target) return unavailable("Qualified Resolve Build target is not known.");
+  if (!target) return authoringWithoutTarget ? available() : unavailable("Qualified Resolve Build target is not known.");
   if (target.edition !== "studio" || target.selectedIdentityVerified !== true ||
       target.scripting !== "Local" || target.route !== "qualified_external_cli" ||
       target.freshProject !== true || target.frameRate?.numerator !== 24 || target.frameRate?.denominator !== 1) {
@@ -216,11 +216,11 @@ export interface TransitionMenuProjectionEntryV2 {
 /** Preserve saved order, including unknown future IDs; separately list known missing entries.
  * Cut is always a separate action, never saved as a menu member.
  */
-export function projectTransitionMenuV2(settings: ScriptSettings | undefined, target?: TransitionBuildTargetV2) {
+export function projectTransitionMenuV2(settings: ScriptSettings | undefined, target?: TransitionBuildTargetV2, authoringWithoutTarget = false) {
   const ids = transitionMenuIdsV2(settings);
   const entry = (id: string): TransitionMenuProjectionEntryV2 => {
     const descriptor = transitionMenuDescriptorV2(id);
-    return { id, ...(descriptor ? { descriptor } : {}), availability: transitionMenuAvailabilityV2(id, target) };
+    return { id, ...(descriptor ? { descriptor } : {}), availability: transitionMenuAvailabilityV2(id, target, authoringWithoutTarget) };
   };
   return { inMenu: ids.map(entry), outsideMenu: catalog.filter((item) => !ids.includes(item.id)).map((item) => entry(item.id)) };
 }
@@ -239,9 +239,9 @@ export interface TransitionMenuRequestV2 {
 export function transitionMenuRequestAvailabilityV2(
   id: string, target: TransitionBuildTargetV2 | undefined, request: TransitionMenuRequestV2,
   otherAppliedEffects: readonly string[],
-  retainedNativeAngle = false,
+  retainedNativeAngle = false, authoringWithoutTarget = false,
 ): TransitionAvailabilityV2 {
-  const support = availabilityForPlacement(id, target, request.placement);
+  const support = availabilityForPlacement(id, target, request.placement, authoringWithoutTarget);
   if (!support.available) return support;
   const descriptor = transitionMenuDescriptorV2(id)!;
   if (otherAppliedEffects.some((effect) => effect !== descriptor.effect && effect !== "cut")) {

@@ -2904,7 +2904,7 @@ describe("#88 frozen row-to-row transition compilation", () => {
     expect(transitionPrefillV2(projectTransitionsV2(undefined), "brollToBroll")).toBeNull();
   });
 
-  it("builds a clean cut and reports the authored boundary when Resolve inventory confirms an effect is missing", () => {
+  it("reports a refused Build at the authored boundary when Resolve inventory confirms an effect is missing", () => {
     const { doc, deps } = transitionRowsFixture("short");
     deps.missingResolveTransitions = ["Cross Dissolve"];
     const original = structuredClone(doc);
@@ -2917,7 +2917,7 @@ describe("#88 frozen row-to-row transition compilation", () => {
     expect(result.report.diagnostics).toContainEqual(expect.objectContaining({
       code: "ROW_TRANSITION_CUT_MISSING_EFFECT", severity: "warning",
       entity: { kind: "row_transition", id: id(200), path: `rowTransitions/${id(200)}` },
-      message: `Cross Dissolve (${id(6)} -> ${id(60)}): missing from this computer's last Resolve check. Built as Cut.`,
+      message: `Cross Dissolve (${id(6)} -> ${id(60)}): missing from this computer's last Resolve check. Build refused.`,
     }));
     expect(result.report.diagnostics.some(item => item.code === "ROW_TRANSITION_CUT_SHORT_HANDLES")).toBe(false);
   });
@@ -6419,11 +6419,15 @@ describe("#2557 Swish", () => {
     expect(presenter).toMatchObject({ kind: "placeholder", pictureTreatment: { kind: "still" } });
     expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 16, alignment: "center" })).toMatchObject({ ok: true });
     doc.rowTransitions![0]!.effect = "Cross Dissolve";
-    expect(compileTimelineV2(doc, deps).ok).toBe(false);
+    const refused = compileTimelineV2(doc, deps);
+    expect(refused.ok).toBe(false);
+    if (refused.ok) throw new Error("Expected Cross Dissolve to be refused");
+    expect(refused.diagnostics).toHaveLength(1);
+    expect(refused.diagnostics[0]?.message).toMatch(/Cross Dissolve before row 2 cannot be built/u);
     expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 16, alignment: "center" }).ok).toBe(false);
   });
 
-  it("names a Cut when the spare frames are too few or this Resolve is untested", () => {
+  it("distinguishes short-handle cuts from refusal on an untested Resolve", () => {
     const { doc, deps } = swishRows("short");
     const short = compileTimelineV2(doc, deps);
     if (!short.ok) throw new Error(JSON.stringify(short.diagnostics));
@@ -6434,10 +6438,10 @@ describe("#2557 Swish", () => {
     if (!untested.ok) throw new Error(JSON.stringify(untested.diagnostics));
     expect(untested.manifest.transitions).toBeUndefined();
     expect(untested.report.diagnostics.find(item => item.code === "ROW_TRANSITION_CUT_MISSING_EFFECT")?.message)
-      .toMatch(/^Swish .*21\.2\.1 build 7.*Built as Cut\.$/);
+      .toMatch(/^Swish .*21\.2\.1 build 7.*Build refused\.$/);
   });
 
-  it("cuts on an untested Resolve with clips already prepared for the swish", () => {
+  it("reports refusal on an untested Resolve with clips already prepared for the swish", () => {
     const { doc, deps } = swishRows("apply");
     deps.missingResolveTransitions = ["Swish"];
     // It asks for the same spare frames, or these prepared clips would be refused.

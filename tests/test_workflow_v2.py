@@ -4929,6 +4929,8 @@ def test_fractional_multiframe_video_still_refuses_before_adapter(
             attestation=verified_package.attestation,
             swish_cut=False,
             intro_outro={},
+            transition_labels={},
+            missing_transition_labels=(),
         )
 
     single_frame_package = package_with_frame_count(1)
@@ -5781,7 +5783,7 @@ class _CrossDissolveAdapter(_FakeAdapter):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("cross_dissolve_inputs", [("Swish", 16)], indirect=True)
-def test_cli_cuts_a_swish_on_a_resolve_it_was_not_tested_in(
+def test_cli_refuses_a_swish_on_a_resolve_it_was_not_tested_in(
     cross_dissolve_inputs: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -5809,17 +5811,11 @@ def test_cli_cuts_a_swish_on_a_resolve_it_was_not_tested_in(
             *("--package-cache", str(tmp_path / "cache")),
         ]
     )
-    assert exit_code == 0, capsys.readouterr().err
-    assert "apply_v2_transition" not in adapter.calls
-    assert "verify" in adapter.calls
-    report = json.loads((output / "build-report.json").read_bytes())
-    cuts = [
-        item["message"]
-        for item in report["diagnostics"]
-        if item["code"] == "ROW_TRANSITION_CUT_MISSING_EFFECT"
-    ]
-    assert len(cuts) == 2
-    assert all(m.startswith("Swish ") and m.endswith("Built as Cut.") for m in cuts)
+    assert exit_code == 2
+    refusal = capsys.readouterr().err
+    assert "This Resolve computer cannot make:" in refusal
+    assert refusal.count("Swish before row ") == 2
+    assert not _ISSUE769_NATIVE_WRITES & set(adapter.calls)
     assert _tree_digest(cross_dissolve_inputs) == saved_inputs
 
 
@@ -5985,6 +5981,26 @@ def _issue769_run(
     # The saved package is immutable on successful builds and refusals alike.
     assert _tree_digest(tmp_path / "package") == before
     return result, adapter
+
+
+def test_2611_refuses_missing_effect_before_native_contact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def missing(package: workflow_v2.VerifiedPackageV2) -> None:
+        object.__setattr__(
+            package, "missing_transition_labels", ("Cross Dissolve before row 2",)
+        )
+
+    result, adapter = _issue769_run(
+        tmp_path, monkeypatch, ("21.1.1", "10"), [], configure_package=missing
+    )
+    assert result["status"] == "stopped_safely"
+    assert result["refusal"].startswith("Build refused.")
+    assert "Cross Dissolve before row 2" in result["refusal"]
+    assert "change the saved transition to Cut" in result["refusal"]
+    assert not adapter.calls
+    with pytest.raises(NeedsAction, match="Cross Dissolve before row 2"):
+        build_timeline_once._require_workflow_status(result, "verified")
 
 
 @pytest.mark.parametrize(

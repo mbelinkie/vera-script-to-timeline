@@ -254,7 +254,7 @@ def test_reviews_call_it_swish_and_messages_match_the_compiler() -> None:
         {"effect": "Swish", "fromRowId": "a", "toRowId": "b"}
     ) == (
         "Swish (a -> b): this computer's last Resolve check didn't find it in Studio "
-        "21.2.1 build 7, the version it is tested in. Built as Cut."
+        "21.2.1 build 7, the version it is tested in. Build refused."
     )
 
 
