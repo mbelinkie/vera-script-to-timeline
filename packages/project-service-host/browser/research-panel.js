@@ -225,7 +225,7 @@ export function researchAudioUsage(model, audio) {
 }
 
 const audioStatus = (item) => ({ candidate: "Available", unassigned: "Available",
-  relink_required: "Relink required", unavailable: "Unavailable" }[item.status] ?? "Unavailable");
+  relink_required: "Short preview only", unavailable: "Unavailable" }[item.status] ?? "Unavailable");
 const audioRange = (item) => `${(item.startMs / 1000).toFixed(3)}s – ${(item.endMs / 1000).toFixed(3)}s`;
 const audioDetails = (item) => `Audio · ${audioRange(item)} · ${audioStatus(item)}`;
 
@@ -935,7 +935,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
       audioTitle.textContent = current.title;
       audioDetail.textContent = audioDetails(current);
       audioExcerpt.textContent = current.speechExcerpt ?? "";
-      audioAction.textContent = current.status === "relink_required" ? "Relink the original in Research before use."
+      audioAction.textContent = current.status === "relink_required" ? "Only a short preview was kept. Add this file to Research again."
         : current.status === "unavailable" ? "This selection cannot currently be used."
         : "Place on current spoken words.";
       if (insertKeptAudio && ["candidate", "unassigned"].includes(current.status)) {

@@ -3,7 +3,7 @@ import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ResearchReadError } from "@vera/contracts/research-clip-client";
+import { createResearchClient, ResearchReadError } from "@vera/contracts/research-clip-client";
 import type { DirectionBlock, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { expect, it } from "vitest";
 import { accountFixture } from "./account-fixture.js";
@@ -200,3 +200,61 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       });
     } finally { await rm(root, { recursive: true, force: true }); }
   }, 90_000);
+
+it("places music uploaded to Research from the row menu, and explains an old short preview", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "vera-uploaded-audio-")));
+  try {
+    const { document } = JSON.parse(await readFile(fixture, "utf8")) as { document: ScriptDocumentV2 };
+    const spoken = narration("A spoken row.");
+    document.activeDraft.blocks = [spoken];
+    const wav = silentWav();
+    const hash = createHash("sha256").update(wav).digest("hex");
+    const projectId = randomUUID();
+    const record = (title: string, originalSha256: string) => ({ itemId: randomUUID(), sourceId: randomUUID(), title, originalSha256 });
+    const uploaded = record("Uploaded theme", hash), preview = record("Older theme", "b".repeat(64));
+    const sounds = [uploaded, preview];
+    const item = (sound: typeof uploaded) => ({ id: sound.itemId, projectId, sourceId: sound.sourceId, version: 1, kind: "audio",
+      content: { title: sound.title, startMs: 0, endMs: 1000 } });
+    // Real client, real manifests: only Research's answers are synthetic.
+    const catalog = createResearchClient({ bearer: "research-fixture", request: input => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input);
+      const base = "/api/projects/" + projectId;
+      if (pathname === "/api/projects") return Promise.resolve(Response.json([{ id: projectId, name: "Synthetic Research" }]));
+      if (pathname === base + "/items") return Promise.resolve(Response.json(sounds.map(item)));
+      for (const sound of sounds) {
+        if (pathname === base + "/items/" + sound.itemId) return Promise.resolve(Response.json(item(sound)));
+        if (pathname === base + "/sources/" + sound.sourceId) return Promise.resolve(Response.json({
+          id: sound.sourceId, projectId, kind: "audio", version: 1, bibliography: {}, details: {} }));
+        if (pathname === base + "/audio/" + sound.sourceId) return Promise.resolve(Response.json({
+          durationMs: 1000, playbackDurationMs: 1000, mimeType: "audio/wav", peaks: Array<number>(256).fill(0),
+          playbackSha256: hash, origin: { kind: "file", originalSha256: sound.originalSha256 } }));
+        if (pathname === base + "/audio/" + sound.sourceId + "/playback") return Promise.resolve(
+          new Response(new Uint8Array(wav), { headers: { "Content-Type": "audio/wav" } }));
+      }
+      return Promise.resolve(new Response(null, { status: 404 }));
+    } });
+    const python = process.env.VERA_PROOF_PYTHON ?? join(repository, ".venv", "bin", "python");
+    const h = await accountFixture(false, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      false, undefined, undefined, {
+        accountResearchCatalog: () => ({ ...catalog, clips: () => Promise.resolve([]) }),
+        researchMedia: { projectId: document.projectId, mediaRoot: root, cwd: repository, python },
+      }, document);
+    await opened(h, async ({ open }) => {
+      const page = await open("owner", "");
+      await page.locator(`[data-rowmenu="${spoken.id}"]`).click();
+      await page.getByRole("menuitem").filter({ hasText: "Add audio bed starting in this row" }).click();
+      const picker = page.getByRole("dialog", { name: /Add audio bed at the start of/u });
+      await picker.getByText("Older theme · 0–1 s · Only a short preview was kept. Add this file to Research again.").waitFor();
+      expect(await picker.getByRole("button", { name: /Older theme/u }).count()).toBe(0);
+      await picker.getByRole("button", { name: /Uploaded theme/u }).click();
+      await page.locator("[data-cmt-toast]").filter({ hasText: "Add audio bed completed." }).waitFor();
+      const spans = (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.rowAudioSpans!;
+      expect(spans).toHaveLength(1);
+      expect(spans[0]).toMatchObject({ startRowId: spoken.id, source: { researchSelection: {
+        itemId: uploaded.itemId, playbackHash: "sha256:" + hash } } });
+      await page.locator(`[data-bed-face="${spans[0]!.id}"]`).waitFor();
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60_000);

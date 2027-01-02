@@ -280,7 +280,7 @@ describe("project Research Music", () => {
       await expect(resolve()).rejects.toMatchObject({ status: 409 });
       source.version--;
       manifest.origin.kind = "file";
-      await expect(resolve()).rejects.toThrow("Relink");
+      await expect(resolve()).rejects.toThrow("Only a short preview was kept");
       manifest.origin.kind = "url";
       state.corrupt = true;
       await expect(resolve()).rejects.toMatchObject({ status: 422 });

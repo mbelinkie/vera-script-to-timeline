@@ -4747,10 +4747,10 @@ describe("browser authoring over the local project service", () => {
         await search.fill("");
         await expect.poll(() => page.locator(".footage-item--audio").count()).toBe(7);
         const list = page.locator("[data-footage-results]");
-        for (const text of ["Relink required", "Unavailable"]) expect(await list.textContent()).toContain(text);
+        for (const text of ["Short preview only", "Unavailable"]) expect(await list.textContent()).toContain(text);
         expect(await list.textContent()).not.toMatch(/Sound effect ·|Ambience ·|Music ·|Speech ·|[Uu]nassigned/u);
         await card("Local original").click();
-        await expect.poll(() => details.textContent()).toContain("Relink the original in Research before use.");
+        await expect.poll(() => details.textContent()).toContain("Only a short preview was kept. Add this file to Research again.");
         await page.getByRole("button", { name: "Close audio details" }).click();
         audioStale = true;
         await card("Named interview").click();
@@ -10985,7 +10985,7 @@ describe("browser authoring over the local project service", () => {
           const dialog = page.getByRole("dialog", { name: /Add audio bed at the start of/u });
           await dialog.waitFor();
           await dialog.getByRole("button", { name: /Harbor score/u }).waitFor();
-          expect(await dialog.textContent()).toContain("File preview · 1–4 s · Relink original required");
+          expect(await dialog.textContent()).toContain("File preview · 1–4 s · Only a short preview was kept. Add this file to Research again.");
           return { dialog, trigger };
         };
         for (const [id, escape] of [[seeded.rowIds[1]!, false], [visualOnly.id, true]] as const) {

@@ -62,8 +62,11 @@ export function readAudioAsset(value: unknown, selection: MusicSelection, fullMa
       !value.peaks.every((peak: unknown) => typeof peak === "number" && peak >= 0 && peak <= 1) ||
       value.origin.kind === "file" && (typeof value.origin.originalSha256 !== "string" ||
         !/^[0-9a-f]{64}$/u.test(value.origin.originalSha256)))) return { status: "unavailable" } as const;
-  if (value.origin.kind === "file") return { status: "relink_required" } as const;
-  if (value.origin.kind !== "url" || value.playbackDurationMs !== value.durationMs) {
+  // An uploaded file is usable only when the kept bytes are the original itself,
+  // not the short preview Research keeps for older and by-reference files.
+  if (value.origin.kind === "file" && (value.origin.originalSha256 !== value.playbackSha256 ||
+      value.playbackDurationMs !== value.durationMs)) return { status: "relink_required" } as const;
+  if ((value.origin.kind !== "url" && value.origin.kind !== "file") || value.playbackDurationMs !== value.durationMs) {
     return { status: "unavailable" } as const;
   }
   return { status: "candidate", mimeType: value.mimeType, playbackHash: "sha256:" + value.playbackSha256 } as const;
