@@ -725,7 +725,8 @@ function planJoinCopy(doc: Y.Doc, before: Json | undefined, after: Json | undefi
       !source.tokens.length || !destination.text.length) return;
   const grown = nextById.get(destination.id);
   if (!grown || typeof grown.text !== "string" || !consistentTokens(grown.text, grown.tokens)) return;
-  const separator = ["\n", "", " "].find(seam => grown.text === destination.text + seam + source.text);
+  const sourceValue = source.text, destinationValue = destination.text;
+  const separator = ["\n", "", " "].find(seam => grown.text === destinationValue + seam + sourceValue);
   if (separator === undefined || !sameJson(grown.tokens.map(token => token.id),
       [...destination.tokens, ...source.tokens].map(token => token.id))) return;
   const from = rowItem(doc, source.id), to = rowItem(doc, destination.id);
@@ -816,7 +817,7 @@ function* intersectingCopies(copies: JoinCopy[], start: number, end: number) {
 
 function recordJoinTouches(text: Y.Text, at: number, length: number): void {
   const doc = text.doc;
-  const rowId = text.parent instanceof Y.Map ? text.parent.get("id") : undefined;
+  const rowId: unknown = text.parent instanceof Y.Map ? text.parent.get("id") : undefined;
   if (!doc || typeof rowId !== "string") return;
   const row = rowItem(doc, rowId);
   if (!row) return;
@@ -1007,7 +1008,7 @@ export function prepareJoinCopies(doc: Y.Doc, update: DecodedUpdate, previous: J
           continue;
         }
         const added = visibleJoinCopy(doc, text, copy);
-        const seeds = text.parent instanceof Y.Map ? text.parent.get(TOKEN_SEEDS) : undefined;
+        const seeds: unknown = text.parent instanceof Y.Map ? text.parent.get(TOKEN_SEEDS) : undefined;
         const seeded = seeds instanceof Y.Map && seeds.get(idKey(Y.createID(copy.client, copy.clock + copy.tokenOffset))) === copy.firstToken;
         const origin = copy.anchor === null ? undefined : clockId(copy.anchor);
         const originItem = origin && origin.clock < Y.getState(doc.store, origin.client) ? Y.getItem(doc.store, origin) : undefined;
