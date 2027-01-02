@@ -20,7 +20,7 @@ export default {
     if (!view?.ResizeObserver) return;
     let saved = ctx.savedProject, panel = null, large = false;
     // The writer's row, and where the focus goes back to: the script text it last left, or else where it was on opening.
-    let ownRow = null, before = null, shrinkTo = null;
+    let ownRow = null, lastEdited = null, before = null, shrinkTo = null;
     let shown = null, onButton = false;
     // Where the script was before following moved it, and where following left it.
     let scroll = null;
@@ -109,8 +109,8 @@ export default {
       frame.querySelector(":scope > #next-footer")?.before(panel.root);
       watch();
       showToggle();
-      const row = rowOf(document.activeElement) ?? (rowNode(ownRow) ? ownRow : null);
-      if (row) panel.choose(row);
+      const row = rowOf(document.activeElement) ?? (rowNode(lastEdited) ? lastEdited : rowNode(ownRow) ? ownRow : null);
+      if (row) { ownRow = row; panel.choose(row); }
       panel.changedScript();
     }
     function close() {
@@ -183,6 +183,9 @@ export default {
       if (panel?.playing()) panel.startFrom(row);
       else panel?.choose(row);
     });
+    listen(document, "input", event => {
+      if (event.target.closest?.("#next-doc-body")) lastEdited = rowOf(event.target) ?? lastEdited;
+    }, true);
     listen(document, "beforeinput", event => {
       if (!panel || !event.target.closest?.("#next-doc-body")) return;
       const row = rowOf(event.target), playing = panel.playing();

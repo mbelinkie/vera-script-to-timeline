@@ -207,7 +207,7 @@ it.each([["account", 96, false], ["enrolled", 96, false], ["account", 100, false
     await expect.poll(() => pcmSamples).toBe(sourceFrames * 2000);
     expect(clip.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(sourceSeconds, 4);
     for (let i = 1; i < clip.length; i++) expect(clip[i]!.when).toBeCloseTo(clip[i-1]!.when + clip[i-1]!.duration, 3);
-    // Exercise the same real whole-file clip in row-only playback, then seek into its tail.
+    // Exercise the same real whole-file clip in continuous playback from its start, then seek into its tail.
     // 100 frames at 24 fps have 200000 samples, not the 200016 implied by the 4167 ms log.
     const rowId = (await placed())!.id;
     await expect.poll(() => latestPlan?.rows.find(row => row.rowId === rowId)?.endFrame).toBeDefined();
@@ -217,14 +217,14 @@ it.each([["account", 96, false], ["enrolled", 96, false], ["account", 100, false
     await slider.fill(String(clipRow.startFrame));
     await expect.poll(frame).toBe(clipRow.startFrame);
     const prior = (await starts()).length;
-    await preview.getByRole("button", { name: "Play this row only" }).click();
+    await play.click();
     await expect.poll(frame, { timeout: 30_000 }).toBeGreaterThan(clipRow.startFrame);
     await expect.poll(() => play.isVisible(), { timeout: 30_000 }).toBe(true);
-    expect(await frame()).toBe(clipRow.endFrame);
-    const rowOnly = (await starts()).slice(prior).filter(item => item.peak > 0.05 && item.peak < 0.20);
-    expect(rowOnly.length).toBeGreaterThan(0);
-    expect(rowOnly[0]!.offset).toBeCloseTo(0, 3);
-    expect(rowOnly.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(sourceSeconds, 4);
+    expect(await frame()).toBeGreaterThan(clipRow.endFrame);
+    const replayedClip = (await starts()).slice(prior).filter(item => item.peak > 0.05 && item.peak < 0.20);
+    expect(replayedClip.length).toBeGreaterThan(0);
+    expect(replayedClip[0]!.offset).toBeCloseTo(0, 3);
+    expect(replayedClip.reduce((total, item) => total + item.duration, 0)).toBeCloseTo(sourceSeconds, 4);
     await slider.fill(String(clipRow.startFrame + 48));
     const beforeSeek = (await starts()).length;
     await play.click();

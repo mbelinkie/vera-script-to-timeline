@@ -19,7 +19,6 @@ const messages = {
   access: "You no longer have access to this script’s preview.",
   blocked: "The browser stopped the sound. Press Play again.",
   soundFailed: "Couldn’t get the clip’s sound ready. Press Play to try again.",
-  emptyRow: "This row has nothing to play yet.",
   noMedia: "Clips and photos aren’t set up for preview on this computer.",
 };
 
@@ -28,6 +27,11 @@ const clock = seconds => {
   const whole = Math.max(0, Math.floor(seconds + 1e-6));
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 };
+
+/** A new play starts at the writer's row; a pause or scrub resumes from the player position. */
+export function previewPlayFrom(plan, chosen, resume) {
+  return !resume && plan.rows.some(item => item.rowId === chosen) ? { rowId: chosen } : undefined;
+}
 
 /**
  * `script()` is the script on screen: `{ document, revision, digest, saved }`. `settled()` resolves once typed words are
@@ -53,12 +57,12 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   const note = make("p", "preview-note", { role: "status" });
   const scrub = make("input", "preview-scrub", { type: "range", min: "0", max: "0", step: "1", value: "0", "aria-label": "Preview position" });
   const controls = make("div", "preview-controls");
-  const play = button("preview-play", ""), only = button("preview-row", "This row", "Play this row only");
+  const play = button("preview-play", "");
   const symbol = make("span", "preview-symbol", { "aria-hidden": "true" }), verb = document.createTextNode("");
   play.append(symbol, verb);
   const time = make("span", "preview-time");
   const enlarge = button("preview-icon", "⤢", "Enlarge preview"), close = button("preview-icon", "✕", "Close preview");
-  controls.append(play, only, time, enlarge, close);
+  controls.append(play, time, enlarge, close);
   const lower = make("div", "preview-lower");
   lower.append(scrub, controls);
   box.append(picture, note, lower);
@@ -104,7 +108,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     root.dataset.youtubePlaying = String(active);
     const label = active ? "Pause" : "Play";
     if (verb.data !== label) { verb.data = label; symbol.textContent = active ? "❚❚" : "▶"; }
-    for (const element of [play, only]) element.disabled = empty && !pendingGap() && !heldPlay && problem !== messages.failed;
+    play.disabled = empty && !pendingGap() && !heldPlay && problem !== messages.failed;
     scrub.disabled = empty;
     const silent = state.soundProblem && plan.sounds.some(sound => sound.kind === "clip" && media.silent(sound.pictureId) &&
       sound.startFrame <= state.frame && state.frame < sound.endFrame);
@@ -236,7 +240,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
   }
   function continueHeldPlay() {
     if (!heldPlay || pendingGap() || !current() || closed) return;
-    const { rowOnly, rows } = heldPlay;
+    const { rows } = heldPlay;
     heldPlay = null;
     if (!preparedForPlay(plan, rows)) {
       starting = 0;
@@ -244,35 +248,33 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
       draw();
       return;
     }
-    void start(rowOnly);
+    void start();
   }
-  function holdForGap(rowOnly) {
+  function holdForGap() {
     if (!pendingGap()) return false;
-    heldPlay = { rowOnly, rows: preparation().filter(item => item.status === "pending") };
+    heldPlay = { rows: preparation().filter(item => item.status === "pending") };
     draw();
     return true;
   }
-  async function start(rowOnly) {
+  async function start() {
     // The sound has to be allowed inside the press itself; the plan may arrive after it.
     audio ??= new view.AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
     if (audio.state !== "running") void audio.resume().catch(() => {});
-    const mine = starting = ++presses, wanted = currentRow();
+    const mine = starting = ++presses;
     void media.warm([]);
     problem = null;
-    if (holdForGap(rowOnly)) return;
+    if (holdForGap()) return;
     draw();
     // Already planned: go straight on, still inside the press.
     if (!current()) await latest();
     if (closed || starting !== mine) return;
-    if (holdForGap(rowOnly)) return;
+    if (holdForGap()) return;
     starting = 0;
     if (!plan?.durationFrames) { problem ??= plan ? null : messages.failed; draw(); return; }
-    const has = rowId => plan.rows.some(item => item.rowId === rowId);
-    const from = has(wanted) && rowOnly ? { rowId: wanted } : !resume && has(chosen) ? { rowId: chosen } : undefined;
+    const from = previewPlayFrom(plan, chosen, resume);
     resume = false;
-    const result = await player.play({ ...(from ? { from } : {}), rowOnly });
+    const result = await player.play(from ? { from } : {});
     if (closed) return;
-    if (result === "nothing_to_play" && rowOnly) problem = messages.emptyRow;
     if (result === "media_unavailable" && mine === presses) { problem = messages.soundFailed; resume = true; }
     draw();
   }
@@ -282,14 +284,12 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     if (heldPlay) pause();
     chosen = rowId;
     resume = true;
-    if (problem === messages.emptyRow) problem = null;
     if (plan?.rows.some(item => item.rowId === rowId)) { waiting = null; void player.seek({ rowId }); } else waiting = rowId;
     draw();
   }
   /** Where the next Play starts once this one has run to its end. */
   function startFrom(rowId) { chosen = rowId; }
-  play.addEventListener("click", () => { if (busy()) pause(); else void start(false); });
-  only.addEventListener("click", () => void start(true));
+  play.addEventListener("click", () => { if (busy()) pause(); else void start(); });
   close.addEventListener("click", () => onClose());
   enlarge.addEventListener("click", () => onEnlarge(!large));
   function scrubTo(frame) {
@@ -304,7 +304,7 @@ export function createPreviewPanel({ document, projectId, headers, script, settl
     const more = scrubbed && player.state().frame < plan.durationFrames;
     scrubbed = false;
     // Dragged to the very end: there is no more to play, and the next Play starts from the writer's row.
-    if (more) void start(false);
+    if (more) void start();
     else if (plan && player.state().frame >= plan.durationFrames) resume = false;
   }
   scrub.addEventListener("input", () => scrubTo(Number(scrub.value)));

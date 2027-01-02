@@ -30,6 +30,7 @@ it.each(sizes)("docks under the sidebar's open tab, enlarges and closes at $widt
     await shot(page, "1-closed", size);
 
     await openPanel(page);
+    expect(await named(page, "Play this row only").count()).toBe(0);
     const side = await box(page, "#next-side-panel"), docked = await box(page, ".preview-box"), picture = await box(page, ".preview-picture"), footer = await box(page, "#next-footer");
     expect([Math.round(docked.width), Math.round(docked.height)]).toEqual(wide ? [340, 252] : [300, 229]);
     expect(docked.x).toBeCloseTo(side.x, 1);
@@ -122,17 +123,18 @@ it("plays from the writer's row, follows the script, and gives back the place it
   } finally { await stop(); }
 }, 90_000);
 
-it("plays one row, moves the start to a clicked row, and pauses for typing without losing a key", async () => {
+it("plays through the end, moves the start to a clicked row, and pauses for typing without losing a key", async () => {
   const { h, page, rows, errors, stop } = await openScript(sizes[0], { voice: toneVoice() });
   try {
     const start = await saved(h);
     await openPanel(page);
     await rowText(page, rows[3]!).click();
     await expect.poll(() => currentRow(page)).toEqual([rows[3]!.id]);
-    await named(page, "Play this row only").click();
+    await named(page, "Play").click();
     await expect.poll(() => playing(page)).toBe(1);
-    await expect.poll(() => playing(page), { message: "stops at the row's end" }).toBe(0);
-    expect(await currentRow(page)).toEqual([rows[3]!.id]);
+    await expect.poll(() => currentRow(page)).toEqual([rows[4]!.id]);
+    await expect.poll(() => playing(page), { message: "stops at the script's end", timeout: 30_000 }).toBe(0);
+    expect(await currentRow(page)).toEqual([rows.at(-1)!.id]);
     expect(await saved(h), "playing saves nothing").toEqual(start);
     expect(await page.locator("[data-undo]").first().getAttribute("aria-disabled"), "and adds nothing to Undo").toBe("true");
 
@@ -156,6 +158,22 @@ it("plays one row, moves the start to a clicked row, and pauses for typing witho
   } finally { await stop(); }
 }, 90_000);
 
+it("starts from the last edited row when no script row is active", async () => {
+  const { h, page, rows, stop } = await openScript(sizes[0], { voice: toneVoice() });
+  try {
+    await rowText(page, rows[2]!).click();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" Quietly.");
+    await expect.poll(async () => (await saved(h)).document.activeDraft.blocks[2]).toMatchObject({ text: rows[2]!.text + " Quietly." });
+    await rowText(page, rows[0]!).click();
+    await toggle(page).focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => currentRow(page)).toEqual([rows[2]!.id]);
+    await named(page, "Play").click();
+    await expect.poll(() => currentRow(page)).toEqual([rows[3]!.id]);
+  } finally { await stop(); }
+}, 60_000);
+
 it("works by keyboard, and closing gives the focus back", async () => {
   const { page, errors, stop } = await openScript(sizes[0], { voice: toneVoice() });
   try {
@@ -166,8 +184,8 @@ it("works by keyboard, and closing gives the focus back", async () => {
     expect(await toggle(page).evaluate(node => node === document.activeElement), "opening moves nothing").toBe(true);
     // Shift+Tab walks back past the runtime button into the panel.
     const order: (string | null | undefined)[] = [];
-    for (let i = 0; i < 6; i += 1) { await page.keyboard.press("Shift+Tab"); order.push(await focus()); }
-    expect(order.slice(1)).toEqual(["Close preview", "Enlarge preview", "Play this row only", "Play", "Preview position"]);
+    for (let i = 0; i < 5; i += 1) { await page.keyboard.press("Shift+Tab"); order.push(await focus()); }
+    expect(order.slice(1)).toEqual(["Close preview", "Enlarge preview", "Play", "Preview position"]);
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ArrowRight");
     expect(await seconds(page)).toBe(2);
@@ -177,7 +195,6 @@ it("works by keyboard, and closing gives the focus back", async () => {
     await expect.poll(() => playing(page)).toBe(1);
     await page.keyboard.press("Space");
     await expect.poll(() => playing(page)).toBe(0);
-    await page.keyboard.press("Tab");
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
     expect(await focus()).toBe("Shrink preview");
