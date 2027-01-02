@@ -231,6 +231,9 @@ class VerifiedPackageV2:
     swish_cut: bool = False
     # What Prep Media froze for the Intro and Outro, or empty (#2559).
     intro_outro: dict[str, Any] = field(default_factory=dict)
+    # Derived only from the independently validated script and report.
+    transition_labels: dict[str, str] = field(default_factory=dict)
+    missing_transition_labels: tuple[str, ...] = ()
 
 
 def _digest(payload: bytes) -> str:
@@ -723,6 +726,26 @@ def load_verified_package_v2(
     except TransitionRefusal as error:
         raise WorkflowV2Error(f"signed picture transition refused: {error}") from error
 
+    # The signed report has already been checked against the exact authored
+    # occurrences. Name their user-visible row numbers, not internal UUIDs.
+    transition_rows = {
+        row["id"]: index
+        for index, row in enumerate(
+            (row for row in document["activeDraft"]["blocks"] if row["type"] != "section"),
+            start=1,
+        )
+    }
+    transition_labels = {
+        pair["id"]: f"{pair['effect']} before row {transition_rows[pair['toRowId']]}"
+        for pair in document.get("rowTransitions", [])
+        if pair.get("state") == "active" and pair["toRowId"] in transition_rows
+    }
+    missing_transition_labels = tuple(
+        transition_labels[diagnostic["entity"]["id"]]
+        for diagnostic in report.get("diagnostics", [])
+        if diagnostic.get("code") == MISSING_TRANSITION_CODE
+    )
+
     motion_sources = {
         event["sourceId"]
         for event in view["events"]
@@ -758,6 +781,8 @@ def load_verified_package_v2(
             for diagnostic in report.get("diagnostics", [])
         ),
         intro_outro=dependencies.get("introOutro") or {},
+        transition_labels=transition_labels,
+        missing_transition_labels=missing_transition_labels,
     )
 
 
@@ -5302,6 +5327,22 @@ def run_workflow_delivery_v2(
         ):
             raise WorkflowV2Error("build requires both operator authorizations")
         package = load_verified_package_v2(attestation_path, attestation_sha256)
+        if package.missing_transition_labels:
+            result["refusal"] = (
+                "This Resolve computer cannot make: "
+                + "; ".join(package.missing_transition_labels)
+                + ". Choose another computer or change the saved transition to Cut before building."
+            )
+            raise WorkflowV2Error(result["refusal"])
+
+        def transition_refusal(message: str, plans: Sequence[Mapping[str, Any]]) -> str:
+            labels = [
+                package.transition_labels[plan["id"]]
+                for plan in plans
+                if plan["id"] in package.transition_labels
+            ]
+            return message + (" Affected transitions: " + "; ".join(labels) + "." if labels else "")
+
         manifest, view, attestation = (
             package.manifest,
             package.view,
@@ -5512,9 +5553,11 @@ def run_workflow_delivery_v2(
         )
         native_otio = native_otio or bool(applied_wipes)
         if direct_transitions and native_otio and not applied_wipes:
-            raise WorkflowV2Error(
-                "direct native transitions cannot mix with whole-timeline OTIO import"
+            result["refusal"] = transition_refusal(
+                "direct native transitions cannot mix with whole-timeline OTIO import",
+                direct_transitions,
             )
+            raise WorkflowV2Error(result["refusal"])
         result["nativeOtioMotionRoute"] = native_otio
         if existing_project is not None and native_otio and not applied_wipes:
             raise WorkflowV2Error(
@@ -5616,8 +5659,9 @@ def run_workflow_delivery_v2(
             or getattr(connected, "suffix", "")
             or connected_identity not in accepted_identities
         ):
-            result["refusal"] = unsupported_resolve_message(
-                edition, version, build, accepted_identities
+            result["refusal"] = transition_refusal(
+                unsupported_resolve_message(edition, version, build, accepted_identities),
+                [*direct_transitions, *applied_wipes],
             )
             if edition == "free" or (
                 edition == "studio"
@@ -5670,6 +5714,7 @@ def run_workflow_delivery_v2(
                     "Edge Wipe is unavailable with black-bar removal in the same "
                     "Build. Change Edge Wipe to Cut to build."
                 )
+            result["refusal"] = transition_refusal(result["refusal"], applied_wipes)
             raise WorkflowV2Error(result["refusal"])
         bar_removal_runtime_reason: str | None = None
         if has_bar_removal_candidate:
@@ -5823,8 +5868,8 @@ def run_workflow_delivery_v2(
                     qualified_route=qualified_route,
                 )
             except WorkflowV2Error as error:
-                # Fixed, locally authored text; the CLI relays it to the writer.
-                result["refusal"] = str(error)
+                # Fixed, locally authored text and verified row positions.
+                result["refusal"] = transition_refusal(str(error), direct_transitions)
                 raise
         # Keep the effect-specific recovery instructions above the version gate.
         if connected_identity == STUDIO_21_2_1 and not package.intro_outro:
@@ -5840,7 +5885,7 @@ def run_workflow_delivery_v2(
                     quote_background=graphic_background is not None,
                 )
             except WorkflowV2Error as error:
-                result["refusal"] = str(error)
+                result["refusal"] = transition_refusal(str(error), [*direct_transitions, *applied_wipes])
                 raise
         otio_path = _verify_native_otio_plan(package) if native_otio else None
         result["manualCompletion"] = list(adapter.probe(settings))

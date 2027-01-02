@@ -1612,8 +1612,16 @@ function freezeRowTransitions(document: ScriptDocumentV2, dependencies: Compiler
     }
     const fromIndex = rows.findIndex((row) => row.block.id === fromRowId);
     if (fromIndex < 0 || rows[fromIndex + 1]?.block.id !== pair.toRowId) throw new RangeError(`Transition ${pair.id} does not name two currently adjacent active picture rows`);
-    const outgoing = transitionRootSide(rows[fromIndex]!, dependencies, swish);
-    const incoming = transitionRootSide(rows[fromIndex + 1]!, dependencies, swish);
+    const rowNumber = document.activeDraft.blocks.filter(block => block.type !== "section").findIndex(block => block.id === pair.toRowId) + 1;
+    const side = (row: ProgramRow) => {
+      try {
+        return transitionRootSide(row, dependencies, swish);
+      } catch (error) {
+        throw new RangeError(`${pair.effect} before row ${rowNumber} cannot be built: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    const outgoing = side(rows[fromIndex]!);
+    const incoming = side(rows[fromIndex + 1]!);
     const boundaryFrame = outgoing.endFrame;
     if (boundaryFrame !== incoming.startFrame || claimedBoundaries.has(boundaryFrame)) throw new RangeError(`Transition ${pair.id} has an ambiguous or non-adjacent video cut`);
     claimedBoundaries.add(boundaryFrame);

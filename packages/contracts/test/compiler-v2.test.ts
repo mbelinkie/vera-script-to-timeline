@@ -6419,7 +6419,10 @@ describe("#2557 Swish", () => {
     expect(presenter).toMatchObject({ kind: "placeholder", pictureTreatment: { kind: "still" } });
     expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 16, alignment: "center" })).toMatchObject({ ok: true });
     doc.rowTransitions![0]!.effect = "Cross Dissolve";
-    expect(compileTimelineV2(doc, deps).ok).toBe(false);
+    const refused = compileTimelineV2(doc, deps);
+    expect(refused).toMatchObject({ ok: false, diagnostics: [
+      expect.objectContaining({ message: expect.stringMatching(/Cross Dissolve before row 2 cannot be built/u) }),
+    ] });
     expect(resolveAuthoringTransitionSettingsV2(doc, deps, divider, { durationFrames: 16, alignment: "center" }).ok).toBe(false);
   });
 
