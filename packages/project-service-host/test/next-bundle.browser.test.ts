@@ -6,9 +6,7 @@ import { studio } from "./next-live-studio.js";
 // commands do; other browser tests keep the separate files.
 startNextBundle();
 
-const named = /^\/next\/(?:[A-Za-z0-9_-]+\.[A-Z0-9]{8}\.js|(?:styles|page)\.[0-9a-f]{16}\.(?:js|css))$/u;
-// Written by a route, so still read by address.
-const generated = ["/collaboration-client.js", "/ev24-lower-third-schema.js", "/ev24-table-schema.js"];
+const named = /^\/next\/(?:[A-Za-z0-9_-]+\.[A-Z0-9]{8}\.js|[a-z0-9-]+\.[0-9a-f]{16}\.(?:js|css))$/u;
 
 it("asks for a few named files, shows loading then the whole script, and keeps the files", async () => {
   await studio(["First row"], async ({ open }) => {
@@ -33,7 +31,7 @@ it("asks for a few named files, shows loading then the whole script, and keeps t
     });
     const paths = asked.map(address => address.split("?")[0]!);
     const scripts = paths.filter(path => path.endsWith(".js"));
-    expect(scripts.filter(path => !named.test(path) && !generated.includes(path))).toEqual([]);
+    expect(scripts.filter(path => !named.test(path))).toEqual([]);
     expect(scripts.length).toBeLessThan(40);
     expect(asked.filter(address => address.split("?")[0]!.endsWith(".css") && !named.test(address) && !address.includes("?v="))).toEqual([]);
     expect(paths).not.toContain("/next/dfz-body-row.generated.css");
@@ -41,9 +39,11 @@ it("asks for a few named files, shows loading then the whole script, and keeps t
 
     await page.reload();
     await page.locator('#next-frame[data-state="ready"]').waitFor();
+    // Every script, style and font, whatever its name: a start keeps them all.
     const downloaded = await page.evaluate(() => (performance.getEntriesByType("resource") as PerformanceResourceTiming[])
-      .filter(resource => /\.[A-Z0-9]{8}\.js$|(?:styles|page)\.[0-9a-f]{16}\.(?:js|css)$|\?v=/u.test(resource.name))
+      .filter(resource => /\.(?:js|css|ttf)$/u.test(new URL(resource.name).pathname))
       .map(resource => [new URL(resource.name).pathname, resource.transferSize] as const));
+    expect(downloaded.map(([path]) => path).filter(path => path.startsWith("/next/collaboration-client."))).toHaveLength(1);
     expect(downloaded.length).toBeGreaterThan(2);
     expect(downloaded.filter(([, bytes]) => bytes !== 0)).toEqual([]);
   });

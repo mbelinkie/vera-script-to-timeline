@@ -1,5 +1,5 @@
 import { soundOwner } from "./z31-footage-model.js";
-import { gapRow, pendingGapRow } from "./gap-clip-preparation.js";
+import { gapRow, pendingGapRow, preparedFrom } from "./gap-clip-preparation.js";
 import { normalizeResearchStillPage } from "../research-still-panel.js";
 // DF-50 (#1157): typing and Undo on /next/. The same local-mode write path the
 // classic editor uses (browser/app.js applyBrowserCommand, saveDocument, undo):
@@ -1055,7 +1055,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       // still match, including the sound policy, placement and source range.
       const restoredSound = researchHistory && row.frameBinding && currentRow?.version > row.version &&
         same({ ...currentRow, version: row.version }, row);
-      if (!same(currentRow, row) && !restoredSound)
+      // Undo stops a preparation still under way, but the host may have saved it already, or
+      // save it while this Undo is on its way. That row is still this person's own placement.
+      const prepared = researchHistory && preparedFrom(row, currentRow, same);
+      if (!same(currentRow, row) && !restoredSound && !prepared)
         return { ...refuse("The " + name + " row changed or was removed."), incompatible: true };
       blocks.splice(index, 1);
     } else {

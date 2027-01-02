@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { createResearchClipOccurrenceV2, indexResearchClipUsageV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { buildPreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
@@ -13,6 +14,7 @@ import type { Locator, Page, Response as PlaywrightResponse } from "playwright";
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
 import { researchCandidate, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
+import { preparedFrom } from "../browser/next/gap-clip-preparation.js";
 import { accountFixture } from "./account-fixture.js";
 import { caret, narration, opened, prose, savedTexts, status, texts, type Fixture, type Studio } from "./next-live-studio.js";
 import { overTheLimit, refuseOverTheLimit } from "./over-the-limit.js";
@@ -113,6 +115,26 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
       undefined, undefined, { ...infrastructure, ...(quoteTemplates ? { quoteTemplates } : {}), accountResearchCatalog: () => granted ? catalog : undefined }, seed.document), work);
   } finally { await rm(root, { recursive: true, force: true }); }
 }
+
+it("keeps the script on screen while the Library arrives (#2605)", async () => {
+  await footage(true, async ({ open }) => {
+    const page = await open("editor", "", async tab => { await tab.addInitScript(() => {
+      const seen = { shown: 0, lost: 0 };
+      Object.assign(window, { veraSeen: seen });
+      const sample = () => {
+        const script = !!document.querySelector("#z20-script [data-prose]");
+        if (script) seen.shown += 1;
+        else if (seen.shown) seen.lost += 1;
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }); });
+    await page.getByText(quoteText).first().waitFor();
+    const seen = await page.evaluate(() => (window as unknown as { veraSeen: { shown: number; lost: number } }).veraSeen);
+    expect(seen.shown).toBeGreaterThan(0);
+    expect(seen.lost).toBe(0);
+  });
+}, 90_000);
 
 it("opens the exact additional wordless logged footage by click and keyboard without editing its range (#2246)", async () => {
   await footage(true, async ({ h, open }) => {
@@ -776,6 +798,58 @@ it("keeps verified standalone sound and the personal trim in a new Draft gap (#2
       .toEqual(before.activeDraft.blocks.map(row => row.id));
   });
 }, 120_000);
+
+it("undoes a placed clip the host prepared before its answer arrived, and redoes it (#2605)", async () => {
+  await footage(true, async ({ h, open }) => {
+    // The host prepares the clip, but the page doesn't hear so before Undo is pressed.
+    const page = await open("owner", "&panel=library", async tab => { await tab.addInitScript(() => {
+      const send = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        if (typeof init?.body !== "string" || !init.body.includes('"action":"bind"')) return send(input, init);
+        const { signal, ...rest } = init;
+        const answer = await send(input, rest);
+        document.documentElement.setAttribute("data-test-prepared", String(answer.status));
+        return new Promise((_resolve, reject) => {
+          const stop = () => { reject(new DOMException("Stopped", "AbortError")); };
+          if (signal?.aborted) stop();
+          else signal?.addEventListener("abort", stop, { once: true });
+        });
+      };
+    }); });
+    const documentNow = async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document;
+    const before = (await documentNow()).activeDraft.blocks.map(row => row.id);
+    const added = async () => (await documentNow()).activeDraft.blocks.filter(row => !before.includes(row.id));
+    const place = page.locator(`[data-z41-card="${researchCandidate().id}"] [data-fplace]`);
+    await place.click();
+    const dialog = page.getByRole("dialog", { name: "Place in script" });
+    await dialog.getByRole("radio", { name: /At the start, before/ }).check();
+    await dialog.locator("[data-placego]").click();
+    await expect.poll(() => page.locator("html").getAttribute("data-test-prepared"), { timeout: 20_000 }).toBe("200");
+    const bound = await added();
+    expect(bound).toMatchObject([{ type: "visual_only", version: 2, payload: { pictureKind: "clip" } }]);
+    await page.locator("[data-undo]").click();
+    await expect.poll(added, { timeout: 15_000 }).toEqual([]);
+    expect((await documentNow()).activeDraft.blocks.map(row => row.id)).toEqual(before);
+    await page.keyboard.press("ControlOrMeta+Shift+z");
+    await expect.poll(added, { timeout: 15_000 }).toEqual(bound);
+  });
+}, 120_000);
+
+it("takes only the host's own preparation for the placed clip, never a later edit (#2605)", () => {
+  const pending = createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(), orderKey: "a",
+    candidate: researchCandidate(), defaultAudioOnVerifiedGapBind: true });
+  const kept = structuredClone(pending);
+  delete kept.researchGapAudioDefaultPending;
+  const row = { ...kept, version: 2, frameBinding: { clipId: pending.researchClip!.clipId,
+    clipVersion: (pending.researchClip as { clipVersion: number }).clipVersion, mediaReferenceId: randomUUID(), loggedStartFrame: 0, loggedEndFrame: 8 },
+  payload: { ...pending.payload, pictureKind: "clip", audioPolicy: "full", source: { kind: "media_reference", mediaReferenceId: "" } },
+  visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: 0, durationFrames: 8 } } };
+  row.payload.source.mediaReferenceId = row.frameBinding.mediaReferenceId;
+  expect(preparedFrom(pending, row, isDeepStrictEqual)).toBe(true);
+  for (const edited of [pending, undefined, { ...row, version: 3, payload: { ...row.payload, audioPolicy: "mute" } },
+    { ...row, visualOnlyTiming: { kind: "visual_only", selectedSourceRange: { startFrame: 1, durationFrames: 7 } } },
+    { ...row, clearedNarration: {} }]) expect(preparedFrom(pending, edited, isDeepStrictEqual)).toBe(false);
+});
 
 it("warns before placing too-short footage without moving any Library controls (#2476)", async () => {
   const passage = "The entire passage is far longer than this logged clip even at the fastest available reading pace in the project.";
