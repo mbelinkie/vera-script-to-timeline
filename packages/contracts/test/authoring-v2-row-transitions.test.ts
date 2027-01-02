@@ -128,7 +128,7 @@ describe("direct qualified transition row shape", () => {
     ["on camera payload", row => { root(row).payload = { kind: "on_camera", presenterChoiceId: null }; }],
     ["still picture", row => { visual(row).pictureKind = "image"; visual(row).sourceUsage = null; }],
     ["quiet clip", row => { visual(row).audioPolicy = "quiet"; }],
-    ["full clip", row => { visual(row).audioPolicy = "full"; }],
+    ["full clip (invalid persisted policy)", row => { Object.assign(visual(row), { audioPolicy: "full" }); }],
   ];
   // Some one-field variants are intentionally invalid documents; these isolate
   // the structural predicate, not the full document validator.
