@@ -91,7 +91,7 @@ export async function serveNextAsset(request: Request, directory = nextDirectory
     return new Response(null, { status: 308, headers: { ...headers, Location: "/next/" + new URL(request.url).search } });
   }
   try {
-    const built = await bundle;
+    const built = bundle && await bundle;
     const kept = { ...headers, "Cache-Control": "private, max-age=31536000, immutable" };
     // A stylesheet or font is kept only under the address that names its present contents.
     const versioned = built !== undefined && url.searchParams.get("v") === built.stamp;

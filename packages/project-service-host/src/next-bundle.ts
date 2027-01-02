@@ -56,14 +56,15 @@ export async function buildNextBundle(rootAsset: RootAsset,
   const publicFiles = (moduleUrl: (path: string) => string): Plugin => ({
     name: "vera-page-files",
     setup(builder) {
-      builder.onResolve({ filter: /./u }, ({ path, importer }) => {
+      // esbuild reads these filters as Go patterns, which have no "u" flag.
+      builder.onResolve({ filter: /./ }, ({ path, importer }) => {
         if (!/^(?:\/|\.\.?\/)/u.test(path)) throw new Error("Not a page address: " + path);
         const url = new URL(path, ORIGIN + (importer.startsWith("/") ? importer : "/"));
         if (url.origin !== ORIGIN || url.search || url.hash) throw new Error("Not a page address: " + path);
         return DYNAMIC.has(url.pathname) ? { path: url.pathname, external: true } :
           { path: url.pathname, namespace: "vera-page" };
       });
-      builder.onLoad({ filter: /./u, namespace: "vera-page" }, async ({ path }) => ({
+      builder.onLoad({ filter: /./, namespace: "vera-page" }, async ({ path }) => ({
         // A module keeps resolving beside its own address, not beside the joined file's.
         contents: (await text(path)).replaceAll("import.meta.url", moduleUrl(path)), loader: "js",
       }));

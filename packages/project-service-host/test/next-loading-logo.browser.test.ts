@@ -79,5 +79,7 @@ it("serves the loading message in the project page itself, before its script run
   await tab.goto(page);
   expect(await tab.locator("#next-status").textContent()).toBe("Loading project…");
   expect(await tab.locator("#next-status .vera-logo").isVisible()).toBe(true);
+  // The bundled Inter hides its words until it arrives; the message must not wait for it.
+  expect(await tab.locator("#next-status").evaluate(status => getComputedStyle(status).fontFamily)).not.toContain("Inter");
   await context.close();
 });
