@@ -10,8 +10,10 @@ const named = () => accountFixture(false, undefined, undefined, undefined, undef
 const strip = (page: Page) => page.locator("#next-script-lock");
 const box = (page: Page) => page.getByRole("checkbox", { name: "Lock script for Editors" });
 const editable = (page: Page) => page.locator("#z20-script [data-prose][contenteditable]");
-const says = (page: Page, words: string) => expect.poll(() => strip(page).innerText(), { timeout: 5_000 }).toBe(words);
-const lockedByDana = "Locked by Dana Reyes. You can read and comment.", unlocked = "You can edit this script.";
+const says = (page: Page, words: string | null) => words === null
+  ? expect.poll(() => strip(page).count(), { timeout: 5_000 }).toBe(0)
+  : expect.poll(() => strip(page).getByRole("status").getAttribute("title"), { timeout: 5_000 }).toBe(words);
+const lockedByDana = "Locked by Dana Reyes. You can read and comment.", unlocked = null;
 /** Marks this page load, so a reload can't go unnoticed. */
 const mark = (page: Page) => page.evaluate(() => { (window as unknown as { sameLoad: boolean }).sameLoad = true; });
 const sameLoad = (page: Page) => page.evaluate(() => (window as unknown as { sameLoad?: boolean }).sameLoad === true);
@@ -32,7 +34,7 @@ it("every role sees the lock go on and off without reloading, in the approved wo
     const [dana, alex, researcher, viewer] = [await open("owner"), await open("editor"), await open("researcher"), await open("viewer")];
     const everyone = [dana, alex, researcher, viewer];
     for (const page of everyone) await mark(page);
-    await says(dana, "Lock script for Editors");
+    expect(await box(dana).getAttribute("title")).toBe("Lock script for Editors");
     expect(await box(dana).isChecked()).toBe(false);
     await says(alex, unlocked);
     for (const page of [researcher, viewer]) expect(await strip(page).count()).toBe(0);
@@ -60,15 +62,30 @@ it("every role sees the lock go on and off without reloading, in the approved wo
     await caret(alex, (await alex.locator("[data-prose]").nth(1).getAttribute("data-prose"))!, 10);
     await alex.keyboard.type(" by Alex");
     await shows(dana, ["First row by Dana", "Second row by Alex"]);
-    // The strip sits between the header, whose two rows are untouched, and the script.
-    const [head, bar, body] = await dana.evaluate(() => {
-      // Both header rows live in the one approved nav around row 1.
-      const row1 = document.querySelector("#next-z10-header")!, nav = row1.parentElement!;
-      if (!nav.contains(document.querySelector("#next-z11-row2"))) throw new Error("Expected both header rows");
-      return [nav, ...document.querySelectorAll("#next-script-lock, #next-body-row")].map(node => {
-        const { top, bottom } = node.getBoundingClientRect(); return { top, bottom }; });
-    });
-    expect([Math.round(bar!.top - head!.bottom), Math.round(body!.top - bar!.bottom)]).toEqual([0, 0]);
+    // No third row: check both approved sizes and every role, with and without the lock.
+    for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      for (const page of everyone) await page.setViewportSize(size);
+      const geometry = (page: Page) => page.evaluate(() => {
+        const nav = document.querySelector("#next-z10-header")!.parentElement!;
+        const row = document.querySelector("#next-z11-row2 [data-topline2]")!;
+        const control = document.querySelector("#next-script-lock");
+        const bounds = row.getBoundingClientRect();
+        return {
+          inHeader: !control || row.contains(control),
+          bodyGap: Math.round(document.querySelector("#next-body-row")!.getBoundingClientRect().top - nav.getBoundingClientRect().bottom),
+          fits: [...row.children].every(child => {
+            const rect = child.getBoundingClientRect();
+            return rect.width === 0 || (rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 && rect.bottom <= bounds.bottom + 1);
+          }),
+        };
+      });
+      for (const page of everyone) await expect.poll(() => geometry(page)).toEqual({ inHeader: true, bodyGap: 0, fits: true });
+      await box(dana).check();
+      for (const page of [alex, researcher, viewer]) await says(page, lockedByDana);
+      for (const page of everyone) await expect.poll(() => geometry(page)).toEqual({ inHeader: true, bodyGap: 0, fits: true });
+      await box(dana).uncheck();
+      for (const page of [alex, researcher, viewer]) await says(page, unlocked);
+    }
   }, h);
 }, 90_000);
 
@@ -82,7 +99,7 @@ it("a locked script stays locked as an Editor opens another panel in place, and 
       await alex.locator(`#next-z11-row2 ${tab}`).click();
       await expect.poll(() => alex.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       expect(await editable(alex).count()).toBe(0);
-      expect(await strip(alex).innerText()).toBe("Locked by a Producer. You can read and comment.");
+      await says(alex, "Locked by a Producer. You can read and comment.");
       expect(await alex.locator("[data-otosort]").getAttribute("aria-disabled")).toBe("true");
     }
     await lock(s, false);

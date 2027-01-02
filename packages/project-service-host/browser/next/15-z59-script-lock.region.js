@@ -1,7 +1,7 @@
 import { mountScriptLock } from "./z59-script-lock.js";
 
-// #2046: the strip above the script. A local session has nobody else in it, so it has no
-// strip. Everything here is presentation: the host refuses the edits (project-authorization).
+// #2046 / #2613: the header lock. A local session has nobody else in it, so it has no
+// control. Everything here is presentation: the host refuses the edits (project-authorization).
 export default {
   id: "z59-script-lock",
   // It follows the lock by itself, so a redraw of the script never takes focus from it.

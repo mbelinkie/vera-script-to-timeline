@@ -1,4 +1,4 @@
-/* #2046: the strip belongs to the dark frame, directly above the script (design rule 4). */
+/* The classic editor retains its original strip. */
 #next-script-lock {
   display: flex;
   flex: 0 0 auto;
@@ -41,4 +41,55 @@
 /* These two are built, so "Not available yet" would be wrong while the script is locked. */
 #next-frame[data-script-locked] #next-side-panel :is([data-more][data-z44-unwired], [data-q30place][data-z42-unwired])::after {
   content: "The script is locked";
+}
+
+/* #2613: the rebuilt header owns a compact control, never a third row. */
+#next-script-lock[data-compact-lock] {
+  position: relative;
+  width: 22px;
+  height: 30px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  gap: 0;
+  justify-content: center;
+}
+#next-script-lock[data-compact-lock] label {
+  width: 100%;
+  justify-content: center;
+}
+#next-script-lock[data-compact-lock] [role="status"] {
+  cursor: help;
+  font-size: 14px;
+}
+#next-script-lock[data-compact-lock] [role="status"] > :not([aria-hidden]) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+#next-script-lock[data-compact-lock] [role="status"]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+#next-script-lock[data-compact-lock] [role="alert"]:not(:empty),
+#next-script-lock[data-compact-lock] [role="status"]:focus-visible::after {
+  position: absolute;
+  z-index: 100;
+  top: 100%;
+  right: 0;
+  width: max-content;
+  max-width: 230px;
+  padding: 8px;
+  border: 1px solid #555;
+  border-radius: 4px;
+  background: #14171c;
+  font: 500 12.5px/1.4 Inter, sans-serif;
+  white-space: normal;
+}
+#next-script-lock[data-compact-lock] [role="status"]:focus-visible::after {
+  content: attr(title);
 }

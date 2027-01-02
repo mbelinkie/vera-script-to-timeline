@@ -5,6 +5,7 @@ import * as viewer from "./z11-row2-role-viewer.generated.js";
 import * as stash from "./z11-row2-stash.generated.js";
 import * as comments from "./z11-row2-comments.generated.js";
 import { prompterBindings, recordingBindings, row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-data.js";
+import { scriptLockHeaderWillRedraw, scriptLockHeaderDidRedraw } from "./z59-script-lock.js";
 import { createdAt, prompterChanges } from "./z77-prompter-model.js";
 
 const templates = new Map([
@@ -153,8 +154,10 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
   let renderedViewport, current = counts;
   const render = () => {
     const viewport = media.matches ? "1024x768" : "1280x800";
+    scriptLockHeaderWillRedraw(host);
     host.replaceChildren(renderRow2(host.ownerDocument, viewport, state, current));
     decorate(host);
+    scriptLockHeaderDidRedraw(host);
     renderedViewport = viewport;
   };
   const resize = () => {
@@ -210,6 +213,7 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
     stop() {
       media.removeEventListener("change", resize);
       host.removeEventListener("click", click);
+      scriptLockHeaderWillRedraw(host);
       host.replaceChildren();
     },
   };
