@@ -89,6 +89,29 @@ it("every role sees the lock go on and off without reloading, in the approved wo
   }, h);
 }, 90_000);
 
+it("reports failed lock and unlock in the header without moving the script", async () => {
+  await studio(["First row"], async (s) => {
+    const dana = await s.open("owner");
+    const top = () => dana.locator("#next-body-row").evaluate(node => node.getBoundingClientRect().top);
+    const original = await top();
+    const fail = async (on: boolean) => {
+      await dana.route("**/script-lock", route => route.request().method() === "PUT"
+        ? route.fulfill({ status: 503, json: { error: "unavailable" } }) : route.fallback());
+      await box(dana).click();
+      await expect.poll(() => strip(dana).getByRole("alert").innerText()).toBe(
+        on ? "Couldn’t lock the script. Try again." : "Couldn’t unlock the script. Try again.");
+      expect(await box(dana).isChecked()).toBe(!on);
+      expect(await top()).toBe(original);
+      expect(await strip(dana).evaluate(node => !!node.closest("#next-z11-row2"))).toBe(true);
+      await dana.unroute("**/script-lock");
+    };
+    await fail(true);
+    await lock(s, true);
+    await expect.poll(() => box(dana).isChecked()).toBe(true);
+    await fail(false);
+  });
+}, 60_000);
+
 it("a locked script stays locked as an Editor opens another panel in place, and opens up again after", async () => {
   await studio(["First row", "Second row"], async (s) => {
     const alex = await s.open("editor");
