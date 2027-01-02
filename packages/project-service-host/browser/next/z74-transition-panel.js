@@ -125,7 +125,7 @@ export function transitionPanel(root, edits, openMenu) {
     ], action, { "aria-pressed": on, "aria-disabled": disabled, ...attrs });
     const byTiming = entry => entry.id === crossDissolve || entry.id === swish;
     // Why the host says one of these doesn't fit at this divider, when the project has its own list.
-    const refusal = entry => projection.transitionMenuEditable ? undefined : entry.choices?.find(choice =>
+    const refusal = entry => entry.choices?.find(choice =>
       choice.placement === "adjacent" && choice.availability?.available === false)?.availability.reason;
     const pick = () => {
       const items = menu.inMenu.map((entry, index) => {
@@ -143,7 +143,7 @@ export function transitionPanel(root, edits, openMenu) {
       draw(saved ? "Change transition" : "Add transition",
         el("div", "z74-choices", { role: "group", "aria-label": "Transition effect" },
           item("", "Cut", "No transition.", !saved, false, () => saved ? submit("remove_row_transition") : close(), { "data-z74-choice": "cut" }), ...items),
-        el("span", "z74-help", {}, "Only effects verified for this project are offered, in the project’s order. Each use keeps its own values. Other installed effects aren’t listed."),
+        el("span", "z74-help", {}, "Choose from the project’s transition list. Each use keeps its own values; Resolve compatibility is checked at Build."),
         el("div", "z74-foot", {},
           openMenu ? button("z74-link", "Edit this project’s menu…", () => { close(); openMenu(); }) : el("span"),
           button("z74-button", "Done", finish)));
@@ -239,7 +239,7 @@ export function transitionPanel(root, edits, openMenu) {
       const legal = wipe ? [] : entry?.recoveries ?? [], fit = transitionFit(projection);
       draw("Transition",
         el("div", "z74-effect", {}, el("div", "z74-effect-line", {}, el("span", "z74-effect-name", {}, saved.effect),
-          entry?.availability?.available ? el("span", "z74-tag", {}, "In builds") : null),
+          entry?.availability?.available && !projection.transitionCompatibilityDeferred ? el("span", "z74-tag", {}, "In builds") : null),
         el("span", "z74-kind", {}, entry?.descriptor ? "Native · " + entry.descriptor.category : "Unknown effect")),
         menu.inMenu.some(value => nameOf(value) === saved.effect) ? null :
           el("span", "z74-off-menu", {}, "No longer in this project’s menu. This use stays exactly as set; you can still " +

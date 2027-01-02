@@ -24,6 +24,16 @@ export function transitionRowShapeForEffectV2(row: Row, effect: string | undefin
   return effect === "Swish" && onCameraTransitionSlotV2(row) !== null || qualifiedTransitionRowShapeV2(row);
 }
 
+/** A writer can describe a dissolve between two full-row On Camera placeholders.
+ * This is intent, not permission to deliver that effect on an untested target. */
+export function authoringTransitionDividerShapeV2(divider: { from?: Row | undefined; to: Row }, effect: string | undefined,
+  authoringWithoutTarget: boolean): boolean {
+  if (authoringWithoutTarget && effect === "Cross Dissolve" && divider.from &&
+      onCameraTransitionSlotV2(divider.from) && onCameraTransitionSlotV2(divider.to)) return true;
+  return transitionRowShapeForEffectV2(divider.to, effect) &&
+    (!divider.from || transitionRowShapeForEffectV2(divider.from, effect));
+}
+
 /** Even a review-state intent must not be invalidated by enabling independent sound. */
 export function hasSavedRowTransitionV2(document: Pick<ScriptDocumentV2, "rowTransitions">, rowId: string): boolean {
   return (document.rowTransitions ?? []).some(intent => intent.fromRowId === rowId || intent.toRowId === rowId);

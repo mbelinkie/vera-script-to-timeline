@@ -215,7 +215,7 @@ describe("a stored Resolve check changes nothing about choosing or saving a tran
   });
 });
 
-describe("Cross Dissolve needs only prepared timing on a host with no Resolve target (#1178)", () => {
+describe("Transition intent on a host with no Resolve target (#2611)", () => {
   interface Choice { placement: string; settings: { durationFrames: number; alignment: string }; availability: { available: boolean; reason?: string } }
   interface Menu { transitionMenu: { inMenu: { id: string; choices: Choice[] }[] }; legacyTransitionDefault?: unknown }
   const adjacent = (menu: Menu, id = cross) => menu.transitionMenu.inMenu.find(entry => entry.id === id)!.choices
@@ -232,8 +232,8 @@ describe("Cross Dissolve needs only prepared timing on a host with no Resolve ta
       const menu = await t.readMenu() as Menu;
       const settings = { durationFrames: 16, alignment: "center" };
       expect(adjacent(menu)[0]).toEqual({ placement: "adjacent", settings, availability: { available: true } });
-      // Edge Wipe has no timing-only route and stays unavailable.
-      expect(adjacent(menu, wipe).some(({ availability }) => availability.available)).toBe(false);
+      // Edge Wipe can be authored; the native route is checked at Build.
+      expect(adjacent(menu, wipe).some(({ availability }) => availability.available)).toBe(true);
       const added = await t.command({ ...t.add, choice: { menuId: cross, settings } });
       expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
       expect(added.document.rowTransitions).toEqual([{ id: t.pair.transitionId, fromRowId: t.pair.fromRowId, toRowId: t.pair.toRowId,
@@ -242,7 +242,7 @@ describe("Cross Dissolve needs only prepared timing on a host with no Resolve ta
       const refused = async (choice: unknown) => expect(await t.command({ ...t.add, choice })).toMatchObject({ ok: false, document: t.document });
       await refused({ menuId: cross, settings: { durationFrames: 2000, alignment: "center" } });
       await refused({ menuId: cross, settings: { durationFrames: 24, alignment: "center", angle: 180 } });
-      await refused({ menuId: wipe, settings: { durationFrames: 24, alignment: "center", angle: 180 } });
+      expect((await t.command({ ...t.add, choice: { menuId: wipe, settings: { durationFrames: 24, alignment: "center", angle: 180 } } })).ok).toBe(true);
       await t.saveList([{ id: wipe, startingDurationFrames: 24 }]);
       await refused({ menuId: cross, settings });
     });

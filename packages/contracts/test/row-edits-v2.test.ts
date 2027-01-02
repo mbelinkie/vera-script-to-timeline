@@ -260,6 +260,43 @@ describe("#677 ordinary row transitions", () => {
     expect(document).toEqual(original);
   };
 
+  it("#2611 saves, edits, reloads, removes and undoes a dissolve on two On Camera rows without a target", () => {
+    const a = row(10000), b = row(20000), c = row(30000);
+    const initial = documentWith([a, b, c]);
+    const basis = commandFor(a, b);
+    const add = { ...basis, kind: "add_row_transition" as const,
+      choice: { menuId: cross, settings: { durationFrames: 12, alignment: "center" as const } } };
+    const noTarget: TrustedTransitionMenuV2 = { authoringWithoutTarget: true,
+      validateCandidate: () => { throw new Error("An unknown target must not be qualified"); } };
+    const session = createRowEditSessionV2(initial, undefined, [], undefined, noTarget);
+    expect(applyRowEditV2(initial, 0, add).ok).toBe(false);
+    const added = session.apply(add);
+    expect(added.ok, JSON.stringify(added.diagnostics)).toBe(true);
+    expect(added.document.rowTransitions).toEqual([intentFor(basis)]);
+    expect(session.apply({ ...add, transitionId: id(99002) }).ok).toBe(false);
+    const edit = { ...basis, kind: "edit_row_transition" as const, settings: { durationFrames: 8, alignment: "left" as const } };
+    expect(session.apply({ ...edit, expectedToVersion: 2 }).ok).toBe(false);
+    const changed = session.apply(edit);
+    expect(changed.ok, JSON.stringify(changed.diagnostics)).toBe(true);
+    expect(changed.document.rowTransitions?.[0]?.settings).toEqual(edit.settings);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(changed.document))).toEqual({ ok: true, document: changed.document });
+    const removed = session.apply({ ...basis, kind: "remove_row_transition" });
+    expect(removed.ok).toBe(true);
+    expect(removed.document.rowTransitions).toBeUndefined();
+    expect(session.undo().document.rowTransitions).toEqual(changed.document.rowTransitions);
+    expect(session.undo().document.rowTransitions).toEqual(added.document.rowTransitions);
+    expect(session.undo().document.rowTransitions).toBeUndefined();
+    const invalid = createRowEditSessionV2(initial, undefined, [], undefined, noTarget);
+    expect(invalid.apply({ ...add, toRowId: c.id }).ok).toBe(false);
+    expect(invalid.apply({ ...add, choice: { menuId: wipe, settings: { durationFrames: 24, alignment: "center", angle: 180 } } }).ok).toBe(false);
+    const known: TrustedTransitionMenuV2 = { ...noTarget, target: {
+      edition: "studio", build: "21.2.1.7", selectedIdentityVerified: true, scripting: "Local",
+      route: "qualified_external_cli", freshProject: true, frameRate: { numerator: 24, denominator: 1 },
+      directCompositionQualified: true, edgeWipeCompositionQualified: true,
+    } };
+    expect(createRowEditSessionV2(initial, undefined, [], undefined, known).apply(add).ok).toBe(false);
+  });
+
   describe("#1033 atomic saved transition menu", () => {
     const fixture = () => {
       const [a, b, c, d] = [10000, 20000, 30000, 40000].map(clipRow) as [NarrationBlockV2, NarrationBlockV2, NarrationBlockV2, NarrationBlockV2];
