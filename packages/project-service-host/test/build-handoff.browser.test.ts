@@ -402,7 +402,7 @@ async function finishedVideo(h: Fixture, frameBytes: Buffer, frame: string) {
     await says(alex.locator("#next-script-lock"), "Locked by Dana");
     await press(button(dana, "Take back the request"));
     await press(dialog(dana).getByRole("button", { name: "Take back the request" }));
-    await says(alex.locator("#next-script-lock"), "You can edit this script.");
+    await expect.poll(() => alex.locator("#next-script-lock").count()).toBe(0);
     expect(await readRequest(h)).toBeNull();
 
     await press(button(dana, "Ask someone to build"));
@@ -411,7 +411,7 @@ async function finishedVideo(h: Fixture, frameBytes: Buffer, frame: string) {
     await press(button(dana, "Edit script"));
     await says(dialog(dana), "Editing takes back your request and unlocks the script.");
     await press(button(dana, "Take it back and edit"));
-    await says(alex.locator("#next-script-lock"), "You can edit this script.");
+    await expect.poll(() => alex.locator("#next-script-lock").count()).toBe(0);
     expect(await readRequest(h)).toBeNull();
 
     await alex.goto(h.origin);
@@ -459,7 +459,7 @@ async function finishedVideo(h: Fixture, frameBytes: Buffer, frame: string) {
     await press(button(dana, "Edit script"));
     await says(dialog(dana), "Alex keeps working from the version you sent.");
     await press(button(dana, "Edit anyway"));
-    await says(alex.locator("#next-script-lock"), "You can edit this script.");
+    await expect.poll(() => alex.locator("#next-script-lock").count()).toBe(0);
     await caret(dana, rows[0]!, 11);
     await dana.keyboard.type(" Changed.");
     await expect.poll(() => savedTexts(h), { timeout: 5_000 }).toEqual(["First line. Changed.", "visual_only"]);
@@ -480,7 +480,7 @@ async function finishedVideo(h: Fixture, frameBytes: Buffer, frame: string) {
     await says(message(dana), "Your video is ready to watch");
     await press(message(dana).getByRole("button", { name: "Watch video" }));
     await press(button(dana, "Looks good"));
-    await says(alex.locator("#next-script-lock"), "You can edit this script.");
+    await expect.poll(() => alex.locator("#next-script-lock").count()).toBe(0);
     expect(await readRequest(h)).toBeNull();
   });
 }
@@ -496,7 +496,7 @@ it("publishes a locked handoff to both browsers while its sender is still waitin
   } } } });
   await studio(["First line."], async ({ open }) => {
     const dana = await open("owner"), alex = await open("editor");
-    await says(alex.locator("#next-script-lock"), "You can edit this script.");
+    await expect.poll(() => alex.locator("#next-script-lock").count()).toBe(0);
     await press(button(dana, "Build"));
     await press(button(dana, "Ask someone to build"));
     try {
