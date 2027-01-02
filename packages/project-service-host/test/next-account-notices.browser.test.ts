@@ -277,6 +277,8 @@ it("saves waiting words after the page is opened again, and only then says so", 
     // The same again, with the host not answering yet: nothing is claimed.
     await cutOff(b);
     await typeAway(b, rows[1]!, 14, " again");
+    // #2604: all of it is kept while still offline, not only once the connection is back.
+    await expect.poll(() => heldWords(b)).toEqual(["three four too again"]);
     await b.waitForTimeout(3_200);
     hold = true;
     await reconnect(b);
