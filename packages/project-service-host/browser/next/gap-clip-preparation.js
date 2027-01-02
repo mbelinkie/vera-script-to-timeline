@@ -35,6 +35,34 @@ export function preparedFrom(pending, row, same) {
       selectedSourceRange: { startFrame: 0, durationFrames: binding.loggedEndFrame } } });
 }
 
+/** The one clip on narration words with this slot or payload id. */
+export function wordsClip(script, id) {
+  const found = (script?.activeDraft?.blocks ?? []).flatMap(row => row.type !== "narration" ? [] :
+    (row.primaryVisualSequence?.slots ?? []).filter(slot => slot.kind === "content" && slot.payload?.kind === "visual" &&
+      (slot.id === id || slot.payload.payloadId === id)).map(slot => ({ row, payload: slot.payload })));
+  return found.length === 1 ? found[0] : null;
+}
+
+// A logged clip on words with no frame range yet. Without one it cannot be trimmed.
+export function pendingWordsClip(script, id) {
+  const found = wordsClip(script, id);
+  const payload = found?.payload;
+  return payload?.researchClip && !("transcriptEvidence" in payload.researchClip) && !payload.frameBinding &&
+    payload.source?.kind === "unresolved_visual" &&
+    !script.stashGroups?.some(group => group.rowIds.includes(found.row.id)) ? found : null;
+}
+
+// The words' visuals `pending` as the host saves them once it has bound this clip, or null.
+export function preparedWordsVisuals(pending, current, payloadId) {
+  const binding = current?.slots?.find(slot => slot.payload?.payloadId === payloadId)?.payload.frameBinding;
+  if (!binding || !pending) return null;
+  return { ...pending, slots: pending.slots.map(slot => slot.payload?.payloadId !== payloadId ? slot : { ...slot,
+    payload: { ...slot.payload, frameBinding: binding, pictureKind: "clip",
+      source: { kind: "media_reference", mediaReferenceId: binding.mediaReferenceId },
+      selectedSourceRange: { startFrame: 0, durationFrames: binding.loggedEndFrame },
+      sourceUsage: { sourceInFrame: 0 } } }) };
+}
+
 // Never put a preparation card over a different payload or a playable picture.
 export function preparationPlan(plan, preparation = []) {
   if (!preparation.length) return plan;

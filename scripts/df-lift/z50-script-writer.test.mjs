@@ -3363,3 +3363,72 @@ test("#2569 gap retry recognizes its own saved receipt after a lost reply, witho
   assert.equal(f.history.length, 1);
   assert.equal(f.getHead().document.activeDraft.blocks.filter(row => row.id === f.rowId).length, 1);
 });
+
+for (const refused of [false, true])
+test(refused ? "#2594 a preparation that cannot finish says nothing; opening or pressing tries again"
+  : "#2594 a clip placed on words saves its frame range and stays one Undo", async () => {
+  const f = dragFixture();
+  const payloadId = dragId(131), slotId = dragId(133), mediaReferenceId = dragId(132);
+  let head = { document: f.document, revision: 4, digest: "sha256:" + "4".repeat(64) };
+  const advance = document => { head = { document: structuredClone(document), revision: head.revision + 1,
+    digest: "sha256:" + String(head.revision + 1).repeat(64) }; };
+  const binds = [];
+  const response = (value, status = 200) => ({ ok: status === 200, status, json: async () => value });
+  const w = createScriptWriter({ projectId, head: { ...head }, headers: {}, libraryCatalog: f.catalog,
+    newId: () => dragId(150),
+    request: async (path, init) => {
+      const body = init.body ? JSON.parse(init.body) : null;
+      if (path === "/authoring/research-insert") {
+        const next = structuredClone(body.document), row = next.activeDraft.blocks[1];
+        row.version++;
+        row.primaryVisualSequence.version++;
+        row.primaryVisualSequence.slots.push({ id: slotId, kind: "content", version: 1,
+          boundaryBefore: { kind: "row_start" },
+          relation: { kind: "base" }, playoutPolicy: "match_structural_interval", payload: { kind: "visual", payloadId, pictureKind: "unresolved_visual",
+            source: { kind: "unresolved_visual", description: "Research clip" }, audioPolicy: "mute",
+            researchClip: { researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: f.item.clipVersion } } });
+        next.rowEditRevision++;
+        return response(success(next));
+      }
+      if (init.method === "PUT") {
+        advance(body.document);
+        return response({ projectId, revision: head.revision, digest: head.digest });
+      }
+      if (init.method === "GET") return response(head);
+      assert.equal(path, "/authoring/research-media");
+      binds.push(body);
+      if (refused) return response({ error: "research_media_unavailable" }, 422);
+      const next = structuredClone(head.document), slot = next.activeDraft.blocks[1].primaryVisualSequence.slots[0];
+      slot.payload = { ...slot.payload, pictureKind: "clip", source: { kind: "media_reference", mediaReferenceId },
+        frameBinding: { clipId: f.item.clipId, clipVersion: f.item.clipVersion, mediaReferenceId },
+        selectedSourceRange: { startFrame: 0, durationFrames: 48 } };
+      next.rowEditRevision++;
+      advance(next);
+      return response({ projectId, revision: head.revision, digest: head.digest });
+    } });
+  const target = captureWordDrop(f.document, { kind: "selected_words", rowId: f.b.id, expectedRowVersion: 4,
+    expectedSequenceVersion: 7, startTokenId: dragId(12), endTokenId: dragId(22) });
+  const placed = await w.drag({ ...f.copy, target });
+  assert.equal(placed.ok, true, w.read().message);
+  assert.equal((await placed.preparation).ok, !refused);
+  if (refused) {
+    assert.equal(w.read().message, "");
+    assert.equal(w.read().save, "saved");
+    assert.equal(w.read().document.activeDraft.blocks[1].primaryVisualSequence.slots[0].payload.pictureKind, "unresolved_visual");
+    assert.equal((await w.prepareFootage({ payloadId })).ok, false);
+    assert.equal(binds.length, 2);
+    assert.equal(w.read().message, "");
+    assert.equal((await w.bindFootage(w.read(), { payloadId })).ok, false);
+    assert.ok(w.read().message);
+    return;
+  }
+  assert.deepEqual(binds.map(({ payloadId, action }) => ({ payloadId, action })), [{ payloadId, action: "bind" }]);
+  const slot = () => w.read().document.activeDraft.blocks[1].primaryVisualSequence.slots[0];
+  assert.equal(slot()?.payload.selectedSourceRange.durationFrames, 48);
+  assert.deepEqual(w.read().undo, [{ label: "Add footage" }]);
+  await w.undo(); await w.settled();
+  assert.equal(slot(), undefined);
+  await w.redo(); await w.settled();
+  assert.ok(slot().payload.frameBinding);
+  assert.equal(binds.length, 1);
+});

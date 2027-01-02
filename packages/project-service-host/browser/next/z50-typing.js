@@ -738,7 +738,9 @@ export function createEdits({ document, status, remount }) {
       if (!writer || !edits.writable || article) return;
       footage = { card, trim, editor: false };
       await writer.settled();
-      if (footage?.card === card) await redraw();
+      if (footage?.card !== card) return;
+      if (card.kind === "primary") followGapBinding(writer, { preparation: writer.prepareFootage(card) });
+      await redraw();
     },
     presentation: (card, signal) => writer?.presentation(card, signal),
     async togglePresentation(card, projection, enabled, focus, options) {
