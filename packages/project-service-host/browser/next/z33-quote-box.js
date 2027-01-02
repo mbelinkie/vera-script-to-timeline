@@ -183,10 +183,10 @@ function createSession(document) {
       status.setAttribute("role", "status");
       button.addEventListener("click", async event => {
         event.stopPropagation();
-        if (!ctx.edits.writable) return;
+        if (!button.isConnected || !ctx.edits.writable) return;
         const stillTarget = () => {
           const now = target();
-          return !!now && now.occurrenceId === initial.occurrenceId && now.payloadId === initial.payloadId && now.pin === initial.pin;
+          return button.isConnected && !!now && now.occurrenceId === initial.occurrenceId && now.payloadId === initial.payloadId && now.pin === initial.pin;
         };
         const page = [...script().querySelectorAll("[data-z32-occurrence]")].find(node =>
           node.getAttribute("data-z32-row") === initial.rowId &&

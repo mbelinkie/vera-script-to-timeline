@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { Page } from "playwright";
 import { expect, it, vi } from "vitest";
 import type { LocalPageCaptureIdentityV2 } from "@vera/contracts/v2";
+import { EV24_QUOTE_BOX_TEMPLATE_REVISION } from "@vera/contracts/compiler-core-v2";
 import { PageAuthoringService, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import { accountFixture } from "./account-fixture.js";
@@ -409,6 +410,107 @@ it("article presentation opens from a saved card, preserves presets and highligh
     expect(moved).toEqual({ ...all, captureVersion: newer!.revisionId, rasterDigest: newer!.rasterDigest });
     await page.locator("[data-undo]").click();
     await expect.poll(() => saved(), patient).toEqual(all);
+  });
+}, 180_000);
+
+it("a quote opens framing for its own saved page with mouse and keyboard, and Preview uses the saved zoom", async () => {
+  const text = "The jury and the public disagreed about the evidence today";
+  await capturing([text], async (s, seed) => {
+    // Seed an ordinary placed quote over the unresolved Web Capture placement.
+    // All subsequent capture, framing and quote changes go through the real UI and host.
+    const head = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
+    const document = structuredClone(head.document), row = document.activeDraft.blocks[0]!;
+    if (row.type !== "narration") throw new Error("Expected narration");
+    const slot = row.primaryVisualSequence?.slots[0];
+    if (slot?.kind !== "content") throw new Error("Expected a base placement");
+    const backgroundId = randomUUID(), eventId = randomUUID(), first = row.tokens[0]!, last = row.tokens.at(-1)!;
+    slot.payload = { kind: "visual", payloadId: backgroundId, pictureKind: "unresolved_visual", sourceUsage: null,
+      audioPolicy: "mute", framingPolicy: "contain", source: { kind: "unresolved_visual", wantedPictureKind: "capture", description: "Web Capture to choose" } };
+    row.overlayEvents.push({ id: eventId, version: 1,
+      payload: { kind: "visual", payloadId: randomUUID(), pictureKind: "graphic", sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain",
+        source: { kind: "graphic_revision", graphicId: randomUUID(), revisionId: randomUUID() } },
+      timing: { kind: "timed", start: { kind: "word", anchor: { blockId: row.id, tokenId: first.id, affinity: "before", quotedWord: first.value, anchorVersion: row.version } },
+        end: { kind: "audible_word_end", anchor: { blockId: row.id, tokenId: last.id, affinity: "after", quotedWord: last.value, anchorVersion: row.version } } },
+      quoteBox: { researchQuoteId: randomUUID(), displayText: "A quote", speakerName: "", speakerTitle: "", citationText: "", italicSpan: null,
+        templateRevision: EV24_QUOTE_BOX_TEMPLATE_REVISION, backgroundPayloadId: backgroundId } });
+    await s.h.documents.putDocument(s.h.projectId, s.h.actors.owner!, { expectedRevision: head.revision, clientMutationId: randomUUID(), document });
+    const page = await s.open("editor");
+    const reload = async () => { await page.reload(); await page.locator('#next-frame[data-state="ready"]').waitFor(); };
+    const card = page.locator(`[data-z33-card="${eventId}"]`);
+    const button = card.getByRole("button", { name: "Cues and framing for quote background" });
+    const editor = page.getByRole("dialog", { name: "Page presentation editor" });
+    const camera = editor.getByLabel("Camera lane", { exact: true });
+    const settled = () => expect.poll(() => editor.getAttribute("aria-busy"), patient).toBe("false");
+    const action = (name: string) => editor.getByRole("button", { name, exact: true });
+    const saved = async () => {
+      const { document: current } = await s.h.documents.getDocument(s.h.projectId, s.h.actors.owner!);
+      const live = current.activeDraft.blocks.find(block => block.id === row.id);
+      if (live?.type !== "narration") throw new Error("Missing quote row");
+      const background = live.primaryVisualSequence?.slots.find(item => item.kind === "content" && item.payload.kind === "visual" && item.payload.payloadId === backgroundId);
+      if (background?.kind !== "content" || background.payload.kind !== "visual") throw new Error("Missing quote background");
+      return { presentation: background.payload.articlePresentation, quote: live.overlayEvents.find(event => event.id === eventId) };
+    };
+    await card.getByText(/No saved page behind this quote box.*Add a page/).waitFor();
+    expect(await button.count()).toBe(0);
+    await page$(page, "toggle").click();
+    await page$(page, "url").fill("https://capture.example.org/quote-article");
+    await page$(page, "capture").click();
+    await seed.complete(await queuedJob(s));
+    await page$(page, "place").click();
+    await expect.poll(async () => (await identities(s)).length, patient).toBe(1);
+    await button.click();
+    await settled();
+    await action("Done").click();
+    await editor.waitFor({ state: "detached" });
+    await expect.poll(async () => (await saved()).presentation?.frames[0]?.preset, patient).toBe("wide");
+    const wide = (await saved()).presentation!.frames[0]!.crop;
+    const preview = async () => {
+      const viewer = await s.open("viewer");
+      expect(await viewer.getByRole("button", { name: "Cues and framing for quote background" }).count()).toBe(0);
+      expect(await page$(viewer, "presentation").count()).toBe(0);
+      const raster = viewer.waitForResponse(response => response.url().endsWith("/article-raster"), patient);
+      await openPanel(viewer);
+      expect((await raster).status()).toBe(200);
+      const canvas = panel(viewer).locator("canvas.script-preview-article");
+      await expect.poll(() => canvas.isVisible(), patient).toBe(true);
+      await expect.poll(() => canvas.evaluate(node => (node as HTMLCanvasElement).getContext("2d")!.getImageData(480, 270, 1, 1).data[3]), patient).toBe(255);
+      const pixels = await canvas.evaluate(node => (node as HTMLCanvasElement).toDataURL());
+      await viewer.close();
+      return pixels;
+    };
+    const before = await preview();
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await button.press("Enter");
+    await settled();
+    await camera.locator("button[data-item-id]").first().click();
+    await action("Top center").click();
+    await settled();
+    await expect.poll(async () => (await saved()).presentation?.frames[0]?.preset, patient).toBe("top_center");
+    const zoomed = (await saved()).presentation!;
+    expect(zoomed.frames[0]!.crop).not.toEqual(wide);
+    await action("Done").click();
+    await editor.waitFor({ state: "detached" });
+    await reload();
+    expect((await saved()).presentation).toEqual(zoomed);
+    await button.press("Space");
+    await settled();
+    await camera.locator("button[data-item-id]").first().click();
+    await expect.poll(() => action("Top center").getAttribute("aria-pressed"), patient).toBe("true");
+    await page.keyboard.press("Escape");
+    await editor.waitFor({ state: "detached" });
+    expect(await preview()).not.toBe(before);
+
+    await card.click({ position: { x: 12, y: 12 } });
+    const field = card.getByLabel("Display text", { exact: true });
+    await field.fill("Edited quote");
+    await field.press("Tab");
+    await expect.poll(async () => (await saved()).quote?.quoteBox?.displayText, patient).toBe("Edited quote");
+    expect(await editor.count()).toBe(0);
+    const blur = card.getByRole("checkbox", { name: "Blur and darken the background" });
+    await blur.check();
+    await expect.poll(async () => (await saved()).quote?.backgroundEffect?.enabled, patient).toBe(true);
+    expect(await editor.count()).toBe(0);
+    expect((await saved()).presentation).toEqual(zoomed);
   });
 }, 180_000);
 

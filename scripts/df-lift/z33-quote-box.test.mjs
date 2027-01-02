@@ -177,8 +177,8 @@ class Node {
   focus() { const left = page.activeElement; if (left === this) return; page.activeElement = this; left?.fire?.("focusout", { relatedTarget: this }); }
   setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
 }
-function studio({ role = "editor", save, withPages = false } = {}) {
-  page = { createElement: tag => new Node(tag), createElementNS: (_, tag) => new Node(tag), createTextNode: text => Object.assign(new Node("#text"), { text }), defaultView: {} };
+function studio({ role = "editor", save, withPages = false, projectPage } = {}) {
+  page = { createElement: tag => new Node(tag), createElementNS: (_, tag) => new Node(tag), createTextNode: text => Object.assign(new Node("#text"), { text }), defaultView: { AbortController: globalThis.AbortController } };
   page.body = new Node("body");
   page.activeElement = page.body;
   let state = script(withPages ? pagesBehindQuote : undefined), session, disposals, root, held = 0;
@@ -186,7 +186,7 @@ function studio({ role = "editor", save, withPages = false } = {}) {
   const edits = { writable: role === "editor", article: null,
     beginArticle() { if (!this.writable || this.article) return null; return this.article = {}; },
     endArticle(token) { if (this.article === token) this.article = null; },
-    async articlePresentation(card) { requested.push(card.payloadId); return null; },
+    async articlePresentation(card) { requested.push(card.payloadId); return projectPage ? await projectPage() : null; },
     state: () => ({ document: state }), retain: text => kept.push(text),
     holdBlurRefresh() { held++; return async () => { held--; }; },
     subscribe(watch) { watchers.add(watch); return () => watchers.delete(watch); },
@@ -402,7 +402,31 @@ test("missing, retargeted, disposed and read-only quote backgrounds cannot open 
   await quiet();
   assert.deepEqual(s.requested, []);
   const viewer = studio({ role: "viewer", withPages: true });
-  assert.equal(viewer.card("quote-event").querySelector("[data-z33-page-framing]"), null);
+  assert.equal(!!viewer.card("quote-event").querySelector("[data-z33-page-framing]"), false);
   assert.equal(await openPageFraming(viewer.root().querySelector('[data-z32-occurrence="background-slot"]')), false);
   assert.deepEqual(viewer.requested, []);
+});
+
+test("a detached quote button and a changed background during projection cannot open framing", async () => {
+  let resolve;
+  const s = studio({ withPages: true, projectPage: () => new Promise(done => { resolve = done; }) });
+  const framing = () => s.card("quote-event").querySelector('[aria-label="Cues and framing for quote background"]');
+  const old = framing();
+  s.draw();
+  old.fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, [], "a detached control cannot open the new mount");
+  framing().fire("click");
+  await quiet();
+  assert.deepEqual(s.requested, ["still"]);
+  s.change(row => { row.overlayEvents[0].quoteBox.backgroundPayloadId = "other"; });
+  // A stale projection must be discarded before the editor can even inspect it.
+  let inspected = false;
+  resolve(new Proxy({}, { get(_, property) {
+    if (property === "then") return undefined;
+    inspected = true; throw new Error("Stale projection was inspected");
+  } }));
+  await quiet();
+  assert.equal(inspected, false);
+  assert.match(s.card("quote-event").textContent, /Could not open Cues and framing/);
 });
