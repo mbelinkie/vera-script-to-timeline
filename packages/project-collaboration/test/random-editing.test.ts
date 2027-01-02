@@ -279,6 +279,12 @@ it.each(joinOverlaps)("#2524 repeated Join: online=%s, edited writer first=%s, r
     await settle(early, again);
     assert.equal((await h.collaboration.flush(h.projectId))?.materialization, "current");
     await settle(early, again);
+    // An unexpected refusal can reset the local document before reconnect.
+    // Report that as an explicit failed integrity assertion, not a missing-row crash.
+    for (const writer of [a, b]) {
+      expect(writer.updateRefusals).toBe(0);
+      expect(writer.isDocumentReady).toBe(true);
+    }
     const text = rows(a)[0]!.text;
     if (gesture === "append") expect([
       "red blue green\ngray gold FIRST SECOND", "red blue green\ngray gold SECOND FIRST",
@@ -287,7 +293,6 @@ it.each(joinOverlaps)("#2524 repeated Join: online=%s, edited writer first=%s, r
     for (const writer of [a, b]) {
       checkWords(documentOf(writer), expected, "writer");
       expect(writer.state).toBe("synced");
-      expect(writer.updateRefusals).toBe(0);
     }
     checkWords((await h.documents.getDocument(h.projectId, h.viewer)).document, expected, "stored");
     if (gesture === "append") {
