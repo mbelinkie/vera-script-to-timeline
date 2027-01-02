@@ -411,6 +411,48 @@ it.each([[false, false], [true, false], [false, true], [true, true]] as const)(
     } finally { a.destroy(); b.destroy(); await h.hub.close(); }
   }, 20_000);
 
+it("#2524 retains a pending split before a peer insertion inside the moved tail", async () => {
+  const h = await harness(["red blue green", "untouched row"]);
+  const drafts: RetainedRestoreDraft[] = [];
+  const a = new CollaborationClient(), b = new CollaborationClient({ restoreDraftStore: {
+    load: () => drafts, save: draft => { drafts.push(structuredClone(draft)); },
+  } });
+  const [source, untouched] = h.rowIds as [string, string];
+  const tail = randomUUID();
+  try {
+    const la = await link(h.hub, h.projectId, h.owner, a);
+    const lb = await link(h.hub, h.projectId, h.editor, b);
+    await settle(la, lb);
+    editRow(b, source, text => text + " BOB");
+    await settle(la, lb);
+    const held: Uint8Array[] = [];
+    const send = lb.connection.receive.bind(lb.connection);
+    const hold = vi.spyOn(lb.connection, "receive").mockImplementation(bytes => {
+      if (decodeMessage(bytes)?.type === "clientUpdate") held.push(bytes);
+      else send(bytes);
+    });
+    applyCommand(b, { kind: "split_row", rowId: source, newRowId: tail,
+      at: { beforeTokenId: rows(b)[0]!.tokens[1]!.id } });
+    const local = [{ id: source, text: "red" }, { id: tail, text: "blue green BOB" }, { id: untouched, text: "untouched row" }];
+    checkWords(documentOf(b), local, "local split");
+    await settle(lb);
+    editRow(a, source, text => text.replace("green", "ALICE green"));
+    await settle(la, lb);
+    expect(held.length).toBeGreaterThan(0);
+    hold.mockRestore();
+    held.forEach(send);
+    await settle(la, lb);
+    expect(b.updateRefusals).toBe(1);
+    await settle(await link(h.hub, h.projectId, h.editor, b), la);
+    const accepted = [{ id: source, text: "red blue ALICE green BOB" }, { id: untouched, text: "untouched row" }];
+    for (const writer of [a, b]) checkWords(documentOf(writer), accepted, "accepted writer");
+    expect(drafts).toHaveLength(1);
+    checkWords(drafts[0]!.root.document as unknown as ScriptDocumentV2, local, "complete refused split draft");
+    expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+    checkWords((await h.documents.getDocument(h.projectId, h.viewer)).document, accepted, "stored");
+  } finally { a.destroy(); b.destroy(); await h.hub.close(); }
+}, 20_000);
+
 it("#2524 preserves a backspace accepted in a separate frame before the other Join", async () => {
   const h = await harness(["red blue green", "gray gold"]);
   const a = new CollaborationClient({ undoCaptureMs: 0 }), b = new CollaborationClient({ undoCaptureMs: 0 });

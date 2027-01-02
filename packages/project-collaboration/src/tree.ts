@@ -747,8 +747,16 @@ export function lostAppendAnchor(doc: Y.Doc, update: DecodedUpdate, incoming?: D
     if (part.origin && !part.rightOrigin && Y.isDeleted(update.ds, part.id)) backspaced.set(idKey(part.lastId), part);
   }
   return update.structs.some(item => {
-    if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) || !item.origin ||
-        item.rightOrigin || !hasLiveAppend(item, update, skipKnown ? Y.getState(doc.store, item.id.client) : 0)) return false;
+    if (!(item instanceof Y.Item) || !(item.content instanceof Y.ContentString) ||
+        !hasLiveAppend(item, update, skipKnown ? Y.getState(doc.store, item.id.client) : 0)) return false;
+    if (item.rightOrigin) {
+      // Only the reverse client check (a pending local split) defers a peer
+      // insertion within the moved tail. The server's locked preflight decides
+      // whether to refuse; applying it now could corrupt the recovery copy.
+      return !!incoming && skipKnown && generations.some(([, split]) =>
+        inSplitTail(split, item.rightOrigin!) || !!item.origin && inSplitTail(split, item.origin));
+    }
+    if (!item.origin) return false;
     // Follow a run of offline typos back to the shared end of the row.
     let append = item;
     while (append.origin) {
