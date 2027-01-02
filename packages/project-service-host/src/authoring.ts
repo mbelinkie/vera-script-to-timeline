@@ -21,10 +21,10 @@ import { rowAudioLevelGainDbV2 } from "@vera/contracts/row-audio-cue";
 import {
   applyRowEditV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
   findPrimaryResearchOwnerV2, isQuoteBackground, quotePassageEvidence, isPresenterChoicesCommandV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, snapshotResearchCandidateV2, validateScriptDocumentV2, verifiedResearchGapAudioPolicyV2,
-  replayCoverCoverageV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
+  replayCoverCoverageV2, fullSoundTransitionReasonV2, rowTransitionDividerV2, authoringTransitionDividerShapeV2, type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand, validStandaloneClipSoundCommandV2, standaloneClipSoundOwnerV2, type TrustedStandaloneClipSoundV2 } from "@vera/contracts/authoring-v2-rows";
-import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, swishSettingsProblemV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
+import { CROSS_DISSOLVE_MENU_ID, SWISH_FRAMES, SWISH_MENU_ID, projectTransitionMenuV2, projectTransitionsV2, rowTransitionDefaultV2, transitionPrefillV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
 import { presenterPairedTakeIds } from "@vera/contracts/presenter-edit";
 import { DEFAULT_GRAPHIC_BACKGROUND_APPEARANCE } from "@vera/contracts/graphic-background-effect";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, PresenterAnalysisV1, PresenterRecordingsV1, ResearchQuotePassageV2, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2, YouTubePresentationV2 } from "@vera/contracts/v2";
@@ -1199,13 +1199,8 @@ export function createAuthoringHandler(
   prompterExports?: PrompterExportStore,
 ) {
   const replaceFootage = !trustedAccountBrowser || research ? saveFootageReplacement : undefined;
-  const resolveTransitionTarget = (document: ScriptDocumentV2) => {
-    try {
-      return transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
-    } catch {
-      return undefined;
-    }
-  };
+  const resolveTransitionTarget = (document: ScriptDocumentV2) =>
+    transitionEvidence?.projectId === document.projectId ? transitionEvidence.resolveTarget?.(document) : undefined;
   // Timing evidence names one storage revision. A later saved head may reuse
   // it only when that exact revision's saved basis is identical apart from
   // transition intent (menu order, row transitions and the row revision).
@@ -3057,7 +3052,7 @@ export function createAuthoringHandler(
         let inputs: unknown;
         let matchesSavedHead = false;
         // A signed-in script also adds its first Cross Dissolve from prepared timing alone.
-        const curates = !trustedAccountBrowser || savedTransitions !== undefined;
+        const curates = !trustedAccountBrowser || savedTransitions !== undefined || divider !== undefined;
         if (curates || divider && transitionEvidence?.projectId === document.projectId && transitionEvidence.preparedInputs) {
           try {
             const readHead = () => projects(new Request(
@@ -3083,10 +3078,11 @@ export function createAuthoringHandler(
                 }
               }
             }
-          } catch { /* Missing or stale head is unavailable. */ }
+          } catch { matchesSavedHead = false; target = undefined; }
         }
         const projectTransitions = projectTransitionsV2(savedTransitions, document.scriptSettings);
-        const menu = projectTransitionMenuV2({ transitionMenu: projectTransitions.entries.map(entry => entry.id) }, target);
+        const deferred = curates && matchesSavedHead && target === undefined;
+        const menu = projectTransitionMenuV2({ transitionMenu: projectTransitions.entries.map(entry => entry.id) }, target, target === undefined);
         const prefill = divider && transitionPrefillV2(projectTransitions,
           rowTransitionDefaultV2(document, divider.fromRowId, divider.toRowId));
         const selectedDivider = divider;
@@ -3095,9 +3091,6 @@ export function createAuthoringHandler(
           intent.id === divider!.transitionId) ? fullSoundTransitionReasonV2(exactDivider, "Swish") : undefined;
         const logicalDefault = divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider) : undefined;
-        // No Resolve target is the normal host. Prepared timing alone then decides whether Cross
-        // Dissolve or Swish fits, whether or not the project has saved its own transition list.
-        const byTiming = savedTransitions !== undefined && target === undefined && divider !== undefined;
         const legacyDefault = target === undefined && savedTransitions === undefined && document.scriptSettings?.transitionMenu === undefined &&
           logicalDefault?.ok ? logicalDefault.settings : undefined;
         // Editing names an existing active Cross Dissolve or Swish at exactly this divider.
@@ -3122,22 +3115,26 @@ export function createAuthoringHandler(
           }
         }
         // Say why the saved values no longer fit, so the author can fix them before a Build does.
-        const editFit = editSettings && editing?.fromRowId && divider && inputs !== undefined
+        const checkTiming = (effect: string | undefined) => deferred && exactDivider !== undefined &&
+          !!exactDivider && transitionEvidence?.projectId === document.projectId && !!transitionEvidence.preparedInputs &&
+          authoringTransitionDividerShapeV2(exactDivider, effect, false);
+        const editFit = (!deferred || checkTiming(editing?.effect)) && editSettings && editing?.fromRowId && divider && inputs !== undefined
           ? resolveAuthoringTransitionSettingsV2(document, inputs, divider, editSettings) : undefined;
         // Edit recovery mirrors the edit command: current geometry, then the
         // same final-candidate qualification when a target adapter is configured.
-        const editQualified = transitionEvidence?.resolveTarget !== undefined;
+        const editQualified = target !== undefined;
         const swishLengths: { durationFrames: number; alignment: "center" }[] = [];
         if (editing?.effect === "Swish") for (let durationFrames: number = SWISH_FRAMES.longest; durationFrames >= SWISH_FRAMES.shortest; durationFrames -= 2) {
           if (durationFrames !== editSettings?.durationFrames) swishLengths.push({ durationFrames, alignment: "center" });
         }
-        const editRecoveries = editing?.effect === "Cross Dissolve" && editing.fromRowId && divider && inputs !== undefined
+        const editRecoveries = editing?.effect === "Cross Dissolve" && editing.fromRowId && divider && (deferred || inputs !== undefined)
           ? (["center", "left", "right"] as const).flatMap(alignment => {
             const legal: Array<{ durationFrames: number; alignment: typeof alignment }> = [];
             for (let durationFrames = 24; durationFrames >= 2; durationFrames -= 2) {
               const settings = { durationFrames, alignment };
               if (isDeepStrictEqual(settings, editing.settings) ||
-                  !resolveAuthoringTransitionSettingsV2(document, inputs, divider, settings).ok) continue;
+                  ((!deferred || checkTiming(editing.effect)) && !resolveAuthoringTransitionSettingsV2(document, inputs, divider, settings).ok) ||
+                  (deferred && (!exactDivider || !authoringTransitionDividerShapeV2(exactDivider, editing.effect, true)))) continue;
               const candidate: ScriptDocumentV2 = { ...document, rowTransitions: document.rowTransitions!.map(item =>
                 item.id === editing.id ? { ...item, settings } : item) };
               if (editQualified && !validateTransitionMenuCandidateV2(document, candidate, inputs, resolveTransitionTarget(candidate),
@@ -3152,9 +3149,7 @@ export function createAuthoringHandler(
           ...entry,
           choices: (["opening", "adjacent"] as const).flatMap(placement => {
             const swish = entry.id === SWISH_MENU_ID;
-            const timed = byTiming && (swish || entry.id === CROSS_DISSOLVE_MENU_ID) &&
-              placement === (divider?.fromRowId ? "adjacent" : "opening");
-            const short = entry.id === CROSS_DISSOLVE_MENU_ID && (target?.build === "21.1.1.10" || timed) &&
+            const short = entry.id === CROSS_DISSOLVE_MENU_ID && (target?.build === "21.1.1.10" || deferred) &&
               placement === "adjacent" && divider?.fromRowId && logicalDefault?.ok
               ? logicalDefault.settings.durationFrames : 12;
             const starting = savedTransitions?.entries.find(item => item.id === entry.id)?.startingDurationFrames;
@@ -3162,21 +3157,25 @@ export function createAuthoringHandler(
             return (placement === "opening" ? swish ? [] : [24] : [...new Set(lengths)]).map(durationFrames => {
               const settings = { durationFrames, alignment: placement === "opening" ? "right" as const : "center" as const,
                 ...(entry.descriptor?.effect === "Edge Wipe" ? { angle: 180 } : {}) };
-              if (timed && divider) {
-                // The same check the add command makes: this choice, already placed at this divider.
+              if (deferred && divider && (!exactDivider || placement !== (divider.fromRowId ? "adjacent" : "opening") ||
+                  !authoringTransitionDividerShapeV2(exactDivider, entry.descriptor?.effect, true))) {
+                return { placement, settings, availability: { available: false as const, reason: "This transition cannot be placed between these rows." } };
+              }
+              if (!matchesSavedHead && divider) return { placement, settings, availability: {
+                available: false as const, reason: "Save the current script before choosing a transition." } };
+              const availability = transitionMenuRequestAvailabilityV2(entry.id, target, { placement, ...settings }, [], false, target === undefined);
+              if (availability.available && deferred && divider && checkTiming(entry.descriptor?.effect) &&
+                  (swish || entry.id === CROSS_DISSOLVE_MENU_ID)) {
                 const candidate: ScriptDocumentV2 = { ...document, rowTransitions: [...document.rowTransitions ?? [], {
                   id: divider.transitionId, ...(divider.fromRowId ? { fromRowId: divider.fromRowId } : {}), toRowId: divider.toRowId,
                   effect: entry.descriptor!.effect, state: "active", settings,
                 }] };
-                const problem = swish ? swishSettingsProblemV2({ placement, ...settings }) : null;
-                const fit = problem ? { ok: false as const, reason: problem } : inputs === undefined ? { ok: false as const,
+                const fit = inputs === undefined ? { ok: false as const,
                   reason: "Prepare current project timing and source evidence before choosing a transition." } :
                   resolveAuthoringTransitionSettingsV2(candidate, inputs, divider, settings);
-                return { placement, settings, availability: fit.ok ? { available: true as const } :
-                  { available: false as const, reason: fit.reason } };
+                return { placement, settings, availability: fit.ok ? availability : { available: false as const, reason: fit.reason } };
               }
-              return { placement, settings, availability: transitionMenuRequestAvailabilityV2(entry.id, target,
-                { placement, ...settings }, []) };
+              return { placement, settings, availability };
             });
           }),
           // Recovery buttons are offered only for exact settings that pass
@@ -3634,7 +3633,7 @@ export function createAuthoringHandler(
           // project's current saved head may use its trusted frozen inputs.
           // No evidence is necessary to remove a saved or reviewed intent.
           let transitionInputs: unknown;
-          const savedTransitions = rowCommand.kind === "set_transition_menu" || rowCommand.kind === "add_row_transition"
+          const savedTransitions = rowCommand.kind === "set_transition_menu" || rowCommand.kind === "add_row_transition" || rowCommand.kind === "edit_row_transition"
             ? await readProjectTransitions(document.projectId) : undefined;
           const menuCommand = rowCommand.kind === "set_transition_menu" ||
             rowCommand.kind === "add_row_transition" && rowCommand.choice !== undefined;
@@ -3650,13 +3649,12 @@ export function createAuthoringHandler(
           if (savedTransitions && rowCommand.kind === "add_row_transition" && rowCommand.choice === undefined) {
             return refuseMenu("Choose an effect from the project transition list.");
           }
-          if (trustedAccountBrowser && menuCommand && (!savedTransitions || rowCommand.kind === "set_transition_menu")) {
+          if (trustedAccountBrowser && rowCommand.kind === "set_transition_menu") {
             return refuseMenu("Transition menu changes require a single-writer saved script; live collaboration cannot confirm them atomically.");
           }
           let currentMenuHead = false;
           let target: TransitionBuildTargetV2 | undefined;
-          if ((menuCommand || legacyGeometry && transitionEvidence?.projectId === document.projectId &&
-              transitionEvidence.preparedInputs) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
+          if ((menuCommand || legacyGeometry) && body.expectedRowEditRevision === (document.rowEditRevision ?? 0)) {
             try {
               await authorizeTimelineProject?.(document.projectId,
                 rowCommand.kind === "set_transition_menu" ? "manage_settings" : "edit_document");
@@ -3688,18 +3686,18 @@ export function createAuthoringHandler(
               }
             } catch { /* Fail closed; no unverified geometry or head admission. */ }
           }
-          if (menuCommand && body.expectedRowEditRevision === (document.rowEditRevision ?? 0) && !currentMenuHead) {
+          if ((menuCommand || rowCommand.kind === "edit_row_transition") && body.expectedRowEditRevision === (document.rowEditRevision ?? 0) && !currentMenuHead) {
             return refuseMenu("The saved script changed or could not be verified. Open the current script and review the transition menu again.");
           }
           const result = applyRowEditV2(document, body.expectedRowEditRevision as number, rowCommand, projectHoldMs,
             undefined, undefined, verifiedSourceFrames,
             transitionInputs === undefined ? undefined : (current, divider, settings) =>
               resolveAuthoringTransitionSettingsV2(current, transitionInputs, divider, settings),
-            (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition" &&
-              transitionEvidence?.resolveTarget !== undefined) && currentMenuHead ? {
+            (menuCommand || target !== undefined && legacyGeometry || rowCommand.kind === "edit_row_transition") && currentMenuHead ? {
               ...(target === undefined ? {} : { target }),
               ...(savedTransitions ? { menuIds: savedTransitions.entries.map(entry => entry.id) } : {}),
-              ...(savedTransitions && target === undefined ? { timingOnly: true } : {}),
+              ...(target === undefined ? { authoringWithoutTarget: true,
+                requirePreparedTiming: transitionEvidence?.projectId === document.projectId && !!transitionEvidence.preparedInputs } : {}),
               validateCandidate: (original, candidate, choices) =>
                 validateTransitionMenuCandidateV2(original, candidate, transitionInputs,
                   resolveTransitionTarget(candidate), choices),

@@ -77,6 +77,19 @@ print(json.dumps({
     expect(settings.transitionMenu).toEqual([wipe, cross]);
   });
 
+  it("#2611 offers only catalog effects without a target, without qualifying native delivery", () => {
+    expect(projectTransitionMenuV2({ transitionMenu: [cross, wipe, swish, unknown] }, undefined, true)
+      .inMenu.map(entry => entry.availability.available)).toEqual([true, true, true, false]);
+    expect(transitionMenuAvailabilityV2(cross).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, undefined, adjacent, [], false, true).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(wipe, undefined, edge, [], false, true).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(swish, undefined, { ...adjacent, durationFrames: 16 }, [], false, true).available).toBe(true);
+    expect(transitionMenuRequestAvailabilityV2(cross, undefined, { ...adjacent, durationFrames: 7 }, [], false, true).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(wipe, undefined, adjacent, [], false, true).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(cross, target, { ...adjacent, durationFrames: 12 }, [], false, true).available).toBe(false);
+    expect(transitionMenuRequestAvailabilityV2(wipe, oldTarget, edge, [], false, true).available).toBe(false);
+  });
+
   it("compares exact order and accepts only unique permutations for reorder", () => {
     expect(sameTransitionMenuOrderV2([cross, wipe], [wipe, cross])).toBe(false);
     expect(sameTransitionMenuOrderV2([cross], [cross, wipe])).toBe(false);

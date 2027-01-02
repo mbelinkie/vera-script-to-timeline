@@ -1542,7 +1542,7 @@ describe("browser transition menu commands (#1033)", () => {
     expect(projection.status).toBe(200);
     expect(await projection.json()).toMatchObject({ transitionMenuEditable: true,
       transitionMenu: { inMenu: [{ id: cross, availability: { available: true } }, { id: wipe, availability: { available: true } }] } });
-    refused(await commandResult(await absent.authorized("command", envelope)));
+    expect((await commandResult(await absent.authorized("command", envelope))).ok).toBe(true);
     expect((await authorized("command", { ...envelope, command: { ...command, target: transitionTargetFixture() } })).status).toBe(400);
     head = { ...document, title: "New saved head" };
     refused(await post());
