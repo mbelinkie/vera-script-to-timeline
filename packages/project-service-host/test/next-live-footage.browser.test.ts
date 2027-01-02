@@ -116,7 +116,7 @@ async function footage(bound: boolean, work: (s: Studio) => Promise<void>, said 
 
 it("keeps the script on screen while the Library arrives (#2605)", async () => {
   await footage(true, async ({ open }) => {
-    const page = await open("editor", "", tab => tab.addInitScript(() => {
+    const page = await open("editor", "", async tab => { await tab.addInitScript(() => {
       const seen = { shown: 0, lost: 0 };
       Object.assign(window, { veraSeen: seen });
       const sample = () => {
@@ -126,7 +126,7 @@ it("keeps the script on screen while the Library arrives (#2605)", async () => {
         requestAnimationFrame(sample);
       };
       requestAnimationFrame(sample);
-    }));
+    }); });
     await page.getByText(quoteText).first().waitFor();
     const seen = await page.evaluate(() => (window as unknown as { veraSeen: { shown: number; lost: number } }).veraSeen);
     expect(seen.shown).toBeGreaterThan(0);
