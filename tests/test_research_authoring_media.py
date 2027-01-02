@@ -921,3 +921,22 @@ def test_library_segment_refuses_changed_or_cancelled_private_copy(
         )
     assert len(staged) == 1 and not staged[0].exists()
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(("bounded", "threads"), [(False, "4"), (True, "1")])
+def test_preview_encodes_with_the_fast_preset(bounded: bool, threads: str) -> None:
+    geometry = SimpleNamespace(
+        rate=Fraction(25),
+        frame_count=100,
+        audio_origin=None,
+        sample_rate=None,
+        pts_origin=Fraction(0),
+        seekable=False,
+    )
+    command = worker.preview_command(
+        Path("cut.mp4"), Path("out.mp4"), geometry, 0, 50, bounded=bounded
+    )
+    assert command[command.index("-preset") + 1] == "veryfast"
+    assert command[command.index("-threads") + 1] == threads
+    assert command[command.index("-fps_mode") + 1] == "passthrough"
+    assert command[command.index("-bf") + 1] == "0"

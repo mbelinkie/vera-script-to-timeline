@@ -228,9 +228,12 @@ def preview_command(
         ),
         "-c:v",
         "libx264",
+        # A person waits on whole-range playback, so it may use a few cores.
+        # Short bounded Library segments stay on one.
         "-threads",
-        "1",
-        *(["-preset", "veryfast"] if bounded else []),
+        "1" if bounded else "4",
+        "-preset",
+        "veryfast",
         "-bf",
         "0",
         "-pix_fmt",
