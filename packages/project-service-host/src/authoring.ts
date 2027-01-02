@@ -3202,6 +3202,7 @@ export function createAuthoringHandler(
           projectTransitions,
           transitionPrefill: prefill ?? null,
           transitionMenuEditable: editable,
+          transitionCompatibilityDeferred: target === undefined,
           ...(fullSoundReason ? { transitionFullSoundReason: fullSoundReason } : {}),
           ...(legacyDefault ? { legacyTransitionDefault: legacyDefault } : {}),
           ...(editSettings ? { transitionEditSettings: editSettings } : {}),

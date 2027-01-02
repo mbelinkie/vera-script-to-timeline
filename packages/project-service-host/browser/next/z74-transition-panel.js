@@ -239,7 +239,7 @@ export function transitionPanel(root, edits, openMenu) {
       const legal = wipe ? [] : entry?.recoveries ?? [], fit = transitionFit(projection);
       draw("Transition",
         el("div", "z74-effect", {}, el("div", "z74-effect-line", {}, el("span", "z74-effect-name", {}, saved.effect),
-          entry?.availability?.available ? el("span", "z74-tag", {}, "In builds") : null),
+          entry?.availability?.available && !projection.transitionCompatibilityDeferred ? el("span", "z74-tag", {}, "In builds") : null),
         el("span", "z74-kind", {}, entry?.descriptor ? "Native · " + entry.descriptor.category : "Unknown effect")),
         menu.inMenu.some(value => nameOf(value) === saved.effect) ? null :
           el("span", "z74-off-menu", {}, "No longer in this project’s menu. This use stays exactly as set; you can still " +

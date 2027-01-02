@@ -177,11 +177,11 @@ def missing_transition_message(pair: Mapping[str, Any]) -> str:
         return (
             f"Swish ({pair.get('fromRowId', 'opening')} -> {pair['toRowId']}): "
             "this computer's last Resolve check didn't find it in Studio 21.2.1 "
-            "build 7, the version it is tested in. Built as Cut."
+            "build 7, the version it is tested in. Build refused."
         )
     return (
         f"{pair['effect']} ({pair.get('fromRowId', 'opening')} -> {pair['toRowId']}): "
-        "missing from this computer's last Resolve check. Built as Cut."
+        "missing from this computer's last Resolve check. Build refused."
     )
 
 
@@ -241,7 +241,7 @@ def validate_signed_transitions(
             len(warnings) == len(omitted)
             and {d["entity"]["id"]: d["message"] for d in warnings} == omitted
             and all(d.get("severity") == "warning" for d in warnings),
-            "missing transition warnings differ from the authored cuts and inventory",
+            "missing transition warnings differ from the authored transitions and inventory",
         )
     authored = [pair for pair in authored if pair["id"] not in omitted]
     _need(

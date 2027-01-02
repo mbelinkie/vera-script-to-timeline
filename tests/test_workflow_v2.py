@@ -5993,6 +5993,7 @@ def test_2611_refuses_missing_effect_before_native_contact(
         tmp_path, monkeypatch, ("21.1.1", "10"), [], configure_package=missing
     )
     assert result["status"] == "stopped_safely"
+    assert result["refusal"].startswith("Build refused.")
     assert "Cross Dissolve before row 2" in result["refusal"]
     assert "change the saved transition to Cut" in result["refusal"]
     assert not adapter.calls

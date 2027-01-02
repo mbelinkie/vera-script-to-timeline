@@ -5329,7 +5329,7 @@ def run_workflow_delivery_v2(
         package = load_verified_package_v2(attestation_path, attestation_sha256)
         if package.missing_transition_labels:
             result["refusal"] = (
-                "This Resolve computer cannot make: "
+                "Build refused. This Resolve computer cannot make: "
                 + "; ".join(package.missing_transition_labels)
                 + ". Choose another computer or change the saved transition to Cut before building."
             )
