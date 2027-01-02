@@ -1,5 +1,6 @@
 // Finds the script preview's pictures and sounds on this host (#1921). Clips and photos come from the preview media
-// service (#1919), narration from the preview narration route. The player asks; nothing here plays.
+// service (#1919), as do music and other sounds across rows; narration from the preview narration route. The player asks; nothing here plays.
+import { isRowAudio } from "./script-preview-player.js";
 
 const ROUTE = "/authoring/script-preview-media";
 const ASK_AGAIN_MS = 1500;
@@ -110,13 +111,15 @@ export function createPreviewMedia({ projectId, headers, head, distance = () => 
     },
     async sound({ sound, picture, attempt = 0, signal }) {
       if (sound.kind === "narration") return { url: `/authoring/projects/${projectId}/preview-narration/${sound.voice}/${sound.audioId}` };
-      if (!picture?.payloadId) return null;
-      if (attempt) await reopen(picture);
-      const file = open(picture), answer = await wait(file, item => item.audioUrl, signal);
-      if (answer.audioUrl) return { url: CLIP_SOUND + picture.payloadId,
+      // Music and other sound across rows is its own file, named by its cue.
+      const owner = isRowAudio(sound) ? { payloadId: sound.id, startFrame: sound.startFrame } : picture;
+      if (!owner?.payloadId) return null;
+      if (attempt) await reopen(owner);
+      const file = open(owner), answer = await wait(file, item => item.audioUrl, signal);
+      if (answer.audioUrl) return { url: CLIP_SOUND + owner.payloadId,
         ...(Number.isFinite(answer.startSeconds) ? { startSeconds: answer.startSeconds } : {}), release: hold(file),
         ...(answer.sourceFrameRate && { sourceFrameRate: answer.sourceFrameRate }) };
-      if (answer.status === "ready") noSound.add(picture.id);
+      if (picture && answer.status === "ready") noSound.add(picture.id);
       return null;
     },
     /** For the player's `fetchSound`. */

@@ -131,3 +131,16 @@ it("reads an article's pinned raster even for the still fallback and refuses a s
   expect(await media.picture({ picture, signal })).toBeNull();
   media.close();
 });
+
+it("asks for music by its cue, and opens it again after a save without stopping it", async () => {
+  const { media, asked, read, save } = service((_body, handle) => ({ handle, status: "ready", videoUrl: null, photoUrl: null, audioUrl: `/${handle}/original` }));
+  const music = { kind: "music", id: "cue-1", startFrame: 48 } as PreviewSoundV2;
+  const file = await media.sound({ sound: music, picture: null, signal });
+  expect(file).toMatchObject({ url: "preview-clip-sound:cue-1" });
+  expect(file).not.toHaveProperty("startSeconds");
+  expect(asked).toEqual([expect.objectContaining({ action: "prepare", payloadId: "cue-1" })]);
+  await media.fetchSound(file!.url, { signal });
+  save();
+  await media.fetchSound(file!.url, { signal });
+  expect(read).toEqual(["/h1/original", "/h2/original"]);
+});

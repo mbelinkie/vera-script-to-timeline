@@ -113,10 +113,17 @@ function useVerifiedSoundClock(item, file, rate) {
   item.end = previewSoundEnd(item.sound, item.picture, rate, sourceRate);
 }
 
-/** Narration and clip sound, in seconds. Music, ambience, effects and Resolve-only sound are left to Resolve. */
+/** Music, ambience, sound effects and speech placed across the script's rows. */
+export const isRowAudio = sound => ["music", "ambience", "effects", "dialogue"].includes(sound.kind);
+
+/** Everything the preview can play, in seconds. Sound that exists only in a Resolve project is left to Resolve. */
 export function previewSounds(plan, quietGainDb = -18) {
   const rate = fps(plan), pictures = new Map(plan.pictures.map(picture => [picture.id, picture]));
-  return plan.sounds.filter(sound => (sound.kind === "narration" || sound.kind === "clip") && playable(sound)).map(sound => {
+  return plan.sounds.filter(sound => (sound.kind === "narration" || sound.kind === "clip" || isRowAudio(sound) && sound.source?.artifactId) && playable(sound)).map(sound => {
+    if (isRowAudio(sound)) return { start: sound.startFrame / rate, end: sound.endFrame / rate, sound, picture: null,
+      key: JSON.stringify([sound.kind, sound.id, sound.source.artifactId, sound.sourceRange?.startFrame ?? 0]),
+      inPoint: (sound.sourceRange?.startFrame ?? 0) / rate, gain: sound.gainDb === null ? 0 : 10 ** (sound.gainDb / 20),
+      fadeIn: sound.fadeInFrames / rate, fadeOut: sound.fadeOutFrames / rate };
     const picture = sound.kind === "clip" ? pictures.get(sound.pictureId) ?? null : null;
     // A picture can occupy the rounded-up final project frame; PCM cannot.
     // Use the exact selected source range rather than demanding nonexistent tail samples.
@@ -126,6 +133,13 @@ export function previewSounds(plan, quietGainDb = -18) {
       inPoint: picture ? clipInPoint(picture, rate) : (sound.sourceStartFrame ?? 0) / rate,
       gain: sound.kind === "clip" && sound.level === "quiet" ? 10 ** (quietGainDb / 20) : 1 };
   }).filter(item => item.end > item.start);
+}
+
+/** A sound's level at each moment it changes between two script times; it moves evenly from one to the next. */
+export function soundLevels({ start, end, gain, fadeIn = 0, fadeOut = 0 }, from, to) {
+  const level = at => gain * Math.max(0, Math.min(1, fadeIn ? (at - start) / fadeIn : 1, fadeOut ? (end - at) / fadeOut : 1));
+  const turns = [...(fadeIn ? [start + fadeIn] : []), ...(fadeOut ? [end - fadeOut] : [])].filter(at => at > from && at < to);
+  return [from, ...turns, to].map(at => ({ at, level: level(at) }));
 }
 
 /** The same place in a replaced plan: same row, same distance into it. A deleted row gives way to the next one that is left. */
@@ -590,15 +604,22 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
     if (to - from <= 0.001) return;
     const node = context.createBufferSource(), gain = context.createGain();
     node.buffer = piece.buffer;
-    gain.gain.value = item.gain;
+    const levels = soundLevels(item, from, to);
+    gain.gain.value = levels[0].level;
+    if (levels.some(({ level }) => level !== levels[0].level)) levels.forEach(({ at, level }, index) => {
+      if (index) gain.gain.linearRampToValueAtTime(level, contextTimeAt(at)); else gain.gain.setValueAtTime(level, contextTimeAt(at));
+    });
     node.connect(gain).connect(master);
     // Whole samples, so neighbouring pieces meet without a click.
     const whole = seconds => Math.round(seconds * context.sampleRate) / context.sampleRate;
-    const entry = { node, gain, zeroAt: contextTimeAt(starts), endsAt: contextTimeAt(to) };
+    const entry = { node, gain, zeroAt: contextTimeAt(starts), endsAt: contextTimeAt(to), levels: pieceLevels(item, starts, to) };
     voice.nodes.set(number, entry);
     node.onended = () => { node.disconnect(); gain.disconnect(); if (voice.nodes.get(number) === entry) voice.nodes.delete(number); };
     node.start(whole(contextTimeAt(from)), whole(from - starts), whole(to - from));
   }
+  /** One piece's levels on the audio clock, so a new plan can tell whether what is already playing still fits it. */
+  const pieceLevels = (item, starts, to) => soundLevels(item, Math.max(starts, item.start), to).map(({ at, level }) => [contextTimeAt(at), level]);
+  const sameLevels = (a, b) => a.length === b.length && a.every(([at, level], index) => Math.abs(at - b[index][0]) < 0.002 && Math.abs(level - b[index][1]) < 0.01);
   function silence(voice) {
     for (const { node, gain } of voice.nodes.values()) {
       node.onended = null;
@@ -872,7 +893,7 @@ export function createPreviewPlayer({ host, media, onChange = () => {}, onFrame 
       useVerifiedSoundClock(same, voice.file, fps(next));
       const aligned = same.gain === voice.item.gain && [...voice.nodes].every(([number, entry]) => {
         const starts = same.start + number * PIECE_SECONDS - voice.zero, end = Math.min(starts + entry.node.buffer.duration, same.end, limit());
-        return Math.abs(contextTimeAt(starts) - entry.zeroAt) < 0.002 && Math.abs(contextTimeAt(end) - entry.endsAt) < 0.002;
+        return Math.abs(contextTimeAt(starts) - entry.zeroAt) < 0.002 && Math.abs(contextTimeAt(end) - entry.endsAt) < 0.002 && sameLevels(pieceLevels(same, starts, end), entry.levels);
       });
       voice.item = same;
       if (!aligned) silence(voice);

@@ -66,6 +66,7 @@ function previewBase(document: ScriptDocumentV2, settings: PreviewSettings | nul
     wordsPerMinute: pace.source === "measured" && pace.measured ? pace.measured.wordsPerMinute : pace.manualWordsPerMinute,
     visualOnlyStillDurationMs: settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS,
     ...(settings?.imageMotionDefault ? { imageMotionDefault: settings.imageMotionDefault } : {}),
+    rowAudioLowAttenuationDb: effective.rowAudioLowAttenuationDb,
     ...(lowerThirdText ? { lowerThirdText } : {}),
     ...(countdown ? { countdownAssetFrames: countdown.frameCount } : {}) };
 }

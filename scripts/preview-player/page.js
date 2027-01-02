@@ -8,7 +8,7 @@ const log = { sound: [], states: [], frame: null };
 
 const media = {
   picture: ({ picture }) => ({ url: `/media/${picture.mediaReferenceId}.${picture.kind === "clip" ? "mp4" : "jpg"}` }),
-  sound: ({ sound, picture }) => ({ url: `/media/${sound.kind === "clip" ? picture.mediaReferenceId : sound.audioId}.wav` }),
+  sound: ({ sound, picture }) => ({ url: `/media/${sound.kind === "clip" ? picture.mediaReferenceId : sound.audioId ?? sound.source.artifactId}.wav` }),
 };
 const context = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
 await context.audioWorklet.addModule("/tap.worklet.js");

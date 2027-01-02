@@ -104,8 +104,10 @@ export function previewSegments(plan: PreviewPlanV2): PreviewSegment[];
 export function previewSoundEnd(sound: PreviewSoundV2, picture: PreviewPictureV2 | null, projectRate: number,
   sourceRate?: { numerator: number; denominator: number } | null): number;
 export function previewSounds(plan: PreviewPlanV2, quietGainDb?: number): {
-  start: number; end: number; inPoint: number; gain: number; key: string; sound: PreviewSoundV2; picture: PreviewPictureV2 | null;
+  start: number; end: number; inPoint: number; gain: number; fadeIn?: number; fadeOut?: number; key: string; sound: PreviewSoundV2; picture: PreviewPictureV2 | null;
 }[];
+export function isRowAudio(sound: PreviewSoundV2): sound is Extract<PreviewSoundV2, { endRowId: string }>;
+export function soundLevels(item: { start: number; end: number; gain: number; fadeIn?: number; fadeOut?: number }, from: number, to: number): { at: number; level: number }[];
 export function samePlace(before: PreviewPlanV2, after: PreviewPlanV2, seconds: number, rowId: string | null): { seconds: number; rowId: string | null };
 export interface WavLayout { code: number; channels: number; sampleRate: number; frameBytes: number; bits: number; dataAt: number; dataBytes: number }
 export function readWavHead(bytes: ArrayBuffer): WavLayout | null;

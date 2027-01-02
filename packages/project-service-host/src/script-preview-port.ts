@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { lstat } from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
@@ -7,11 +8,11 @@ import { ResearchReadError } from "@vera/contracts/research-clip-client";
 import { isSavedOrTimedVersionV2 } from "@vera/contracts/research-timed-version";
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { NarratedVisualPayloadV2, ResearchClipSnapshotV2, ResearchFrameBindingV2,
-  ScriptDocumentV2, StandaloneVisualPayloadV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+  RowAudioSpanIntentV2, ScriptDocumentV2, StandaloneVisualPayloadV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import type { DocumentView } from "@vera/project-documents";
 import type { AuthoringResearchAccess } from "./authoring.js";
 import { PreviewRefusal, type PreviewBasis, type ScriptPreviewPort } from "./script-preview-http.js";
-import type { CachedPreview, PreviewArtifact, VerifiedPreviewSource } from "./script-preview-media.js";
+import { previewKey, type CachedPreview, type PreviewArtifact, type VerifiedPreviewSource } from "./script-preview-media.js";
 
 export interface ScriptPreviewConfig {
   /** Null only for a shared account port; each requested project is independently authorized. */
@@ -32,6 +33,7 @@ type SourceWire = {
   clock: { frame_count: number; rate: string } | null;
   manifest_hash?: string;
 };
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const maximumMetadata = 128 * 1024;
 function startWorker(config: ScriptPreviewConfig, command: object, signal: AbortSignal, pin = false) {
   signal.throwIfAborted();
@@ -135,6 +137,12 @@ function placedOwner(document: ScriptDocumentV2, payloadId: string): Owner {
   if (found.length !== 1) throw new PreviewRefusal(404, "preview_occurrence_unavailable");
   return found[0]!;
 }
+/** Sound placed across rows, named by its cue; a cue whose row is put away is not in the script. */
+function placedAudio(document: ScriptDocumentV2, cueId: string): RowAudioSpanIntentV2 | undefined {
+  const span = document.rowAudioSpans?.find(item => item.id === cueId);
+  return span && document.activeDraft.blocks.some(row => row.id === span.startRowId) &&
+    !document.stashGroups?.some(group => group.rowIds.includes(span.startRowId)) ? span : undefined;
+}
 const artifact = (wire: SourceWire): PreviewArtifact =>
   ({ path: wire.path, contentHash: wire.content_hash, sizeBytes: wire.size_bytes });
 const mimeFor = (path: string) => ({
@@ -169,7 +177,28 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
     if (head.document.projectId !== projectId || head.revision !== basis.expectedRevision ||
         head.digest !== basis.expectedDigest || (head.document.rowEditRevision ?? 0) !== basis.expectedRowEditRevision)
       throw new PreviewRefusal(409, "preview_document_changed");
-    return placedOwner(head.document, basis.payloadId);
+    return head.document;
+  };
+  /** The WAV kept in the project's own Media when the sound was placed (`_artifact_path` in research_music.py). Delivery checks its hash. */
+  const audio = async (projectId: string, { source }: RowAudioSpanIntentV2): Promise<VerifiedPreviewSource> => {
+    const { researchSelection: file, researchClipAudio: clip } = source;
+    const pinned = file ?? clip?.snapshot;
+    if (!pinned || !uuid.test(source.artifactId)) throw new PreviewRefusal(404, "preview_source_unavailable");
+    if (!research) throw new PreviewRefusal(503, "preview_research_unavailable");
+    if (!(await research.catalog.projects()).some(p => p.id.toLowerCase() === pinned.researchProjectId.toLowerCase()))
+      throw new PreviewRefusal(403, "preview_research_forbidden");
+    if (file) {
+      if (!research.catalog.audioPreparationSelection) throw new PreviewRefusal(503, "preview_research_unavailable");
+      const current = await research.catalog.audioPreparationSelection(file.researchProjectId, file.itemId, file.itemVersion);
+      if (!isDeepStrictEqual(current.selection, file)) throw new PreviewRefusal(409, "preview_source_changed");
+    } else if (clip) {
+      const current = snapshotResearchCandidateV2(await research.catalog.clip(clip.snapshot.researchProjectId, clip.snapshot.clipId));
+      if (!isSavedOrTimedVersionV2(clip.snapshot, current)) throw new PreviewRefusal(409, "preview_source_changed");
+    }
+    const path = join(config.mediaRoot, "Research Music", projectId, source.artifactId + ".wav");
+    const found = await lstat(path).catch(() => null);
+    if (!found?.isFile()) throw new PreviewRefusal(404, "preview_source_unavailable");
+    return { kind: "audio", mime: "audio/wav", proof: null, original: { path, contentHash: source.contentHash, sizeBytes: found.size } };
   };
   const selection = async (owner: Owner, signal: AbortSignal) => {
     const { payload, pin, binding } = owner;
@@ -208,12 +237,15 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
     projectId: config.projectId,
     async verify(basis, signal) {
       try {
-        const owner = await saved(basis, signal);
+        const document = await saved(basis, signal);
+        const span = placedAudio(document, basis.payloadId);
+        if (span) return await audio(basis.timelineProjectId, span);
+        const owner = placedOwner(document, basis.payloadId);
         const selected = await selection(owner, signal);
         const clockKey = selected.kind === "research" ? JSON.stringify([basis.timelineProjectId, selected]) : undefined;
         const previous = clockKey === undefined ? undefined : clocks.get(clockKey);
         const wire = await run({ action: "resolve", selection: selected, ...(previous ? { previous } : {}) }, signal) as SourceWire;
-        const latest = await saved(basis, signal);
+        const latest = placedOwner(await saved(basis, signal), basis.payloadId);
         if (!isDeepStrictEqual(owner, latest) || !isDeepStrictEqual(selected, await selection(latest, signal)))
           throw new PreviewRefusal(409, "preview_source_changed");
         signal.throwIfAborted();
@@ -242,7 +274,10 @@ export function createScriptPreviewPort(config: ScriptPreviewConfig, research: A
         throw error;
       }
     },
-    async lookup(source, signal) { return await run({ action: "lookup", source: source.proof }, signal) as CachedPreview | null; },
+    async lookup(source, signal) {
+      if (source.kind === "audio") return { key: previewKey(source), artifacts: {} };
+      return await run({ action: "lookup", source: source.proof }, signal) as CachedPreview | null;
+    },
     async prepare(source, signal) { return await run({ action: "prepare", source: source.proof }, signal) as CachedPreview; },
     async lease(source, name, signal) {
       if (name === "original") return { artifact: source.original, release: () => Promise.resolve() };

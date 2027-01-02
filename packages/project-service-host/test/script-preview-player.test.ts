@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { buildPreviewPlanV2, type PreviewPlanV2 } from "@vera/contracts/preview-plan-v2";
 import { effectiveSettings } from "@vera/project-documents";
-import { paintPreviewArticleAt, pictureZoomAt, previewSegments, previewSoundEnd, previewSounds, readWavHead, readWavSamples, samePlace } from "../browser/next/script-preview-player.js";
+import { paintPreviewArticleAt, pictureZoomAt, previewSegments, previewSoundEnd, previewSounds, readWavHead, readWavSamples, samePlace, soundLevels } from "../browser/next/script-preview-player.js";
 import { presentationPreviewPlan } from "../src/preview-authoring.js";
 import { generateScript } from "./preview-player-fixture.js";
 
@@ -164,4 +164,22 @@ it("uses the verified source clock rather than the rounded 4167ms receipt for 10
   expect(previewSoundEnd({ ...range, endFrame: 80 }, picture, rate, { numerator: 24, denominator: 1 })).toBe(80 / rate);
   expect(previewSoundEnd(range, { ...picture, clip: { ...picture.clip, sourceInFrame: 20 } }, rate,
     { numerator: 24, denominator: 1 }) * 48000).toBeCloseTo(160000, 5);
+});
+
+it("plays music and other sound across rows at its planned time, level and fades", () => {
+  const cue = { id: "cue", rowId: plan.rows[1]!.rowId, endRowId: plan.rows[1]!.rowId, startFrame: 240, endFrame: 480, timing: "measured", name: "Music: Theme", status: "unchecked", card: null,
+    kind: "music", source: { artifactId: "wav" }, sourceRange: { startFrame: 48, endFrame: 288 }, gainDb: -12, fadeInFrames: 24, fadeOutFrames: 48 } as PreviewPlanV2["sounds"][number];
+  const sounds = (["music", "ambience", "effects", "dialogue"] as const).map(kind => ({ ...cue, kind, id: kind }) as typeof cue);
+  const items = previewSounds({ ...plan, sounds });
+  expect(items.map(item => item.sound.kind)).toEqual(["music", "ambience", "effects", "dialogue"]);
+  const [music] = items;
+  expect(music).toMatchObject({ start: 240 / rate, end: 480 / rate, inPoint: 48 / rate, picture: null });
+  expect(music!.gain).toBeCloseTo(0.2512, 4);
+  const levels = soundLevels(music!, music!.start, music!.end);
+  expect(levels.map(item => Math.round(item.at * rate))).toEqual([240, 264, 432, 480]);
+  [0, music!.gain, music!.gain, 0].forEach((level, index) => { expect(levels[index]!.level).toBeCloseTo(level, 6); });
+  // Joining halfway through a fade starts at the level it has reached; the middle holds steady.
+  expect(soundLevels(music!, 252 / rate, 300 / rate)[0]!.level).toBeCloseTo(music!.gain / 2, 6);
+  expect(soundLevels(music!, 300 / rate, 400 / rate).map(item => item.level)).toEqual([music!.gain, music!.gain]);
+  expect(previewSounds({ ...plan, sounds: [{ ...cue, status: "missing" }] })).toEqual([]);
 });
