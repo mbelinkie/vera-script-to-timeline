@@ -432,6 +432,35 @@ def test_video_scaled_and_delayed_sound_on_video_clock(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
+def test_clip_preview_encodes_with_the_fast_preset(tmp_path: Path) -> None:
+    root = tmp_path / "Media"
+    parent = root / "Research Clips" / CLIP_ID / "3"
+    digest = _real_cut(
+        parent / "placeholder", manifest_clock=None, committed_clock=None
+    )
+    (parent / "placeholder").rename(parent / digest)
+    source = resolve_research_source(
+        root,
+        None,
+        SNAPSHOT,
+        _frame_binding(SNAPSHOT, "sha256:" + digest, 8),
+        MediaTools(),
+    )
+    encodes: list[list[str]] = []
+
+    class Recording(MediaTools):
+        def run(self, command: list[str], *, timeout: float = 600) -> bytes:
+            if command[-1].endswith("video.mp4"):
+                encodes.append(command)
+            return super().run(command, timeout=timeout)
+
+    prepare_preview(source, tmp_path / "preview", Recording())
+    (command,) = [c for c in encodes if "libx264" in c]
+    assert command[command.index("-preset") + 1] == "veryfast"
+    assert command[command.index("-threads") + 1] == "4"
+
+
+@pytest.mark.slow
 def test_ffmpeg_failure_removes_partial_recipe(tmp_path: Path) -> None:
     root = tmp_path / "Media"
     parent = root / "Research Clips" / CLIP_ID / "3"

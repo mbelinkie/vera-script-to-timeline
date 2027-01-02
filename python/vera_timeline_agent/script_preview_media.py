@@ -344,7 +344,7 @@ def _encode_clip(
             "-preset",
             "veryfast",
             "-threads",
-            "1",
+            "4",
             "-bf",
             "0",
             "-g",
