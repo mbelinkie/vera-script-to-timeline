@@ -11532,7 +11532,7 @@ describe("browser authoring over the local project service", () => {
         expect(await panel.textContent()).not.toContain("Qualified Resolve Build target");
         await dissolve.click();
         const [intent] = await waitRevision(1);
-        expect(intent).toEqual({ id: expect.any(String), fromRowId, toRowId, effect: "Cross Dissolve",
+        expect(intent).toEqual({ id: expect.any(String) as string, fromRowId, toRowId, effect: "Cross Dissolve",
           settings: { durationFrames: 12, alignment: "center" }, state: "active" });
         await panel.waitFor({ state: "detached" });
         await edit.click();

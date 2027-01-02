@@ -731,7 +731,11 @@ def load_verified_package_v2(
     transition_rows = {
         row["id"]: index
         for index, row in enumerate(
-            (row for row in document["activeDraft"]["blocks"] if row["type"] != "section"),
+            (
+                row
+                for row in document.get("activeDraft", {}).get("blocks", [])
+                if row["type"] != "section"
+            ),
             start=1,
         )
     }
@@ -741,7 +745,7 @@ def load_verified_package_v2(
         if pair.get("state") == "active" and pair["toRowId"] in transition_rows
     }
     missing_transition_labels = tuple(
-        transition_labels[diagnostic["entity"]["id"]]
+        transition_labels.get(diagnostic["entity"]["id"], diagnostic["message"])
         for diagnostic in report.get("diagnostics", [])
         if diagnostic.get("code") == MISSING_TRANSITION_CODE
     )
@@ -5331,7 +5335,8 @@ def run_workflow_delivery_v2(
             result["refusal"] = (
                 "Build refused. This Resolve computer cannot make: "
                 + "; ".join(package.missing_transition_labels)
-                + ". Choose another computer or change the saved transition to Cut before building."
+                + ". Choose another computer or change the saved transition to Cut "
+                "before building."
             )
             raise WorkflowV2Error(result["refusal"])
 
@@ -5341,7 +5346,9 @@ def run_workflow_delivery_v2(
                 for plan in plans
                 if plan["id"] in package.transition_labels
             ]
-            return message + (" Affected transitions: " + "; ".join(labels) + "." if labels else "")
+            return message + (
+                " Affected transitions: " + "; ".join(labels) + "." if labels else ""
+            )
 
         manifest, view, attestation = (
             package.manifest,
@@ -5660,7 +5667,9 @@ def run_workflow_delivery_v2(
             or connected_identity not in accepted_identities
         ):
             result["refusal"] = transition_refusal(
-                unsupported_resolve_message(edition, version, build, accepted_identities),
+                unsupported_resolve_message(
+                    edition, version, build, accepted_identities
+                ),
                 [*direct_transitions, *applied_wipes],
             )
             if edition == "free" or (
@@ -5885,7 +5894,9 @@ def run_workflow_delivery_v2(
                     quote_background=graphic_background is not None,
                 )
             except WorkflowV2Error as error:
-                result["refusal"] = transition_refusal(str(error), [*direct_transitions, *applied_wipes])
+                result["refusal"] = transition_refusal(
+                    str(error), [*direct_transitions, *applied_wipes]
+                )
                 raise
         otio_path = _verify_native_otio_plan(package) if native_otio else None
         result["manualCompletion"] = list(adapter.probe(settings))

@@ -4929,6 +4929,8 @@ def test_fractional_multiframe_video_still_refuses_before_adapter(
             attestation=verified_package.attestation,
             swish_cut=False,
             intro_outro={},
+            transition_labels={},
+            missing_transition_labels=(),
         )
 
     single_frame_package = package_with_frame_count(1)

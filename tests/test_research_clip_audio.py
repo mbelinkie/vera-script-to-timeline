@@ -132,6 +132,10 @@ def test_saved_audio_preview_uses_delivered_range_gain_and_fades(
     peaks = struct.unpack("<960b", saved_audio_peaks(tmp_path, request))
     assert set(peaks[:240]) == {4}
     assert set(peaks[240:]) == {39}
+    # A project that was never built has no prepared inputs; the file is the same one.
+    unbuilt = {key: value for key, value in request.items() if key != "preparedInputs"}
+    assert saved_audio_peaks(tmp_path, unbuilt) == saved_audio_peaks(tmp_path, request)
+    assert saved_audio_range_preview(tmp_path, unbuilt) == output
     path.write_bytes(data[:-2] + b"\x00\x00")
     with pytest.raises(BuildJobError, match="bytes changed"):
         saved_audio_range_preview(tmp_path, request)

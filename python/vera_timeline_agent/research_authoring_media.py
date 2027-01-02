@@ -25,7 +25,13 @@ from typing import Any, cast
 from .build_jobs import BuildJobError
 from .build_stage_receipt import hash_file
 from .media_preparation import MediaPreparationError, MediaTools
-from .music_input import _plain_music_path, music_event_id, resolve_music_bindings
+from .music_input import (
+    DEFAULT_ROW_AUDIO_TREATMENT,
+    _plain_music_path,
+    freeze_row_audio_treatment,
+    music_event_id,
+    resolve_music_bindings,
+)
 from .prep_media_research import (
     DEFAULT_CATALOG_ORIGIN,
     DEFAULT_RESEARCH_ORIGIN,
@@ -462,9 +468,17 @@ def saved_clip_audio_duration(root: Path, request: dict[str, Any]) -> dict[str, 
 
 
 def music_settings_inputs(root: Path, request: dict[str, Any]) -> dict[str, Any]:
-    """Reconcile only current saved cues against verified prepared timing and WAVs."""
-    directory = Path(request["preparedInputs"])
+    """Reconcile only current saved cues against verified prepared timing and WAVs.
+
+    A project that was never built has no prepared timing. The host then sends its
+    own estimate; every sound file is still found and verified the same way.
+    """
     document = request["document"]
+    if "preparedInputs" not in request:
+        estimated = request["estimatedTiming"]
+        freeze_row_audio_treatment(estimated, DEFAULT_ROW_AUDIO_TREATMENT)
+        return _current_audio_inputs(root, request, estimated, {})
+    directory = Path(request["preparedInputs"])
     basis = json.loads((directory / "script.json").read_text())
     deps = json.loads((directory / "compiler-dependencies.json").read_text())
     paths = json.loads((directory / "media-paths.json").read_text())
@@ -499,6 +513,14 @@ def music_settings_inputs(root: Path, request: dict[str, Any]) -> dict[str, Any]
         for binding in deps.get("musicBindings", [])
         if binding["spanId"] in current_ids
     ]
+    return _current_audio_inputs(root, request, deps, paths)
+
+
+def _current_audio_inputs(
+    root: Path, request: dict[str, Any], deps: dict[str, Any], paths: dict[str, Any]
+) -> dict[str, Any]:
+    """Verify every saved cue's project artifact and add its exact length."""
+    document = request["document"]
     locate_research_music(document, root, paths)
     if "lowDb" in request:
         low_db = request["lowDb"]
@@ -525,8 +547,10 @@ def _saved_audio_path(root: Path, request: dict[str, Any]) -> tuple[Path, str]:
     span = spans[0]
     source = span["source"]
     scoped = {**document, "rowAudioSpans": spans}
-    directory = Path(request["preparedInputs"])
-    paths = json.loads((directory / "media-paths.json").read_text())
+    paths: dict[str, Any] = {}
+    if "preparedInputs" in request:
+        directory = Path(request["preparedInputs"])
+        paths = json.loads((directory / "media-paths.json").read_text())
     locate_research_music(scoped, root, paths)
     key = f"event:{music_event_id(document['id'], span['id'], source['artifactId'])}"
     if key not in paths:

@@ -3440,7 +3440,7 @@ export function projectVerifiedRowAudioGeometryV2(document: ScriptDocumentV2, cu
  * Music-only editing path would allow a single fade over half its cue. */
 export function verifiedRowAudioCandidateProblemV2(document: ScriptDocumentV2, cueId: string, input: unknown): string | null {
   const geometry = projectVerifiedRowAudioGeometryV2(document, cueId, input);
-  if (!geometry) return "Current verified audio timing is required; the timing or fades cannot be delivered.";
+  if (!geometry) return "This sound can't play with those settings. Check its words, trim and fades, then try again.";
   if (geometry.fadesTooLong) {
     return `Each audio fade can be at most half the playable cue or eight seconds: ${geometry.maxFadeMs / 1000} s here. Shorten the fades first.`;
   }

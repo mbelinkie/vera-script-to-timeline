@@ -286,13 +286,16 @@ function receiptRate(clip: NarratedVisualPayloadV2["researchClip"], binding: Nar
 
 /** Enough of a descriptor for the compiler to time a complete logged clip whose media is not prepared yet. */
 function receiptDescriptor(payload: NarratedVisualPayloadV2, sequenceId: string, slotId: string): OccurrenceMediaResolutionV2 | null {
-  const rate = receiptRate(payload.researchClip, payload.frameBinding);
-  const range = payload.selectedSourceRange;
+  return rangeDescriptor(payload, { kind: "primary_slot", sequenceId, slotId }, receiptRate(payload.researchClip, payload.frameBinding), payload.selectedSourceRange);
+}
+
+function rangeDescriptor(payload: Payload, owner: OccurrenceMediaResolutionV2["owner"], rate: RationalRate | null,
+  range: NarratedVisualPayloadV2["selectedSourceRange"]): OccurrenceMediaResolutionV2 | null {
   if (!rate || !range || payload.source.kind !== "media_reference") return null;
   const endFrame = range.startFrame + range.durationFrames;
   const mediaReferenceId = payload.source.mediaReferenceId;
   return {
-    payloadId: payload.payloadId, owner: { kind: "primary_slot", sequenceId, slotId }, mediaReferenceId,
+    payloadId: payload.payloadId, owner, mediaReferenceId,
     sourceSnapshot: { system: "research", snapshotId: mediaReferenceId, version: 1, packageId: mediaReferenceId, contentHash: NO_HASH, probeHash: NO_HASH },
     logicalSourceBounds: { startFrame: 0, endFrame, frameRate: rate },
     sourceFrameMap: { packageFrameZeroLogicalFrame: 0, packageVideoPtsOrigin: ZERO, loggedTimeAtPackageFrameZero: ZERO, decodedPackageFrameRate: rate,
@@ -300,6 +303,58 @@ function receiptDescriptor(payload: NarratedVisualPayloadV2, sequenceId: string,
       sourceAudioStreamMappings: [], descriptorHash: NO_HASH, probeHash: NO_HASH },
     occurrenceSourceInFrame: range.startFrame, selectedSourceRange: { startFrame: range.startFrame, endFrame }, preparedMediaRequirementKey: null,
   } as unknown as OccurrenceMediaResolutionV2;
+}
+
+/** Compiler inputs for timing alone: no media, no native tracks and no identity a Build would accept. */
+function timingDependencies(document: ScriptDocumentV2, frameRate: RationalRate, holdMs: number, version: string,
+  evidence: Pick<CompilerDependenciesV2, "narrationTimingMaps" | "occurrenceResolutions"> & Partial<CompilerDependenciesV2>): CompilerDependenciesV2 {
+  return {
+    schemaVersion: "compiler-dependencies/v2", build: { buildId: document.id, manifestId: document.id, reportId: document.id, buildClass: "preview" },
+    document: { documentId: document.id, projectId: document.projectId, revision: 1, liveHeadSequence: 0, contentHash: NO_HASH, textHash: NO_HASH, settingsHash: NO_HASH },
+    compiler: { version, sourceHash: NO_HASH, profileHash: NO_HASH },
+    authoringDefaults: { settingsHash: NO_HASH, visualOnlyStillDurationMs: holdMs, presenterStill: null, sourceAudioLevelPolicy: { version: "preview", quietGainDb: -18, fullGainDb: 0 } },
+    timeline: { frameRate, width: 1, height: 1, audioSampleRate: GRID, startFrame: 0, durationFrames: 1 },
+    tracks: [{ id: "video", kind: "video", index: 1, name: "video" }],
+    roles: { primaryRootTrackId: "video", childTrackIds: [], overlayTrackIds: [], presenterTrackId: "video", placeholderTrackId: "video", narrationTrackId: "video", sourceAudioTrackIds: [], markerTrackId: "video" },
+    preparedMedia: [], presenterAlignmentResolutions: [], ...evidence,
+  };
+}
+
+const estimatedSamples = (words: number, wordsPerMinute: number): number => Math.ceil(words * 60 * GRID / wordsPerMinute);
+const validPace = (pace: number | null): pace is number => Number.isSafeInteger(pace) && pace! >= 60 && pace! <= 260;
+
+/** The script as its estimate times it: a row with nothing to say has no place on the narration clock. */
+export function estimatedTimingDocumentV2(document: ScriptDocumentV2): ScriptDocumentV2 {
+  const timed: ScriptDocumentV2 = { ...document, activeDraft: { ...document.activeDraft, blocks: document.activeDraft.blocks.map((block) =>
+    block.type === "narration" && block.state === "active" && !spokenTokensV2(block).length ? { ...block, state: "excluded" as const } : block) } };
+  delete timed.rowTransitions;
+  return timed;
+}
+
+/**
+ * Timing for a script that has never been built, from the same pace estimate Preview uses. It lets a writer see and
+ * adjust where a sound falls. It is never Build evidence: a Build times the script again from its real narration.
+ */
+export function estimatedTimingV2({ document, frameRate, wordsPerMinute, visualOnlyStillDurationMs }:
+  Pick<PreviewPlanInputV2, "document" | "frameRate" | "wordsPerMinute" | "visualOnlyStillDurationMs">): CompilerDependenciesV2 {
+  const pace = validPace(wordsPerMinute) ? wordsPerMinute : PREVIEW_DEFAULT_WORDS_PER_MINUTE;
+  const narrationTimingMaps: NarrationTokenTimingMapV2[] = [];
+  const occurrenceResolutions: OccurrenceMediaResolutionV2[] = [];
+  for (const block of document.activeDraft.blocks) {
+    if (block.type === "narration" && block.state === "active") {
+      const words = spokenTokensV2(block).length;
+      if (!words) continue;
+      const samples = estimatedSamples(words, pace);
+      narrationTimingMaps.push(spreadMap(block, spreadWords(block, seconds(samples, { numerator: GRID, denominator: 1 })), samples, GRID));
+    } else if (block.type === "visual_only") {
+      for (const { payload, visualOnlyTiming, researchClip, frameBinding } of wordlessPlacementsV2(block)) {
+        const item = rangeDescriptor(payload, { kind: "visual_only_block", blockId: block.id }, receiptRate(researchClip, frameBinding) ?? frameRate,
+          visualOnlyTiming.selectedSourceRange);
+        if (item) occurrenceResolutions.push(item);
+      }
+    }
+  }
+  return timingDependencies(document, frameRate, visualOnlyStillDurationMs, "compiler/v2", { narrationTimingMaps, occurrenceResolutions });
 }
 
 /** Row-local ranges from the build compiler for one row on its own, or null when it would refuse the row. */
@@ -318,18 +373,11 @@ function compilerRanges(input: PreviewPlanInputV2, row: NarrationBlockV2, slots:
   const evidence = "verification" in map;
   // Picture-only edits move a row's version without changing its words, so the words decide whether timing is current.
   const current = { ...map, blockRevision: row.version };
-  const dependencies = {
-    schemaVersion: "compiler-dependencies/v2", build: { buildId: document.id, manifestId: document.id, reportId: document.id, buildClass: "preview" },
-    document: { documentId: document.id, projectId: document.projectId, revision: 1, liveHeadSequence: 0, contentHash: NO_HASH, textHash: NO_HASH, settingsHash: NO_HASH },
-    compiler: { version, sourceHash: NO_HASH, profileHash: NO_HASH },
-    authoringDefaults: { settingsHash: NO_HASH, visualOnlyStillDurationMs: 1, presenterStill: null, sourceAudioLevelPolicy: { version: "preview", quietGainDb: -18, fullGainDb: 0 } },
-    timeline: { frameRate: input.frameRate, width: 1, height: 1, audioSampleRate: GRID, startFrame: 0, durationFrames: 1 },
-    tracks: [{ id: "video", kind: "video", index: 1, name: "video" }],
-    roles: { primaryRootTrackId: "video", childTrackIds: [], overlayTrackIds: [], presenterTrackId: "video", placeholderTrackId: "video", narrationTrackId: "video", sourceAudioTrackIds: [], markerTrackId: "video" },
-    narrationTimingMaps: evidence ? [] : [current], ...(evidence ? { narrationBoundaryEvidence: [current] } : {}),
+  const dependencies = timingDependencies(document, input.frameRate, 1, version, {
+    narrationTimingMaps: evidence ? [] : [current as NarrationTokenTimingMapV2], ...(evidence ? { narrationBoundaryEvidence: [current as NarrationBoundaryEvidenceV1] } : {}),
     ...(input.quietGapEvidence ? { narrationQuietGapEvidence: input.quietGapEvidence.filter((item) => item.blockId === row.id) } : {}),
-    occurrenceResolutions, preparedMedia: [], presenterAlignmentResolutions: [],
-  };
+    occurrenceResolutions,
+  });
   const single: ScriptDocumentV2 = {
     schemaVersion: document.schemaVersion, id: document.id, projectId: document.projectId, title: document.title,
     activeDraft: { blocks: [alone], supportingItems: [] }, ideaOutline: [], extras: [], liveHeadSequence: 0, liveStateVector: "", liveContentHash: NO_HASH,
@@ -382,8 +430,8 @@ function stillZoom(payload: Payload, projectDefault: PreviewPlanInputV2["imageMo
 export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
   const { document, frameRate } = input;
   if (![frameRate.numerator, frameRate.denominator].every((value) => Number.isSafeInteger(value) && value > 0)) throw new RangeError("frame rate must be positive safe integers");
-  const pace = Number.isSafeInteger(input.wordsPerMinute) && input.wordsPerMinute! >= 60 && input.wordsPerMinute! <= 260
-    ? { wordsPerMinute: input.wordsPerMinute!, source: "project" as const }
+  const pace = validPace(input.wordsPerMinute)
+    ? { wordsPerMinute: input.wordsPerMinute, source: "project" as const }
     : { wordsPerMinute: PREVIEW_DEFAULT_WORDS_PER_MINUTE, source: "default" as const };
   const holdMs = Number.isSafeInteger(input.visualOnlyStillDurationMs) && input.visualOnlyStillDurationMs > 0 ? input.visualOnlyStillDurationMs : 4000;
   const holdFrames = (ms: number): number => sourceFramesForDurationV2(rational(BigInt(ms), 1000n), frameRate);
@@ -569,7 +617,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       const voice = input.computerVoice?.find((item) => item.blockId === block.id && item.textHash === textHash &&
         [item.durationSamples, item.sampleRate].every((value) => Number.isSafeInteger(value) && value > 0));
       if (voice) ({ durationSamples: samples, sampleRate } = voice);
-      else samples = Math.ceil(spoken.length * 60 * GRID / pace.wordsPerMinute);
+      else samples = estimatedSamples(spoken.length, pace.wordsPerMinute);
       frames = frameAt(seconds(samples, { numerator: sampleRate, denominator: 1 }), frameRate);
       row.timing = "estimated";
       row.voice = voice ? "computer" : "silent";

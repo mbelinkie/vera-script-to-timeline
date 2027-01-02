@@ -75,7 +75,9 @@ export async function prepareResearchReplacement(
       } catch { geometry = null; }
     }
     const range = geometry?.ranges.get(target.slot.id);
-    if (!geometry || !range) return refuse("Current verified narration timing is required to replace this Footage card.");
+    if (!geometry || !range) return refuse(directory
+      ? "Current verified narration timing is required to replace this Footage card."
+      : "This Footage card can't be swapped until the script has recorded narration. Remove the card, then place the new clip on the same words.");
     duration = sourceDurationV2(range.endFrame - range.startFrame, geometry.dependencies.timeline.frameRate);
   } else {
     const timing = target.visual.visualOnlyTiming;
