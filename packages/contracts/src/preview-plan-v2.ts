@@ -23,7 +23,7 @@ import type {
 } from "./generated/contracts-v2.js";
 import { ROW_AUDIO_LEGACY_FADE_FRAMES, rowAudioLevelGainDbV2 } from "./row-audio-cue.js";
 import {
-  availableMusicFrames, planAmbienceFrames, planAnchoredMusicFrames, planMusicSpanFrames, planRowAudioFrames,
+  availableMusicFrames, defaultRowAudioFadeFrames, fitRowAudioFadeOutFrames, planAmbienceFrames, planAnchoredMusicFrames, planMusicSpanFrames, planRowAudioFrames,
   planSpeechSpanFrames, type MusicRowBounds,
 } from "./row-audio-music.js";
 import { youtubeNarrationCoverageV2, youtubePresentationModeV2 } from "./authoring-v2-youtube-presentation.js";
@@ -153,7 +153,7 @@ export type PreviewSoundV2 = Entry & { name: string; status: PreviewStatusV2; ca
   | { kind: "resolve_clip"; mediaId: string }
   | { kind: "music" | "ambience" | "effects" | "dialogue"; source: RowAudioSpanIntentV2["source"]; endRowId: string;
       /** Project-rate frames of the source, or null when the file's length is unknown. */
-      sourceRange: FrameRangeV2 | null; gainDb: number | null });
+      sourceRange: FrameRangeV2 | null; gainDb: number | null; fadeInFrames: number; fadeOutFrames: number });
 
 export interface PreviewUnplacedV2 { id: string; rowId: string | null; name: string; reason: string }
 
@@ -187,6 +187,8 @@ interface PlannedRow { row: PreviewRowV2; block: Block; starts: Map<string, Prev
 
 const ZERO: RationalTime = { numerator: 0, denominator: 1 };
 const NO_HASH = `sha256:${"0".repeat(64)}`;
+/** The fades Prep Media gives a cue that saved none (`DEFAULT_ROW_AUDIO_TREATMENT` in music_input.py). */
+const ROW_AUDIO_FADE_MS = { music: 1000, ambience: 500, effects: 0, dialogue: 0 } as const;
 /** Estimated times sit on this grid, so they stay small exact fractions. */
 const GRID = 48_000;
 
@@ -377,6 +379,28 @@ function stillZoom(payload: Payload, projectDefault: PreviewPlanInputV2["imageMo
   const motion = heldPage ? undefined : payload.imageMotion ?? projectDefault ?? (filled ? omittedImageFramingMotion : undefined);
   if (motion?.mode !== "native_dynamic_zoom") return implicitPhotoCover ? { framingPolicy: "cover" } : null;
   return { zoom: structuredClone({ start: motion.start, end: motion.end }), framingPolicy: filled ? "cover" : payload.framingPolicy };
+}
+
+/** A Research cue's WAV is cut to exactly its saved selection, so the script alone says how long it is (48 kHz samples). */
+function pinnedSamples({ researchSelection: file, researchClipAudio: clip }: RowAudioSpanIntentV2["source"]): number | null {
+  const samples = file ? (file.endMs - file.startMs) * 48 : clip ? clip.endSample - clip.firstSample : 0;
+  return Number.isSafeInteger(samples) && samples > 0 ? samples : null;
+}
+
+/** The build's fades for one cue. A saved fade the build would refuse as too long is shortened to fit instead. */
+function rowAudioFades({ settings }: RowAudioSpanIntentV2, kind: keyof typeof ROW_AUDIO_FADE_MS, cueFrames: number, rate: RationalRate): { fadeInFrames: number; fadeOutFrames: number } {
+  const half = Math.floor(cueFrames / 2);
+  const saved = (edge: "In" | "Out", room: number): number | undefined => {
+    const ms = settings[`fade${edge}Ms`];
+    if (Number.isSafeInteger(ms) && (ms as number) >= 0) return defaultRowAudioFadeFrames(ms as number, room, rate);
+    return Object.hasOwn(settings, `fade${edge}Frames`) ? Math.min(ROW_AUDIO_LEGACY_FADE_FRAMES[kind], half) : undefined;
+  };
+  const savedIn = saved("In", half);
+  // Earlier music records saved a fade-out alone and could fade the whole cue.
+  const savedOut = saved("Out", kind === "music" && settings.fadeInMs === undefined ? cueFrames : half);
+  const byDefault = (other = 0): number => defaultRowAudioFadeFrames(ROW_AUDIO_FADE_MS[kind], Math.min(half, cueFrames - other), rate);
+  const fadeInFrames = savedIn ?? byDefault(savedOut);
+  return { fadeInFrames, fadeOutFrames: fitRowAudioFadeOutFrames(fadeInFrames, savedOut ?? byDefault(savedIn), cueFrames) };
 }
 
 export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
@@ -819,7 +843,8 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     const kind = span.role ?? "music";
     const label = { music: "Music", ambience: "Ambience", effects: "Sound effect", dialogue: "Speech" }[kind];
     const binding = input.musicBindings?.find((item) => item.spanId === span.id && sameAuthoringJsonV2(item.source, span.source));
-    const name = binding ? `${label}: ${binding.displayFilename}` : label;
+    const title = binding?.displayFilename ?? span.source.researchSelection?.title ?? (span.source.researchClipAudio && researchClipTitleV2(span.source.researchClipAudio.snapshot));
+    const name = title ? `${label}: ${title}` : label;
     const first = planned.findIndex(({ row }) => row.rowId === span.startRowId);
     const last = planned.findIndex(({ row }) => row.rowId === span.endRowId);
     const covered = first < 0 || last < first ? [] : planned.slice(first, last + 1).filter(({ row }) => row.endFrame > row.startFrame).map(({ row }) => row);
@@ -846,7 +871,9 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     };
     try {
       const { timing } = span;
-      const available = binding?.status === "ready" ? availableMusicFrames(binding.durationSamples, binding.sampleRate, frameRate) : null;
+      const samples = binding?.status === "ready" ? binding.durationSamples : binding ? null : pinnedSamples(span.source);
+      const sampleRate = binding?.sampleRate ?? GRID;
+      const available = samples === null ? null : availableMusicFrames(samples, sampleRate, frameRate);
       // With the file's length unknown, place the cue as if the file were long enough and report no source range.
       const length = available ?? Number.MAX_SAFE_INTEGER;
       const matched = pictures.find((picture) => {
@@ -855,7 +882,7 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
       });
       let geometry: { recordRange: FrameRangeV2; sourceRange: FrameRangeV2 } | null = null;
       if (!timing) {
-        if (binding?.status === "ready") geometry = planMusicSpanFrames(bounds, from.rowId, to.rowId, binding.durationSamples, binding.sampleRate, frameRate);
+        if (samples !== null) geometry = planMusicSpanFrames(bounds, from.rowId, to.rowId, samples, sampleRate, frameRate);
         else if (sectionOf.get(from.rowId) !== sectionOf.get(to.rowId)) throw new RangeError("The cue crosses a section boundary.");
       } else if (matched) geometry = planAnchoredMusicFrames(timing.sourceInFrame, timing.sourceOutFrame, matched.startFrame, undefined, length, programEnd);
       else {
@@ -884,7 +911,8 @@ export function buildPreviewPlanV2(input: PreviewPlanInputV2): PreviewPlanV2 {
     const status: PreviewStatusV2 = binding?.status === "missing" || problem ? "missing" : media.get(span.source.mediaReferenceId) ?? (binding ? "available" : "unchecked");
     sounds.push({ id: span.id, rowId: rowAt(range.startFrame)?.rowId ?? from.rowId, ...range, timing: known ? "measured" : "estimated", kind, name, status,
       card: problem ? `${name}: ${problem}` : binding?.status === "missing" ? `File missing: ${name}` : status === "offline" ? `Media offline: ${name}` : null,
-      source: span.source, endRowId: rowAt(range.endFrame - 1)?.rowId ?? to.rowId, sourceRange, gainDb: gain.ok ? gain.offsetDb : null });
+      source: span.source, endRowId: rowAt(range.endFrame - 1)?.rowId ?? to.rowId, sourceRange, gainDb: gain.ok ? gain.offsetDb : null,
+      ...rowAudioFades(span, kind, range.endFrame - range.startFrame, frameRate) });
   }
 
   const youtubeNarration: NonNullable<PreviewPlanV2["youtubeNarration"]> = [];

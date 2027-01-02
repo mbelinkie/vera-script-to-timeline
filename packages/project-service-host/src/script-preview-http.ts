@@ -86,7 +86,7 @@ export function createScriptPreviewHttp(port: ScriptPreviewPort, origin: string,
       ...(h.result?.kind === "original" ? { reason: h.result.reason } : {}),
       originalUrl: h.source.mime ? url("original") : null, videoUrl: artifacts?.["video.mp4"] ? url("video") : h.source.kind === "clip" && h.source.mime ? url("original") : null,
       photoUrl: artifacts?.["photo.webp"] ? url("photo") : h.source.kind === "photo" && h.source.mime ? url("original") : null,
-      audioUrl: artifacts?.["sound.wav"] ? url("sound") : null,
+      audioUrl: h.source.kind === "audio" ? url("original") : artifacts?.["sound.wav"] ? url("sound") : null,
       sourceHash: h.source.original.contentHash,
       ...(clock ? { sourceFrameRate: { numerator: clock.rateNumerator, denominator: clock.rateDenominator },
         ...(clock.sourceInFrame !== undefined ? { startSeconds: clock.sourceInFrame * clock.rateDenominator / clock.rateNumerator } : {}) } : {}) };

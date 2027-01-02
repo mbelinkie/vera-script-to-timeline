@@ -11,7 +11,8 @@ export type PreviewArtifact = Readonly<{
   sizeBytes: number;
 }>;
 export type VerifiedPreviewSource = Readonly<{
-  kind: "clip" | "photo";
+  /** `audio` is a finished WAV, played as it is: nothing is ever encoded for it. */
+  kind: "clip" | "photo" | "audio";
   original: PreviewArtifact;
   // Server-owned source proof, opaque to the scheduler and never sent to clients.
   proof: unknown;
@@ -42,7 +43,7 @@ export type VerifyPreviewSource = (signal: AbortSignal) => Promise<VerifiedPrevi
 export function previewKey(source: VerifiedPreviewSource): string {
   if (!/^sha256:[0-9a-f]{64}$/u.test(source.original.contentHash) ||
       !Number.isSafeInteger(source.original.sizeBytes) || source.original.sizeBytes <= 0 ||
-      (source.kind !== "clip" && source.kind !== "photo")) {
+      !["clip", "photo", "audio"].includes(source.kind)) {
     throw new Error("Invalid verified preview source");
   }
   return createHash("sha256").update(JSON.stringify([

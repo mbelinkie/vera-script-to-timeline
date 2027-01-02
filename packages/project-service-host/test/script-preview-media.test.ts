@@ -1,9 +1,10 @@
 import { ProjectAuthError } from "@vera/project-authorization";
 import type { ResearchStillSnapshotV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringResearchAccess } from "../src/authoring.js";
 import { createScriptPreviewPort } from "../src/script-preview-port.js";
 import { createScriptPreviewHttp, PREVIEW_ROUTE, PreviewRefusal, type ScriptPreviewPort } from "../src/script-preview-http.js";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { selectPreviewBytes } from "../src/script-preview-range.js";
@@ -358,6 +359,56 @@ console.log(JSON.stringify({path:${JSON.stringify(original)}, kind:"photo", cont
       expect(await port.verify(basis, signal)).toMatchObject({ kind: "photo", original: { path: original }, mime: "image/png" });
       expect(authorize).toHaveBeenCalledWith(document.projectId, "view_document");
       expect((await readFile(log, "utf8")).trim().split("\n")).toHaveLength(2);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it("serves a placed cue's kept WAV to a viewer, and nothing once access, the Research item or the bytes change", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "script-preview-audio-"));
+    try {
+      const { document } = JSON.parse(await readFile(new URL(
+        "../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2 };
+      const row = document.activeDraft.blocks.find(block => block.type === "narration")!;
+      const cueId = "12345678-1234-1234-1234-123456789ab1", artifactId = "12345678-1234-1234-1234-123456789ab2", wav = Buffer.alloc(4_844, 7);
+      const folder = join(dir, "Research Music", document.projectId), path = join(folder, artifactId + ".wav");
+      await mkdir(folder, { recursive: true });
+      await writeFile(path, wav);
+      const selection = { researchProjectId: "12345678-1234-1234-1234-123456789abc", sourceId: "12345678-1234-1234-1234-123456789abe", sourceVersion: 1,
+        itemId: "12345678-1234-1234-1234-123456789abd", itemVersion: 1, title: "Theme", startMs: 0, endMs: 50, playbackHash: "sha256:" + "a".repeat(64) };
+      document.rowAudioSpans = [{ id: cueId, startRowId: row.id, endRowId: row.id, settings: {}, source: { mediaReferenceId: artifactId, artifactId, artifactVersion: 1,
+        contentHash: "sha256:" + createHash("sha256").update(wav).digest("hex"), researchSelection: selection } }];
+      let allowed = true, member = true, current: object = selection;
+      const authorize = vi.fn(() => allowed ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+      const digest = "sha256:" + "c".repeat(64), origin = "http://127.0.0.1:38429", session = "verified-session";
+      const catalog = { projects: () => Promise.resolve(member ? [{ id: selection.researchProjectId, name: "Fixture" }] : []),
+        clips: () => Promise.reject(new Error("Unexpected clip listing")), clip: () => Promise.reject(new Error("Unexpected clip read")),
+        audioPreparationSelection: () => Promise.resolve({ role: "music", mimeType: "audio/mpeg", selection: current }) } as unknown as AuthoringResearchAccess["catalog"];
+      // No worker exists at this path: a finished WAV needs none.
+      const port = createScriptPreviewPort({ projectId: null, cwd: dir, mediaRoot: dir, cacheRoot: dir, python: join(dir, "no-worker") }, { catalog, authorizeTimelineProject: authorize },
+        authorize, () => Promise.resolve(Response.json({ document, revision: 2, digest })), origin, "Bearer synthetic");
+      const http = createScriptPreviewHttp(port, origin, undefined, session);
+      const prepare = () => http.command(new Request(origin + PREVIEW_ROUTE, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "prepare",
+        timelineProjectId: document.projectId, expectedRevision: 2, expectedDigest: digest, expectedRowEditRevision: document.rowEditRevision ?? 0, payloadId: cueId, distanceFrames: 0 }) }), session);
+      const answer = await prepare();
+      expect(answer.status).toBe(200);
+      const { audioUrl, videoUrl } = await answer.json() as { audioUrl: string; videoUrl: string | null };
+      expect(videoUrl).toBeNull();
+      const read = () => http.media(new Request(origin + audioUrl, { headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "empty", range: "bytes=0-43" } }), session);
+      const head = await read();
+      expect([head.status, head.headers.get("content-type"), head.headers.get("content-range")]).toEqual([206, "audio/wav", "bytes 0-43/4844"]);
+      expect(Buffer.from(await head.arrayBuffer())).toEqual(wav.subarray(0, 44));
+      expect(authorize).toHaveBeenCalledWith(document.projectId, "view_document");
+      current = { ...selection, itemVersion: 2 };
+      expect((await read()).status).toBe(409);
+      current = selection; member = false;
+      expect((await read()).status).toBe(403);
+      member = true; allowed = false;
+      expect((await read()).status).toBe(403);
+      allowed = true;
+      await writeFile(path, Buffer.alloc(wav.length, 8));
+      expect((await read()).status, "the bytes no longer match the script's hash").toBe(503);
+      await rm(path);
+      expect((await prepare()).status).toBe(404);
+      http.close();
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 });

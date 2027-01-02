@@ -519,6 +519,34 @@ describe("preview plan for an unfinished script", () => {
     expect(find({ musicBindings: [{ spanId: span.id, source: span.source, displayFilename: "tide.wav", status: "missing" }] }).cue).toMatchObject({ status: "missing", card: "File missing: Music: tide.wav", endFrame: cue.endFrame });
   });
 
+  it("knows a Research cue's length, title and fades from the script alone, as the build delivers them", () => {
+    const { input, document } = unfinished();
+    const span = document.rowAudioSpans![0]!;
+    const project = document.projectId;
+    span.source.researchSelection = { researchProjectId: project, sourceId: project, sourceVersion: 1, itemId: project, itemVersion: 1, title: "Harbor theme", startMs: 1000, endMs: 3000, playbackHash: `sha256:${"a".repeat(64)}` };
+    const find = (more: Partial<PreviewPlanInputV2> = {}) => buildPreviewPlanV2({ ...input, ...more }).sounds.find((sound) => sound.id === span.id)!;
+    const cue = find();
+    expect(cue).toMatchObject({ name: "Music: Harbor theme", status: "unchecked", gainDb: -12, endFrame: cue.startFrame + 47, sourceRange: { startFrame: 0, endFrame: 47 }, fadeInFrames: 23, fadeOutFrames: 23 });
+    // The script's own fades and level win, and a fade too long for the cue is shortened to fit.
+    Object.assign(span.settings, { fadeInMs: 0, fadeOutMs: 500, level: "low" });
+    expect(find({ rowAudioLowAttenuationDb: -10 })).toMatchObject({ gainDb: -22, fadeInFrames: 0, fadeOutFrames: 12 });
+    Object.assign(span.settings, { fadeInMs: 8000, fadeOutMs: 8000 });
+    expect(find()).toMatchObject({ fadeInFrames: 23, fadeOutFrames: 23 });
+  });
+
+  it("gives every cue the fades the build gives it", () => {
+    for (const settings of [{}, { fadeInMs: 250 }, { fadeOutMs: 2500 }, { fadeInMs: 0, fadeOutMs: 0 }]) {
+      const document = harborLights();
+      Object.assign(document.rowAudioSpans![0]!.settings, settings);
+      const dependencies = buildInputs(document);
+      dependencies.rowAudioTreatment = { defaultFadeMs: { music: 1000, ambience: 500, effects: 0, dialogue: 0 }, speechOverNarration: "warn" };
+      const plan = buildPreviewPlanV2(inputFor(document, dependencies));
+      const built = compiled(document, dependencies).events.filter((event) => event.kind === "music");
+      expect(built).toHaveLength(2);
+      for (const { music } of built) expect(plan.sounds.find((sound) => sound.id === music!.spanId)).toMatchObject({ gainDb: music!.gainDb, fadeInFrames: music!.fadeInFrames, fadeOutFrames: music!.fadeOutFrames });
+    }
+  });
+
   it("times every row when nothing has been narrated, and keeps it estimated with a computer voice", () => {
     const { input, rows } = unfinished();
     const silent = buildPreviewPlanV2({ ...input, timing: [], wordsPerMinute: null });
